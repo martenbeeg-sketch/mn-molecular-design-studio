@@ -556,6 +556,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
                 except (OSError, ValueError):
                     context["contact_map_artifact_unavailable"] = True
             context["ligand_interaction_methods"] = analysis.get("ligand_interaction_methods") or {}
+            context["residue_numbering"] = analysis.get("residue_numbering") or {}
             for key in ("ligand_interactions_json", "ligand_atom_pairs_csv"):
                 if relative_artifact := artifacts.get(key):
                     try:

@@ -19,6 +19,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.jobs import (
 from mn_molecular_design_studio.engine.workflow_engine.core.manifests import load_manifest
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 from mn_molecular_design_studio.engine.workflow_engine.runtime import runs_root
+from mn_molecular_design_studio import md_residue_numbering
 
 
 _RUNTIME_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "md_analysis.py"
@@ -187,6 +188,7 @@ def run_md_analysis(
 
     ligand_formal_charges = parse_ligand_formal_charges(ligand_formal_charges)
     source, topology, trajectory = _resolve_source_paths(source_run_dir, topology_path, trajectory_path)
+    residue_mapping = md_residue_numbering.source_residue_mapping(source, trajectory)
     source_ref = source.relative_to(runs_root().expanduser().resolve()).as_posix()
     trajectory_rel = trajectory.relative_to(source).as_posix()
     topology_rel = topology.relative_to(source).as_posix()
@@ -219,11 +221,15 @@ def run_md_analysis(
     staged_runtime = input_root / "md_analysis.py"
     shutil.copy2(_RUNTIME_SCRIPT, staged_runtime)
     shutil.copy2(_INTERACTION_SCRIPT, input_root / _INTERACTION_SCRIPT.name)
+    shutil.copy2(Path(md_residue_numbering.__file__), input_root / "md_residue_numbering.py")
+    if residue_mapping:
+        write_json(input_root / "residue_mapping.json", residue_mapping)
     source_study = _source_study(source, source_segments or [], source_ref)
     source_smiles = (source_study or {}).get("ligand_smiles") or (source_study or {}).get("identity_smiles") or ""
     config = {
         **params,
         "source_ligand_smiles": source_smiles,
+        "residue_mapping": residue_mapping,
         "topology_path": f"/source/{topology_rel}",
         "trajectory_path": f"/source/{trajectory_rel}",
         "topology_source_path": str(topology),
@@ -278,6 +284,8 @@ def run_md_analysis(
     summary = read_json(summary_path) if summary_path.is_file() else {}
     success = bool(return_code == 0 and summary.get("schema_version") == 1 and summary.get("success") is True)
     summary["success"] = success
+    if success and residue_mapping:
+        summary.setdefault("artifacts", {})["residue_mapping_json"] = "artifacts/input/residue_mapping.json"
     if success and source_study is not None:
         summary["source_study_id"] = source_study["study_id"]
         summary["ligand_smiles"] = source_smiles

@@ -164,6 +164,10 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
+    if runnable and tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import validate_ligand_tool_request
+
+        validate_ligand_tool_request(tile.workflow, settings, require_files=False)
     if runnable and tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.tmol import validate_inputs
 

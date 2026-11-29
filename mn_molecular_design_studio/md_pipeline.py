@@ -108,7 +108,12 @@ def source_output(params, *, owner_id, project_id):
     segment = option.get("segment") or {}
     lineage = {**segment, "study_id": (option.get("study") or {}).get("study_id"),
         "source_run_relative_path": relative.as_posix()}
+    from mn_molecular_design_studio.md_residue_numbering import source_residue_mapping
+
     paths = [source / "metadata.json", topology, trajectory]
+    mapping = source_residue_mapping(source, trajectory)
+    if mapping:
+        paths.append(source / mapping["artifact"]["relative_path"])
     manifest = source / "artifacts/md/study.json"
     if manifest.is_file():
         paths.append(manifest)

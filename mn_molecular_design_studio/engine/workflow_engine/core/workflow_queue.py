@@ -230,6 +230,7 @@ def enqueue_workflow_call(
         {
             "mode": "local_worker",
             "environment": _submission_environment(),
+            "working_directory": str(Path(__file__).resolve().parents[4]),
             "command": [
                 sys.executable,
                 "-m",

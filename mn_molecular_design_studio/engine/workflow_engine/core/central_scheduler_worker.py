@@ -67,6 +67,18 @@ def _submitted_execution_context(run_dir: Path) -> tuple[str, dict[str, str]]:
                         if key in WORKSPACE_ENV_VARS and isinstance(value, str)}
 
 
+def _submitted_source_directory(run_dir: Path) -> Path:
+    command = read_json(run_dir / "command.json")
+    saved = command.get("working_directory") if command.get("mode") == "local_worker" else None
+    if saved is None:
+        return Path(__file__).resolve().parents[4]
+    source = Path(saved)
+    entrypoint = source / "mn_molecular_design_studio/engine/workflow_engine/core/local_worker.py"
+    if not source.is_absolute() or not entrypoint.is_file():
+        raise ValueError("The submitting Studio code checkout is unavailable.")
+    return source
+
+
 def _client():
     return scheduler_client_module().SchedulerClient(timeout=12.0)
 
@@ -287,8 +299,8 @@ def _run_claimed_job(client, job: dict[str, Any], worker_id: str) -> None:
                     "--run-dir",
                     str(run_dir),
                 ],
-                # Modules must resolve from this checkout before an installed editable package.
-                cwd=str(Path(__file__).resolve().parents[4]),
+                # Current directory takes precedence over PYTHONPATH when using -m.
+                cwd=str(_submitted_source_directory(run_dir)),
                 stdout=stdout,
                 stderr=stderr,
                 env=env,

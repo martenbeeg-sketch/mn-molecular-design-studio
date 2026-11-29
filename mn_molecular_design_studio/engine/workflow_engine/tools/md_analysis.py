@@ -276,14 +276,40 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
         [int(first.topology.atom(int(index)).residue.index) for index in protein_heavy],
         dtype=np.int64,
     )
+    try:
+        from mn_molecular_design_studio.md_residue_numbering import (
+            author_label, numbering_metadata, protein_residue_name, validate_residue_mapping,
+        )
+    except ModuleNotFoundError:
+        from md_residue_numbering import (
+            author_label, numbering_metadata, protein_residue_name, validate_residue_mapping,
+        )
+
+    source_labels = {}
+    mapping = config.get("residue_mapping")
+    if mapping:
+        mapping = validate_residue_mapping(mapping)
+        residues = [residue for residue in first.topology.residues if residue.is_protein]
+        rows = mapping["residues"]
+        if len(residues) != len(rows) or any(
+            protein_residue_name(residue.name) != protein_residue_name(row["structure_residue_name"])
+            for residue, row in zip(residues, rows)
+        ):
+            raise ValueError("The saved author residue map does not match the trajectory's ordered protein residues.")
+        source_labels = {int(residue.index): author_label(row) for residue, row in zip(residues, rows, strict=True)}
+
+    def residue_label(residue):
+        return source_labels.get(int(residue.index)) or _residue_label(residue)
+
+    tracked_residues = set(residue_indices.tolist())
     residue_labels = {
-        int(residue.index): _residue_label(residue)
+        int(residue.index): residue_label(residue)
         for residue in first.topology.residues
-        if int(residue.index) in set(residue_indices.tolist())
+        if int(residue.index) in tracked_residues
     }
 
     interactions = trajectory_classifier(
-        first.topology, topology_path, protein_heavy, ligand_heavy, _residue_label, cutoff,
+        first.topology, topology_path, protein_heavy, ligand_heavy, residue_label, cutoff,
         formal_charge_override=config.get("ligand_formal_charges"), ligand_smiles=config.get("source_ligand_smiles"),
     )
 
@@ -503,7 +529,7 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     rmsf_values = fluctuations.rmsf()
     rmsf_rows = [{"selection": "protein_ca" if position < len(ca_indices) else "ligand_heavy",
         "atom_index": int(atom_index), "atom": first.topology.atom(int(atom_index)).name,
-        "residue": _residue_label(first.topology.atom(int(atom_index)).residue),
+        "residue": residue_label(first.topology.atom(int(atom_index)).residue),
         "rmsf_angstrom": float(rmsf_values[position]), "selected_frames": selected_frame_count}
         for position, atom_index in enumerate(fluctuation_indices)]
     _write_csv(output_dir / "rmsf.csv", ["selection", "atom_index", "atom", "residue", "rmsf_angstrom", "selected_frames"], rmsf_rows)
@@ -563,6 +589,7 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             "pbc_imaging_applied": pbc_applied,
         },
         "ligand_interaction_methods": interaction_report["methods"],
+        "residue_numbering": numbering_metadata("source_author" if mapping else "trajectory_internal", mapping),
         "contact_map_semantics": "Per-residue minimum distance among selected heavy atoms; occupancy is the fraction of selected frames with distance <= cutoff. This is a geometric contact measure, not a hydrogen-bond analysis.",
         "rmsf_semantics": "Population RMSF about the selected-window mean coordinates after backbone alignment to the first selected frame. Protein Cα and ligand heavy atoms only; one frame gives zero fluctuation, not evidence of stability.",
         "radius_of_gyration_semantics": "Mass-weighted heavy-atom radius of gyration, separately for the selected protein, ligand and combined complex.",

@@ -598,7 +598,10 @@ class WorkerScheduler:
         write_json(run_dir / "metadata.json", metadata)
         # An automatic request is concretized only after resource admission.
         # Use the same selector rewrite as the central scheduler bridge.
-        from .central_scheduler_worker import _patch_gpu_selectors
+        from .central_scheduler_worker import _patch_gpu_selectors, _submitted_execution_context, _submitted_source_directory
+        python_executable, submitted_environment = _submitted_execution_context(run_dir)
+        env.update(submitted_environment)
+        command[0] = python_executable
         selector_device = _selector_device_for_allocation(request.gpu_device)
         for name in ('worker_request.json', 'input.json'):
             payload = read_json(run_dir / name)
@@ -606,7 +609,7 @@ class WorkerScheduler:
         try:
             proc = subprocess.Popen(
                 command,
-                cwd=str(Path(__file__).resolve().parents[2]),
+                cwd=str(_submitted_source_directory(run_dir)),
                 stdout=stdout,
                 stderr=stderr,
                 env=env,
