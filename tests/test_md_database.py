@@ -551,9 +551,18 @@ def test_failed_or_cancelled_production_result_does_not_publish_duration(databas
     assert not _observations(database)
 
 
-def test_collect_md_replicas_writes_only_verified_analysis_observations(database, tmp_path):
+def test_collect_md_replicas_writes_only_verified_analysis_observations(database, tmp_path, monkeypatch):
     from mn_molecular_design_studio.md_plot_matrix import available_plots, validate_report_sources
-    from mn_molecular_design_studio.md_replica_collection import collect_md_replicas
+    from mn_molecular_design_studio.md_replica_collection import publish_md_replica_study
+    from mn_molecular_design_studio.workspace import create_project
+
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(tmp_path / "runs"))
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    _write_json(tmp_path / "settings.json", {"results_directory": str(tmp_path / "runs"),
+        "reference_directory": str(tmp_path / "reference_files")})
+    project_id = create_project("Triplicate validation", owner_id=OWNER["id"])["id"]
 
     group_id, molecule_id = _identity(database)
     identity = _study(group_id, molecule_id)
@@ -563,7 +572,7 @@ def test_collect_md_replicas_writes_only_verified_analysis_observations(database
         analysis = tmp_path / f"analysis{replica}"
         for run in (production, analysis):
             _write_json(run / "metadata.json", {"status": "completed", "run_id": run.name,
-                "studio_owner_id": OWNER["id"], "studio_project_id": "project"})
+                "studio_owner_id": OWNER["id"], "studio_project_id": project_id})
         endpoint = _endpoint(value_kj=4.184 * replica, value_kcal=replica)
         endpoint["mmgbsa"].pop("pb")
         trajectory = f"artifacts/md/{production.name}/trajectory.dcd"
@@ -597,15 +606,17 @@ def test_collect_md_replicas_writes_only_verified_analysis_observations(database
         snapshots.append({"replica": replica, "production": production, "analysis": analysis,
                           "node_id": f"node-{replica}", "pipeline_reference": f"cluster:run{replica}"})
 
-    combined = tmp_path / "published"
-    stats = collect_md_replicas(snapshots, identity, combined, owner_id=OWNER["id"], project_id="project")
+    combined, observations = publish_md_replica_study(
+        snapshots, identity, {**OWNER, "role": "admin"}, project_id, name="Triplicate validation",
+    )
+    assert observations == 6
+    marker = json.loads((combined / "molecular_design_studio.json").read_text())
+    assert (marker["studio_owner_id"], marker["project_id"]) == (OWNER["id"], project_id)
     report = json.loads((combined / "artifacts/md/replica_comparison.json").read_text())
     validate_report_sources(report, {f"replica{i}": i for i in (1, 2, 3)})
-    assert stats == {"mean_kcal_mol": 2, "sample_sd_kcal_mol": 1, "replica_count": 3}
+    assert report["aggregate"]["mmgbsa"] == {"mean_kcal_mol": 2, "sample_sd_kcal_mol": 1, "replica_count": 3}
     assert {"backbone_rmsd", "endpoint_energy", "contact_matrix"} <= set(available_plots(report))
     assert not list(combined.rglob("*.dcd"))
-    _write_json(combined / "metadata.json", {"owner_id": OWNER["id"]})
-    assert ingest_md_studies(combined, database=database, user=OWNER)["observations"] == 6
     assert {row["namespace"] for row in _observations(database)} == {"md.analysis", "md.mmgbsa.gb"}
     assert ingest_md_studies(combined, database=database, user=OWNER)["observations"] == 6
     assert len(_observations(database)) == 6

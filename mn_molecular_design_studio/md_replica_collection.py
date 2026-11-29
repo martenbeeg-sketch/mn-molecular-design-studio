@@ -246,7 +246,7 @@ def publish_md_replica_study(snapshots, study_identity, user, project_id, *, nam
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, submission_tags
     from mn_molecular_design_studio.md_database import _identity, ingest_completed_md_run
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    from mn_molecular_design_studio.workspace import validate_project_id
+    from mn_molecular_design_studio.workspace import mark_studio_job, validate_project_id
 
     project_id = validate_project_id(project_id)
     require_project_access(user, project_id)
@@ -265,6 +265,7 @@ def publish_md_replica_study(snapshots, study_identity, user, project_id, *, nam
         except Exception as exc:
             finish_job(job.run_dir, False, {"error": str(exc)})
             raise
+        mark_studio_job({"run_dir": str(job.run_dir)}, project_id=project_id, owner_id=owner_id)
         finish_job(job.run_dir, True, {
             "outputs": {"md_study": "artifacts/md/study.json", "replica_comparison": "artifacts/md/replica_comparison.json"},
             "metrics": endpoint,
