@@ -1182,6 +1182,9 @@ def _prepare_ambertools_topology_artifacts(
         "ligand_mol2": amber_dir / "ligand.mol2",
         "ligand_frcmod": amber_dir / "ligand.frcmod",
     }
+    prepared_amber = config.get("prepared_amber_system")
+    if prepared_amber is not None and not all(path.is_file() for path in expected_existing.values()):
+        return {"status": "failed", "error": "The selected prepared Amber system is incomplete."}
     if all(path.exists() for path in expected_existing.values()):
         partition = _amber_partition_atom_counts(
             expected_existing["com_prmtop"],
@@ -1205,7 +1208,7 @@ def _prepare_ambertools_topology_artifacts(
             "directory": str(amber_dir),
             "files": {k: str(v) for k, v in expected_existing.items()},
             "partition_atom_counts": partition,
-            "solvation": {
+            "solvation": prepared_amber["solvation"] if prepared_amber is not None else {
                 "box_shape": box_shape,
                 "padding_angstrom": padding_ang,
                 "mode": f"explicit_periodic_{water_model}",

@@ -743,6 +743,11 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         if parameters.get("charge_method", "gasteiger") not in {"gasteiger", "am1bcc"}:
             raise ValueError("Choose Gasteiger or AM1-BCC ligand charges.")
         amber_backend = parameters.get("mmgbsa_backend", "openmm_gbsa")
+        prepared_amber = parameters.get("prepared_amber_system_file")
+        if prepared_amber and amber_backend != "ambertools_mmpbsa":
+            raise ValueError("A prepared Amber system requires the AmberTools backend.")
+        if prepared_amber and require_files and not Path(prepared_amber).is_file():
+            raise ValueError("The prepared Amber system file is unavailable.")
         if amber_backend not in {"ambertools_mmpbsa", "openmm_gbsa"}:
             raise ValueError("Choose AmberTools or OpenMM MM/GBSA.")
         if amber_backend == "ambertools_mmpbsa":
@@ -3336,8 +3341,9 @@ def run_ligand_openmm_md(
     residue_mapping: dict[str, Any] | None = None,
     replica_equilibration_ns: float = 0.0,
     report_interval_ps: float | None = None,
+    prepared_amber_system_file: Path | None = None,
 ) -> Path:
-    """Run bound protein–ligand system preparation and MD with OpenMM."""
+    """Run bound protein–ligand OpenMM MD, optionally reusing a prepared Amber system."""
     params = {
         "ligand_key": str(ligand_key), "production_ns": float(production_ns),
         "timestep_fs": float(timestep_fs), "temperature": float(temperature),
@@ -3362,12 +3368,18 @@ def run_ligand_openmm_md(
         {**params, "complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)},
         require_files=True, engine="openmm",
     )
+    inputs = {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)}
+    amber_files = {}
+    if prepared_amber_system_file is not None:
+        from mn_molecular_design_studio.md_amber_system import read_amber_system
+
+        amber_files, params["prepared_amber_system"] = read_amber_system(
+            prepared_amber_system_file, complex_pdb, ligand_sdf, params,
+        )
+        inputs["prepared_amber_system_file"] = str(prepared_amber_system_file)
     readiness = openmm_md_runner_readiness()
     runtime_root = Path(readiness["source"]).resolve()
-    job = create_job(
-        "ligand-md", "ligand_md", "openmm_md",
-        {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)}, params,
-    )
+    job = create_job("ligand-md", "ligand_md", "openmm_md", inputs, params)
     artifacts = job.run_dir / "artifacts"
     input_root = artifacts / "input"
     input_root.mkdir(parents=True, exist_ok=True)
@@ -3379,6 +3391,11 @@ def run_ligand_openmm_md(
         write_json(job.run_dir / "source_residue_mapping.json", residue_mapping)
     md_root = artifacts / "md"
     md_root.mkdir(parents=True, exist_ok=True)
+    if amber_files:
+        amber_dir = md_root / "ambertools_topology"
+        amber_dir.mkdir()
+        for name, data in amber_files.items():
+            (amber_dir / name).write_bytes(data)
     production_steps = max(1, int(round(float(production_ns) * 1_000_000.0 / float(timestep_fs))))
     report_steps = (
         round(report_interval_ps * 1000 / timestep_fs)

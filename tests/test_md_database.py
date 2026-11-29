@@ -552,8 +552,9 @@ def test_failed_or_cancelled_production_result_does_not_publish_duration(databas
 
 
 def test_collect_md_replicas_writes_only_verified_analysis_observations(database, tmp_path, monkeypatch):
+    from mn_molecular_design_studio.md_amber_system import AMBER_TOPOLOGIES
     from mn_molecular_design_studio.md_plot_matrix import available_plots, validate_report_sources
-    from mn_molecular_design_studio.md_replica_collection import publish_md_replica_study
+    from mn_molecular_design_studio.md_replica_collection import collect_md_replicas, publish_md_replica_study
     from mn_molecular_design_studio.workspace import create_project
 
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(tmp_path))
@@ -585,6 +586,10 @@ def test_collect_md_replicas_writes_only_verified_analysis_observations(database
         })
         for name in ("complex.pdb", "ligand.sdf"):
             (production / "artifacts/input" / name).write_text(name)
+        topology_dir = production / "artifacts/md/ambertools_topology"
+        topology_dir.mkdir()
+        for name in AMBER_TOPOLOGIES:
+            (topology_dir / name).write_text(f"%VERSION  DATE = {replica}\n%FLAG TITLE\n{name}\n")
         artifacts = {name: f"artifacts/md_analysis/{name}.data" for name in (
             "timeseries_csv", "residue_contacts_csv", "ligand_interactions_json", "ligand_atom_pairs_csv", "rmsf_csv",
         )}
@@ -620,3 +625,8 @@ def test_collect_md_replicas_writes_only_verified_analysis_observations(database
     assert {row["namespace"] for row in _observations(database)} == {"md.analysis", "md.mmgbsa.gb"}
     assert ingest_md_studies(combined, database=database, user=OWNER)["observations"] == 6
     assert len(_observations(database)) == 6
+    mismatched = snapshots[-1]["production"] / "artifacts/md/ambertools_topology/lig.prmtop"
+    mismatched.write_text("%VERSION  DATE = 3\n%FLAG TITLE\ndifferent parameters\n")
+    with pytest.raises(ValueError, match="Replica 3 used different Amber topology parameters"):
+        collect_md_replicas(snapshots, identity, tmp_path / "mismatch", owner_id=OWNER["id"], project_id=project_id)
+    assert not (tmp_path / "mismatch").exists()

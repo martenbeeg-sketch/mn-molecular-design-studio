@@ -9,6 +9,7 @@ import math
 from pathlib import Path, PurePosixPath
 from statistics import mean, stdev
 
+from mn_molecular_design_studio.md_amber_system import AMBER_TOPOLOGIES, amber_topology_digest
 from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, interaction_residues
 
 _ARTIFACT_LIMIT = 32 * 1024 * 1024
@@ -87,6 +88,7 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
     destination = Path(destination)
     artifacts, production_runs, endpoints, replicas, series, contact_sets = {}, [], [], [], [], []
     signature = None
+    shared_topologies = None
     seeds, production_ids = set(), set()
     ligand_depiction = None
     for row in sorted(snapshots, key=lambda item: item["replica"]):
@@ -122,6 +124,17 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
             for name in ("complex.pdb", "ligand.sdf")
         }
         settings = {key: config.get(key) for key in _PRODUCTION_SETTINGS}
+        if settings["mmgbsa_backend"] == "ambertools_mmpbsa":
+            try:
+                topologies = {
+                    name: amber_topology_digest(_read(production, f"artifacts/md/ambertools_topology/{name}"))
+                    for name in AMBER_TOPOLOGIES
+                }
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Replica {number} lacks verifiable Amber topology files.") from exc
+            if shared_topologies is not None and topologies != shared_topologies:
+                raise ValueError(f"Replica {number} used different Amber topology parameters.")
+            shared_topologies = topologies
         comparison_parameters = dict(summary["parameters"])
         numbering = summary.get("residue_numbering") or {}
         residue_aliases = {}
@@ -225,7 +238,8 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
         "residue_numbering": numbering, "ligand_depiction": ligand_depiction}
     manifest = {"schema_version": 1, "studies": [{**study_identity, "md_engine": "OpenMM",
         "provenance": {**(study_identity.get("provenance") or {}), "input_sha256": input_digests,
-                       "simulation_settings": settings},
+                       "simulation_settings": settings,
+                       **({"amber_topology_sha256": shared_topologies} if shared_topologies else {})},
         "production_runs": production_runs, "mmgbsa_runs": endpoints,
         "analysis_runs": [{"run_id": destination.name, "status": "completed", "result_path": report_path}]}]}
     for relative, data in artifacts.items():
