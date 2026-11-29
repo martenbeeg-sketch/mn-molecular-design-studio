@@ -41,6 +41,9 @@ def study_summary(originals):
             production.setdefault(identity, result)
         elif result.get("tool", "").startswith("md."):
             analyses.setdefault(tool_label(result["tool"]), set()).add(result.get("observation_id") or result["id"])
+            if (result["tool"] == "md.analysis" and context.get("source_production_segment_duration_ns") is not None
+                    and context.get("source_production_run_id") and context.get("replica_index") is not None):
+                production.setdefault((context["source_production_run_id"], str(context["replica_index"])), result)
     replicas = {str(result["md"]["replica_index"]) for result in production.values()
                 if result.get("md", {}).get("replica_index") is not None}
     statuses = {str(result.get("md", {}).get("production_status") or "not recorded").casefold()

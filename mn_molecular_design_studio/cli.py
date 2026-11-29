@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import typer
 import uvicorn
 
@@ -111,6 +113,31 @@ def reset_admin(
     except (OSError, TypeError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Admin password reset for {username.strip()}. All previous sessions were signed out.")
+
+
+@app.command("publish-md-replicas")
+def publish_md_replicas(
+    request_file: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+) -> None:
+    """Publish compact, completed MD replica analyses from an operator-staged snapshot."""
+    import json
+
+    from mn_molecular_design_studio.auth import list_users
+    from mn_molecular_design_studio.md_replica_collection import publish_md_replica_study
+
+    ensure_studio_workspace()
+    try:
+        request = json.loads(request_file.read_text(encoding="utf-8"))
+        user = next((item for item in list_users()
+                     if item["id"] == request["owner_id"] and not item.get("disabled")), None)
+        if user is None:
+            raise ValueError("Select the active Studio account that owns the source replicas.")
+        run_dir, observations = publish_md_replica_study(
+            request["replicas"], request["study_identity"], user, request["project_id"], name=request["name"],
+        )
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{run_dir} · {observations} analyzed observations published")
 
 
 def main() -> None:

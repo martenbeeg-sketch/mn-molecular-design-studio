@@ -549,3 +549,63 @@ def test_failed_or_cancelled_production_result_does_not_publish_duration(databas
 
     assert report["observations"] == 0
     assert not _observations(database)
+
+
+def test_collect_md_replicas_writes_only_verified_analysis_observations(database, tmp_path):
+    from mn_molecular_design_studio.md_plot_matrix import available_plots, validate_report_sources
+    from mn_molecular_design_studio.md_replica_collection import collect_md_replicas
+
+    group_id, molecule_id = _identity(database)
+    identity = _study(group_id, molecule_id)
+    snapshots = []
+    for replica in (1, 2, 3):
+        production = tmp_path / f"replica{replica}"
+        analysis = tmp_path / f"analysis{replica}"
+        for run in (production, analysis):
+            _write_json(run / "metadata.json", {"status": "completed", "run_id": run.name,
+                "studio_owner_id": OWNER["id"], "studio_project_id": "project"})
+        endpoint = _endpoint(value_kj=4.184 * replica, value_kcal=replica)
+        endpoint["mmgbsa"].pop("pb")
+        trajectory = f"artifacts/md/{production.name}/trajectory.dcd"
+        _write_json(production / "artifacts/md/result.json", {**endpoint, "md_result": {
+            "output_files": {"production_trajectory": "/work/" + trajectory},
+            "equilibration_stats": {"production": {"duration_ns": 100, "production_unrestrained": True}},
+        }})
+        _write_json(production / "artifacts/input/openmm_config.json", {
+            "replica_seed": replica, "production_length_ns": 100, "mmgbsa_backend": "ambertools_mmpbsa",
+        })
+        for name in ("complex.pdb", "ligand.sdf"):
+            (production / "artifacts/input" / name).write_text(name)
+        artifacts = {name: f"artifacts/md_analysis/{name}.data" for name in (
+            "timeseries_csv", "residue_contacts_csv", "ligand_interactions_json", "ligand_atom_pairs_csv", "rmsf_csv",
+        )}
+        _write_json(analysis / "artifacts/md_analysis/summary.json", {"success": True,
+            "source": {"trajectory": {"path": f"runs:///ligand-md/{production.name}/{trajectory}", "sha256": "a" * 64}},
+            "metrics": {"selected_frame_count": 1, "ligand_rmsd_mean_angstrom": 1.5},
+            "parameters": {"start_ns": 20}, "artifacts": artifacts,
+        })
+        _write_json(analysis / artifacts["ligand_interactions_json"], {
+            "contacts": {"residues": [{"residue": "A:161:THR", "contact_occupancy": .25}]},
+        })
+        (analysis / artifacts["timeseries_csv"]).write_text(
+            "time_ns,protein_aligned_backbone_rmsd_angstrom,ligand_rmsd_angstrom,"
+            "protein_ligand_minimum_distance_angstrom,protein_rg_angstrom,ligand_rg_angstrom,complex_rg_angstrom\n"
+            "20,1,2,3,4,5,6\n",
+        )
+        for name in ("residue_contacts_csv", "ligand_atom_pairs_csv", "rmsf_csv"):
+            (analysis / artifacts[name]).write_bytes(b"")
+        snapshots.append({"replica": replica, "production": production, "analysis": analysis,
+                          "node_id": f"node-{replica}", "pipeline_reference": f"cluster:run{replica}"})
+
+    combined = tmp_path / "published"
+    stats = collect_md_replicas(snapshots, identity, combined, owner_id=OWNER["id"], project_id="project")
+    report = json.loads((combined / "artifacts/md/replica_comparison.json").read_text())
+    validate_report_sources(report, {f"replica{i}": i for i in (1, 2, 3)})
+    assert stats == {"mean_kcal_mol": 2, "sample_sd_kcal_mol": 1, "replica_count": 3}
+    assert {"backbone_rmsd", "endpoint_energy", "contact_matrix"} <= set(available_plots(report))
+    assert not list(combined.rglob("*.dcd"))
+    _write_json(combined / "metadata.json", {"owner_id": OWNER["id"]})
+    assert ingest_md_studies(combined, database=database, user=OWNER)["observations"] == 6
+    assert {row["namespace"] for row in _observations(database)} == {"md.analysis", "md.mmgbsa.gb"}
+    assert ingest_md_studies(combined, database=database, user=OWNER)["observations"] == 6
+    assert len(_observations(database)) == 6

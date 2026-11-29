@@ -586,6 +586,8 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
                 "production_status": str(production.get("status") or replica.get("status") or ""),
                 "continuation_of_run_id": str(production.get("continuation_of_run_id") or ""),
                 "requested_target_duration_ns": _number(production.get("target_duration_ns")),
+                "source_production_segment_duration_ns": _number(production.get("segment_duration_ns")),
+                "residue_numbering": analysis.get("residue_numbering") or {},
                 **_source_dates(analysis_entry, run_metadata),
                 "settings": {
                     "analysis_parameters": analysis.get("parameters") if isinstance(analysis.get("parameters"), dict) else {},
