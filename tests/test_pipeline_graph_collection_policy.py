@@ -18,7 +18,8 @@ def test_graph_parent_is_enqueued_under_no_database_collection_policy(monkeypatc
     observed = []
     monkeypatch.setattr(workflow_queue, "enqueue_workflow_call",
                         lambda *args, **kwargs: observed.append(_CURRENT.get()) or tmp_path)
-    assert runner.enqueue_graph_pipeline({}, pipeline_name="fixture", owner_id="owner", project_id="project") == tmp_path
+    graph = {"nodes": [], "edges": []}
+    assert runner.enqueue_graph_pipeline(graph, pipeline_name="fixture", owner_id="owner", project_id="project") == tmp_path
     assert observed == ["none"]
 
 

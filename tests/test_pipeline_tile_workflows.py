@@ -77,13 +77,21 @@ def test_ligand_sdf_wires_use_the_workflows_registered_input_fields():
     complex_ = {"tile_artifact": {"path": "/test/complex.pdb"}}
     for kind in ("tile_md_openmm", "tile_md_gromacs"):
         assert connection_compatibility("ligand_sdf_input", kind, target_handle="ligand")["compatible"]
-        assert [port["id"] for port in capability_contract(kind)["inputs"]] == ["complex", "ligand"]
+        assert connection_compatibility("tile_md_amber_prepare", kind, target_handle="amber_system")["compatible"]
+        assert [port["id"] for port in capability_contract(kind)["inputs"]] == ["complex", "ligand", "amber_system"]
         config = {"ligand_key": "LIG"}
         tiles.validate_parameters(tiles.TILES[kind], config, {"complex", "ligand"}, runnable=True)
         request = node_request(kind, {"workflow_parameters": config},
                                {"workflow_inputs": {"complex": complex_, "ligand": ligand}}, "MD")
         assert request["parameters"]["complex_pdb"] == "/test/complex.pdb"
         assert request["parameters"]["ligand_sdf"] == "/test/ligand.sdf"
+        assert "prepared_amber_system_file" not in request["parameters"]
+        if kind == "tile_md_openmm":
+            config = {**config, "mmgbsa_backend": "ambertools_mmpbsa",
+                      "forcefield_method": "gaff2", "protein_forcefield_method": "ff14SB"}
+        sources = {"complex": complex_, "ligand": ligand, "amber_system": {"tile_artifact": {"path": "/test/amber.zip"}}}
+        request = node_request(kind, {"workflow_parameters": config}, {"workflow_inputs": sources}, "MD")
+        assert request["parameters"]["prepared_amber_system_file"] == "/test/amber.zip"
     kind = "tile_generation_lddm"
     assert connection_compatibility("ligand_sdf_input", kind, target_handle="reference_ligand")["compatible"]
     assert tiles.connected_parameter_names(tiles.TILES[kind], "reference_ligand") == {"reference_ligand_sdf"}
