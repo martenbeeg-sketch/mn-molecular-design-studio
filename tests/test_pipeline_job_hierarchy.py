@@ -65,6 +65,21 @@ def test_grouping_does_not_cross_projects_owners_or_ambiguous_legacy_parents():
     assert all(len(group) == 1 for group in ui._visual_pipeline_groups([root, duplicate, legacy])[0].values())
 
 
+def test_shared_run_shows_progress_for_each_independent_pipeline():
+    root, child = campaign_rows()[:2]
+    group_id = "run:md-replicas"
+    first = dict(root, studio_run_id=group_id, studio_run_name="T3 experiment")
+    second = dict(first, cluster_job_id="replica-2", run_id="replica-2-run", status="running")
+
+    assert ui._visual_pipeline_groups([first, second, child]) == ({}, {})
+    groups, mapping, names = ui._logical_run_groups([first, second, child])
+    assert set(mapping) == {first["cluster_job_id"], second["cluster_job_id"], child["cluster_job_id"]}
+    assert names[group_id] == "T3 experiment"
+    pipelines = ui._grouped_pipeline_roots(groups[group_id])
+    assert {row["run_id"] for row in pipelines} == {first["run_id"], second["run_id"]}
+    assert ui._campaign_group_status(pipelines) == ("Running", "1/2 complete · 1 active")
+
+
 def test_graph_batch_receipts_group_retries_and_pending_jobs_in_results(isolated, monkeypatch):
     organizer = config.identity()
     root = dict(cluster_job_id="pipeline", node_id=organizer, run_id="run", task_group="campaign",

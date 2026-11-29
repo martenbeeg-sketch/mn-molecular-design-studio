@@ -206,13 +206,19 @@ def _is_visual_pipeline_row(row):
     return str(row.get("tool") or "").casefold() == "visual_pipeline" or str(row.get("job_type") or "").casefold() == "visual_pipeline"
 
 
+def _grouped_pipeline_roots(members):
+    pipelines = [row for row in members if _is_visual_pipeline_row(row) and row.get("studio_run_id")
+                 and not (row.get("parent_run_id") or row.get("campaign_id"))]
+    return pipelines if len(pipelines) > 1 else []
+
+
 def _visual_pipeline_groups(rows):
     """Use the same Run membership as analysis selectors and the API."""
     from mn_molecular_design_studio.logical_runs import group_runs, apply_operation_links
     groups, mapping = {}, {}
     for run in group_runs(apply_operation_links(rows)):
         root = run["root"]
-        if not _is_visual_pipeline_row(root):
+        if not _is_visual_pipeline_row(root) or _grouped_pipeline_roots(run["jobs"]):
             continue
         root_ref = _results_job_reference(root)
         members = [root, *[r for r in run["jobs"] if _results_job_reference(r) != root_ref]]
@@ -994,17 +1000,20 @@ def _render_results_campaign_batches(members, elapsed_label=None, token=None):
         st.info("No campaign batch jobs are available.")
         return
     first = members[0]
-    label = str(first.get("campaign_group_name") or (_campaign_batch_name(first) or {}).get("label")
+    pipelines = _grouped_pipeline_roots(members)
+    progress_members = pipelines or members
+    label = str(first.get("studio_run_name") or first.get("campaign_group_name") or (_campaign_batch_name(first) or {}).get("label")
                 or first.get("campaign_name") or "Campaign")
-    status, progress = _campaign_group_status(members)
-    completed = sum(str(row.get("status") or "").casefold() in {"completed", "succeeded"} for row in members)
-    active = sum(str(row.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES for row in members)
-    failed = sum(str(row.get("status") or "").casefold() in {"failed", "lost"} for row in members)
+    status, progress = _campaign_group_status(progress_members)
+    completed = sum(str(row.get("status") or "").casefold() in {"completed", "succeeded"} for row in progress_members)
+    active = sum(str(row.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES for row in progress_members)
+    failed = sum(str(row.get("status") or "").casefold() in {"failed", "lost"} for row in progress_members)
     st.markdown(f"**{config.display_text(label)}**")
     wall_elapsed = _campaign_wall_elapsed(members)
-    st.caption(f"{status} · {len(members)} jobs · {len({row.get('node_id') for row in members if row.get('node_id')})} computers · {progress} · {wall_elapsed}")
+    job_label = "pipelines" if pipelines else "jobs"
+    st.caption(f"{status} · {len(progress_members)} {job_label} · {len({row.get('node_id') for row in members if row.get('node_id')})} computers · {progress} · {wall_elapsed}")
     metric_columns = st.columns(4)
-    metric_columns[0].metric("Batch jobs", len(members))
+    metric_columns[0].metric("Pipelines" if pipelines else "Batch jobs", len(progress_members))
     metric_columns[1].metric("Completed", completed)
     metric_columns[2].metric("Active", active)
     metric_columns[3].metric("Failed", failed)
@@ -1056,7 +1065,7 @@ def _render_results_campaign_batches(members, elapsed_label=None, token=None):
     for index, row in enumerate(members, 1):
         references.append(_job_details_reference(row))
         table_rows.append({
-            "Batch job": config.display_text(row.get("campaign_name") or f"Job {index}"),
+            ("Job" if pipelines else "Batch job"): config.display_text(row.get("campaign_name") or f"Job {index}"),
             "View": "View",
             "Tool": display_tool_label(row),
             "#": str(row.get("job_code") or ""),
@@ -2325,12 +2334,23 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if st.session_state.get("cluster-results-filter-state") != filters_key:
         st.session_state["cluster-results-filter-state"] = filters_key
         st.session_state["cluster-results-page"] = 1
+    pipeline_groups, row_to_group = _visual_pipeline_groups(rows)
+    campaign_groups, row_to_campaign, campaign_labels = _logical_run_groups(
+        rows, excluded_references=row_to_group,
+    ) if group_campaign_batches else ({}, {}, {})
+
+    def matches_run_search(row):
+        group_label = campaign_labels.get(row_to_campaign.get(_results_job_reference(row)), "")
+        values = [group_label, *(str(row.get(k) or "") for k in ("campaign_name", "pipeline_name", "run_id", "tool", "job_code"))]
+        text = " ".join(values)
+        return query in (text + " " + config.display_text(text)).casefold()
+
     scope_rows = [r for r in rows if (show_removed or not r.get("hidden"))
                   and (not machine or r.get("node_id") == machine)
                   and (not project or r.get("project_id") == project)]
     chosen = [r for r in scope_rows
               if (not statuses or str(r.get("status") or "unknown").replace("_", " ").title() in statuses)
-              and (not query or query in " ".join(f"{r.get(k, '')} {config.display_text(r.get(k, ''))}" for k in ("campaign_name", "pipeline_name", "run_id", "tool", "job_code")).casefold())]
+              and (not query or matches_run_search(r))]
     page_sort_key = "cluster-results-last-sort"
     if st.session_state.get(page_sort_key) != sort_by:
         st.session_state[page_sort_key] = sort_by
@@ -2377,14 +2397,10 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         else:
             selected_jobs.pop(reference, None)
 
-    pipeline_groups, row_to_group = _visual_pipeline_groups(rows)
     if group_pipeline_runs:
         for root_ref, members in pipeline_groups.items():
             if root_ref in selected_jobs:
                 selected_jobs.update((_results_job_reference(member), member) for member in members)
-    campaign_groups, row_to_campaign, campaign_labels = _logical_run_groups(
-        rows, excluded_references=row_to_group,
-    ) if group_campaign_batches else ({}, {}, {})
     display_entries = []
     seen_groups = set()
     seen_campaigns = set()
@@ -2461,6 +2477,8 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             row = entry["root"] if is_pipeline or is_campaign else entry["row"]
             ref = _results_job_reference(row)
             members = entry["members"] if is_pipeline or is_campaign else [row]
+            grouped_pipelines = _grouped_pipeline_roots(members) if is_campaign else []
+            execution_label = f"{len(grouped_pipelines)} pipelines" if grouped_pipelines else f"{len(members)} jobs"
             entry_members.append(members)
             entry_pipeline_refs.append(ref if is_pipeline else {"kind": "campaign", "members": members} if is_campaign else None)
             entry_view_refs.append({"kind": "campaign", "members": members} if is_campaign else _job_details_reference(row))
@@ -2490,7 +2508,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 children = members[1:] if is_pipeline else []
                 table_row["Steps"] = (
                     _pipeline_step_count_label(row, children) if is_pipeline else
-                    f"{len(members)} jobs" if is_campaign else None
+                    execution_label if is_campaign else None
                 )
             table_row.update({
                 "Project": project_names.get(row.get("project_id"), "Project"),
@@ -2499,7 +2517,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             if not group_pipeline_runs:
                 table_row["Pipeline"] = config.display_text(str(row.get("pipeline_name") or "").strip() or "—")
             if is_campaign:
-                campaign_status, campaign_progress = _campaign_group_status(members)
+                campaign_status, campaign_progress = _campaign_group_status(grouped_pipelines or members)
                 table_row["Status"] = campaign_status
                 table_row["Elapsed"] = _campaign_wall_elapsed(members)
                 latest_update = max(
@@ -2524,7 +2542,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 table_row["Files"] = _campaign_files_label(
                     members, stale=stale and any(member.get("node_id") != config.identity() for member in members),
                 )
-                table_row["Code"] = f"{len(members)} jobs"
+                table_row["Code"] = execution_label
             table_rows.append(table_row)
         table = pd.DataFrame(table_rows).set_index("_reference")
         table_key = "cluster-results-table-" + hashlib.sha1(
