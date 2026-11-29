@@ -952,6 +952,10 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
             request["resources"]["cpu_cores"] = request["parameters"]["cpu_cores"]
         if tile.cpu or request["parameters"].get("use_gpu") is False:
             request["resources"]["gpu_device"] = "none"
+        elif gpu_device == "all" and request["parameters"].get("gpu_device") is not None:
+            request["resources"]["gpu_device"] = str(request["parameters"]["gpu_device"])
+        if "gpu_device" in request["parameters"]:
+            request["parameters"]["gpu_device"] = request["resources"]["gpu_device"]
     if request["resources"]["gpu_device"] == "none":
         request["resources"]["min_vram_gb"] = 0
     if workflow == "ligand.md.analysis":
