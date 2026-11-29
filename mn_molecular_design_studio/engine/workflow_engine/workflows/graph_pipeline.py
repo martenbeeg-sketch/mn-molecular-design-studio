@@ -1387,8 +1387,13 @@ def cancel_graph_children(run_dir: Path) -> None:
 def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, project_id: str, reuse_completed=True, gpu_device="all") -> Path:
     from mn_molecular_design_studio.engine.workflow_engine.core.workflow_queue import enqueue_workflow_call
     from mn_molecular_design_studio.collection_policy import collection_scope
+    from mn_molecular_design_studio.md_repetition import expand
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
+    expanded = expand(graph)
+    if expanded is not graph:
+        plan = validate_graph(expanded, require_inputs=True)
+        graph = plan["graph"]
     from mn_molecular_design_studio.candidate_pipeline import preflight
     preflight(graph, plan, project_id)
     if graph.get("template_id") == "unidock_active_learning":

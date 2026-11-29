@@ -296,6 +296,38 @@ def headers(data, role):
     return {"Authorization": "Bearer " + data[role + "_token"]}
 
 
+def test_md_tile_replica_submission_reuses_one_pipeline_on_api_retry(api_data, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.core import workflow_queue
+
+    pending = []
+    monkeypatch.setattr(workflow_queue, "spawn_worker_for_run", lambda run: pending.append(Path(run)))
+    client = api_data["client"]
+    files = {}
+    for field, filename, content in (
+        ("complex_pdb", "complex.pdb", "ATOM\nEND\n"),
+        ("ligand_sdf", "ligand.sdf", "Ligand\nM  END\n"),
+    ):
+        uploaded = client.post("/api/v1/files", params={"filename": filename}, content=content)
+        assert uploaded.status_code == 201, uploaded.text
+        files[field] = uploaded.json()["reference"]
+    payload = {"schema_version": 1, "workflow": "ligand.md.openmm", "project_id": api_data["project"]["id"],
+               "parameters": {**files, "ligand_key": "LIG|A|501|_", "replica_count": 2,
+                              "forcefield_method": "gaff2", "protein_forcefield_method": "ff14SB",
+                              "mmgbsa_backend": "ambertools_mmpbsa", "gpu_device": "auto"}}
+    assert client.post("/api/v1/workflows/validate", json=payload).json()["valid"]
+    key = {"Idempotency-Key": "repeat-md-once"}
+    first = client.post("/api/v1/workflows", json=payload, headers=key)
+    second = client.post("/api/v1/workflows", json=payload, headers=key)
+    assert first.status_code == second.status_code == 202, (first.text, second.text)
+    assert first.json()["job"]["run_id"] == second.json()["job"]["run_id"]
+    parent, = pending
+    invocation = json.loads((parent / "worker_request.json").read_text())
+    assert invocation["function"] == "run_graph_pipeline"
+    kinds = [node["data"]["kind"] for node in invocation["kwargs"]["graph"]["nodes"]]
+    assert kinds.count("tile_md_amber_prepare") == 1
+    assert kinds.count("tile_md_openmm") == 2
+
+
 @pytest.mark.parametrize("placement", ["local", "auto"])
 def test_pipeline_rejects_docking_pose_from_another_run_before_dispatch(api_data, monkeypatch, placement):
     from mn_molecular_design_studio import logical_runs

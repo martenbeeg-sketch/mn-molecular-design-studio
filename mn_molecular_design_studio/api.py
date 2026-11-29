@@ -723,6 +723,10 @@ def validate_workflow(
     request_dir = _request_directory(user, base_dir)
     _validate_user_path_values(request_payload, user, request_dir)
     saved_collection = is_interface_collection or is_foldseek_collection or is_binderscope_collection
+    from mn_molecular_design_studio.md_repetition import tile_submission
+    repeated_md = _call(tile_submission, request_payload, project_id, request_dir)
+    if repeated_md is not None:
+        return validate_pipeline(repeated_md, user, credentials)
     remote = None if is_database_source or saved_collection else _cluster_submission(request_payload, project_id, user, request_dir, credentials, validate_only=True)
     if remote is not None:
         return remote
@@ -802,6 +806,10 @@ def submit_workflow(
             dispatch=dispatch, idempotency_key=idempotency_key or (request_payload.get("execution") or {}).get("idempotency_key")))
     request_dir = _request_directory(user, base_dir)
     _validate_user_path_values(request_payload, user, request_dir)
+    from mn_molecular_design_studio.md_repetition import tile_submission
+    repeated_md = _call(tile_submission, request_payload, project_id, request_dir)
+    if repeated_md is not None:
+        return run_visual_pipeline(repeated_md, user, credentials, idempotency_key)
     def perform():
         # Database structure bundles are staged on the owning Studio instance.
         # They use the normal local workflow queue; remote placement would

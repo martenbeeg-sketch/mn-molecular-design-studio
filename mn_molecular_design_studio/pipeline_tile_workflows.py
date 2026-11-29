@@ -23,6 +23,8 @@ CANDIDATES = (("candidates", "candidates"),)
 COMPOUNDS = (("compounds", "compound_set"),)
 REFERENCE_LIGAND = (("reference_ligand", "ligand_sdf"),)
 LIGAND = (("ligand", "ligand_sdf"),)
+MD_INPUTS = (("complex", "prepared_complex"),) + LIGAND
+AMBER_SYSTEM = (("amber_system", "prepared_amber_system"),)
 LIGAND_DESIGN_MODES = {
     "pocket": "Target or pocket-guided generation",
     "reference_ligand": "Reference ligand-guided generation",
@@ -77,10 +79,12 @@ TILES = {
                                           "centroid_manifest", (("features", "fingerprint_manifest"),), cpu=True),
     "tile_complex_prepare": TileWorkflow("Complex Preparation", "ligand.complex.prepare", "Structure preparation",
                                          "prepared_complex", cpu=True),
+    "tile_md_amber_prepare": TileWorkflow("Prepare Amber system", "ligand.md.prepare_amber", "Molecular dynamics",
+                                          "prepared_amber_system", MD_INPUTS, cpu=True),
     "tile_md_openmm": TileWorkflow("OpenMM", "ligand.md.openmm", "Molecular dynamics", "md_trajectory",
-                                   (("complex", "prepared_complex"),) + LIGAND),
+                                   MD_INPUTS + AMBER_SYSTEM),
     "tile_md_gromacs": TileWorkflow("GROMACS", "ligand.md.gromacs", "Molecular dynamics", "md_trajectory",
-                                    (("complex", "prepared_complex"),) + LIGAND),
+                                    MD_INPUTS + AMBER_SYSTEM),
     "tile_tmol": TileWorkflow("TMol", "structure.tmol", "Structure preparation", "candidates", CANDIDATES + LIGAND),
     "tile_bioemu2": TileWorkflow("BioEmu-2", "simulation.bioemu2", "Conformational sampling", inputs=CANDIDATES),
     "tile_af3_jax": TileWorkflow("ColabFold 2.0 preview", "refolding.af3_jax_cofolding", "Structure prediction",
@@ -95,17 +99,19 @@ ARTIFACT_OUTPUTS = {
     "fingerprint_manifest": "feature_manifest",
     "centroid_manifest": "centroid_manifest",
     "prepared_complex": "prepared_complex",
+    "prepared_amber_system": "prepared_amber_system",
 }
 PORT_LABELS = {
     "target": "Target structure", "candidates": "Candidate collection", "compound_set": "Compound set",
     "fingerprint_manifest": "Fingerprint manifest", "centroid_manifest": "Centroid manifest",
     "prepared_complex": "Prepared complex", "md_trajectory": "Trajectory + topology", "tool_result": "Saved Results",
+    "prepared_amber_system": "Prepared Amber system",
     "analysis": "Analysis results", "prediction": "Predicted structures", "docking_result": "Docking results",
     "ligand_sdf": "Reference ligand (SDF)",
 }
 ARTIFACT_INPUT_FIELDS = {"compounds": "compound_set_file", "features": "feature_manifest",
                          "complex": "complex_pdb", "reference_ligand": "reference_ligand_sdf",
-                         "ligand": "ligand_sdf"}
+                         "ligand": "ligand_sdf", "amber_system": "prepared_amber_system_file"}
 
 
 @lru_cache(maxsize=None)

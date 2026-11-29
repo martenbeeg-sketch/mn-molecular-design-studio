@@ -1501,6 +1501,51 @@ def test_openmm_md_tile_is_registered_with_typed_complex_and_trajectory_ports():
     }
 
 
+@pytest.mark.parametrize("workflow", ["ligand.md.openmm", "ligand.md.gromacs"])
+def test_repeated_md_enqueues_one_pipeline_with_shared_preparation_and_analysis(tmp_path, monkeypatch, workflow):
+    from mn_molecular_design_studio.md_repetition import tile_submission
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+    from mn_molecular_design_studio.engine.workflow_engine.core import workflow_queue
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import enqueue_graph_pipeline
+
+    pdb, sdf = _write_gromacs_inputs(tmp_path)
+    settings = {"complex_pdb": str(pdb), "ligand_sdf": str(sdf), "ligand_key": "LIG|A|501|_",
+                "replica_count": 3, "seed": 2_147_483_646}
+    if workflow.endswith("openmm"):
+        settings.update(mmgbsa_backend="ambertools_mmpbsa", forcefield_method="gaff2", protein_forcefield_method="ff14SB")
+    request = {"schema_version": 1, "workflow": workflow, "parameters": settings}
+    submission = tile_submission(request, "project", tmp_path)
+    assert tile_submission(request, "project", tmp_path) == submission
+    graph = submission["graph"]
+    analysis = {field["name"]: field["default"] for field in NODE_CATALOG["md_analysis"]["fields"]}
+    graph["nodes"].append({"id": "analysis", "data": {"kind": "md_analysis", "params": analysis}})
+    graph["edges"] = [{"id": "analysis-input", "source": "md", "target": "analysis"},
+                      {"id": "analysis-output", "source": "analysis", "target": "results"}]
+    queued = []
+
+    def capture(function, **job):
+        queued.append(job)
+        return tmp_path / "one-pipeline-run"
+
+    monkeypatch.setattr(workflow_queue, "enqueue_workflow_call", capture)
+    enqueue_graph_pipeline(graph, pipeline_name=graph["name"], owner_id="owner", project_id="project")
+    assert len(queued) == 1 and queued[0]["tool"] == "visual_pipeline"
+    compiled = queued[0]["kwargs"]["graph"]
+    by_kind = {}
+    for node in compiled["nodes"]:
+        by_kind.setdefault(node["data"]["kind"], []).append(node)
+    prepare, = by_kind["tile_md_amber_prepare"]
+    replicas = by_kind["tile_md_openmm" if workflow.endswith("openmm") else "tile_md_gromacs"]
+    assert {r["data"]["params"]["workflow_parameters"]["seed"] for r in replicas} == {1, 2, 2_147_483_646}
+    assert {r["data"]["params"]["workflow_parameters"]["gpu_device"] for r in replicas} == {"auto"}
+    for replica in replicas:
+        assert any(edge["source"] == prepare["id"] and edge["target"] == replica["id"]
+                   and edge["targetHandle"] == "amber_system" for edge in compiled["edges"])
+        analysis_id, = [edge["target"] for edge in compiled["edges"] if edge["source"] == replica["id"]]
+        assert analysis_id in {node["id"] for node in by_kind["md_analysis"]}
+    assert len(graph["nodes"]) == 3
+
+
 @pytest.mark.parametrize("duration_ns,steps,report_interval", [(0.1, 50_000, 5000), (0.005, 2500, 2500)])
 def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_path, monkeypatch,
                                                                          duration_ns, steps, report_interval):

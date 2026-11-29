@@ -785,6 +785,9 @@ def render_setup(
             })
     elif is_md:
         with st.expander("Simulation settings", expanded=True):
+            replica_count = int(st.number_input("Replicas", min_value=1, max_value=16, value=1, step=1,
+                help="Replicas share one prepared system and appear under one experiment in My results.",
+                key=f"ligand-{workflow_id}-replicas"))
             md_cols = st.columns(3)
             production_ns = float(md_cols[0].number_input("Production duration (ns)", min_value=0.001, max_value=1000.0, value=1.0, step=0.1, key="ligand-gromacs-duration"))
             timestep_fs = float(md_cols[1].selectbox("Timestep (fs)", [2.0, 4.0], key="ligand-gromacs-timestep"))
@@ -803,8 +806,8 @@ def render_setup(
                     format_func={"current_staged": "Standard staged", "roe_brooks_2020": "Roe–Brooks · density plateau"}.get,
                     key="openmm-preparation-protocol",
                 )
-                amber = st.checkbox("Use AmberTools topology", value=protocol == "roe_brooks_2020",
-                                    key=f"openmm-amber-{protocol}")
+                amber = st.checkbox("Use AmberTools topology", value=replica_count > 1 or protocol == "roe_brooks_2020",
+                                    disabled=replica_count > 1, key=f"openmm-amber-{protocol}-{replica_count > 1}")
                 openmm_settings = {
                     "preparation_protocol": protocol,
                     "mmgbsa_backend": "ambertools_mmpbsa" if amber else "openmm_gbsa",
@@ -831,7 +834,8 @@ def render_setup(
             water_model = md_cols[2].selectbox("Water model", ["tip3p", "opc", "spce", "tip4pew"], key=f"ligand-{engine_key}-water")
             hydrogen_mass_repartitioning = st.checkbox("Hydrogen-mass repartitioning for 4 fs", value=True, disabled=timestep_fs != 4.0, key=f"ligand-{engine_key}-hmr")
             use_gpu = st.checkbox("Use GPU acceleration", value=True, key=f"ligand-{engine_key}-use-gpu")
-            gpu_device = st.text_input("GPU device", value="0", disabled=not use_gpu, key=f"ligand-{engine_key}-gpu") if use_gpu else "none"
+            gpu_device = st.text_input("GPU device", value="auto" if replica_count > 1 else "0",
+                key=f"ligand-{engine_key}-gpu-{replica_count > 1}") if use_gpu else "none"
             cpu_cores = int(st.number_input("CPU cores", min_value=1, max_value=256, value=8, step=1, key=f"ligand-{engine_key}-cpu"))
             seed = int(st.number_input("Random seed", min_value=1, max_value=2_147_483_646, value=42, step=1, key=f"ligand-{engine_key}-seed"))
         parameters = {
@@ -851,6 +855,7 @@ def render_setup(
             "gpu_device": gpu_device.strip() or "0",
             "cpu_cores": cpu_cores,
             "seed": seed,
+            "replica_count": replica_count,
         }
     elif is_nesso:
         with st.expander("Nesso settings", expanded=False):

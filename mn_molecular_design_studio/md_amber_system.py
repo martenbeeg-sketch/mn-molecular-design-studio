@@ -42,7 +42,7 @@ def export_amber_system(run_dir: Path, destination: Path) -> None:
     result = json.loads((md / "result.json").read_text())
     topology = result.get("ambertools_topology") or {}
     if result.get("success") is not True or topology.get("status") != "success":
-        raise ValueError("Select a successful AmberTools OpenMM run.")
+        raise ValueError("Select a successful Amber system preparation or OpenMM run.")
     metadata = {
         "schema_version": 1, "source_run_id": run_dir.name,
         "identity": _identity(inputs / "complex.pdb", inputs / "ligand.sdf", settings),

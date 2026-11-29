@@ -107,6 +107,22 @@ def generation_required_references(engine: str, *, pharmacophore_conditioned: bo
 _ROSETTALIGAND_IMAGE = "mn-openvs:local"
 _GROMACS_MD_IMAGE = "mn-gromacs:2026.3-cu128"
 _OPENMM_MD_IMAGE = "mn-md:cu128"
+_AMBER_PREPARATION_RUNNER = r'''import json
+from pathlib import Path
+from mn_ligand.workflows.bound_ligand_md import _prepare_ambertools_topology_artifacts, parse_bound_ligands
+
+root = Path("/work/artifacts")
+config = json.loads((root / "input/openmm_config.json").read_text())
+source = root / "input/complex.pdb"
+selected = next(ligand for ligand in parse_bound_ligands(source.read_text()) if ligand["key"] == config["ligand_key"])
+if config["engine"] == "openmm":
+    selected = {**selected, "resname": "LIG"}
+topology = _prepare_ambertools_topology_artifacts(config, selected, {}, root / "md")
+result = {"success": topology.get("status") == "success", "ambertools_topology": topology}
+(root / "md/result.json").write_text(json.dumps(result))
+if not result["success"]:
+    raise RuntimeError(topology.get("error") or topology.get("reason") or "Amber preparation failed.")
+'''
 _GROMACS_TILE_RUNNER = r'''from __future__ import annotations
 import json, sys, traceback
 from pathlib import Path
@@ -705,7 +721,10 @@ def _validate_omtra_pharmacophore_json(path: Path) -> None:
 
 
 def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: bool, engine: str = "gromacs") -> None:
+    from mn_molecular_design_studio.md_repetition import replica_count
+
     engine_label = "OpenMM" if engine == "openmm" else "GROMACS"
+    count = replica_count(parameters.get("replica_count", 1))
     duration = float(parameters.get("production_ns", 1.0))
     timestep = float(parameters.get("timestep_fs", 2.0))
     temperature = float(parameters.get("temperature", 300.0))
@@ -743,6 +762,8 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         if parameters.get("charge_method", "gasteiger") not in {"gasteiger", "am1bcc"}:
             raise ValueError("Choose Gasteiger or AM1-BCC ligand charges.")
         amber_backend = parameters.get("mmgbsa_backend", "openmm_gbsa")
+        if count > 1 and amber_backend != "ambertools_mmpbsa":
+            raise ValueError("Choose AmberTools topology to share one prepared system across OpenMM replicas.")
         prepared_amber = parameters.get("prepared_amber_system_file")
         if prepared_amber and amber_backend != "ambertools_mmpbsa":
             raise ValueError("A prepared Amber system requires the AmberTools backend.")
@@ -3128,6 +3149,62 @@ def run_ligand_nesso(
     return job.run_dir
 
 
+def run_prepare_amber_md(
+    complex_pdb: Path, ligand_sdf: Path, ligand_key: str,
+    engine: str = "openmm", forcefield_method: str = "gaff2", protein_forcefield_method: str = "ff14SB",
+    water_model: str = "tip3p", box_shape: str = "dodecahedron", padding_nm: float = 1.0,
+    ionic_strength: float = 0.15, charge_method: str = "gasteiger", cpu_cores: int = 8,
+) -> Path:
+    """Create one portable, solvated Amber system for independent replicas."""
+    from mn_molecular_design_studio.md_amber_system import export_amber_system
+
+    if engine not in {"openmm", "gromacs"}:
+        raise ValueError("Choose OpenMM or GROMACS for shared Amber preparation.")
+    settings = {
+        "engine": engine, "ligand_key": ligand_key, "forcefield_method": forcefield_method,
+        "protein_forcefield_method": protein_forcefield_method, "water_model": water_model,
+        "box_shape": box_shape, "padding_nm": padding_nm, "ionic_strength": ionic_strength,
+        "charge_method": charge_method, "cpu_cores": cpu_cores, "use_gpu": False,
+        "mmgbsa_backend": "ambertools_mmpbsa",
+    }
+    inputs = {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)}
+    _validate_gromacs_md_request({**inputs, **settings}, require_files=True, engine=engine)
+    readiness = openmm_md_runner_readiness() if engine == "openmm" else gromacs_md_runner_readiness()
+    job = create_job("ligand-md-prep", "md_preparation", "amber_md_preparation", inputs, settings)
+    root = job.run_dir / "artifacts"
+    input_root = root / "input"
+    input_root.mkdir(parents=True, exist_ok=True)
+    (root / "md").mkdir()
+    shutil.copy2(complex_pdb, input_root / "complex.pdb")
+    shutil.copy2(ligand_sdf, input_root / "ligand.sdf")
+    write_json(input_root / "openmm_config.json", {
+        **settings, "prepared_complex_path": "/work/artifacts/input/complex.pdb",
+        "ligand_refined_sdf_path": "/work/artifacts/input/ligand.sdf",
+    })
+    (input_root / "amber_prepare.py").write_text(_AMBER_PREPARATION_RUNNER, encoding="utf-8")
+    manifest = load_manifest("openmm_md" if engine == "openmm" else "gromacs_md")
+    code = run_docker_job(job.run_dir, {**manifest, "gpu": False},
+        ["python", "/work/artifacts/input/amber_prepare.py"], gpu_device="none",
+        extra_mounts=[(Path(readiness["source"]).resolve(), "/studio-ligand-runtime", True)],
+        environment={"PYTHONPATH": "/studio-ligand-runtime"})
+    result = read_json(root / "md/result.json")
+    if code != 0 or result.get("success") is not True:
+        evidence = result.get("ambertools_topology") or {}
+        finish_job(job.run_dir, False, {"error": evidence.get("error") or evidence.get("reason") or "Amber preparation failed."})
+        return job.run_dir
+    archive = "artifacts/prepared_amber_system.zip"
+    export_amber_system(job.run_dir, job.run_dir / archive)
+    finish_job(job.run_dir, True, {"outputs": {"prepared_amber_system": archive},
+        "downstream_artifacts": {"prepared_amber_system": archive}})
+    return job.run_dir
+
+
+def _stage_amber_archive(files, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (output_dir / name).write_bytes(data)
+
+
 def run_ligand_gromacs_md(
     complex_pdb: Path,
     ligand_sdf: Path,
@@ -3147,8 +3224,12 @@ def run_ligand_gromacs_md(
     cpu_cores: int = 8,
     seed: int = 42,
     database_bound_source: dict[str, Any] | None = None,
+    replica_count: int = 1,
+    prepared_amber_system_file: Path | None = None,
 ) -> Path:
     """Run bound protein–ligand preparation and production MD with GROMACS."""
+    if replica_count != 1:
+        raise ValueError("Submit repeated MD as a Studio experiment.")
     params = {
         "ligand_key": str(ligand_key),
         "production_ns": float(production_ns),
@@ -3172,11 +3253,20 @@ def run_ligand_gromacs_md(
         {**params, "complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)},
         require_files=True,
     )
+    inputs = {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)}
+    amber_files = {}
+    if prepared_amber_system_file is not None:
+        from mn_molecular_design_studio.md_amber_system import read_amber_system
+
+        amber_files, params["prepared_amber_system"] = read_amber_system(prepared_amber_system_file,
+            complex_pdb, ligand_sdf, {**params, "mmgbsa_backend": "ambertools_mmpbsa",
+                                    "box_shape": "dodecahedron", "charge_method": "am1bcc"})
+        inputs["prepared_amber_system_file"] = str(prepared_amber_system_file)
     readiness = gromacs_md_runner_readiness()
     runtime_root = Path(readiness["source"]).resolve()
     job = create_job(
         "ligand-md", "ligand_md", "gromacs_md",
-        {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)},
+        inputs,
         params,
     )
     artifacts = job.run_dir / "artifacts"
@@ -3188,6 +3278,8 @@ def run_ligand_gromacs_md(
     shutil.copy2(ligand_sdf, staged_ligand)
     md_root = artifacts / "md"
     md_root.mkdir(parents=True, exist_ok=True)
+    if amber_files:
+        _stage_amber_archive(amber_files, md_root / "preparation/ambertools_topology")
     production_steps = max(1, int(round(float(production_ns) * 1_000_000.0 / float(timestep_fs))))
     config = {
         "pdb_id": "STUDIO",
@@ -3342,8 +3434,11 @@ def run_ligand_openmm_md(
     replica_equilibration_ns: float = 0.0,
     report_interval_ps: float | None = None,
     prepared_amber_system_file: Path | None = None,
+    replica_count: int = 1,
 ) -> Path:
     """Run bound protein–ligand OpenMM MD, optionally reusing a prepared Amber system."""
+    if replica_count != 1:
+        raise ValueError("Submit repeated MD as a Studio experiment.")
     params = {
         "ligand_key": str(ligand_key), "production_ns": float(production_ns),
         "timestep_fs": float(timestep_fs), "temperature": float(temperature),
@@ -3392,10 +3487,7 @@ def run_ligand_openmm_md(
     md_root = artifacts / "md"
     md_root.mkdir(parents=True, exist_ok=True)
     if amber_files:
-        amber_dir = md_root / "ambertools_topology"
-        amber_dir.mkdir()
-        for name, data in amber_files.items():
-            (amber_dir / name).write_bytes(data)
+        _stage_amber_archive(amber_files, md_root / "ambertools_topology")
     production_steps = max(1, int(round(float(production_ns) * 1_000_000.0 / float(timestep_fs))))
     report_steps = (
         round(report_interval_ps * 1000 / timestep_fs)

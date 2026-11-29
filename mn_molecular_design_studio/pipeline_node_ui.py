@@ -584,6 +584,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     values = dict(settings)
     ready = True
+    if tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
+        values["replica_count"] = st.number_input("Replicas", min_value=1, max_value=16,
+            value=int(settings.get("replica_count", 1)), step=1, key=f"{key}-replicas",
+            help="Replicas share one prepared system and one Results entry. Connected MD Analysis runs on each trajectory.")
+        descriptors = [parameter for parameter in descriptors if parameter["name"] != "replica_count"]
+        if values["replica_count"] > 1:
+            for parameter in descriptors:
+                if parameter["name"] == "gpu_device":
+                    parameter["default"] = "auto"
+            if tile.workflow == "ligand.md.openmm":
+                st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
     if tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.tmol_ui import render_pipeline_inputs
 
