@@ -914,7 +914,11 @@ def _compute_mmgbsa_ambertools(
             method = "ambertools_mmpbsa_serial"
         started = time.time()
 
-        for mode, in_file in [("gb", gb_in), ("pb", pb_in)]:
+        include_pb = bool(config.get("mmpbsa_include_pb", True))
+        modes = [("gb", gb_in)]
+        if include_pb:
+            modes.append(("pb", pb_in))
+        for mode, in_file in modes:
             cmd = list(base_cmd)
             cmd += ["-O", "-i", in_file.name, "-sp", "complex.prmtop", "-cp", "com.prmtop", "-rp", "rec.prmtop", "-lp", "lig.prmtop", "-y", "mmpbsa.nc"]
             try:
@@ -937,7 +941,7 @@ def _compute_mmgbsa_ambertools(
     gb_results_file = mmpbsa_dir / "FINAL_RESULTS_MMPBSA_GB.dat"
     pb_results_file = mmpbsa_dir / "FINAL_RESULTS_MMPBSA_PB.dat"
     gb_parsed = _parse_amber_final_results(gb_results_file)
-    pb_parsed = _parse_amber_final_results(pb_results_file)
+    pb_parsed = _parse_amber_final_results(pb_results_file) if include_pb else None
     if gb_parsed is None and pb_parsed is None:
         return {"status": "failed", "error": "Could not parse AmberTools GB/PB final result files."}
 
@@ -983,7 +987,7 @@ def _compute_mmgbsa_ambertools(
         "artifacts": {
             "mmpbsa_dir": str(mmpbsa_dir),
             "final_results_gb": str(gb_results_file),
-            "final_results_pb": str(pb_results_file),
+            "final_results_pb": str(pb_results_file) if include_pb else None,
         },
         "delta": {
             "delta_g_bind_total_kj_mol": float(primary["delta_total_kcal"] * kcal_to_kj),

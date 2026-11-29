@@ -734,6 +734,37 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         raise ValueError(f"{engine_label} CPU allocation must be between 1 and 256 cores.")
     allowed_ligand_ff = {"openff-2.2.0", "gaff2"} if engine == "openmm" else {"gaff", "gaff2"}
     allowed_protein_ff = {"amber14-all", "amber19-all"} if engine == "openmm" else {"ff14SB", "ff19SB", "ff15ipq", "ff03.r1"}
+    if engine == "openmm":
+        protocol = parameters.get("preparation_protocol", "current_staged")
+        if protocol not in {"current_staged", "roe_brooks_2020"}:
+            raise ValueError("Choose staged or Roe–Brooks OpenMM preparation.")
+        if parameters.get("box_shape", "dodecahedron") not in {"dodecahedron", "octahedron", "cube"}:
+            raise ValueError("Choose dodecahedron, octahedron or cube for OpenMM.")
+        if parameters.get("charge_method", "gasteiger") not in {"gasteiger", "am1bcc"}:
+            raise ValueError("Choose Gasteiger or AM1-BCC ligand charges.")
+        amber_backend = parameters.get("mmgbsa_backend", "openmm_gbsa")
+        if amber_backend not in {"ambertools_mmpbsa", "openmm_gbsa"}:
+            raise ValueError("Choose AmberTools or OpenMM MM/GBSA.")
+        if amber_backend == "ambertools_mmpbsa":
+            allowed_protein_ff = {"ff14SB", "ff19SB", "ff15ipq", "ff03.r1"}
+            if parameters.get("forcefield_method") != "gaff2":
+                raise ValueError("AmberTools-backed OpenMM requires GAFF2 ligand parameters.")
+        start = float(parameters.get("mmgbsa_start_pct", 20.0))
+        end = float(parameters.get("mmgbsa_end_pct", 100.0))
+        stride = parameters.get("mmgbsa_stride", 10)
+        if not 0 <= start < end <= 100 or type(stride) is not int or stride < 1:
+            raise ValueError("MM/GBSA needs a valid percentage window and positive frame stride.")
+        burn_in = float(parameters.get("replica_equilibration_ns", 0.0))
+        if not 0 <= burn_in <= 10:
+            raise ValueError("Replica equilibration must be between 0 and 10 ns.")
+        interval = parameters.get("report_interval_ps")
+        if interval is not None and not timestep / 1000 <= float(interval) <= 1000:
+            raise ValueError("The production reporting interval must be at least one timestep and at most 1,000 ps.")
+        mapping = parameters.get("residue_mapping")
+        if mapping is not None:
+            from mn_molecular_design_studio.md_residue_numbering import validate_residue_mapping
+
+            validate_residue_mapping(mapping)
     if parameters.get("forcefield_method", "gaff2" if engine == "gromacs" else "openff-2.2.0") not in allowed_ligand_ff:
         raise ValueError(f"The ligand force field is unsupported by the {engine_label} adapter.")
     if parameters.get("protein_forcefield_method", "ff14SB" if engine == "gromacs" else "amber14-all") not in allowed_protein_ff:
@@ -3294,6 +3325,17 @@ def run_ligand_openmm_md(
     cpu_cores: int = 8,
     seed: int = 42,
     database_bound_source: dict[str, Any] | None = None,
+    preparation_protocol: str = "current_staged",
+    box_shape: str = "dodecahedron",
+    charge_method: str = "gasteiger",
+    mmgbsa_enabled: bool = False,
+    mmgbsa_backend: str = "openmm_gbsa",
+    mmgbsa_start_pct: float = 20.0,
+    mmgbsa_end_pct: float = 100.0,
+    mmgbsa_stride: int = 10,
+    residue_mapping: dict[str, Any] | None = None,
+    replica_equilibration_ns: float = 0.0,
+    report_interval_ps: float | None = None,
 ) -> Path:
     """Run bound protein–ligand system preparation and MD with OpenMM."""
     params = {
@@ -3306,6 +3348,14 @@ def run_ligand_openmm_md(
         "use_gpu": bool(use_gpu), "gpu_device": str(gpu_device if use_gpu else "none"),
         "cpu_cores": int(cpu_cores), "seed": int(seed),
     }
+    params.update(preparation_protocol=preparation_protocol, box_shape=box_shape, charge_method=charge_method,
+                  mmgbsa_enabled=mmgbsa_enabled, mmgbsa_backend=mmgbsa_backend,
+                  mmgbsa_start_pct=mmgbsa_start_pct, mmgbsa_end_pct=mmgbsa_end_pct, mmgbsa_stride=mmgbsa_stride,
+                  replica_equilibration_ns=replica_equilibration_ns, report_interval_ps=report_interval_ps)
+    if residue_mapping is not None:
+        from mn_molecular_design_studio.md_residue_numbering import validate_residue_mapping
+
+        residue_mapping = validate_residue_mapping(residue_mapping)
     if database_bound_source is not None:
         params["database_bound_source"] = database_bound_source
     _validate_gromacs_md_request(
@@ -3325,11 +3375,19 @@ def run_ligand_openmm_md(
     staged_ligand = input_root / "ligand.sdf"
     shutil.copy2(complex_pdb, staged_complex)
     shutil.copy2(ligand_sdf, staged_ligand)
+    if residue_mapping is not None:
+        write_json(job.run_dir / "source_residue_mapping.json", residue_mapping)
     md_root = artifacts / "md"
     md_root.mkdir(parents=True, exist_ok=True)
     production_steps = max(1, int(round(float(production_ns) * 1_000_000.0 / float(timestep_fs))))
+    report_steps = (
+        round(report_interval_ps * 1000 / timestep_fs)
+        if report_interval_ps is not None
+        else round(5000 * timestep_fs / 2)
+    )
     config = {
-        "pdb_id": "STUDIO", "system_id": f"studio_{job.run_id[-8:]}", "job_id": job.run_id,
+        "pdb_id": (residue_mapping or {}).get("source_label") or "STUDIO",
+        "residue_mapping": residue_mapping, "system_id": f"studio_{job.run_id[-8:]}", "job_id": job.run_id,
         "ligand_key": str(ligand_key), "input_complex_pdb_path": "/work/artifacts/input/complex.pdb",
         "prepared_complex_path": "/work/artifacts/input/complex.pdb",
         "ligand_refined_sdf_path": "/work/artifacts/input/ligand.sdf",
@@ -3341,14 +3399,22 @@ def run_ligand_openmm_md(
         "pressure": float(pressure), "production_timestep_fs": float(timestep_fs),
         "hydrogen_mass_amu": 4.0 if timestep_fs == 4.0 and hydrogen_mass_repartitioning else None,
         "production_steps": production_steps, "production_length_ns": float(production_ns),
-        "production_report_interval": min(production_steps, max(1, int(round(5000 * float(timestep_fs) / 2.0)))),
-        "replica_seed": int(seed), "charge_method": "gasteiger", "generate_conformer": False,
-        "preparation_protocol": "current_staged",
-        "mmgbsa_enabled": False, "density_stabilization_min_ns": 0.25,
+        "production_report_interval": min(production_steps, max(1, report_steps)),
+        "replica_equilibration_steps": round(replica_equilibration_ns * 1_000_000 / timestep_fs),
+        "mmpbsa_include_pb": False,
+        "mmpbsa_mpi_cores": cpu_cores,
+        "replica_seed": int(seed), "generate_conformer": False, "preserve_ligand_pose": True,
+        "force_unrestrained_production": True,
+        "density_stabilization_min_ns": 0.25,
         "density_stabilization_max_ns": 1.0, "density_stabilization_increment_ns": 0.25,
         "density_plateau_required": False, "density_sample_interval_ps": 4.0,
         **params,
     }
+    if preparation_protocol == "roe_brooks_2020":
+        config.update(heating_steps_per_stage=2500, heating_stages=6, nvt_steps=25000,
+                      npt_steps=175000, density_stabilization_min_ns=1.0,
+                      density_stabilization_max_ns=5.0, density_stabilization_increment_ns=1.0,
+                      density_plateau_required=True)
     config["production_timestep_fs"] = float(timestep_fs)
     config["ligand_refined_sdf_data"] = staged_ligand.read_text(encoding="utf-8", errors="replace")
     config_path = input_root / "openmm_config.json"
@@ -3397,8 +3463,13 @@ def run_ligand_openmm_md(
     if not success and not result.get("error"):
         stderr_path = job.run_dir / "stderr.log"
         result["error"] = stderr_path.read_text(encoding="utf-8", errors="replace")[-4000:] if stderr_path.is_file() else "OpenMM did not produce a valid production trajectory."
+    endpoint = result.get("mmgbsa") or {}
+    if success and mmgbsa_enabled and endpoint.get("status") != "success":
+        success = False
+        result["error"] = endpoint.get("error") or endpoint.get("reason") or "MM/GBSA did not complete."
     finish_job(job.run_dir, success, {
-        "outputs": {"trajectory_set": "artifacts/md", "run_summary": "artifacts/md/result.json"},
+        "outputs": {"trajectory_set": "artifacts/md", "run_summary": "artifacts/md/result.json",
+                    "mmgbsa_status": endpoint.get("status"), "preparation_protocol": preparation_protocol},
         "metrics": {
             "engine": "OpenMM", "ligand_key": str(ligand_key),
             "production_ns": float(production_ns), "timestep_fs": float(timestep_fs),

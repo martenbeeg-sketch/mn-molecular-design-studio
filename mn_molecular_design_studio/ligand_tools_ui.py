@@ -795,8 +795,37 @@ def render_setup(
             ionic_strength = float(md_cols[2].number_input("Ionic strength (M)", min_value=0.0, max_value=2.0, value=0.15, step=0.05, key="ligand-gromacs-ionic-strength"))
             md_cols = st.columns(3)
             engine_key = "openmm" if is_openmm else "gromacs"
-            ligand_forcefields = ["openff-2.2.0", "gaff2"] if is_openmm else ["gaff2", "gaff"]
-            protein_forcefields = ["amber14-all", "amber19-all"] if is_openmm else ["ff14SB", "ff19SB", "ff15ipq", "ff03.r1"]
+            openmm_settings = {}
+            amber = not is_openmm
+            if is_openmm:
+                protocol = st.selectbox(
+                    "Preparation protocol", ["current_staged", "roe_brooks_2020"],
+                    format_func={"current_staged": "Standard staged", "roe_brooks_2020": "Roe–Brooks · density plateau"}.get,
+                    key="openmm-preparation-protocol",
+                )
+                amber = st.checkbox("Use AmberTools topology", value=protocol == "roe_brooks_2020",
+                                    key=f"openmm-amber-{protocol}")
+                openmm_settings = {
+                    "preparation_protocol": protocol,
+                    "mmgbsa_backend": "ambertools_mmpbsa" if amber else "openmm_gbsa",
+                    "mmgbsa_enabled": st.checkbox("Calculate MM/GBSA", key="openmm-mmgbsa"),
+                    "replica_equilibration_ns": st.number_input(
+                        "Independent replica equilibration (ns)", min_value=0.0, max_value=10.0,
+                        value=1.0 if protocol == "roe_brooks_2020" else 0.0, step=0.1,
+                        key=f"openmm-replica-equilibration-{protocol}",
+                    ),
+                    "report_interval_ps": st.number_input(
+                        "Save production frames every (ps)", min_value=0.1, max_value=1000.0,
+                        value=10.0, step=1.0, key="openmm-production-report-interval",
+                    ),
+                    "box_shape": st.selectbox("Solvent box", ["octahedron", "dodecahedron", "cube"]
+                                              if protocol == "roe_brooks_2020" else ["dodecahedron", "octahedron", "cube"],
+                                              key=f"openmm-box-{protocol}"),
+                    "charge_method": st.selectbox("Ligand partial charges", ["am1bcc", "gasteiger"]
+                                                  if amber else ["gasteiger", "am1bcc"], key=f"openmm-charges-{amber}"),
+                }
+            ligand_forcefields = (["gaff2"] if amber else ["openff-2.2.0", "gaff2"]) if is_openmm else ["gaff2", "gaff"]
+            protein_forcefields = ["ff14SB", "ff19SB", "ff15ipq", "ff03.r1"] if amber else ["amber14-all", "amber19-all"]
             forcefield_method = md_cols[0].selectbox("Ligand force field", ligand_forcefields, key=f"ligand-{engine_key}-ligand-ff")
             protein_forcefield_method = md_cols[1].selectbox("Protein force field", protein_forcefields, key=f"ligand-{engine_key}-protein-ff")
             water_model = md_cols[2].selectbox("Water model", ["tip3p", "opc", "spce", "tip4pew"], key=f"ligand-{engine_key}-water")
@@ -806,6 +835,7 @@ def render_setup(
             cpu_cores = int(st.number_input("CPU cores", min_value=1, max_value=256, value=8, step=1, key=f"ligand-{engine_key}-cpu"))
             seed = int(st.number_input("Random seed", min_value=1, max_value=2_147_483_646, value=42, step=1, key=f"ligand-{engine_key}-seed"))
         parameters = {
+            **openmm_settings,
             "ligand_key": selected_ligand_key,
             "production_ns": production_ns,
             "timestep_fs": timestep_fs,

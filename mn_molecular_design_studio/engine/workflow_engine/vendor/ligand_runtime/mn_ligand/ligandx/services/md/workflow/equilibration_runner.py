@@ -1656,6 +1656,17 @@ class EquilibrationRunner:
             if production_steps > 0:
                 prod_progress_start = ranges['production'][0]
                 prod_progress_end = 100
+                if replica_equilibration_steps > 0:
+                    emit_progress(prod_progress_start, "Equilibrating the independent replica...", completed_stages)
+                    equilibration_stats["replica_initialization"] = self._initialize_independent_replica(
+                        simulation,
+                        unit,
+                        temperature=float(temperature),
+                        burn_in_steps=int(replica_equilibration_steps),
+                        seed=int(replica_seed or 0),
+                        timestep_fs=float(production_timestep_fs),
+                    )
+                    completed_stages.append("replica_equilibration")
                 emit_progress(prod_progress_start, "Starting production MD...", completed_stages)
 
                 prod_result = self._run_production(
