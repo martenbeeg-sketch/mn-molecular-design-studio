@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -11,7 +12,7 @@ from mn_molecular_design_studio.database_browser_labels import tool_label
 
 
 MD_FIELDS = (
-    "study_id", "compound_id", "dataset_name", "md_engine", "settings.md_engine",
+    "study_id", "experiment_label", "compound_id", "dataset_name", "md_engine", "settings.md_engine",
     "target_receptor", "selected_complex_run_id", "source_pose_id", "source_tool", "source_production_run_id",
     "replica_index", "continuation_of_run_id", "production_status", "source_production_status",
     "source_summary_relative_path", "source_summary_sha256", "source_task_group", "source_run_id",
@@ -64,7 +65,10 @@ def study_identity(index, result):
         context.get("selected_complex_run_id", ""), result.get("target_pdb_id", ""))
 
 
-def study_label(result):
+def study_label(result, originals=()):
+    labels = {row["md"]["experiment_label"] for row in originals if (row.get("md") or {}).get("experiment_label")}
+    if len(labels) == 1:
+        return next(iter(labels))
     context = result.get("md") or {}
     reference = context.get("dataset_name") == "MD reference controls"
     engine = context.get("md_engine") or context.get("settings", {}).get("md_engine") or ""
@@ -88,13 +92,76 @@ def study_observations(database, user, outcome):
         json.loads(row["context"]).get("workflow_role") == "molecular_dynamics"]
 
 
+def experiment_production(observations):
+    """Project the saved production records into explicit continuation chains."""
+    segments = {}
+    for observation in observations:
+        context = observation["context"]
+        identifier = context.get("source_production_run_id")
+        replica = context.get("replica_index")
+        if not identifier or replica is None:
+            continue
+        metrics = observation["metrics"]
+        if observation["namespace"] == "md.production" or context.get("workflow_role") == "molecular_dynamics":
+            duration = metrics.get("production_actual_duration_ns", metrics.get("production_recorded_segment_duration_ns"))
+        elif observation["namespace"] == "md.analysis":
+            duration = context.get("source_production_segment_duration_ns")
+            if duration is None or identifier in segments:
+                continue
+        else:
+            continue
+        segments[identifier] = {
+            "replica": str(replica), "parent": context.get("continuation_of_run_id"),
+            "duration": duration, "appended": context.get("trajectory_appended"),
+            "requested": context.get("requested_target_duration_ns"),
+            "status": str(context.get("production_status") or "unrecorded").lower(),
+        }
+    parents = {segment["parent"] for segment in segments.values()
+               if segment["parent"] in segments and segments[segment["parent"]]["replica"] == segment["replica"]}
+    rows = []
+    for identifier in sorted(segments, key=lambda value: (len(segments[value]["replica"]), segments[value]["replica"], value)):
+        if identifier in parents:
+            continue
+        chain = []
+        current = identifier
+        replica = segments[identifier]["replica"]
+        while current in segments and current not in chain and segments[current]["replica"] == replica:
+            chain.append(current)
+            current = segments[current]["parent"]
+        total = 0.0 if not current else None
+        for segment_id in reversed(chain):
+            segment = segments[segment_id]
+            duration = segment["duration"]
+            if (total is None or segment["status"] not in {"completed", "success"}
+                    or not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0):
+                total = None
+            else:
+                total = duration if segment["appended"] is True else total + duration
+                requested = segment["requested"]
+                if (segment["parent"] and segment["appended"] is None and isinstance(requested, (int, float))
+                        and total > requested and not math.isclose(total, requested, abs_tol=0.001)):
+                    total = None
+        rows.append({"replica": replica, "segments": list(reversed(chain)), "duration_ns": total})
+    # A malformed cycle has no leaf. Its records still need to be visible.
+    covered = {identifier for row in rows for identifier in row["segments"]}
+    for identifier in sorted(segments.keys() - covered):
+        rows.append({"replica": segments[identifier]["replica"], "segments": [identifier], "duration_ns": None})
+    return rows
+
+
+def endpoint_segments(context):
+    rows = context.get("source_segments") or (context.get("sampling_parameters") or {}).get("source_segments") or []
+    return tuple(row["run_id"] for row in rows if isinstance(row, dict) and row.get("run_id"))
+
+
 def report_choices(observations, *, replica=None, category="production", production_id=None):
     selected = {}
     for observation in observations:
         context = observation["context"]
         if replica is not None and str(context.get("replica_index")) != str(replica):
             continue
-        if production_id and context.get("source_production_run_id") != production_id:
+        if (production_id and context.get("source_production_run_id") != production_id
+                and (category != "endpoint" or production_id not in endpoint_segments(context))):
             continue
         namespace = observation["namespace"]
         matches = (namespace == "md.production" or context.get("workflow_role") == "molecular_dynamics") if category == "production" else (
@@ -112,9 +179,11 @@ def report_label(observation):
     context = observation["context"]
     metrics = observation["metrics"]
     duration = metrics.get("production_actual_duration_ns")
+    endpoints = endpoint_segments(context) if observation["namespace"].startswith("md.mmgbsa.") else ()
     return " · ".join(str(value) for value in (
         "Replica " + str(context.get("replica_index") or "not recorded"),
-        f"{duration:g} ns segment" if isinstance(duration, (int, float)) else observation["namespace"],
+        f"{len(endpoints)} linked production segments" if len(endpoints) > 1 else
+        f"{duration:g} ns segment" if isinstance(duration, (int, float)) else tool_label(observation["namespace"]),
         str(context.get("source_created_at") or observation["created_at"])[:19].replace("T", " "),
         str(context.get("source_production_run_id") or context.get("analysis_run_id") or
             context.get("endpoint_run_id") or observation["run_id"])[-8:],

@@ -160,6 +160,45 @@ def test_md_study_counts_replicas_and_segments_without_summing_unverified_contin
     assert not any("duration" in field.lower() for field in summary)
 
 
+def test_experiment_production_uses_only_explicit_continuations_and_counts_appended_frames_once():
+    from mn_molecular_design_studio.md_browser import experiment_production
+
+    def segment(identifier, replica, duration, *, parent=None, appended=None, status="completed", target=None):
+        return {"namespace": "md.production", "context": {
+            "source_production_run_id": identifier, "replica_index": replica,
+            "continuation_of_run_id": parent, "trajectory_appended": appended,
+            "production_status": status, "requested_target_duration_ns": target},
+            "metrics": {"production_actual_duration_ns": duration}}
+
+    records = [
+        segment("initial", 1, 50),
+        segment("continued", 1, 50, parent="initial"),
+        segment("independent", 1, 50),
+        segment("base", 2, 25),
+        segment("already-appended", 2, 100, parent="base", appended=True),
+        segment("unverified-parent", 3, 50, parent="continued"),
+        segment("unknown-append", 4, 50),
+        segment("possibly-appended", 4, 100, parent="unknown-append", target=100),
+        segment("cycle-a", 5, 50, parent="cycle-b"),
+        segment("cycle-b", 5, 50, parent="cycle-a"),
+    ]
+    timelines = {tuple(row["segments"]): row["duration_ns"] for row in experiment_production(records)}
+    assert timelines == {("initial", "continued"): 100, ("independent",): 50,
+        ("base", "already-appended"): 100, ("unverified-parent",): None,
+        ("unknown-append", "possibly-appended"): None, ("cycle-a",): None, ("cycle-b",): None}
+
+
+def test_endpoint_report_can_be_opened_from_each_of_its_source_segments():
+    from mn_molecular_design_studio.md_browser import report_choices
+
+    endpoint = {"id": "energy", "namespace": "md.mmgbsa.pb", "created_at": "2026-11-30", "context": {
+        "replica_index": 1, "source_production_run_id": "continued", "source_summary_relative_path": "md/pb.json",
+        "source_segments": [{"run_id": "initial"}, {"run_id": "continued"}]}}
+    for segment in ("initial", "continued"):
+        assert report_choices([endpoint], replica=1, category="endpoint", production_id=segment) == [endpoint]
+    assert report_choices([endpoint], replica=1, category="endpoint", production_id="unrelated") == []
+
+
 def _cached(reader, relative, payload):
     content = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     key = cache_key(reader.source, relative)
@@ -355,6 +394,8 @@ outcome=next(row for row in saved_results(index,raw) if row["outcome_kind"]=="Dy
 render_md_study(database,user,index,listed_results([outcome])[0],{{}})
 '''
     app = AppTest.from_string(source).run()
+    assert not app.exception
+    next(element for element in app.selectbox if element.label == "Analysis").set_value("Dynamics").run()
     assert not app.exception
     if malformed:
         assert any("must be a JSON object" in row.value for row in app.warning)

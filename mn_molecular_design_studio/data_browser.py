@@ -414,7 +414,7 @@ def saved_results(index, results, *, include_references=False):
             "originals": originals, "outcome_kind": "Dynamics", "kind_label": "Dynamics", "eligibility": "Recorded",
             "origin_tools": sorted({row["tool"] for row in originals}), "source_runs": len({row["run_key"] for row in originals}), "target_name": target_label(index, target_id),
             "target_id": target_id, "acceptance_level": "Recorded dynamics; no design pass asserted",
-            "md_label": study_label(primary),
+            "md_label": study_label(primary, originals),
             "structure_count": len({value for row in originals for value in row["structure_ids"]})})
     represented = {row["molecule_id"] for outcome in outcomes for row in outcome["originals"]}
     members = defaultdict(list)

@@ -89,6 +89,7 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
     artifacts, production_runs, endpoints, replicas, series, contact_sets = {}, [], [], [], [], []
     signature = None
     shared_topologies = None
+    preparations = {}
     seeds, production_ids = set(), set()
     ligand_depiction = None
     for row in sorted(snapshots, key=lambda item: item["replica"]):
@@ -124,6 +125,13 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
             for name in ("complex.pdb", "ligand.sdf")
         }
         settings = {key: config.get(key) for key in _PRODUCTION_SETTINGS}
+        preparation = config.get("prepared_amber_system") or {}
+        if preparation_id := preparation.get("source_run_id"):
+            preparations[preparation_id] = {
+                "run_id": preparation_id, "protocol": config.get("preparation_protocol"),
+                "coordinates_sha256": preparation.get("coordinates_sha256"),
+                "solvation": preparation.get("solvation"),
+            }
         if settings["mmgbsa_backend"] == "ambertools_mmpbsa":
             try:
                 topologies = {
@@ -236,7 +244,12 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
             "replicas": [row["replica"] for row in replicas], **matrix},
         "aggregate": {"mmgbsa": endpoint_stats}, "parameters": comparison_parameters,
         "residue_numbering": numbering, "ligand_depiction": ligand_depiction}
+    target_provenance = dict(study_identity.get("target_provenance") or {})
+    if preparations:
+        existing = {row["run_id"]: row for row in target_provenance.get("preparations", [])}
+        target_provenance["preparations"] = list((preparations | existing).values())
     manifest = {"schema_version": 1, "studies": [{**study_identity, "md_engine": "OpenMM",
+        "target_provenance": target_provenance,
         "provenance": {**(study_identity.get("provenance") or {}), "input_sha256": input_digests,
                        "simulation_settings": settings,
                        **({"amber_topology_sha256": shared_topologies} if shared_topologies else {})},

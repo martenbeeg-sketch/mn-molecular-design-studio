@@ -336,6 +336,7 @@ def _base_context(root: Path, study: dict[str, Any], identity: dict[str, Any], *
         "source_workstation": str(study.get("source_workstation") or source_metadata.get("source_workstation") or socket.gethostname()),
         "source_metadata": source_metadata,
         "study_id": str(study.get("study_id") or ""),
+        "experiment_label": str(study.get("experiment_label") or ""),
         "compound_id": str(study.get("compound_id") or ""),
         "dataset_name": str(study.get("dataset_name") or ""),
         "group_id": identity["group_id"],
@@ -456,6 +457,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
             "source_md_job": endpoint_entry.get("source_md_job") if isinstance(endpoint_entry.get("source_md_job"), dict) else {},
             "legacy_source_md_job": endpoint_entry.get("legacy_source_md_job") if isinstance(endpoint_entry.get("legacy_source_md_job"), dict) else {},
             "source_trajectory_ref": str(endpoint_entry.get("source_trajectory_ref") or ""),
+            "source_segments": endpoint_entry.get("source_segments") or [],
             "replica_index": production.get("repeat_index"),
             "continuation_of_run_id": str(production.get("continuation_of_run_id") or ""),
             "source_production_status": production_details.get("status", "unknown"),
@@ -643,6 +645,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
             "continuation_of_run_id": str(production_entry.get("continuation_of_run_id") or ""),
             "requested_target_duration_ns": _number(production_entry.get("target_duration_ns")),
             "production_status": str(production_entry.get("status") or ""),
+            "trajectory_appended": production_entry.get("trajectory_appended"),
             "segment_duration_basis": str(production_entry.get("segment_duration_basis") or "recorded production duration"),
             **_source_dates(production_entry, run_metadata),
             "settings": {

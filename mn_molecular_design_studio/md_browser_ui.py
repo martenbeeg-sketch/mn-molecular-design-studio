@@ -9,7 +9,8 @@ import streamlit as st
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.md_browser import (
-    MDArtifactReader, ligand_atom_block, matching_study, refresh_requests, report_choices, report_label, snapshot_references, study_observations,
+    MDArtifactReader, endpoint_segments, experiment_production, ligand_atom_block, matching_study,
+    refresh_requests, report_choices, report_label, snapshot_references, study_observations,
 )
 from mn_molecular_design_studio.md_results_ui import (
     _endpoint_rows, _finite, _render_analysis_report, _render_endpoint_details, _render_structural_dynamics,
@@ -109,13 +110,61 @@ def _render_study_overview(database, user, index, outcome, observations, prefix)
         render_result_details(st, {"Source report": observation["context"], "Replicas": report.get("replicas"), "Analysis window": report.get("analysis_window")})
 
 
+def _render_experiment(observations):
+    preparations = {}
+    for observation in observations:
+        target = observation["context"].get("target_provenance") or {}
+        for preparation in target.get("preparations") or []:
+            if isinstance(preparation, dict) and preparation.get("run_id"):
+                preparations.setdefault(preparation["run_id"], preparation)
+    if preparations:
+        with st.expander("Preparation"):
+            for identifier, preparation in preparations.items():
+                st.markdown("**Preparation " + identifier + "**")
+                render_result_details(st, preparation.get("compatibility_contract") or preparation)
+    rows = experiment_production(observations)
+    if rows:
+        st.markdown("**Production**")
+        st.dataframe([{"Replica": row["replica"], "Production segments": len(row["segments"]),
+            "Completed duration (ns)": row["duration_ns"],
+            "Production jobs in order": " → ".join(row["segments"])} for row in rows],
+            hide_index=True, use_container_width=True)
+
+    analyses = {}
+    for row in report_choices(observations, category="analysis"):
+        context = row["context"]
+        identifier = context.get("analysis_run_id") or row["run_id"]
+        analyses.setdefault(identifier, {"Analysis job": identifier,
+            "Recorded": str(context.get("source_completed_at") or row["created_at"])[:10]})
+    if analyses:
+        st.markdown("**Trajectory analysis**")
+        st.dataframe(list(analyses.values()), hide_index=True, use_container_width=True)
+
+    endpoint_rows = []
+    for row in observations:
+        namespace = row["namespace"]
+        value = row["metrics"].get("delta_g_bind_kcal_mol")
+        if namespace not in {"md.mmgbsa.gb", "md.mmgbsa.pb"} or value is None:
+            continue
+        context = row["context"]
+        endpoint_rows.append({"Replica": context.get("replica_index"),
+            "Method": "MM/PBSA" if namespace.endswith(".pb") else "MM/GBSA",
+            "ΔG (kcal/mol)": value,
+            "Scope": "Linked production segments" if len(endpoint_segments(context)) > 1 else "Production job",
+            "Calculation": context.get("endpoint_run_id")})
+    if endpoint_rows:
+        st.markdown("**Endpoint energy**")
+        endpoint_rows.sort(key=lambda row: (row["Scope"] != "Linked production segments",
+            str(row["Replica"]), row["Calculation"] or "", row["Method"]))
+        st.dataframe(endpoint_rows, hide_index=True, use_container_width=True)
+
+
 def render_md_study(database, user, index, entry, selection):
     outcome = entry["outcome"]
     from mn_molecular_design_studio.data_browser import concise_result_label
 
     st.markdown("### Molecular dynamics")
     st.markdown("**" + concise_result_label(outcome) + "**")
-    st.caption("Stored SQL measurements + original analysis artifacts. No trajectory is loaded or analysis rerun.")
     observations = study_observations(database, user, outcome)
     if not observations:
         st.info("No MD observations remain accessible. Refresh the SQL view.")
@@ -143,6 +192,7 @@ def render_md_study(database, user, index, entry, selection):
         categories = ["Dynamics", "Contacts", "Thermodynamics", "Endpoint energy", "SQL summary", "Provenance"]
         if report_choices(observations, category="analysis"):
             categories.insert(0, "Overview · all replicas")
+        categories.insert(0, "Experiment")
         category = st.selectbox("Analysis", categories,
             key=prefix + "-view")
     with refresh_column:
@@ -167,12 +217,13 @@ def render_md_study(database, user, index, entry, selection):
                 structure_context["study"] = matching_study(reader, outcome)
             except (OSError, ValueError, PermissionError, UnicodeError) as exc:
                 st.caption("Structure-link manifest unavailable: " + str(exc))
-        if category == "Overview · all replicas":
+        if category == "Experiment":
+            _render_experiment(observations)
+        elif category == "Overview · all replicas":
             _render_study_overview(database, user, index, outcome, observations, prefix)
         elif category == "SQL summary":
             st.dataframe(_summary_table(current), hide_index=True, use_container_width=True)
         elif category == "Provenance":
-            st.caption("Segments and replicas remain separate. Requested duration is not proof of completed sampling.")
             for row in current:
                 with st.expander(row["namespace"] + " · " + report_label(row)):
                     render_result_details(st, row["context"])
@@ -188,7 +239,9 @@ def render_md_study(database, user, index, entry, selection):
                 if report is not None:
                     context = endpoint["context"]
                     st.dataframe(_endpoint_rows(report, context), hide_index=True, use_container_width=True)
-                    st.caption("Endpoint calculation linked to the selected production segment. Historical calculations remain separately selectable.")
+                    segments = endpoint_segments(context)
+                    if len(segments) > 1:
+                        st.caption(f"This calculation uses {len(segments)} linked production segments from the same replica.")
                     with st.expander("Method, sampling and source provenance"):
                         _render_endpoint_details(st, report, context)
                     if context.get("endpoint_superseded_by_run_id"):
