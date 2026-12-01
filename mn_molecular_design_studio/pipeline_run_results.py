@@ -39,10 +39,20 @@ def _ordered_nodes(graph, states):
         return list(order), nodes
 
 
-def _job_reference(value, parent_ref, run_dir):
+def _job_reference(value, parent_ref, run_dir, remote_node):
     if not value or run_dir is None:
         return None
     try:
+        if parent_ref.startswith("cluster:"):
+            from mn_molecular_design_studio.cluster import config
+            if not remote_node:
+                return None
+            relative = (Path(value.removeprefix("runs:///")) if isinstance(value, str) and value.startswith("runs:///")
+                        else Path(value).relative_to(run_dir.parent.parent))
+            if len(relative.parts) != 2 or ".." in relative.parts:
+                return None
+            reference = "cluster:" + config.job_id(remote_node, relative.as_posix())
+            return reference if reference != parent_ref else None
         path = resolve_stored_path(value, run_dir=run_dir)
         if path is None:
             return None
@@ -54,7 +64,7 @@ def _job_reference(value, parent_ref, run_dir):
     return None
 
 
-def _batch_results(batches, parent_ref, run_dir):
+def _batch_results(batches, parent_ref, run_dir, remote_node):
     rows = []
     for index, entry in enumerate(batches, 1):
         batch, worker = entry["receipt"], entry["worker"]
@@ -62,7 +72,7 @@ def _batch_results(batches, parent_ref, run_dir):
         attempt = attempts[-1] if attempts else {}
         cluster_id = entry["cluster_job_id"]
         reference = f"cluster:{cluster_id}" if cluster_id else _job_reference(
-            batch.get("job_run_dir") or attempt.get("run_dir"), parent_ref, run_dir,
+            batch.get("job_run_dir") or attempt.get("run_dir"), parent_ref, run_dir, remote_node,
         )
         trajectories = (batch.get("tile_run") or {}).get("trajectory_paths") or []
         rows.append({
@@ -156,13 +166,15 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
         return {"steps": steps}
     state = states.get(step_id) or {}
     output = state.get("output") or {}
-    batches = _batch_results(summaries.get(step_id, {}).get("batches") or [], parent_ref, run_dir)
+    remote = parent_ref.startswith("cluster:")
+    remote_node = parent.get("node_id") if remote else None
+    batches = _batch_results(summaries.get(step_id, {}).get("batches") or [], parent_ref, run_dir, remote_node)
     direct = None
     if not batches:
         direct = _job_reference(
             state.get("job_run_dir") or (output.get("tile_run") or {}).get("run_dir")
             or (output.get("analysis_run") or {}).get("run_dir") or output.get("run_dir"),
-            parent_ref, run_dir,
+            parent_ref, run_dir, remote_node,
         )
         if direct is None:
             recorded = [job for job in linked if job.get("graph_node_id") == step_id
@@ -173,5 +185,5 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
                 direct = logical_runs.source_reference(recorded[0])
     return {"steps": steps, "step": {
         **selected, "error": state.get("error"), "result_reference": direct, "batches": batches,
-        "candidate_preview_available": _candidate_path(run_dir, state) is not None,
+        "candidate_preview_available": not remote and _candidate_path(run_dir, state) is not None,
     }}

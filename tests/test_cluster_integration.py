@@ -131,6 +131,43 @@ def api_cluster(monkeypatch, tmp_path):
         api.app.dependency_overrides.pop(api._current_user, None)
 
 
+def test_candidate_table_requests_only_one_page_from_its_owning_agent(api_cluster, monkeypatch, tmp_path):
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+
+    client, store, origin, remote, actor, project, snapshot, _ = api_cluster
+    store.heartbeat(remote["node_id"], snapshot, [{
+        "task_group": "design", "run_id": "remote-saved", "status": "completed", "tool": "fixture",
+        "owner_id": actor["id"], "project_id": project["id"],
+    }])
+    ref = config.job_id(remote["node_id"], "design/remote-saved")
+    endpoint = f"/api/v1/executions/cluster:{ref}/candidate-table"
+    query = {"offset": 1, "limit": 1, "sort_by": "metric.score", "direction": "desc"}
+    response = client.post(endpoint, json=query)
+    assert response.status_code == 202, response.text
+    operation = response.json()
+    assert client.post(endpoint, json=query).json()["command_id"] == operation["command_id"]
+    assert store.claim(origin["node_id"]) is None
+    command = store.claim(remote["node_id"])
+    assert command["payload"]["local_reference"] == "design/remote-saved"
+    assert store.command(command["id"], actor)["status"] == "claimed"
+
+    worker_root = tmp_path / "worker-runs"
+    run = worker_root / "design" / "remote-saved"
+    source = run / "artifacts/normalized_candidates/candidates.jsonl"
+    source.parent.mkdir(parents=True)
+    (run / "metadata.json").write_text(json.dumps({"tool": "fixture", "status": "completed"}))
+    source.write_text("".join(json.dumps({"candidate_id": str(i), "metrics": {"score": i}}) + "\n" for i in range(10)))
+    monkeypatch.setattr(jobs, "runs_root", lambda: worker_root)
+    result, error = Agent().execute(command)
+    assert error is None
+    assert result["total"] == 10 and [row["candidate_id"] for row in result["items"]] == ["8"]
+    store.finish(remote["node_id"], command["id"], command["lease_token"], response=result)
+    assert client.get(operation["poll_url"]).json()["response"] == result
+    assert not list((tmp_path / "results").rglob("candidates.jsonl"))
+    with pytest.raises(LookupError):
+        store.command(command["id"], {"id": "other", "role": "student", "project_ids": []})
+
+
 def test_api_to_remote_agent_to_local_scheduler_preserves_source_and_ownership(api_cluster, monkeypatch, tmp_path):
     client, store, origin, remote, actor, project, snapshot, needs = api_cluster
     source = {"task_group": "design", "run_id": "source", "owner_id": actor["id"], "project_id": project["id"], "status": "completed"}

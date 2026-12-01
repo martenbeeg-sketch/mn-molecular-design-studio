@@ -143,14 +143,24 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
 
     from mn_molecular_design_studio.pipeline_run_results import INLINE_CANDIDATE_BYTES
 
-    (output / "candidates.jsonl").write_text(json.dumps({
-        "candidate_id": "large-output", "fixture_padding": "x" * INLINE_CANDIDATE_BYTES,
-    }) + "\n")
+    large_output = [{"candidate_id": f"large-output-{i}", "metrics": {"score": i}} for i in range(55)]
+    large_output[0]["fixture_padding"] = "x" * INLINE_CANDIDATE_BYTES
+    (output / "candidates.jsonl").write_text("".join(json.dumps(row) + "\n" for row in large_output))
     parsed_collections.clear()
     app.run()
     assert not app.exception
     assert not parsed_collections
-    assert any(item.value == "1 candidate record available." for item in app.caption)
+    assert any("1–50 of 55 matching" in item.value for item in app.caption)
+    table_key = f"candidate-table-{run.name}"
+    app.button(key=table_key + "-next").click().run()
+    assert not app.exception and not parsed_collections
+    assert any("51–55 of 55 matching" in item.value for item in app.caption)
+    next(w for w in app.selectbox if w.label == "Sort by").select("metric.score")
+    next(w for w in app.selectbox if w.label == "Order").select("desc")
+    next(w for w in app.button if w.label == "Apply").click().run()
+    assert not app.exception and not parsed_collections
+    table = next(t.value for t in app.dataframe if "Stage" in t.value.columns and "Candidate" in t.value.columns)
+    assert table.loc[0, "Candidate"] == "large-output-54"
     app.button(key=f"job-load-details-button-{run.name}").click().run()
     assert not app.exception
     assert parsed_collections == [run]
@@ -178,3 +188,32 @@ render_result_details(st, {
     assert fields["Matrix"] == "600 entries"
     assert len(app.dataframe[1].value) == 100
     assert any("100 of 500 entries" in item.value for item in app.caption)
+
+
+def test_remote_candidate_table_uses_the_returned_page_then_requests_next():
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.candidate_table_ui import render_candidate_table
+
+def fetch(query):
+    st.session_state["offset_sent"] = query.offset
+    return {"command_id": str(query.offset)}
+
+def poll(command):
+    offset = int(command)
+    return {"status": "completed", "response": {
+        "items": [{"candidate_id": f"row-{offset}", "name": "", "stage": "analysis", "tool": "fixture",
+                   "length": None, "sequence": "", "metrics": {}}],
+        "total": 51, "matched": 51, "offset": offset, "limit": 50,
+        "next_offset": 50 if offset == 0 else None, "revision": "a" * 24,
+        "stages": ["analysis"], "tools": ["fixture"], "metric_fields": [],
+    }}
+
+render_candidate_table("remote-results", fetch, poll=poll)
+""").run()
+    assert not app.exception
+    assert app.dataframe[0].value.loc[0, "Candidate"] == "row-0"
+    app.button(key="remote-results-next").click().run()
+    assert not app.exception
+    assert app.session_state["offset_sent"] == 50
+    assert app.dataframe[0].value.loc[0, "Candidate"] == "row-50"

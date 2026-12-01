@@ -131,6 +131,9 @@ class Store:
                 CREATE INDEX IF NOT EXISTS cluster_commands_active_artifact_lookup
                     ON commands(job_id,node_id,json_extract(payload,'$.path'),created_at,id)
                     WHERE kind='artifact' AND status IN ('queued','claimed');
+                CREATE INDEX IF NOT EXISTS cluster_commands_candidate_page_expiry
+                    ON commands(created_at)
+                    WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled');
                 CREATE INDEX IF NOT EXISTS cluster_submissions_waiting
                     ON submissions(job_id)
                     WHERE command_id IS NULL AND cancelled=0;
@@ -777,7 +780,8 @@ class Store:
                 db.execute("UPDATE jobs SET node_id=?,payload=? WHERE id=?", (node_id, encoded(job), row["job_id"]))
 
     def action(self, jid, kind, payload, user):
-        if kind not in {"inspect", "artifact", "cancel", "hide", "restore", "retry", "change_gpu", "purge", "md_source_options", "collect_accepted_designs"}:
+        if kind not in {"inspect", "artifact", "cancel", "hide", "restore", "retry", "change_gpu", "purge", "md_source_options",
+                        "collect_accepted_designs", "candidate_table"}:
             raise ValueError("Unsupported workstation action.")
         job = self.job(jid, user)
         if kind == "cancel":
@@ -865,6 +869,10 @@ class Store:
             return {"hidden": job["hidden"]}
         if not job.get("local_reference"):
             raise ValueError("This job has not been accepted by its workstation yet.")
+        if kind == "candidate_table":
+            from mn_molecular_design_studio.candidate_table import TableQuery
+
+            payload = TableQuery.model_validate(payload).model_dump()
         if kind == "artifact":
             artifact_path = str(payload.get("path") or "")
             if not artifact_path:
@@ -905,8 +913,18 @@ class Store:
                 return {"command_id": existing["id"], "status": existing["status"], "node_id": job["node_id"]}
         command_id = str(uuid.uuid4())
         with self.connect() as db:
+            body = encoded(payload | {"local_reference": job["local_reference"]})
+            if kind == "candidate_table":
+                db.execute("BEGIN IMMEDIATE")
+                pending = db.execute(
+                    "SELECT id,status FROM commands WHERE job_id=? AND node_id=? AND owner_id=? AND kind=? "
+                    "AND payload=? AND status IN ('queued','claimed') ORDER BY created_at,id LIMIT 1",
+                    (job["cluster_job_id"], job["node_id"], user["id"], kind, body),
+                ).fetchone()
+                if pending:
+                    return {"command_id": pending["id"], "status": pending["status"], "node_id": job["node_id"]}
             db.execute("INSERT INTO commands(id,node_id,job_id,kind,payload,owner_id,project_id,created_at) VALUES (?,?,?,?,?,?,?,?)",
-                       (command_id, job["node_id"], job["cluster_job_id"], kind, encoded(payload | {"local_reference": job["local_reference"]}), user["id"], job["project_id"], stamp(self.clock())))
+                       (command_id, job["node_id"], job["cluster_job_id"], kind, body, user["id"], job["project_id"], stamp(self.clock())))
         return {"command_id": command_id, "status": "queued", "node_id": job["node_id"]}
 
     def _queue_dependency_cancel(self, db, job, reason):
@@ -1169,9 +1187,13 @@ class Store:
         return {"command_id": row["id"], "status": row["status"], "response": json.loads(row["response"] or "{}"), "error": row["error"]}
 
     def cleanup_transfers(self, *, max_age_seconds=86400):
-        """Expire requested download copies, retaining inputs awaiting acceptance."""
+        """Expire temporary downloads and table pages while retaining active operations."""
         with self.connect() as db:
             pending = db.execute("SELECT s.request FROM submissions s LEFT JOIN commands c ON c.id=s.command_id WHERE s.cancelled=0 AND (s.command_id IS NULL OR c.status IN ('queued','claimed'))").fetchall()
+            query = "WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled') AND created_at < ?"
+            cutoff = (stamp(self.clock() - max_age_seconds),)
+            if db.execute("SELECT 1 FROM commands " + query + " LIMIT 1", cutoff).fetchone():
+                db.execute("DELETE FROM commands " + query, cutoff)
         keep = {json.loads(r["request"]).get("bundle_id") for r in pending}
         removed = 0
         for path in (self.root / "transfer-cache").glob("*"):

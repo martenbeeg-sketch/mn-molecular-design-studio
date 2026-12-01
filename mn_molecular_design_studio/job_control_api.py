@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+
+from mn_molecular_design_studio.candidate_table import CollectionChanged, TableQuery, read_page
 
 
 class JobAction(BaseModel):
@@ -166,6 +169,41 @@ def install(app, current_user, *, resolve_job, call):
         operation = call(store.action, reference[8:], "inspect", {}, service.user_record(user))
         return {"reference": reference, "pending": True, **operation,
                 "poll_url": "/api/v1/cluster/commands/" + operation["command_id"]}
+
+    @router.post("/{reference}/candidate-table")
+    def candidate_table(reference: str, query: TableQuery, request: Request, response: Response,
+                        user=Depends(current_user)):
+        """Query a saved candidate page locally or on the Results-owning workstation."""
+        if reference.startswith("cluster:") and config.is_worker():
+            result = coordinator_request(request, query.model_dump())
+            if result.get("command_id"):
+                response.status_code = 202
+            return result
+        row, store = resolve(reference, user)
+        if store and row.get("node_id") != config.identity():
+            if row.get("availability") != "online":
+                raise HTTPException(503, "The Results-owning workstation is unavailable.")
+            operation = call(store.action, reference[8:], "candidate_table", query.model_dump(),
+                             service.user_record(user))
+            response.status_code = 202
+            return {**operation, "poll_url": "/api/v1/cluster/commands/" + operation["command_id"]}
+        if store:
+            if not row.get("local_reference"):
+                raise HTTPException(409, "This job has not recorded local results yet.")
+            row = resolve_job(row["local_reference"], user)
+        try:
+            page = read_page(Path(row["run_dir"]), query)
+            export_ref = quote(f"local:{row['task_group']}:{row['run_id']}", safe="")
+            return {**page, "export_url": f"/api/v1/jobs/{export_ref}/artifact?" +
+                    urlencode({"path": "artifacts/normalized_candidates/candidates.jsonl"})}
+        except CollectionChanged as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(503, "The workstation could not read the candidate table.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @router.post("/{reference}/actions", status_code=202)
     def action(reference: str, payload: JobAction, request: Request, user=Depends(current_user)):

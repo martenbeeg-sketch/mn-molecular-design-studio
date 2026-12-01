@@ -95,6 +95,8 @@ def test_results_read_tools_do_not_request_remote_inspection():
             assert result.structured_content == {"method": "GET", "path": "/api/v1/jobs/local%3Aligand-docking%3Afixture/presentation"}
             result = await client.call_tool("pipeline_run_steps", {"reference": "campaign/fixture", "step_id": "analysis"})
             assert result.structured_content == {"method": "GET", "path": "/api/v1/jobs/local%3Acampaign%3Afixture/pipeline-steps"}
+            result = await client.call_tool("candidate_result_page", {"reference": "campaign/fixture", "query": {"limit": 1}})
+            assert result.structured_content == {"method": "POST", "path": "/api/v1/executions/local%3Acampaign%3Afixture/candidate-table"}
     asyncio.run(check())
 
 

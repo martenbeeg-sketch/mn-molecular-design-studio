@@ -2865,11 +2865,22 @@ def render_job(reference, user, token, submit):
         from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
         render_remote_md_results(st, jid, row, token, _fetch_remote_artifact_text)
     if row.get("local_reference"):
+        count = (row.get("candidate_summary") or {}).get("candidate_count") or 0
+        has_candidate_table = count > 0 and row.get("availability") == "online"
+        if has_candidate_table:
+            from mn_molecular_design_studio.candidate_table_ui import render_candidate_table
+
+            render_candidate_table(
+                "remote-candidate-table-" + jid,
+                lambda query: _request("/jobs/" + jid + "/actions", token,
+                                       {"action": "candidate_table", "parameters": query.model_dump()}, method="POST"),
+                poll=lambda command: _request("/commands/" + command, token),
+            )
         inspect_key = "cluster-details-op-" + jid
         load_results = st.button("Load full results from workstation", key="cluster-inspect-" + jid)
         step_link = st.session_state.get("pipeline-step-return") or {}
         open_from_pipeline = step_link.get("child") == reference and row.get("availability") == "online"
-        if load_results or (open_from_pipeline and inspect_key not in st.session_state):
+        if load_results or (open_from_pipeline and not has_candidate_table and inspect_key not in st.session_state):
             try:
                 operation = _request("/jobs/" + jid + "/actions", token, {"action": "inspect"}, method="POST")
                 st.session_state[inspect_key] = operation["command_id"]

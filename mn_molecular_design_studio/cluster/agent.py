@@ -690,6 +690,18 @@ class Agent:
             log.warning("Library output transfer for job %s will retry: %s", job_id, exc)
 
     def execute(self, command):
+        if command["kind"] == "candidate_table":
+            # A bounded, read-only view is safe to regenerate after a lost reply.
+            from mn_molecular_design_studio.candidate_table import CollectionChanged, TableQuery, read_page
+            from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import AutomationError, resolve_job
+            try:
+                query = dict(command["payload"])
+                source = resolve_job(query.pop("local_reference"), include_hidden=True)
+                return read_page(Path(source["run_dir"]), TableQuery.model_validate(query)), None
+            except CollectionChanged as exc:
+                return {"collection_changed": True, "message": str(exc)}, None
+            except (AutomationError, OSError, ValueError, TypeError, KeyError) as exc:
+                return {}, str(exc)
         directory = config.home() / "receipts"
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         receipt = directory / (command["id"] + ".json")

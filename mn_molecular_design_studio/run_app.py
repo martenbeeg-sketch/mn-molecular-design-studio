@@ -7426,10 +7426,17 @@ def _render_job_details() -> None:
             render_clustering_results(foldseek_summary, project_id, run_id)
         return
     if details.get("candidate_details_deferred"):
+        from mn_molecular_design_studio import candidate_table
+        from mn_molecular_design_studio.candidate_table_ui import render_candidate_table
+
         with results_tab:
-            count = details["candidate_count"]
-            st.caption(f"{count:,} candidate {'record' if count == 1 else 'records'} available.")
-            if st.button("Load detailed results", key=f"job-load-details-button-{run_id}"):
+            if refresh_workers:
+                st.session_state.pop(f"candidate-table-{run_id}", None)
+            render_candidate_table(
+                f"candidate-table-{run_id}", lambda query: candidate_table.read_page(run_dir, query),
+                download=lambda: candidate_table.source_file(run_dir).read_bytes(),
+            )
+            if st.button("Open full tool results", key=f"job-load-details-button-{run_id}"):
                 st.session_state[f"job-load-details-{run_id}"] = True
                 st.rerun()
         return

@@ -14,6 +14,7 @@ import httpx
 
 from mn_molecular_design_studio.api_client import StudioAPIError, StudioClient
 from mn_molecular_design_studio.mcp_session import DEFAULT_API_URL, saved_token
+from mn_molecular_design_studio.candidate_table import TableQuery
 
 
 def create_server(client=None):
@@ -188,6 +189,13 @@ def create_server(client=None):
     async def job_results(reference: str, ctx: Context) -> dict[str, Any]:
         """Read local results or a cached remote inspection. Use request_job_inspection to load remote data."""
         return await call(ctx, "GET", "/api/v1/executions/" + job_segment(reference) + "/results")
+
+    @server.tool(annotations=read)
+    async def candidate_result_page(reference: str, ctx: Context, query: TableQuery | None = None) -> dict[str, Any]:
+        """Search, filter or sort the whole saved collection before paging. For a remote command, poll command_status."""
+        request = query or TableQuery()
+        return await call(ctx, "POST", "/api/v1/executions/" + job_segment(reference) + "/candidate-table",
+                          body=request.model_dump())
 
     @server.tool(annotations=read)
     async def pipeline_run_steps(reference: str, ctx: Context, step_id: str | None = None,

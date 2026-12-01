@@ -81,6 +81,38 @@ def test_pipeline_step_api_reads_ledger_and_previews_only_requested_output(api_d
     assert page["rows"][11]["metrics"] == {"count": 11}
 
 
+def test_candidate_table_pages_filtered_collection_and_preserves_export(api_data):
+    root = candidate_run(api_data)
+    source = root / "artifacts/normalized_candidates/candidates.jsonl"
+    rows = [{"candidate_id": f"candidate-{i}", "source_tool": "fixture",
+             "stage": "analysis" if i % 2 == 0 else "generation.backbone",
+             "metrics": {"energy.score": i - 12} if i != 4 else {},
+             "raw_metadata": {"name": "β series", "private_detail": "kept in original export"}}
+            for i in range(12)]
+    source.write_text("".join(json.dumps(row) + "\n" for row in rows) + "null\n")
+    client = api_data["client"]
+    endpoint = f"/api/v1/executions/local:design:{root.name}/candidate-table"
+    query = {"query": "Β series", "stage": "analysis", "sort_by": "metric.energy.score", "direction": "desc",
+             "metric": "energy.score", "minimum": -11, "maximum": -2, "limit": 2}
+    response = client.post(endpoint, json=query)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert (page["total"], page["matched"], page["next_offset"]) == (12, 4, 2)
+    assert [row["candidate_id"] for row in page["items"]] == ["candidate-10", "candidate-8"]
+    assert not any("raw_metadata" in row for row in page["items"])
+    next_page = client.post(endpoint, json=query | {"offset": 2, "revision": page["revision"]}).json()
+    assert next_page["next_offset"] is None
+    assert [row["candidate_id"] for row in next_page["items"]] == ["candidate-6", "candidate-2"]
+    exported = client.get(page["export_url"])
+    assert exported.content == source.read_bytes()
+    assert client.post(endpoint, json=query, headers=headers(api_data, "other")).status_code == 404
+    assert client.post(endpoint, json={"minimum": 1}).status_code == 422
+    with source.open("a") as stream:
+        stream.write('{"candidate_id": "new"}\n')
+    assert client.post(endpoint, json={"revision": page["revision"]}).status_code == 409
+    assert client.post(endpoint, json={}).json()["total"] == 13
+
+
 def test_api_lists_one_run_exports_both_duplicate_native_ids_and_enforces_access(api_data):
     data = api_data
     paths = sources(data)
