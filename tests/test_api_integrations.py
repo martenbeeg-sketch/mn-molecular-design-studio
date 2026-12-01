@@ -1231,9 +1231,10 @@ def test_tool_connection_map_through_rest_and_mcp(api_data):
     asyncio.run(check())
 
 
-def test_mcp_operates_projects_pipelines_datasets_and_saved_results(api_data):
+def test_mcp_operates_projects_pipelines_datasets_and_saved_results(api_data, monkeypatch):
     from mcp import Client
     from mn_molecular_design_studio.api_client import StudioClient
+    from mn_molecular_design_studio.database_browser_cache import BrowserCache
     from mn_molecular_design_studio.mcp_server import create_server
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
 
@@ -1277,8 +1278,22 @@ def test_mcp_operates_projects_pipelines_datasets_and_saved_results(api_data):
             database.add_observation(saved["group_id"], saved["molecule_ids"][0], "vina", "fixture-run", {"energy": -5.},
                 context={"workflow_role": "docking", "task_group": "ligand-docking", "calculation_recorded": True,
                          "representation_id": structure, "candidate_id": "fixture-pose"})
-            roots = await tool("browse_saved_results")
+            with monkeypatch.context() as patch:
+                patch.setattr(BrowserCache, "get_index", lambda *args, **kwargs: pytest.fail("Root labels need no database index"))
+                roots = await tool("browse_saved_results")
             assert "projects" in {row["id"] for row in roots["folders"]}
+            with monkeypatch.context() as patch:
+                patch.setattr(BrowserCache, "get_index", lambda *args, **kwargs: pytest.fail("Project folders need only collection metadata"))
+                folders = await tool("browse_saved_results", folder="projects", folders_only=True)
+            assert "project:" + project_id in {row["id"] for row in folders["folders"]}
+            assert folders["items"] == []
+            with monkeypatch.context() as patch:
+                patch.setattr(BrowserCache, "get_saved_results", lambda *args, **kwargs: pytest.fail("Folder navigation loaded result rows"))
+                selected = await tool("browse_saved_results", folder="project:" + project_id, folders_only=True)
+                assert selected["path"][-1]["id"] == "project:" + project_id and selected["items"] == []
+                denied_folder = data["client"].get("/api/v1/molecules/browser/results",
+                    params={"folder": "project:" + project_id, "folders_only": True}, headers=headers(data, "other"))
+                assert denied_folder.status_code == 404
             results = await tool("browse_saved_results", folder="project:" + project_id, limit=1)
             assert results["items"][0]["row"]["Result · energy"] == -5.
             assert results["items"][0]["molecule_id"] == saved["molecule_ids"][0]
@@ -1296,6 +1311,86 @@ def test_mcp_operates_projects_pipelines_datasets_and_saved_results(api_data):
                                         headers=headers(data, "other"))
             assert denied.status_code == 404
     asyncio.run(check())
+
+
+def test_md_experiment_api_and_table_only_view_share_saved_evidence(api_data, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio.md_browser import MDArtifactReader
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+    client, user = api_data["client"], api_data["student"]
+    project_id = api_data["project"]["id"]
+    database = MolecularDatabase()
+    group = database.import_records(user, [{"name": "Ethanol fixture", "components": [
+        {"type": "small_molecule", "chain": "L", "smiles": "CCO"}]}],
+        name="MD fixture", project_id=project_id, origin={"collection_kind": "curated"})
+    context = {
+        "task_group": "ligand-md", "study_id": "test-md-study", "compound_id": "ethanol",
+        "md_engine": "OpenMM", "replica_index": 1, "production_status": "completed",
+        "target_provenance": {"preparations": [
+            {"run_id": "prep-1", "protocol": "fixture", "run_dir": "/private/fixture"}]},
+    }
+
+    def save(namespace, run_id, metrics, **details):
+        database.add_observation(group["group_id"], group["molecule_ids"][0], namespace, run_id,
+            metrics, context={**context, "run_id": run_id,
+                "source_summary_relative_path": f"artifacts/{run_id}/result.json", **details})
+
+    save("md.production", "production", {"production_actual_duration_ns": 50},
+         source_production_run_id="first")
+    save("md.production", "continued", {"production_actual_duration_ns": 50},
+         source_production_run_id="second", continuation_of_run_id="first", trajectory_appended=False)
+    save("md.analysis", "contacts", {"ligand_rmsd_mean_angstrom": 1.5},
+         source_production_run_id="second", analysis_run_id="contacts")
+    save("md.mmgbsa.pb", "endpoint", {"delta_g_bind_kcal_mol": 2.5}, endpoint_run_id="endpoint",
+         source_production_run_id="second", source_segments=[{"run_id": "first"}, {"run_id": "second"}])
+
+    def unexpected_artifact(*args, **kwargs):
+        pytest.fail("The SQL overview opened a Results artifact.")
+
+    monkeypatch.setattr(MDArtifactReader, "text", unexpected_artifact)
+    folder = "project:" + project_id
+    listed = client.get("/api/v1/molecules/browser/results", params={"folder": folder}, headers=headers(api_data, "student"))
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["items"]
+    item = next(item for item in items if item["row"]["Activity"] == "Molecular dynamics")
+    experiment_id = item["id"]
+    route = f"/api/v1/molecules/browser/md-experiments/{experiment_id}"
+    params = {"folder": folder, "molecule_id": item["molecule_id"]}
+    reply = client.get(route, params=params, headers=headers(api_data, "student"))
+    assert reply.status_code == 200, reply.text
+    actual = reply.json()
+    assert actual["preparations"] == [{"run_id": "prep-1", "protocol": "fixture"}]
+    assert actual["production"] == [{"replica": "1", "segments": ["first", "second"], "duration_ns": 100}]
+    assert [row["run_id"] for row in actual["analyses"]] == ["contacts"]
+    assert actual["endpoint_energies"] == [{"replica": 1, "method": "MM/PBSA", "delta_g_bind_kcal_mol": 2.5,
+                                           "run_id": "endpoint", "source_segment_ids": ["first", "second"]}]
+    assert client.get(route, params=params, headers=headers(api_data, "other")).status_code == 404
+    assert client.get(route, params={**params, "molecule_id": "unrelated"},
+                      headers=headers(api_data, "student")).status_code == 404
+
+    app = AppTest.from_string(f'''
+from mn_molecular_design_studio.data_browser import ReadOnlyLibrary, saved_results, listed_results
+from mn_molecular_design_studio.database_browser import build_browser_index, subject_results
+from mn_molecular_design_studio.md_browser_ui import render_md_study
+database = ReadOnlyLibrary({str(database.root)!r})
+user = {user!r}
+index = build_browser_index(database, user, collection="library", include_related=True)
+raw = subject_results(database, index, {{"id": "test", "molecule_ids": set(index["molecules"]), "group_ids": set(index["groups"])}})
+outcome = next(row for row in saved_results(index, raw) if row["id"] == {experiment_id!r})
+render_md_study(database, user, index, listed_results([outcome])[0], {{}}, show_structure=False)
+''', default_timeout=20).run()
+    assert not app.exception
+    assert any(element.label == "Preparation" for element in app.expander)
+    frames = [table.value for table in app.dataframe]
+    production = next(frame.iloc[0] for frame in frames if "Completed duration (ns)" in frame)
+    analyses = next(frame.iloc[0] for frame in frames if "Analysis job" in frame)
+    endpoint = next(frame.iloc[0] for frame in frames if "ΔG (kcal/mol)" in frame)
+    assert production["Completed duration (ns)"] == actual["production"][0]["duration_ns"]
+    assert production["Production jobs in order"] == " → ".join(actual["production"][0]["segments"])
+    assert analyses["Analysis job"] == actual["analyses"][0]["run_id"]
+    assert endpoint["ΔG (kcal/mol)"] == actual["endpoint_energies"][0]["delta_g_bind_kcal_mol"]
 
 
 def test_project_cleanup_review_and_status_use_existing_guarded_service(api_data):

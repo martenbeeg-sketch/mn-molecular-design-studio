@@ -60,7 +60,7 @@ def test_md_node_request_preserves_exact_lineage_without_joining_segments():
 
 @pytest.fixture
 def md_source(tmp_path, monkeypatch):
-    from mn_molecular_design_studio import auth, job_catalog, md_analysis_ui
+    from mn_molecular_design_studio import auth, job_catalog, md_sources
     from mn_molecular_design_studio.engine.workflow_engine import runtime
     from mn_molecular_design_studio.engine.workflow_engine.workflows import md_analysis
     root = tmp_path / "runs"
@@ -76,7 +76,7 @@ def md_source(tmp_path, monkeypatch):
     monkeypatch.setattr(job_catalog, "get_job_access_record", lambda *args: access)
     monkeypatch.setattr(auth, "list_users", lambda: [{"id": "owner", "role": "user"}, {"id": "other", "role": "user"}])
     monkeypatch.setattr(auth, "require_job_access", lambda user, record: None if user["id"] == "owner" else (_ for _ in ()).throw(PermissionError("not accessible")))
-    monkeypatch.setattr(md_analysis_ui, "_source_options_for_job", lambda row: [{"option_id": "segment-2", "label": "Ligand A · replica 2",
+    monkeypatch.setattr(md_sources, "discover_source_options", lambda row: [{"option_id": "segment-2", "label": "Ligand A · replica 2",
         "trajectory_path": trajectory, "topology_paths": [topology], "study": {"study_id": "study-a"},
         "segment": {"run_id": "production-2", "replica_index": 2, "segment_duration_ns": 99.}}])
     return {"source_run_dir": str(source), "option_id": "segment-2", "topology_relative_path": "system.pdb"}, access
@@ -172,32 +172,36 @@ def test_streaming_fluctuations_are_population_rmsf_about_window_mean():
 def test_md_pipeline_submission_requests_cpu_and_keeps_child_lineage(tmp_path, monkeypatch):
     from mn_molecular_design_studio import workspace
     from mn_molecular_design_studio.cluster import config
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
     from mn_molecular_design_studio.engine.workflow_engine.services import workflow_automation
     parent = tmp_path / "parent"
     _json(parent / "metadata.json", {})
     _json(parent / "input.json", {})
-    child = _analysis_child(tmp_path)
     captured = {}
 
     def submit(path):
         captured.update(json.loads(Path(path).read_text()))
-        return {"job": {"run_dir": str(child)}}
+        child = jobs.create_job("md-analysis", "md_analysis", "md_analysis", {})
+        return {"job": {"run_dir": str(child.run_dir)}}
 
+    monkeypatch.setattr(jobs, "runs_root", lambda: tmp_path / "runs")
     monkeypatch.setattr(workflow_automation, "submit_workflow_request", submit)
     monkeypatch.setattr(workspace, "mark_studio_job", lambda *args, **kwargs: None)
     monkeypatch.setattr(config, "identity", lambda: "local-node")
-    runner._submit({"workflow": "ligand.md.analysis", "parameters": {"cpu_cores": 3}}, parent,
+    child = runner._submit({"workflow": "ligand.md.analysis", "parameters": {"cpu_cores": 3}}, parent,
         {"id": "md_analysis"}, owner_id="owner", project_id="project", gpu_device="all")
     assert captured["resources"] == {"gpu_device": "none", "cpu_cores": 3, "min_vram_gb": 0}
     assert captured["database_collection_policy"] == "none"
-    assert json.loads((child / "metadata.json").read_text())["pipeline_parent_node_id"] == "local-node"
+    metadata = json.loads((child / "metadata.json").read_text())
+    assert metadata["pipeline_parent_node_id"] == "local-node"
+    assert metadata["parent_run_id"] == parent.name
 
 
 def test_md_source_picker_uses_readable_recorded_segments(md_source, monkeypatch):
-    from mn_molecular_design_studio import md_analysis_ui
+    from mn_molecular_design_studio import md_sources
     params, access = md_source
     source = Path(params["source_run_dir"])
-    monkeypatch.setattr(md_analysis_ui, "_cached_source_options_for_job", lambda row: [{"option_id": "segment-2",
+    monkeypatch.setattr(md_sources, "source_options_for_job", lambda row: [{"option_id": "segment-2",
         "label": "Ligand A · replica 2 · 99 ns", "topology_paths": [source / "system.pdb"]}])
     app = AppTest.from_string(f'''
 import streamlit as st

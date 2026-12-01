@@ -165,6 +165,23 @@ def _scope_label(name, fallback, identifier):
     return str(name) if friendly(name) else fallback
 
 
+def project_folder_metadata(groups, projects):
+    """Project folders derived from already-authorized collection metadata."""
+    project_names = {project["id"]: project["name"] for project in projects}
+    project_aliases = {project["id"]: project.get("name_aliases", []) for project in projects}
+    by_project = defaultdict(set)
+    for group in groups:
+        by_project[group.get("project_id") or ""].add(group["id"])
+    for project, project_groups in by_project.items():
+        yield {
+            "id": "project:" + (project or "personal"),
+            "label": project_names.get(project, "Unnamed project" if project else "Personal"),
+            "parent": "projects", "run_view": False, "route": "project", "context_groups": project_groups,
+            "entity": {"kind": "project", "project_id": project} if project else None,
+            "search": " ".join(project_aliases.get(project, [])),
+        }
+
+
 def folder_scopes(index, projects):
     scopes = {}
     references = defaultdict(list)
@@ -227,18 +244,8 @@ def folder_scopes(index, projects):
                     label = row["label"]
                 scopes[key] = {**row, "id": key, "parent": identifier, "label": label,
                     "subject": {**row["subject"], "id": key, "target_pdb_id": pdb}}
-    project_names = {project["id"]: project["name"] for project in projects}
-    project_aliases = {project["id"]: project.get("name_aliases", []) for project in projects}
-    by_project = defaultdict(set)
-    for identifier, group in index["groups"].items():
-        by_project[group.get("project_id") or ""].add(identifier)
-    for project, project_groups in by_project.items():
-        identifier = "project:" + (project or "personal")
-        scopes[identifier] = {"id": identifier, "label": project_names.get(project, "Personal" if not project else "Unnamed project"),
-            "parent": "projects", "subject": _subject(index, project_groups), "run_view": False,
-            "route": "project", "context_groups": project_groups,
-            "entity": {"kind": "project", "project_id": project} if project else None,
-            "search": " ".join(project_aliases.get(project, []))}
+    for project in project_folder_metadata(index["groups"].values(), projects):
+        scopes[project["id"]] = {**project, "subject": _subject(index, project["context_groups"])}
     for entry in run_subjects(index, combine_campaigns=True):
         identifier = "campaign:" + entry["id"]
         methods = sorted({tool_label(tool) for key in entry["run_keys"] for tool in index["runs"][key]["tools"]})
@@ -266,7 +273,7 @@ def folder_scopes(index, projects):
         label = group["name"]
         if collection_names[label.casefold()] > 1:
             project = group.get("project_id") or ""
-            label += " · " + project_names.get(project, "Personal" if not project else "Unnamed project")
+            label += " · " + scopes["project:" + (project or "personal")]["label"]
         scopes[key] = {"id": key, "label": label, "parent": "collections",
             "subject": _subject(index, {identifier}), "run_view": False, "route": "collection",
             "entity": {"kind": "dataset", "group_id": identifier},

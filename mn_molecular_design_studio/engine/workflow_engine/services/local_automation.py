@@ -351,7 +351,7 @@ def inspect_job(reference: str, *, include_hidden: bool = False, include_candida
     result = jobs.read_json_raw(run_dir / "result.json")
     candidates_path = campaign_result_path(run_dir)
     candidates = read_candidates(run_dir)
-    from mn_molecular_design_studio.distributed_campaign_ui import campaign_context_for_job
+    from mn_molecular_design_studio.distributed_campaign_results import campaign_context_for_job
 
     return {
         "job": row,

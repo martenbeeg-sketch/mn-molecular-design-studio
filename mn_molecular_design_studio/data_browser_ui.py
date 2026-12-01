@@ -724,7 +724,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             from mn_molecular_design_studio.md_browser_ui import render_md_study
             context_panel = st.popover("MD analysis & snapshot selection", icon=":material/analytics:") if layout == "Structure" else st.container()
             with context_panel:
-                md_context = render_md_study(database, user, index, focused, selection)
+                md_context = render_md_study(database, user, index, focused, selection, show_structure=right is not None)
     if right is not None:
         with right:
             if focused and md_context is not None:

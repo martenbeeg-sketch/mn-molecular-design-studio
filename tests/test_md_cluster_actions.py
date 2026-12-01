@@ -91,7 +91,7 @@ def test_agent_packages_only_accepted_results_and_replays_collection_receipt(mon
 
 
 def test_md_source_metadata_receipt_is_replayed_without_repeating_work(monkeypatch, tmp_path):
-    from mn_molecular_design_studio import auth, md_analysis_ui
+    from mn_molecular_design_studio import auth, md_sources
     from mn_molecular_design_studio.engine.workflow_engine.services import local_automation
     monkeypatch.setenv('MDS_CLUSTER_HOME', str(tmp_path / 'cluster'))
     actor = {'id': 'actor', 'role': 'user', 'disabled': False}
@@ -101,7 +101,7 @@ def test_md_source_metadata_receipt_is_replayed_without_repeating_work(monkeypat
     def options(job, user):
         calls.append((job, user))
         return {'source_options': [{'trajectory_relative_path': 'artifacts/legacy/one/production.dcd'}]}
-    monkeypatch.setattr(md_analysis_ui, 'md_source_options_for_job', options)
+    monkeypatch.setattr(md_sources, 'md_source_options_for_job', options)
     agent = object.__new__(Agent)
     command = {'id': 'metadata-operation', 'kind': 'md_source_options', 'job_id': 'owner/job',
                'owner_id': 'actor', 'payload': {'local_reference': 'ligand-md/md-1'}}
@@ -113,10 +113,10 @@ def test_md_source_metadata_receipt_is_replayed_without_repeating_work(monkeypat
 
 
 def test_disabled_actor_cannot_resolve_new_source_metadata(monkeypatch, tmp_path):
-    from mn_molecular_design_studio import auth, md_analysis_ui
+    from mn_molecular_design_studio import auth, md_sources
     monkeypatch.setenv('MDS_CLUSTER_HOME', str(tmp_path / 'cluster'))
     monkeypatch.setattr(auth, 'list_users', lambda: [{'id': 'actor', 'disabled': True}])
-    monkeypatch.setattr(md_analysis_ui, 'md_source_options_for_job', lambda *args: pytest.fail('Disabled actor reached source loader'))
+    monkeypatch.setattr(md_sources, 'md_source_options_for_job', lambda *args: pytest.fail('Disabled actor reached source loader'))
     response, error = object.__new__(Agent).execute({'id': 'disabled-operation', 'kind': 'md_source_options',
         'job_id': 'owner/job', 'owner_id': 'actor', 'payload': {'local_reference': 'ligand-md/md-1'}})
     assert response == {}

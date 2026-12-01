@@ -6,10 +6,10 @@ import json
 from pathlib import PurePosixPath
 from typing import Any, Callable
 
+from mn_molecular_design_studio.md_artifacts import safe_relative_parts
 from mn_molecular_design_studio.md_results_ui import (
     _render_followup_button,
     _render_md_analysis_summary,
-    _safe_relative_parts,
     render_md_results,
 )
 
@@ -53,7 +53,7 @@ def render_remote_md_results(
                     session_state.pop(key, None)
 
     def load_text(relative_path: str, label: str) -> str | None:
-        parts = _safe_relative_parts(relative_path)
+        parts = safe_relative_parts(relative_path)
         relative = PurePosixPath(*parts).as_posix()
         digest = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:16]
         return fetch_text(job_id, relative, token, f"{prefix}-fetch-{digest}", label)

@@ -345,7 +345,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             return {selected["id"]: {"ligand_sdf": str(path)}}
         return {}
     if selected["data"]["kind"] == "md_source":
-        from mn_molecular_design_studio.md_analysis_ui import _cached_source_options_for_job
+        from mn_molecular_design_studio.md_sources import source_options_for_job
 
         if not project_id:
             st.info("Choose a project before selecting an MD run.")
@@ -367,7 +367,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             index=paths.index(params["source_run_dir"]) if params.get("source_run_dir") in paths else 0,
             format_func=lambda path: str(by_path[path].get("campaign_name") or by_path[path].get("job_code") or by_path[path].get("run_id")),
             key=prefix + "-md-job")
-        options = _cached_source_options_for_job(by_path[source])
+        options = source_options_for_job(by_path[source])
         lookup = {row["option_id"]: row for row in options}
         if not lookup:
             st.info("No exact trajectory/topology pair is recorded for this MD job.")

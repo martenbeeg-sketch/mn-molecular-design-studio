@@ -444,11 +444,11 @@ def create_server(client=None):
     @server.tool(annotations=read)
     async def browse_saved_results(ctx: Context, folder: str = "", ancestor: list[str] | None = None, branch: str = "",
                                    query: str = "", historical: bool = False, structures: bool = False,
-                                   offset: int = 0, limit: int = 25) -> dict[str, Any]:
-        """Browse the Data browser's folders and saved result rows. Start with no folder, then use returned folder and branch IDs."""
+                                   offset: int = 0, limit: int = 25, folders_only: bool = False) -> dict[str, Any]:
+        """Browse saved results. Start with no folder and use folders_only to navigate without loading result rows."""
         return await call(ctx, "GET", "/api/v1/molecules/browser/results", query={"folder": folder,
             "ancestor": ancestor or [], "branch": branch, "query": query, "historical": historical,
-            "structures": structures, "offset": offset, "limit": limit})
+            "structures": structures, "offset": offset, "limit": limit, "folders_only": folders_only})
 
     @server.tool(annotations=read)
     async def list_runs(ctx: Context, project_id: str | None = None) -> dict[str, Any]:

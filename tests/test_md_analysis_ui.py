@@ -1,7 +1,20 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 
-from mn_molecular_design_studio import md_analysis_ui
+from mn_molecular_design_studio import md_analysis_ui, md_sources
+
+
+def test_md_backend_imports_without_ui_modules():
+    subprocess.run([sys.executable, "-c", """
+import sys
+from mn_molecular_design_studio import md_artifacts, md_browser, md_pipeline, md_sources
+
+assert 'streamlit' not in sys.modules
+assert 'mn_molecular_design_studio.md_analysis_ui' not in sys.modules
+assert 'mn_molecular_design_studio.md_results_ui' not in sys.modules
+"""], check=True, capture_output=True, text=True)
 
 
 def _write(path: Path, payload: bytes | dict) -> Path:
@@ -65,7 +78,7 @@ def test_study_scanner_maps_exact_legacy_paths_and_preserves_segment_lineage(tmp
         }],
     })
 
-    options = md_analysis_ui._study_source_options(source, {"campaign_name": "campaign"})
+    options = md_sources._study_source_options(source, {"campaign_name": "campaign"})
     assert len(options) == 1
     option = options[0]
     assert option["trajectory_path"] == trajectory
@@ -95,12 +108,12 @@ def test_native_engine_report_selects_only_its_production_trajectory_and_system_
         "system_pdb": "/work/artifacts/md/system.pdb",
         "protein_prepared": "/work/artifacts/md/protein_only.pdb",
     }}})
-    entries = md_analysis_ui._source_options_for_job({"run_dir": str(source)})
+    entries = md_sources.discover_source_options({"run_dir": str(source)})
     assert [entry["trajectory_path"] for entry in entries] == [production]
     assert entries[0]["topology_paths"] == [topology]
     assert entries[0]["source_result_path"] == "artifacts/md/result.json"
     production.unlink()
-    assert md_analysis_ui._source_options_for_job({"run_dir": str(source)}) == []
+    assert md_sources.discover_source_options({"run_dir": str(source)}) == []
 
 
 def test_gromacs_source_uses_bonded_system_topology_for_md_analysis(tmp_path):
@@ -113,13 +126,13 @@ def test_gromacs_source_uses_bonded_system_topology_for_md_analysis(tmp_path):
                          "production_pdb": "/work/artifacts/md/production.pdb"},
         "preparation": {"output_files": {"amber_complex_prmtop": "/work/artifacts/md/preparation/complex.prmtop"}},
     })
-    options = md_analysis_ui._source_options_for_job({"run_dir": str(source)})
+    options = md_sources.discover_source_options({"run_dir": str(source)})
     assert [option["trajectory_path"] for option in options] == [production]
     assert options[0]["topology_paths"] == [amber]
 
 
 def test_unrecorded_duration_stays_unknown_instead_of_using_target_duration():
-    segment = md_analysis_ui._segment_record(
+    segment = md_sources._segment_record(
         "run-2", {"target_duration_ns": 100.0, "previous_duration_ns": 1.0}, {}
     )
     assert segment["segment_duration_ns"] is None
@@ -132,14 +145,14 @@ def test_absolute_legacy_output_requires_exact_known_run_id_and_suffix(tmp_path)
     actual = _write(source / "artifacts/legacy/run-a/nested/traj.xtc", b"exact")
     _write(source / "artifacts/legacy/run-b/nested/traj.xtc", b"same basename")
 
-    resolved = md_analysis_ui._path_candidates_from_output(
+    resolved = md_sources._path_candidates_from_output(
         source,
         "/output/run-a/nested/traj.xtc",
         segment_run_id="run-a",
         known_legacy_run_ids={"run-a", "run-b"},
     )
     assert resolved == [actual]
-    assert md_analysis_ui._path_candidates_from_output(
+    assert md_sources._path_candidates_from_output(
         source,
         "/output/not-listed/nested/traj.xtc",
         segment_run_id="run-a",
@@ -151,7 +164,7 @@ def test_manifest_with_no_resolvable_segment_does_not_fall_back_to_native(tmp_pa
     source = tmp_path / "aggregate"
     _write(source / "artifacts/md/study.json", {"schema_version": 1, "studies": []})
     _write(source / "artifacts/md/trajectory.xtc", b"not represented by study manifest")
-    assert md_analysis_ui._source_options_for_job({"run_dir": str(source)}) == []
+    assert md_sources.discover_source_options({"run_dir": str(source)}) == []
 
 
 def test_missing_recorded_trajectory_does_not_fall_back_to_replica_with_same_basename(tmp_path):
@@ -176,7 +189,7 @@ def test_missing_recorded_trajectory_does_not_fall_back_to_replica_with_same_bas
         }],
     })
 
-    options = md_analysis_ui._study_source_options(source, {})
+    options = md_sources._study_source_options(source, {})
     assert options == []
     assert other_replica.is_file() and topology.is_file()
 
@@ -198,15 +211,15 @@ def test_normalized_study_paths_avoid_reading_per_segment_result_json(tmp_path, 
             }],
         }],
     })
-    original_read_json = md_analysis_ui._read_json
+    original_read_json = md_sources._read_json
 
     def read_json_without_segment_results(path):
         if Path(path).name == "result.json":
             raise AssertionError("normalized source paths should bypass raw result JSON")
         return original_read_json(Path(path))
 
-    monkeypatch.setattr(md_analysis_ui, "_read_json", read_json_without_segment_results)
-    options = md_analysis_ui._study_source_options(source, {})
+    monkeypatch.setattr(md_sources, "_read_json", read_json_without_segment_results)
+    options = md_sources._study_source_options(source, {})
     assert len(options) == 1
     assert options[0]["trajectory_path"] == trajectory
     assert options[0]["topology_paths"] == [topology]
@@ -245,7 +258,7 @@ def test_public_source_options_are_serializable_and_run_relative(tmp_path, monke
         "run_dir": str(source), "campaign_name": "compound-a", "tool": "OpenMM",
     }
 
-    payload = md_analysis_ui.md_source_options_for_job(job, {"id": "user-a"})
+    payload = md_sources.md_source_options_for_job(job, {"id": "user-a"})
     json_module.dumps(payload)
     assert payload["source_options"] == [{
         "option_id": f"native:{trajectory.relative_to(source).as_posix()}|topology:{topology.relative_to(source).as_posix()}",

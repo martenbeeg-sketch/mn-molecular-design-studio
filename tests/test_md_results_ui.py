@@ -5,14 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from mn_molecular_design_studio.md_artifacts import load_md_study_manifest, read_json_artifact, safe_artifact_path
 from mn_molecular_design_studio.md_results_ui import (
     _endpoint_rows,
     _finite_pairs,
-    _read_json_artifact,
     _recorded_occupancy_rows,
     _render_recorded_occupancies,
-    _safe_artifact_path,
-    load_md_study_manifest,
     render_md_results,
 )
 
@@ -235,11 +233,11 @@ def test_safe_artifact_resolution_rejects_parent_traversal_and_external_symlinks
     (root / "link.json").symlink_to(external)
 
     with pytest.raises(ValueError, match="safe relative"):
-        _safe_artifact_path(root.resolve(), "../outside.json")
+        safe_artifact_path(root.resolve(), "../outside.json")
     with pytest.raises(ValueError, match="outside"):
-        _safe_artifact_path(root.resolve(), "link.json")
+        safe_artifact_path(root.resolve(), "link.json")
     with pytest.raises(ValueError, match="safe relative"):
-        _safe_artifact_path(root.resolve(), "/tmp/outside.json")
+        safe_artifact_path(root.resolve(), "/tmp/outside.json")
 
 
 def test_manifest_rejects_external_symlink_and_bad_schema(tmp_path):

@@ -174,8 +174,10 @@ def test_new_browser_has_tree_and_details_without_changing_original_browser_stat
     assert any(element.label == "Start at" for element in app.selectbox)
     assert any(element.label == "Refine this level" for element in app.expander)
     assert [tab.label for tab in app.tabs] == ["Scores & analyses", "Parameters", "History"]
-    assert any("ipsae_example" in str(frame.value) for frame in app.dataframe)
-    assert any("confidence" in str(frame.value) for frame in app.dataframe)
+    measurements = {row["Metric"]: row["Value"] for frame in app.dataframe
+                    if "Metric" in frame.value for row in frame.value.to_dict("records")}
+    assert measurements["ipSAE example"] == "0.8"
+    assert measurements["Confidence"] == "0.9"
 
 
 def test_readonly_detail_survives_missing_projection_and_deleted_observation(database, design):
@@ -332,7 +334,7 @@ def test_reference_only_inputs_are_not_presented_as_scientific_outcomes(database
     from mn_molecular_design_studio import data_browser_ui
     from mn_molecular_design_studio.scientific_browser_tree import scientific_scopes
 
-    imported = _import(database, name="Protein Library", method="tool_inputs", kind="reference", run_id="",
+    imported = _import(database, name="Protein Library", method="user_uploads", kind="reference", run_id="",
         records=[_record("EFG", name="Tau R3", components=[{"type": "protein", "chain": "A", "sequence": "EFG", "role": "target"}])])
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)

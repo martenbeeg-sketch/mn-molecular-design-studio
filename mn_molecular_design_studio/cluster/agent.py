@@ -731,7 +731,7 @@ class Agent:
             elif command["kind"] == "md_source_options":
                 from mn_molecular_design_studio.auth import list_users
                 from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import resolve_job
-                from mn_molecular_design_studio.md_analysis_ui import md_source_options_for_job
+                from mn_molecular_design_studio.md_sources import md_source_options_for_job
                 actor = next((u for u in list_users() if u["id"] == command["owner_id"] and not u.get("disabled")), None)
                 if actor is None:
                     raise PermissionError("The MD source request's account is unavailable.")

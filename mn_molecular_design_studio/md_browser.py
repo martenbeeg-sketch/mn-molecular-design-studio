@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import re
 
-from mn_molecular_design_studio.md_results_ui import _safe_artifact_path, _safe_relative_parts
+from mn_molecular_design_studio.md_artifacts import safe_artifact_path, safe_relative_parts
 from mn_molecular_design_studio.database_browser_labels import tool_label
 
 
@@ -190,6 +190,47 @@ def report_label(observation):
     ) if value)
 
 
+def experiment_overview(observations):
+    """Build the MD overview from authorized SQL evidence without opening run artifacts."""
+    preparations = {}
+    for observation in observations:
+        target = observation["context"].get("target_provenance") or {}
+        for preparation in target.get("preparations") or []:
+            if isinstance(preparation, dict) and preparation.get("run_id"):
+                preparations.setdefault(preparation["run_id"], preparation)
+
+    analyses = {}
+    for row in report_choices(observations, category="analysis"):
+        context = row["context"]
+        identifier = context.get("analysis_run_id") or row["run_id"]
+        analyses.setdefault(identifier, {"run_id": identifier,
+            "recorded_at": context.get("source_completed_at") or row["created_at"]})
+
+    energies = []
+    for row in observations:
+        namespace = row["namespace"]
+        value = row["metrics"].get("delta_g_bind_kcal_mol")
+        if namespace not in {"md.mmgbsa.gb", "md.mmgbsa.pb"} or value is None:
+            continue
+        context = row["context"]
+        source_id = context.get("source_production_run_id")
+        energies.append({
+            "replica": context.get("replica_index"),
+            "method": "MM/PBSA" if namespace.endswith(".pb") else "MM/GBSA",
+            "delta_g_bind_kcal_mol": value,
+            "source_segment_ids": list(endpoint_segments(context)) or ([source_id] if source_id else []),
+            "run_id": context.get("endpoint_run_id"),
+        })
+    energies.sort(key=lambda row: (len(row["source_segment_ids"]) < 2,
+        str(row["replica"]), row["run_id"] or "", row["method"]))
+    return {
+        "preparations": list(preparations.values()),
+        "production": experiment_production(observations),
+        "analyses": list(analyses.values()),
+        "endpoint_energies": energies,
+    }
+
+
 def cache_key(source, relative):
     return hashlib.sha256(json.dumps([*source, relative], separators=(",", ":")).encode()).hexdigest()
 
@@ -219,7 +260,7 @@ class MDArtifactReader:
 
     def text(self, relative, description="MD artifact", *, expected=""):
         self._authorize()
-        parts = _safe_relative_parts(relative)
+        parts = safe_relative_parts(relative)
         relative = "/".join(parts)
         if Path(relative).suffix.lower() not in {".json", ".csv", ".pdb", ".cif", ".sdf"}:
             raise ValueError("Only small analysis reports and structure snapshots can be opened here.")
@@ -255,7 +296,7 @@ class MDArtifactReader:
                 run_root = (root / self.source[1] / self.source[2]).resolve()
                 if not run_root.is_relative_to(root):
                     raise ValueError("MD run path escapes managed Results storage.")
-                path = _safe_artifact_path(run_root, relative)
+                path = safe_artifact_path(run_root, relative)
                 if path.stat().st_size > MAX_ARTIFACT_BYTES:
                     raise ValueError("MD report exceeds the inline size limit.")
                 payload = self._bounded_bytes(retained_artifact_file(run_root, path))

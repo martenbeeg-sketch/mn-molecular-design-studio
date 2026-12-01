@@ -9,6 +9,12 @@ from mn_molecular_design_studio.data_browser import (
 from mn_molecular_design_studio.database_browser_labels import target_construct_label, tool_label
 
 
+SCIENTIFIC_ROOT_LABELS = {
+    "targets": "Targets", "ligands": "Compounds", "projects": "Projects",
+    "campaigns": "Campaigns & runs", "collections": "Libraries & datasets",
+}
+
+
 def _reference_families(index, scopes):
     targets = [scope for scope in scopes.values() if scope["parent"] == "targets" and scope["subject"].get("type") == "protein"
                and scope["subject"].get("sequence") and not scope["subject"].get("target_pdb_id")
@@ -60,10 +66,10 @@ def is_dataset(group):
         and not origin.get("saved_selection") and not (origin.get("task_group") == "design" and origin.get("run_id")))
 
 
-def scientific_scopes(index, projects):
+def scientific_scopes(index, projects, *, expand_projects=True):
     scopes = folder_scopes(index, projects)
-    scopes["collections"]["label"] = "Libraries & datasets"
-    scopes["ligands"]["label"] = "Compounds"
+    for identifier, label in SCIENTIFIC_ROOT_LABELS.items():
+        scopes[identifier]["label"] = label
     for identifier, scope in list(scopes.items()):
         if scope.get("route") == "project":
             scope["route"] = "scientific-project"
@@ -77,7 +83,7 @@ def scientific_scopes(index, projects):
             del scopes[identifier]
     _reference_families(index, scopes)
     for scope in list(scopes.values()):
-        if scope.get("route") == "scientific-project":
+        if expand_projects and scope.get("route") == "scientific-project":
             expand_project(scopes, index, scope)
             scope["loaded"] = True
         elif not scope["parent"]:

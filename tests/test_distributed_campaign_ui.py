@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 
-from mn_molecular_design_studio.distributed_campaign_ui import campaign_context_for_job
+from mn_molecular_design_studio.distributed_campaign_results import campaign_context_for_job
 from mn_molecular_design_studio.cluster import config as cluster_config
 from mn_molecular_design_studio.cluster import ui as cluster_ui
 
@@ -101,6 +102,18 @@ def test_follow_up_projection_separates_dispatch_inference_measurements_and_acce
     assert candidate["worker"] == "worker-uuid"
     assert candidate["worker_run_id"] == "source-run-1"
     assert candidate["attempt_id"] == "attempt-1"
+
+
+def test_job_inspection_exposes_campaign_evidence_without_the_renderer(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.services import local_automation
+
+    root = _campaign_fixture(tmp_path / "followup", with_index=True)
+    monkeypatch.setitem(sys.modules, "mn_molecular_design_studio.distributed_campaign_ui", None)
+    monkeypatch.setattr(local_automation, "resolve_job", lambda *args, **kwargs: {"run_dir": str(root)})
+
+    inspected = local_automation.inspect_job("followup")
+    assert inspected["distributed_campaign_context"] == campaign_context_for_job(root)
+    assert inspected["distributed_campaign_context"]["accepted_count"] == 1
 
 
 def test_campaign_context_projects_deferred_worker_batches_as_counts_and_references(tmp_path):

@@ -62,7 +62,7 @@ def inspect_clustering_pipeline(job):
     run_dir = Path(job["run_dir"])
     graph = read_json_raw(run_dir / "graph_snapshot.json")
     nodes = {row["id"]: row["data"] for row in graph.get("nodes", [])}
-    if set(row["kind"] for row in nodes.values()) - {"foldseek", "molecule_source", "filter", "results"}:
+    if any(row.get("kind") not in {"foldseek", "molecule_source", "filter", "results"} for row in nodes.values()):
         return None
     foldseek = [node_id for node_id, row in nodes.items() if row["kind"] == "foldseek"]
     if len(foldseek) != 1:

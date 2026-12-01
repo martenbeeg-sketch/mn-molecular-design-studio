@@ -1061,9 +1061,9 @@ def _tile_output(kind: str, child: Path, target: dict, *, owner_id: str, project
     elif tile.output == "analysis":
         output.update(_child_analysis_output(child, target))
     elif tile.output == "md_trajectory":
-        from mn_molecular_design_studio.md_analysis_ui import _source_options_for_job
+        from mn_molecular_design_studio.md_sources import discover_source_options
         from mn_molecular_design_studio.md_pipeline import source_output
-        options = _source_options_for_job({"run_dir": str(child)})
+        options = discover_source_options({"run_dir": str(child)})
         if len(options) != 1:
             raise ValueError("Connect Saved MD run to choose the production segment explicitly.")
         option = options[0]
