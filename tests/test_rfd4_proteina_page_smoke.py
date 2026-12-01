@@ -148,7 +148,8 @@ def test_folding_page_switches_between_sequence_and_structure():
     assert not app.button(key="rfd4-submit").disabled
     app.radio[0].set_value("Structure").run()
     assert not app.exception
-    assert any(widget.label == "Enter PDB Code" for widget in app.text_input)
+    assert any(widget.label == "Saved protein structure" for widget in app.selectbox)
+    assert any(button.label == "Import protein in Datasets" for button in app.button)
     assert not app.button(key="rfd4-submit").disabled
 
 

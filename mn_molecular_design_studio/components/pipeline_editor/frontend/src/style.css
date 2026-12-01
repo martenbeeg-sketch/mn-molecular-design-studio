@@ -137,3 +137,84 @@ button.palette-card-content[draggable=true]{cursor:grab}
   .tool-palette{width:215px;max-width:43%;padding-left:7px;padding-right:7px}
   .palette-filters{grid-template-columns:minmax(0,1fr)}
 }
+
+:root {
+  --studio-accent: #28674d;
+  --studio-accent-ink: #fff;
+  --studio-background: #f6f6f6;
+  --studio-field: #fff;
+  --studio-surface: var(--studio-field);
+  --studio-ink: #202426;
+  --studio-muted: color-mix(in srgb, var(--studio-ink) 73%, var(--studio-surface));
+  --studio-border: color-mix(in srgb, var(--studio-ink) 21%, var(--studio-surface));
+  --studio-hover: color-mix(in srgb, var(--studio-accent) 9%, var(--studio-surface));
+  --studio-font: ui-sans-serif, system-ui, sans-serif;
+  --studio-radius: 0.4375rem;
+  font-family: var(--studio-font), ui-sans-serif, system-ui, sans-serif;
+  color: var(--studio-ink);
+}
+[data-studio-theme="dark"] {
+  color-scheme: dark;
+  --studio-accent: #82c9a8;
+  --studio-accent-ink: #10251c;
+  --studio-background: #181b20;
+  --studio-field: #24282d;
+  --studio-ink: #f2f4f3;
+}
+body { background: var(--studio-background); }
+.editor-toolbar, .canvas-footer, .node-inspector, .canvas-empty,
+.palette-card, .palette-design-binder, .studio-node {
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+}
+.editor-shell, .editor-toolbar, .editor-heading, .template-starting-points,
+.canvas-footer, .node-inspector, .node-library, .palette-controls, .node-sockets {
+  border-color: var(--studio-border);
+}
+.editor-shell { border-radius: var(--studio-radius); }
+.canvas-actions, .tool-palette, .palette-controls {
+  background: var(--studio-background);
+}
+.flow-region { background: color-mix(in srgb, var(--studio-background) 72%, var(--studio-surface)); }
+.toolbar-title { gap: 0.65rem; }
+.editor-heading .pipeline-name-input {
+  color: var(--studio-ink);
+  background: var(--studio-field);
+  border-color: var(--studio-border);
+  border-radius: var(--studio-radius);
+  font-size: 15px;
+}
+.editor-heading .library-back, .toolbar-actions button {
+  font-size: 12px;
+  min-height: 32px;
+}
+.toolbar-actions button, .template-starting-points select,
+.palette-controls input, .palette-controls select, .connection-panel button {
+  color: var(--studio-ink);
+  background: var(--studio-surface);
+  border-color: var(--studio-border);
+  border-radius: var(--studio-radius);
+}
+.palette-controls input, .palette-controls select { background: var(--studio-field); }
+.toolbar-actions button:hover:not(:disabled), .toolbar-actions button[aria-pressed="true"],
+.connection-panel button:hover:not(:disabled) {
+  background: var(--studio-hover);
+  border-color: var(--studio-accent);
+}
+.toolbar-actions .run-button:not(:disabled) {
+  background: var(--studio-accent);
+  border-color: var(--studio-accent);
+  color: var(--studio-accent-ink);
+}
+.toolbar-actions .run-button:hover:not(:disabled) { filter: brightness(0.94); }
+.toolbar-actions .run-button:disabled { background: var(--studio-field); color: var(--studio-muted); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline-color: var(--studio-accent); }
+.draft-chip, .node-socket-row { background: var(--studio-background); }
+.draft-chip { border-color: var(--studio-border); color: var(--studio-muted); }
+.node-socket-row[data-linked="true"] { background: var(--studio-hover); }
+.canvas-footer, .canvas-empty p, .node-summary, .palette-filter-bar span, .palette-empty,
+.palette-controls label, .palette-card-description, .palette-card-ports, .node-inspector p,
+.node-socket-heading, .node-socket-text small, .connection-panel small { color: var(--studio-muted); }
+.palette-group, .node-socket-text strong, .canvas-footer button { color: var(--studio-ink); }
+.palette-group:hover, button.palette-card-content:hover, button.palette-card-content:focus-visible,
+.palette-card-ports b { background: var(--studio-hover); }

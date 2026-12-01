@@ -19,7 +19,6 @@ def render_workspace_navigation(user, *, development=False):
     if st.session_state.get("page") == "Pipeline Builder":
         st.session_state["page"] = "Pipelines"
     st.markdown("""<style>
-        [data-testid="stSidebar"] { background: #f7f8f7; }
         [data-testid="stSidebar"] [class*="st-key-nav-"] button {
             min-height: 2.65rem; justify-content: flex-start; border: 0;
             border-radius: 0.65rem; padding: 0.4rem 0.65rem;

@@ -64,30 +64,16 @@ def store_json_structures(uploaded, owner_id: str) -> list[Path]:
 
 def render_setup(schema: dict, *, owner_id: str, header, project_selector, submit) -> None:
     st.html("""<style>
-    .block-container {max-width:1240px!important;padding-top:1.5rem!important}
     .st-key-rfd3-surface {--rfd-green:#27674e;--rfd-ink:#163d31;--rfd-mint:#edf6f0}
     .st-key-rfd3-surface .rfd3-heading {text-align:center;padding:.5rem 0 1.7rem}
     .st-key-rfd3-surface .rfd3-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#658677;margin-bottom:.7rem}
     .st-key-rfd3-surface .rfd3-heading h1 {font-size:2.1rem;color:#173d31;margin:0;font-weight:700;letter-spacing:-.04em}
     .st-key-rfd3-surface .rfd3-heading p {font-size:.92rem;color:#6c8276;margin:.65rem auto .6rem;max-width:570px;line-height:1.6}
     .st-key-rfd3-surface .rfd3-meta {font-size:.73rem;color:#789084}
-    .st-key-rfd3-surface [data-testid="stVerticalBlockBorderWrapper"] {border-color:#d7e6dc!important;border-radius:12px!important}
     .st-key-rfd3-input-card {padding:1.3rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.5rem 0 .8rem}
     .st-key-rfd3-sampling-card {padding:1.1rem 1.3rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.3rem 0 .6rem}
     .st-key-rfd3-surface .rfd3-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .8rem}
     .st-key-rfd3-surface .rfd3-task-description {color:#537260;font-size:.88rem;line-height:1.5;margin:.2rem 0 .4rem}
-    .st-key-rfd3-surface [data-variant="pills"] {border-radius:7px!important;border:1px solid #c2d9cc!important;background:#f7faf8;color:#38614e!important;min-height:2.6rem;padding:.45rem .9rem!important;font-size:.84rem!important;box-shadow:none!important}
-    .st-key-rfd3-surface [data-variant="pills"][aria-checked="true"] {background:#27674e!important;color:white!important;border-color:#27674e!important}
-    .st-key-rfd3-surface [data-testid="stTextInput"] input, .st-key-rfd3-surface [data-testid="stNumberInput"] input, .st-key-rfd3-surface textarea {background:#f5f9f6!important;color:#193e30!important}
-    .st-key-rfd3-surface [data-baseweb="input"], .st-key-rfd3-surface [data-baseweb="textarea"] {border-color:#dce7df!important;border-radius:7px!important;background:#f5f9f6!important}
-    .st-key-rfd3-surface [data-baseweb="tag"] {background:#e0eee5!important;color:#27674e!important}
-    .st-key-rfd3-surface [data-testid="stButton"] button {border-radius:7px!important;color:#27674e;border-color:#bad2c3}
-    .st-key-rfd3-surface [data-testid="stButton"] button:hover {background:#edf6f0!important;border-color:#659d7d!important;color:#1d5039!important}
-    .st-key-rfd3-surface button[kind="primary"] {background:#27674e!important;border-color:#27674e!important;color:#fff!important;min-height:2.8rem}
-    .st-key-rfd3-surface button[kind="primary"]:disabled {background:#99b8a5!important;border-color:#99b8a5!important;color:#fff!important}
-    .st-key-rfd3-surface [data-testid="stExpander"] {border-color:#d7e6dc!important;border-radius:8px!important;background:#fcfefc}
-    .st-key-rfd3-surface [data-testid="stFileUploaderDropzone"] {background:#f3f8f5!important;border:1px dashed #b9d2c2!important;border-radius:8px}
-    .st-key-rfd3-surface [role="radio"][aria-checked="true"] {background:#27674e!important;border-color:#27674e!important;color:#fff!important}
     .st-key-rfd3-surface [data-testid="stCaptionContainer"] {color:#7c8f82}
     </style>""")
     with st.container(key="rfd3-surface"):

@@ -182,8 +182,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         st.rerun()
 
     st.html("""<style>
-      .block-container{max-width:800px!important;padding:1rem 1.15rem 2rem!important;margin:0 auto!important}
-      [data-testid="stMainBlockContainer"]{background:#fff;border:1px solid #d9ddda;border-radius:11px;box-shadow:0 2px 8px rgba(16,24,40,.08);padding:1.1rem 1.35rem 1.5rem}
       .bioemu2-heading{text-align:center;margin:.15rem auto .8rem}
       .bioemu2-heading h1{font-size:1.9rem;color:#17191b;margin:0 0 .35rem;font-weight:650;letter-spacing:-.025em}
       .bioemu2-heading .badge{display:inline-block;vertical-align:middle;margin-left:.35rem;padding:.16rem .48rem;border-radius:1rem;background:#28674d;color:#fff;font-size:.62rem;font-weight:700;letter-spacing:.02em}
@@ -194,13 +192,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
       .bioemu2-note{padding:.75rem .95rem;border-radius:7px;background:#edf5f0;color:#315d47;line-height:1.55}
       .bioemu2-project-reminder{font-size:.78rem;color:#7b858b;margin:-.15rem 0 .65rem}
       .bioemu2-examples-title{font-size:.78rem;font-weight:700;letter-spacing:.05em;color:#33424b;margin:.7rem 0 .45rem}
-      .st-key-bioemu2-task-mode-v2 button[aria-pressed="true"]{background:#e8ece9!important;color:#20332a!important;border-color:#cfd8d2!important;box-shadow:none!important}
-      .st-key-bioemu2-task-mode-v2 button[aria-pressed="false"]{background:#fff!important;color:#40505a!important;border-color:#d5d9d7!important}
-      [data-testid="stVerticalBlockBorderWrapper"]{border-color:#d9ddda!important;border-radius:9px!important}
-      [data-testid="stButton"] button{border-radius:7px!important}
-      button[kind="primary"]{background:#28674d!important;border-color:#28674d!important;color:white!important;border-radius:7px!important}
-      button[kind="primary"]:disabled{background:#91b5a4!important;border-color:#91b5a4!important;color:white!important}
-      [data-testid="stTextArea"] textarea{border-radius:7px!important}
     </style>""")
     st.markdown(
         '<div class="bioemu2-heading"><h1>BioEmu 2 <span class="badge">NEW</span>'

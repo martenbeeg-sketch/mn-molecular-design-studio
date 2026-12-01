@@ -1,0 +1,29 @@
+[theme]
+primaryColor = "#28674d"
+backgroundColor = "#f6f6f6"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#202426"
+borderColor = "#d2d2d2"
+dataframeHeaderBackgroundColor = "#edf5f0"
+linkColor = "#28674d"
+baseRadius = "0.375rem"
+buttonRadius = "0.4375rem"
+showWidgetBorder = true
+showSidebarBorder = true
+
+[theme.sidebar]
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f6f6f6"
+
+[theme.dark]
+primaryColor = "#82c9a8"
+backgroundColor = "#181b20"
+secondaryBackgroundColor = "#24282d"
+textColor = "#f2f4f3"
+borderColor = "#41484a"
+dataframeHeaderBackgroundColor = "#25382f"
+linkColor = "#82c9a8"
+
+[theme.dark.sidebar]
+backgroundColor = "#24282d"
+secondaryBackgroundColor = "#181b20"

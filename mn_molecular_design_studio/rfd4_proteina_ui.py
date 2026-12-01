@@ -107,8 +107,6 @@ def _load_example_inputs(example: str, owner_id: str) -> None:
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, folding=False) -> None:
     st.html("""<style>
-    .block-container {max-width:732px!important;padding:1rem 1.5rem 2rem!important;margin:0 auto!important}
-    [data-testid="stAppViewContainer"] {background:#f6f6f6!important} [data-testid="stMainBlockContainer"] {background:transparent;border:0;border-radius:0;box-shadow:none;padding:1.5rem 1.5rem 2rem}
     .st-key-rfd4-surface {--rfd4-green:#28674d;--rfd4-ink:#202426;--rfd4-mint:#edf5f0}
     .st-key-rfd4-surface .rfd4-heading {text-align:center;padding:.5rem 0 .55rem}
     .st-key-rfd4-surface .rfd4-heading h1 {font-size:24px;color:#17191b;margin:0;font-weight:700;letter-spacing:-.025em}
@@ -118,28 +116,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, foldi
     .st-key-rfd4-surface .rfd4-heading p {font-size:14px;color:#4c4c4c;margin:1rem auto .45rem;max-width:700px;line-height:1.5}
     .st-key-rfd4-surface .rfd4-meta {font-size:12px;color:#777;margin-top:1.15rem}
     .st-key-rfd4-surface .rfd4-project-reminder {font-size:.78rem;color:#7b858b;margin:-.15rem 0 .65rem}
-    .st-key-rfd4-surface [data-testid="stVerticalBlockBorderWrapper"] {border-color:#d9ddda!important;border-radius:9px!important}
-    .st-key-rfd4-surface [data-testid="stButton"] button {border-radius:7px!important}
-    .st-key-rfd4-surface button[kind="primary"] {background:#28674d!important;border-color:#28674d!important;color:#fff!important;min-height:2.6rem}
-    .st-key-rfd4-surface button[kind="primary"]:disabled {background:#91b5a4!important;border-color:#91b5a4!important;color:#fff!important}
-    .st-key-rfd4-surface [data-testid="stFileUploaderDropzone"] {background:#f3f8f5!important;border:1px dashed #b9d2c2!important;border-radius:8px}
-    .st-key-rfd4-surface [data-testid="stExpander"] {border-color:#d9ddda!important;border-radius:8px!important;background:#fff}
-    .st-key-rfd4-surface [data-testid="stTextArea"] textarea {font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.83rem}
-    .st-key-rfd4-surface [data-testid="stTabs"] button[aria-selected="true"] {color:#28674d!important;border-bottom-color:#28674d!important}
-    .st-key-rfd4-surface button[data-variant="pills"] {border-radius:0!important;border:1px solid #d5d5d5!important;background:transparent!important;color:#686868!important;padding:7px 12px!important;min-height:38px!important;font-weight:400!important}
-    .st-key-rfd4-surface button[data-variant="pills"][data-selected="true"] {background:#28674d!important;color:white!important;border-color:#28674d!important}
-    .st-key-rfd4-surface [data-testid="stWidgetLabel"] p {font-size:16px!important;font-weight:600!important;color:#202426!important}
-    .st-key-rfd4-surface [data-testid="stPills"] [role="radiogroup"] {gap:4px!important}
-    .st-key-rfd4-surface [data-testid="stExpander"] {background:transparent!important}
-    .st-key-rfd4-surface [data-testid="stPopover"] button {background:transparent;border:0;font-size:12px;color:#686868}
     .st-key-rfd4-surface input {font-size:14px!important}
-    .st-key-rfd4-surface [data-baseweb="input"], .st-key-rfd4-surface [data-baseweb="textarea"], .st-key-rfd4-surface [data-baseweb="select"] > div {background:transparent!important;border:1px solid #d2d2d2!important;border-radius:5px!important}
-    .st-key-rfd4-surface [data-baseweb="base-input"], .st-key-rfd4-surface input {background:transparent!important}
-    .st-key-rfd4-surface [data-testid="stNumberInput"] button {display:none}
-    .st-key-rfd4-surface [data-testid="stFileUploaderDropzone"] {min-height:100px;justify-content:center;background:transparent!important;border:1px dashed #c8c8c8!important}
-    .st-key-rfd4-surface button[data-variant="pills"] p {font-size:16px!important}
-    .st-key-rfd4-surface [data-testid="stTextInputRootElement"], .st-key-rfd4-surface [data-testid="stTextAreaRootElement"], .st-key-rfd4-surface [data-testid="stNumberInputContainer"], .st-key-rfd4-surface [data-testid="stMultiSelect"] [role="group"]:has(> [data-testid="stMultiSelectTagsContainer"]), .st-key-rfd4-surface [data-testid="stSelectbox"] [role="combobox"] {background:transparent!important;border:1px solid #d2d2d2!important;border-radius:5px!important}
-    .st-key-rfd4-surface [data-tag] {background:#28674d!important}
     </style>""")
     with st.container(key="rfd4-surface"):
         _render_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit, folding=folding)

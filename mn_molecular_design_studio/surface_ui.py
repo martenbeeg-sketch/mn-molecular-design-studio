@@ -70,24 +70,13 @@ SURFACE_TOOLS = {
 
 
 _STYLE = """<style>
-.block-container{max-width:1240px!important;padding-top:2.3rem!important}
 .st-key-surface-tool-surface{--surface-green:#27674e;--surface-mint:#edf6f0}
 .st-key-surface-tool-surface .surface-heading{text-align:center;padding:.3rem 0 1.15rem}
 .st-key-surface-tool-surface .surface-eyebrow{font-size:.68rem;letter-spacing:.12em;font-weight:650;color:#698575}
 .st-key-surface-tool-surface h1{font-size:2.05rem;color:#173d31;letter-spacing:-.035em;margin:.45rem 0}
 .st-key-surface-tool-surface .surface-heading p{font-size:.92rem;color:#718478;margin:.55rem auto;max-width:620px}
 .st-key-surface-tool-surface .surface-version{color:#7c9284;font-size:.75rem}
-.st-key-surface-tool-surface [data-testid="stVerticalBlockBorderWrapper"]{border-color:#d7e6dc!important;border-radius:12px!important}
 .st-key-surface-tool-surface .surface-section{font-size:.72rem;font-weight:650;letter-spacing:.09em;color:#5b7b67;margin:.1rem 0 .8rem}
-.st-key-surface-tool-surface [data-baseweb="input"],.st-key-surface-tool-surface [data-baseweb="textarea"],.st-key-surface-tool-surface [data-baseweb="select"]>div{background:#f4f8f5!important;border-color:#d7e6dc!important;border-radius:7px!important}
-.st-key-surface-tool-surface [data-testid="stExpander"]{border-color:#d7e6dc!important;border-radius:8px!important;background:#fcfefc}
-.st-key-surface-tool-surface [data-testid="stFileUploaderDropzone"]{background:#f3f8f5!important;border:1px dashed #b9d2c2!important;border-radius:8px}
-.st-key-surface-tool-surface [data-testid="stButton"] button{border-radius:999px!important;border-color:#bad2c3;color:#27674e}
-.st-key-surface-tool-surface [data-testid="stButton"] button[kind="primary"]{background:#2f6b50!important;border-color:#2f6b50!important;color:white!important}
-.st-key-surface-tool-surface [data-testid="stButton"] button[kind="primary"]:hover{background:#24553e!important;border-color:#24553e!important}
-.st-key-surface-tool-surface [data-testid="stButton"] button:disabled{opacity:.58}
-.st-key-surface-tool-surface [role="radio"][aria-checked="true"]{background:#2f6b50!important;border-color:#2f6b50!important;color:white!important}
-.st-key-surface-tool-surface [data-baseweb="tag"]{background:#e0eee5!important;color:#27674e!important}
 </style>"""
 
 _SCORE_COLOR_PARAMS = {

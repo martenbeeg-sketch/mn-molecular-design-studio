@@ -803,12 +803,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
       .st-key-pipeline-node-form .node-form-heading h2{margin:.3rem 0;color:#173d31;font-size:1.9rem;letter-spacing:-.035em}
       .st-key-pipeline-node-form .node-form-heading p{margin:.5rem auto;color:#718478;font-size:.9rem;max-width:640px}
       .st-key-pipeline-node-form .node-form-eyebrow{color:#688974;text-transform:uppercase;font-size:.68rem;letter-spacing:.12em}
-      .st-key-pipeline-node-form [data-testid="stVerticalBlockBorderWrapper"]{border-color:#d7e6dc!important;border-radius:12px!important}
-      .st-key-pipeline-node-form [data-baseweb="input"],.st-key-pipeline-node-form [data-baseweb="select"]>div{background:#f3f8f5!important;border-color:#d7e6dc!important}
-      .st-key-pipeline-node-form [data-testid="stExpander"]{border-color:#d7e6dc!important;border-radius:8px!important;background:#fcfefc}
-      .st-key-pipeline-node-form [data-testid="stButton"] button{border-radius:7px!important;border-color:#bad2c3;color:#27674e}
-      .st-key-pipeline-node-form button[kind="primary"]{background:#27674e!important;color:white!important;border-color:#27674e!important}
-      .st-key-pipeline-node-form [data-baseweb="tag"]{background:#e0eee5!important;color:#27674e!important}
     </style>''')
     with st.container(key="pipeline-node-form"):
         st.html(f'<div class="node-form-heading"><div class="node-form-eyebrow">{escape(spec["category"])} · Pipeline step</div>'

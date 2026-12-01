@@ -5,6 +5,7 @@ import {frameBounds, originalConnection, projectGroups, pruneGroups} from './can
 import {ConnectionPanel} from './connectionPanel.jsx';
 import {ToolPalette, artifactLabel, compatibleInlets, portsFor} from './toolPalette.jsx';
 import {CollapsedGroup, Frame, RoundOutline} from './workspaceBlocks.jsx';
+import {applyStudioTheme} from './studioTheme.js';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 
@@ -408,7 +409,7 @@ function Editor({args}){
     <header className="editor-toolbar">
       <div className="editor-heading">
         <div className="toolbar-title">
-          <button className="library-back" onClick={()=>emit('library')}>‹ Pipeline library</button>
+          <button className="library-back" onClick={()=>emit('library')}>← Pipeline library</button>
           <input className="pipeline-name-input" aria-label={args.shared_template?'Template name':'Pipeline name'} value={pipelineName} readOnly={readOnly}
             onChange={event=>setPipelineName(event.target.value)}
             onBlur={()=>setPipelineName(name=>name.trim()||'Untitled pipeline')} title={args.shared_template?'Template name':'Pipeline name'}/>
@@ -421,6 +422,7 @@ function Editor({args}){
             </> : <>
               <button onClick={()=>emit('versions')}>Versions</button>
               <button onClick={()=>emit('runs')}>Runs</button>
+              <button onClick={()=>emit('save')}>Save</button>
               <button className="run-button" disabled={!nodes.length} title={!nodes.length?'Add a step before setting up a run':'Review inputs and execution before submitting'}
                 onClick={()=>emit('run')}>Run setup →</button>
             </>}
@@ -458,7 +460,6 @@ function Editor({args}){
         {!args.shared_template && <>
           <button title="Configure campaign objective and stopping limits" onClick={()=>emit('campaign')}>Campaign</button>
           <button title="Configure workstation, GPU and batching defaults" onClick={()=>emit('resources')}>Pipeline settings</button>
-          <button onClick={()=>emit('save')}>Save</button>
           <button onClick={()=>emit('save_as')}>Save as…</button>
           {args.can_edit_templates && <button disabled={!nodes.length} onClick={()=>emit('save_template')}>Save as shared template</button>}
         </>}
@@ -488,7 +489,7 @@ function Editor({args}){
           onPaneClick={()=>{setSelection(null);if(panel==='group'||panel==='connections')setPanel('');}}
           onEdgeDoubleClick={readOnly?undefined:(_,edge)=>{pushHistory();setEdges(es=>es.filter(e=>e.id!==edge.id));}}
           onMoveEnd={(_,v)=>{viewport.current=v;if(!readOnly)emit();}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28} defaultEdgeOptions={{type:'default',pathOptions:{curvature:.12},style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
-          <Background gap={24} size={1.2} color="#cad6cf"/><Controls showInteractive={false} fitViewOptions={{padding:fitPadding,maxZoom:1}}/>{showMap&&<MiniMap style={{pointerEvents:'none'}} nodeColor={n=>catalog[n.data.kind]?.color||'#799687'} maskColor="rgba(246,249,246,.72)"/>}
+          <Background gap={24} size={1.2} color="var(--studio-border)"/><Controls showInteractive={false} fitViewOptions={{padding:fitPadding,maxZoom:1}}/>{showMap&&<MiniMap style={{pointerEvents:'none'}} nodeColor={n=>catalog[n.data.kind]?.color||'#799687'} maskColor="color-mix(in srgb, var(--studio-surface) 72%, transparent)"/>}
         </ReactFlow>
         {!nodes.length&&<div className="canvas-empty"><h2>Your pipeline starts here</h2>
           <p>Add tools from the library{args.guided_setup?' or start with a connected workflow.':'.'}</p>
@@ -527,7 +528,10 @@ function Editor({args}){
   </div>;
 }
 
-let mounted=false;
 const root=createRoot(document.getElementById('root'));
-window.addEventListener('message',event=>{if(event.data.type==='streamlit:render'){const args=event.data.args;root.render(<ReactFlowProvider><Editor args={args}/></ReactFlowProvider>);mounted=true;}});
+window.addEventListener('message', event => {
+  if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
+  applyStudioTheme(event.data.theme);
+  root.render(<ReactFlowProvider><Editor args={event.data.args}/></ReactFlowProvider>);
+});
 post('streamlit:componentReady',{apiVersion:1});post('streamlit:setFrameHeight',{height:760});

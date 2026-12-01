@@ -27,17 +27,7 @@ STYLE='''<style>
  .gen-eyebrow,.gen-section{font-size:.7rem;font-weight:600;letter-spacing:.11em;color:#658572;text-transform:uppercase}
  .gen-section{margin:.9rem 0 .7rem}.gen-version{font-size:.73rem;color:#82958a}
  .gen-mode{display:inline-block;border:1px solid #bdd4c6;color:#27674e;background:#edf6f0;border-radius:6px;padding:.35rem .8rem;font-size:.78rem}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stButton] button{border-radius:6px!important;border-color:#b7d0c0!important;color:#27674e;box-shadow:none!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stButton] button:hover{border-color:#69977c!important;background:#f0f7f2!important;color:#174d32!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) button[kind=primary]{background:#27674e!important;border-color:#27674e!important;color:white!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) button[kind=primary]:disabled{background:#a4c0ae!important;color:white!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-variant=pills]{border:1px solid #bfd5c7!important;border-radius:6px!important;background:#fbfdfb;color:#38634c!important;padding:.45rem .85rem!important;min-height:2.5rem!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-variant=pills]:is([aria-checked=true],[aria-pressed=true]){background:#27674e!important;color:#fff!important;border-color:#27674e!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-baseweb=input],:is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-baseweb=textarea],:is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-baseweb=select]>div{border-color:#d5e2d8!important;background:#f3f7f4!important;border-radius:6px!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) :is(input,textarea){background:#f3f7f4!important;color:#243e30!important}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-baseweb=tag]{background:#e0eee5!important;color:#27674e!important}
  :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stExpander]{border-color:#d6e3da!important;border-radius:7px!important;background:#fcfefc}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stFileUploaderDropzone]{border:1px dashed #bad1c1!important;background:#f5f9f6!important;border-radius:8px}
  [class*=st-key-generator][class*=-sampling-card]{padding:1rem 1.2rem!important;background:#f3f8f5;border:1px solid #d8e6dc;border-radius:10px;margin:.7rem 0}
  [class*=st-key-generator][class*=-input-card]{padding:1rem 1.2rem!important;border:1px solid #dbe6de;border-radius:10px;background:white;margin:.6rem 0}
  :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stCaptionContainer]{color:#809186}
@@ -327,7 +317,6 @@ def render_setup(schema,*,owner_id,project_selector,submit):
     engine=next(k for k,v in inputs.WORKFLOWS.items() if v==schema['workflow']);spec=inputs.ENGINES[engine]
     prefix='generator-'+engine
     st.html(STYLE)
-    st.html('<style>.block-container{max-width:1120px!important;padding-top:1.4rem!important}</style>')
     with st.container(key='generator-surface'):
         if st.button('← Back to All tools',key=prefix+'-back'):
             st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()

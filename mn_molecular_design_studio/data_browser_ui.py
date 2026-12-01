@@ -409,7 +409,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if database is None:
         configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
         database = ReadOnlyLibrary(Path(configured) if configured else None)
-    st.markdown('<style>[data-testid="stMainBlockContainer"]{padding:1.5rem 1.6rem;max-width:none}.stMarkdown h4{overflow-wrap:anywhere}</style>', unsafe_allow_html=True)
+    st.html('<style>.stMarkdown h4{overflow-wrap:anywhere}</style>')
     destination = database_destination(st.session_state)
     if destination and destination.get("foldseek_members"):
         st.session_state["data-browser-foldseek-selection"] = {

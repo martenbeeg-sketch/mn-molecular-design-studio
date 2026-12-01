@@ -1714,7 +1714,6 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                             read_only_projects=(), execution_available=True, search_cluster_runs=None,
                             library_catalog_available=True, save_project_selector=None, can_edit_templates=False,
                             database_user=None):
-    st.markdown("<style>.block-container{max-width:1900px;padding-top:3.75rem} [data-testid=stMainBlockContainer]{padding-left:2rem;padding-right:2rem}</style>", unsafe_allow_html=True)
     template_key = _TEMPLATE_VIEW_PREFIX + "-open"
     opened_template = st.session_state.get(template_key)
     template_read_only = bool(opened_template and not can_edit_templates)
@@ -1865,6 +1864,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                 if opened_template:
                     st.session_state[prefix + "-restore-viewport"] = True
                 st.rerun()
+    from mn_molecular_design_studio.studio_layout import render_page_layout
+
+    render_page_layout("wide")
     value = _component()(graph=graph, catalog=editor_tool_catalog(), screening_positions=ACTIVE_LEARNING_LAYOUT,
                          connections=editor_connections(), round_outline=round_outline,
                          reset_token=reset_token, input_contexts={},

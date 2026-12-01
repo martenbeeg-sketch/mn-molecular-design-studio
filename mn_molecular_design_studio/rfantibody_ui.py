@@ -136,27 +136,15 @@ def _load_mimosa_paper_example_from_button(owner_id: str, example_id: str) -> No
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
     st.html("""<style>
-    .block-container {max-width:1240px!important;padding-top:1.5rem!important}
     .st-key-rfantibody-page {--rf-green:#2e6a50;--rf-ink:#173d31;--rf-mint:#eef6f1}
     .st-key-rfantibody-page .rfab-heading {text-align:center;padding:.45rem 0 1.35rem}
     .st-key-rfantibody-page .rfab-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#688575;margin-bottom:.6rem}
     .st-key-rfantibody-page .rfab-heading h1 {font-size:2.1rem;color:#173d31;margin:0;font-weight:700;letter-spacing:-.04em}
     .st-key-rfantibody-page .rfab-heading p {font-size:.92rem;color:#6c8276;margin:.55rem auto .45rem;max-width:600px;line-height:1.6}
     .st-key-rfantibody-page .rfab-meta {font-size:.73rem;color:#789084}
-    .st-key-rfantibody-page [data-testid="stVerticalBlockBorderWrapper"] {border-color:#d7e6dc!important;border-radius:12px!important}
     .st-key-rfab-input-card {padding:1.25rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.45rem 0 .75rem}
     .st-key-rfab-design-count-card {padding:1.05rem 1.25rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.35rem 0 .65rem}
     .st-key-rfantibody-page .rfab-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .7rem}
-    .st-key-rfantibody-page [data-variant="pills"] {border-radius:7px!important;border:1px solid #c2d9cc!important;background:#f7faf8;color:#38614e!important;min-height:2.55rem;padding:.4rem .85rem!important;font-size:.84rem!important;box-shadow:none!important}
-    .st-key-rfantibody-page [data-variant="pills"][aria-checked="true"] {background:#2e6a50!important;color:white!important;border-color:#2e6a50!important}
-    .st-key-rfantibody-page [data-testid="stTextInput"] input,.st-key-rfantibody-page [data-testid="stNumberInput"] input,.st-key-rfantibody-page textarea {background:#f5f9f6!important;color:#193e30!important}
-    .st-key-rfantibody-page [data-baseweb="input"],.st-key-rfantibody-page [data-baseweb="textarea"] {border-color:#dce7df!important;border-radius:7px!important;background:#f5f9f6!important}
-    .st-key-rfantibody-page [data-baseweb="tag"] {background:#e0eee5!important;color:#27674e!important}
-    .st-key-rfantibody-page [data-testid="stButton"] button {border-radius:7px!important;color:#27674e;border-color:#bad2c3}
-    .st-key-rfantibody-page [data-testid="stButton"] button:hover {background:#edf6f0!important;border-color:#659d7d!important;color:#1d5039!important}
-    .st-key-rfantibody-page button[kind="primary"] {background:#2e6a50!important;border-color:#2e6a50!important;color:#fff!important;min-height:2.8rem}
-    .st-key-rfantibody-page [data-testid="stExpander"] {border-color:#d7e6dc!important;border-radius:8px!important;background:#fcfefc}
-    .st-key-rfantibody-page [data-testid="stFileUploaderDropzone"] {background:#f3f8f5!important;border:1px dashed #b9d2c2!important;border-radius:8px}
     .st-key-rfantibody-page [data-testid="stCaptionContainer"] {color:#7c8f82}
     </style>""")
     with st.container(key="rfantibody-page"):

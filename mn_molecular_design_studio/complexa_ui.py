@@ -19,7 +19,6 @@ from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_vi
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
 STYLE = '''<style>
-.block-container{max-width:1240px!important;padding-top:3.25rem!important}
 .st-key-complexa-surface{--cx-green:#27674e;--cx-mint:#edf6f0}
 .st-key-complexa-surface .cx-heading{text-align:center;padding:.5rem 0 1.3rem}
 .st-key-complexa-surface .cx-eyebrow{font-size:.68rem;letter-spacing:.12em;font-weight:650;color:#698575}
@@ -28,19 +27,9 @@ STYLE = '''<style>
 .st-key-complexa-surface .cx-version{color:#7c9284;font-size:.75rem}
 .st-key-complexa-surface .cx-flow{display:flex;align-items:center;justify-content:center;gap:.6rem;flex-wrap:wrap;margin:1.1rem 0 1.4rem;font-size:.74rem;color:#67816e}
 .st-key-complexa-surface .cx-flow span{background:#edf6f0;border:1px solid #d6e5db;border-radius:6px;padding:.5rem .75rem;color:#38624b}
-.st-key-complexa-surface [data-testid="stVerticalBlockBorderWrapper"]{border-color:#d7e6dc!important;border-radius:12px!important}
 [class*="st-key-complexa"][class*="-input-card"],[class*="st-key-complexa"][class*="-sampling-card"]{padding:1.2rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.5rem 0 .7rem}
 [class*="st-key-complexa"][class*="-sampling-card"]{background:#f4f9f5}
 .st-key-complexa-surface .cx-section{font-size:.72rem;font-weight:650;letter-spacing:.09em;color:#5b7b67;margin:.1rem 0 .8rem}
-.st-key-complexa-surface [data-variant="pills"]{border:1px solid #bfd6c7!important;border-radius:7px!important;color:#38614e!important;background:#f6faf7;min-height:2.6rem;padding:.45rem .9rem!important;box-shadow:none!important}
-.st-key-complexa-surface [data-variant="pills"][aria-checked="true"]{background:#27674e!important;color:white!important;border-color:#27674e!important}
-.st-key-complexa-surface [data-baseweb="input"],.st-key-complexa-surface [data-baseweb="textarea"]{background:#f4f8f5!important;border-color:#d7e6dc!important;border-radius:7px!important}
-.st-key-complexa-surface [data-testid="stExpander"]{border-color:#d7e6dc!important;border-radius:8px!important;background:#fcfefc}
-.st-key-complexa-surface [data-testid="stFileUploaderDropzone"]{background:#f3f8f5!important;border:1px dashed #b9d2c2!important;border-radius:8px}
-.st-key-complexa-surface [data-testid="stButton"] button{border-radius:7px!important;border-color:#bad2c3;color:#27674e}
-.st-key-complexa-surface button[kind="primary"]{background:#27674e!important;border-color:#27674e!important;color:white!important;min-height:2.8rem}
-.st-key-complexa-surface button[kind="primary"]:disabled{background:#9bb9a7!important;border-color:#9bb9a7!important}
-.st-key-complexa-surface [data-baseweb="tag"]{background:#e0eee5!important;color:#27674e!important}
 </style>'''
 
 

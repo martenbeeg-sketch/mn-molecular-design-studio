@@ -33,7 +33,6 @@ def _load_example_inputs(owner_id: str) -> None:
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     st.html("""<style>
-    .block-container {max-width:1240px!important;padding-top:1.5rem!important}
     .st-key-rfpeptides-page {--rfp-green:#2e6a50;--rfp-ink:#173d31;--rfp-mint:#eef6f1}
     .st-key-rfpeptides-page .rfp-heading {text-align:center;padding:.45rem 0 1.3rem}
     .st-key-rfpeptides-page .rfp-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#688575;margin-bottom:.6rem}
@@ -43,16 +42,6 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
     .st-key-rfp-target-card {padding:1.2rem 1.25rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.45rem 0 .75rem}
     .st-key-rfp-count-card {padding:1.05rem 1.25rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.35rem 0 .65rem}
     .st-key-rfpeptides-page .rfp-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .7rem}
-    .st-key-rfpeptides-page [data-variant="pills"] {border-radius:7px!important;border:1px solid #c2d9cc!important;background:#f7faf8;color:#38614e!important;min-height:2.55rem;padding:.4rem .85rem!important;font-size:.84rem!important;box-shadow:none!important}
-    .st-key-rfpeptides-page [data-variant="pills"][aria-checked="true"] {background:#2e6a50!important;color:white!important;border-color:#2e6a50!important}
-    .st-key-rfpeptides-page [data-testid="stTextInput"] input,.st-key-rfpeptides-page [data-testid="stNumberInput"] input,.st-key-rfpeptides-page textarea {background:#f5f9f6!important;color:#193e30!important}
-    .st-key-rfpeptides-page [data-baseweb="input"],.st-key-rfpeptides-page [data-baseweb="textarea"] {border-color:#dce7df!important;border-radius:7px!important;background:#f5f9f6!important}
-    .st-key-rfpeptides-page [data-baseweb="tag"] {background:#e0eee5!important;color:#27674e!important}
-    .st-key-rfpeptides-page [data-testid="stButton"] button {border-radius:7px!important;color:#27674e;border-color:#bad2c3}
-    .st-key-rfpeptides-page [data-testid="stButton"] button:hover {background:#edf6f0!important;border-color:#659d7d!important;color:#1d5039!important}
-    .st-key-rfpeptides-page button[kind="primary"] {background:#2e6a50!important;border-color:#2e6a50!important;color:#fff!important;min-height:2.8rem}
-    .st-key-rfpeptides-page [data-testid="stExpander"] {border-color:#d7e6dc!important;border-radius:8px!important;background:#fcfefc}
-    .st-key-rfpeptides-page [data-testid="stFileUploaderDropzone"] {background:#f3f8f5!important;border:1px dashed #b9d2c2!important;border-radius:8px}
     .st-key-rfpeptides-page [data-testid="stCaptionContainer"] {color:#7c8f82}
     </style>""")
     with st.container(key="rfpeptides-page"):

@@ -999,26 +999,11 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
         st.markdown(
             """
             <style>
-            .block-container { padding-top: 1.35rem; max-width: 1800px; }
             .bc2-tool-header { text-align: center; padding: .1rem 0 1rem; }
             .bc2-tool-header h1 { margin: 0 0 .3rem; font-size: 2rem; }
             .bc2-tool-header p { color: #66736d; margin: .4rem 0; }
             .bc2-tool-meta { color: #738077; font-size: .84rem; }
-            div[data-testid="stButton"] button { border-radius: 999px; }
-            div[data-testid="stButton"] button[kind="primary"] {
-                background: #2f6b50 !important;
-                border-color: #2f6b50 !important;
-                color: #ffffff !important;
-            }
-            div[data-testid="stButton"] button[kind="primary"]:hover {
-                background: #24553e !important;
-                border-color: #24553e !important;
-            }
-            [role="radio"][aria-checked="true"] {
-                background: #2f6b50 !important;
-                border-color: #2f6b50 !important;
-                color: #ffffff !important;
-            }
+
             [data-baseweb="tag"] { background: #e5f0e9 !important; color: #28583f !important; }
             </style>
             <div class="bc2-tool-header">
@@ -1869,29 +1854,11 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     st.markdown(
         """
         <style>
-        .block-container { padding-top: 1.35rem; max-width: 1800px; }
         .boltzgen-tool-header { text-align: center; padding: .1rem 0 1rem; }
         .boltzgen-tool-header h1 { margin: 0 0 .3rem; font-size: 2rem; }
         .boltzgen-tool-meta { color: #738077; font-size: .84rem; }
         .boltzgen-tool-header p { color: #66736d; margin: .4rem 0; }
-        div[data-testid="stButton"] button { border-radius: 999px; }
-        div[data-testid="stButton"] button[kind="primary"] {
-            background: #2f6b50 !important;
-            border-color: #2f6b50 !important;
-            color: #ffffff !important;
-        }
-        div[data-testid="stButton"] button[kind="primary"]:hover {
-            background: #24553e !important;
-            border-color: #24553e !important;
-        }
-        div[data-testid="stButton"] button:disabled {
-            opacity: .58;
-        }
-        [role="radio"][aria-checked="true"] {
-            background: #2f6b50 !important;
-            border-color: #2f6b50 !important;
-            color: #ffffff !important;
-        }
+
         .boltzgen-runtime-card {
             border: 1px solid #dce5df;
             background: #f8faf8;
@@ -3439,8 +3406,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
 
 def _render_cofolding_header(title: str, description: str) -> None:
     st.html(
-        '<style>.block-container{padding-top:1.3rem;max-width:1500px}'
-        '.cofolding-tool-header{text-align:center;margin:0 0 1.4rem}'
+        '<style>.cofolding-tool-header{text-align:center;margin:0 0 1.4rem}'
         '.cofolding-tool-header h1{font-size:2rem;margin:0 0 .4rem}'
         '.cofolding-tool-header p{color:#748087;font-size:.9rem;margin:.5rem 0}</style>'
         f'<div class="cofolding-tool-header"><h1>{escape(title)}</h1>'
@@ -9390,6 +9356,15 @@ def _render_settings() -> None:
 
 
 page = st.session_state["page"]
+from mn_molecular_design_studio.studio_layout import render_page_layout
+
+if page == "Workflow setup":
+    render_page_layout("form")
+elif page in {"Database", "Data Browser", "Datasets"}:
+    render_page_layout("wide")
+else:
+    render_page_layout()
+
 if page == "All tools":
     _render_tool_catalog()
 elif page == "Workflow setup":
