@@ -91,7 +91,7 @@ from mn_molecular_design_studio.engine.workflow_engine.services.local_automation
     ACTIVE_STATUSES,
     AutomationError,
     cancel_job,
-    inspect_job,
+    inspect_resolved_job,
     resolve_job,
     submit_design_campaign_request,
 )
@@ -396,7 +396,7 @@ def _require_current_user_job_access(job: dict) -> None:
 
 
 def _inspect_current_user_job(
-    reference: str, *, include_candidates: bool = False, include_hidden: bool = False,
+    reference: str, *, inspect_results: bool = False, include_hidden: bool = False,
 ) -> dict:
     try:
         row = resolve_job(reference, include_hidden=include_hidden)
@@ -405,18 +405,27 @@ def _inspect_current_user_job(
             raise AutomationError("No accessible job matches that reference.") from exc
         raise
     _require_current_user_job_access(row)
-    if include_candidates and row.get("tool") == "visual_pipeline":
+    tab = st.session_state.get(f"job-detail-tabs-{row['run_id']}", "Results")
+    load_candidates = inspect_results and tab == "Results"
+    defer_candidates = False
+    if inspect_results and row.get("tool") == "visual_pipeline":
+        from mn_molecular_design_studio.pipeline_run_results import has_large_candidate_collection
         from mn_molecular_design_studio.foldseek_results_ui import inspect_clustering_pipeline
         from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
 
+        run_dir = Path(row["run_dir"])
         if summary := inspect_clustering_pipeline(row):
-            run_dir = Path(row["run_dir"])
             return {
                 "job": row, "metadata": read_json_raw(run_dir / "metadata.json"),
                 "input": read_json_raw(run_dir / "input.json"), "foldseek_summary": summary,
                 "candidate_count": len(summary["rows"]),
             }
-    return inspect_job(reference, include_candidates=include_candidates, include_hidden=include_hidden)
+        defer_candidates = (load_candidates and not st.session_state.get(f"job-load-details-{row['run_id']}")
+                            and has_large_candidate_collection(run_dir))
+    details = inspect_resolved_job(row, include_candidates=load_candidates and not defer_candidates)
+    if defer_candidates and details["candidate_count"]:
+        details["candidate_details_deferred"] = True
+    return details
 
 
 def _cancel_current_user_job(reference: str, *, reason: str) -> dict:
@@ -7083,7 +7092,7 @@ def _render_job_details() -> None:
         return
 
     try:
-        details = _inspect_current_user_job(reference, include_candidates=True, include_hidden=bool(parent_reference))
+        details = _inspect_current_user_job(reference, inspect_results=True, include_hidden=bool(parent_reference))
     except (AutomationError, OSError, ValueError) as exc:
         st.error(f"Could not open this job: {exc}")
         return
@@ -7171,8 +7180,8 @@ def _render_job_details() -> None:
     )
     execution = {}
     if is_pipeline:
-        from mn_molecular_design_studio import logical_runs
-        from mn_molecular_design_studio.cluster import config, transport
+        from mn_molecular_design_studio import logical_runs, pipeline_run_results
+        from mn_molecular_design_studio.cluster import transport
         from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
         from mn_molecular_design_studio.pipeline_run_results_ui import render_pipeline_steps
 
@@ -7186,16 +7195,13 @@ def _render_job_details() -> None:
                 try:
                     runs = logical_runs.catalog(CURRENT_USER, project_id=project_id,
                         token=str(st.session_state.get("studio-session-token") or "development-mode"))
-                    current = next((run for run in runs if run["root"].get("run_id") == run_id
-                                    and run["root"].get("task_group") == job.get("task_group")
-                                    and run["root"].get("node_id") == config.identity()), None)
-                    if current:
-                        linked = current["jobs"]
-                        st.session_state["job-linked-workers"] = {"reference": reference, "jobs": linked}
+                    linked = pipeline_run_results.linked_jobs(runs, job)
+                    st.session_state["job-linked-workers"] = {"reference": reference, "jobs": linked}
                 except (OSError, ValueError, sqlite3.Error, transport.ClusterUnavailable):
                     pass
             render_pipeline_steps(reference, job, saved_graph, execution, linked, run_dir=run_dir, user_id=CURRENT_USER["id"])
-            labels = {node["id"]: node["data"]["label"] for node in saved_graph.get("nodes", [])}
+            labels = {node["id"]: (node.get("data") or {}).get("label") or node["id"]
+                      for node in saved_graph.get("nodes", [])}
             for node_id, state in states.items():
                 workers = state.get("worker_nodes") or []
                 if workers:
@@ -7277,8 +7283,6 @@ def _render_job_details() -> None:
         (tool for tool in surface_tool_names if tool in workflow_identity),
         None,
     )
-    raw_result_candidates = details.get("candidates")
-    result_candidates = raw_result_candidates if isinstance(raw_result_candidates, list) else []
     input_params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
     result_metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
     is_prediction = cofolding_results.is_prediction_run(job, metadata, input_payload, result)
@@ -7295,7 +7299,6 @@ def _render_job_details() -> None:
         for node_id, state in (execution.get("nodes") or {}).items()
         if isinstance(state.get("output"), dict) and isinstance(state["output"].get("analysis_run"), dict)
     ]
-    has_dedicated_surface_results = surface_tool is not None or bool(surface_nodes and not result_candidates)
     is_ipsae = analysis_tool in {"ipsae", "analysis.ipsae"} or analysis_tool.endswith(".ipsae")
     if is_bindcraft2:
         resubmit_parameters, resubmit_reason = _bindcraft2_resubmit_parameters(details)
@@ -7422,7 +7425,17 @@ def _render_job_details() -> None:
         with results_tab:
             render_clustering_results(foldseek_summary, project_id, run_id)
         return
+    if details.get("candidate_details_deferred"):
+        with results_tab:
+            count = details["candidate_count"]
+            st.caption(f"{count:,} candidate {'record' if count == 1 else 'records'} available.")
+            if st.button("Load detailed results", key=f"job-load-details-button-{run_id}"):
+                st.session_state[f"job-load-details-{run_id}"] = True
+                st.rerun()
+        return
 
+    result_candidates = details.get("candidates") or []
+    has_dedicated_surface_results = surface_tool is not None or bool(surface_nodes and not result_candidates)
     artifact_paths = _job_artifact_paths(details)
     candidates_path = run_dir / "artifacts/normalized_candidates/candidates.jsonl"
     is_generator_tool=str(job.get('tool')) in generator_input.TOOLS.values()

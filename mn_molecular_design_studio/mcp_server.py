@@ -189,6 +189,15 @@ def create_server(client=None):
         """Read local results or a cached remote inspection. Use request_job_inspection to load remote data."""
         return await call(ctx, "GET", "/api/v1/executions/" + job_segment(reference) + "/results")
 
+    @server.tool(annotations=read)
+    async def pipeline_run_steps(reference: str, ctx: Context, step_id: str | None = None,
+                                 include_candidates: bool = False, refresh_workers: bool = False) -> dict[str, Any]:
+        """Read a local pipeline's steps, linked batch jobs, and an optional bounded preview for one step."""
+        query = {"include_candidates": include_candidates, "refresh_workers": refresh_workers}
+        if step_id is not None:
+            query["step_id"] = step_id
+        return await call(ctx, "GET", "/api/v1/jobs/" + job_segment(reference) + "/pipeline-steps", query=query)
+
     @server.tool(annotations=write)
     async def request_job_inspection(reference: str, ctx: Context) -> dict[str, Any]:
         """Start an inspection of remote saved job results and return a command ID to poll."""

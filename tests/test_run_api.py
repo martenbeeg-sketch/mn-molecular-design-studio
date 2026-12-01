@@ -19,6 +19,68 @@ def sources(data):
     return paths
 
 
+def test_pipeline_step_api_reads_ledger_and_previews_only_requested_output(api_data, monkeypatch):
+    from mn_molecular_design_studio import logical_runs, pipeline_run_results
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, write_json
+    from mn_molecular_design_studio.engine.workflow_engine.services import local_automation
+    from mn_molecular_design_studio.workspace import mark_studio_job
+
+    data = api_data
+    parent = create_job("campaign", "visual_pipeline", "visual_pipeline", {}, {})
+    mark_studio_job({"run_dir": str(parent.run_dir)}, project_id=data["project"]["id"], owner_id=data["admin"]["id"])
+    finish_job(parent.run_dir, success=False, result={})
+    preview = parent.run_dir / "artifacts" / "collected.jsonl"
+    preview.write_text("".join(json.dumps({"candidate_id": str(index), "metrics": {"count": index}}) + "\n"
+                               for index in range(101)))
+    output = parent.run_dir / "artifacts" / "normalized_candidates" / "candidates.jsonl"
+    output.parent.mkdir()
+    output.write_text('{"candidate_id":"active"}\n\n broken\nnull\n')
+    write_json(parent.run_dir / "graph_snapshot.json", {
+        "nodes": [{"id": name, "data": {"label": name.title()}} for name in ("failed", "batch", "input")],
+        "edges": [{"source": "input", "target": "batch"}, {"source": "batch", "target": "failed"}],
+    })
+    write_json(parent.run_dir / "graph_execution.json", {"nodes": {
+        "input": {"status": "completed"},
+        "batch": {"status": "completed", "candidate_count": 101, "output": {"candidates_jsonl": "artifacts/collected.jsonl"},
+                  "batches": [{"status": "completed", "cluster_job_id": "worker-job", "candidate_count": 101}]},
+        "failed": {"status": "failed", "error": "Fixture failed", "batches": [{"status": "queued"}]},
+    }})
+    endpoint = f"/api/v1/jobs/local:campaign:{parent.run_dir.name}"
+    step_endpoint = endpoint + "/pipeline-steps"
+
+    def reject_eager_read(*args, **kwargs):
+        pytest.fail("The overview requested an optional expensive read.")
+
+    reader = pipeline_run_results.candidate_preview
+    monkeypatch.setattr(pipeline_run_results, "candidate_preview", reject_eager_read)
+    monkeypatch.setattr(logical_runs, "catalog", reject_eager_read)
+    monkeypatch.setattr(local_automation, "read_candidates", reject_eager_read)
+    metadata = data["client"].get(endpoint)
+    assert metadata.status_code == 200 and metadata.json()["candidate_count"] == 1
+    assert "candidates" not in metadata.json()
+    output.write_text(output.read_text() + '{"candidate_id":"added"}\n')
+    assert data["client"].get(endpoint).json()["candidate_count"] == 2
+    overview = data["client"].get(step_endpoint)
+    assert overview.status_code == 200, overview.text
+    assert [step["id"] for step in overview.json()["steps"]] == ["input", "batch", "failed"]
+    assert "step" not in overview.json()
+    selected = data["client"].get(step_endpoint, params={"step_id": "batch"}).json()["step"]
+    assert selected["candidate_preview_available"] and "candidate_preview" not in selected
+    assert [batch["result_reference"] for batch in selected["batches"]] == ["cluster:worker-job"]
+    failed = data["client"].get(step_endpoint, params={"step_id": "failed"}).json()["step"]
+    assert failed["error"] == "Fixture failed"
+    assert failed["batches"][0]["status"] == "not_submitted"
+    assert data["client"].get(step_endpoint, params={"step_id": "unknown"}).status_code == 404
+    assert data["client"].get(step_endpoint, headers=headers(data, "other")).status_code == 404
+
+    monkeypatch.setattr(pipeline_run_results, "candidate_preview", reader)
+    detail = data["client"].get(step_endpoint, params={"step_id": "batch", "include_candidates": True})
+    assert detail.status_code == 200, detail.text
+    page = detail.json()["step"]["candidate_preview"]
+    assert page["truncated"] and len(page["rows"]) == 100
+    assert page["rows"][11]["metrics"] == {"count": 11}
+
+
 def test_api_lists_one_run_exports_both_duplicate_native_ids_and_enforces_access(api_data):
     data = api_data
     paths = sources(data)

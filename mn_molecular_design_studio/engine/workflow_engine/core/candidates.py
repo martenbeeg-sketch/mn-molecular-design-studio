@@ -5,6 +5,7 @@ import gzip
 import math
 import shlex
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -848,6 +849,30 @@ def write_candidates(run_dir: Path, source_tool: str, candidates: list[dict[str,
     return normalized
 
 
+def candidate_count(run_dir: Path) -> int:
+    """Count readable records without normalizing candidates or resolving artifacts."""
+    path = candidates_jsonl_path(run_dir)
+    try:
+        stat = path.stat()
+        return _count_candidate_rows(path, stat.st_dev, stat.st_ino, stat.st_ctime_ns, stat.st_mtime_ns, stat.st_size)
+    except FileNotFoundError:
+        return 0
+
+
+@lru_cache(maxsize=256)
+def _count_candidate_rows(path: Path, device: int, inode: int, changed: int, modified: int, size: int) -> int:
+    count = 0
+    with path.open(encoding="utf-8", errors="ignore") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            try:
+                count += isinstance(json.loads(line), dict)
+            except json.JSONDecodeError:
+                continue
+    return count
+
+
 def read_candidates(path: Path) -> list[dict[str, Any]]:
     path = Path(path)
     run_dir = path if path.is_dir() else None
@@ -862,7 +887,10 @@ def read_candidates(path: Path) -> list[dict[str, Any]]:
         if not line.strip():
             continue
         try:
-            candidate = normalize_candidate(json.loads(line))
+            payload = json.loads(line)
+            if not isinstance(payload, dict):
+                continue
+            candidate = normalize_candidate(payload)
             candidate = resolve_managed_paths(candidate, run_dir=run_dir)
             for key in ("target_pdb", "complex_pdb", "binder_pdb"):
                 value = candidate.get(key)

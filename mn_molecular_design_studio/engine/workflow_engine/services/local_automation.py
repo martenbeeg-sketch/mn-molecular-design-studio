@@ -15,7 +15,7 @@ from typing import Any
 
 from mn_molecular_design_studio.engine.workflow_engine.core.central_scheduler import submission_priority
 from mn_molecular_design_studio.engine.workflow_engine.core import jobs
-from mn_molecular_design_studio.engine.workflow_engine.core.candidates import campaign_result_path, read_candidates
+from mn_molecular_design_studio.engine.workflow_engine.core.candidates import candidate_count, campaign_result_path, read_candidates
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 from mn_molecular_design_studio.engine.workflow_engine.core.structures import pdb_summary
 from mn_molecular_design_studio.engine.workflow_engine.workflows.design import normalize_hotspots, parse_binder_lengths
@@ -343,6 +343,10 @@ def list_jobs(
 
 def inspect_job(reference: str, *, include_hidden: bool = False, include_candidates: bool = False) -> dict[str, Any]:
     row = resolve_job(reference, include_hidden=include_hidden)
+    return inspect_resolved_job(row, include_candidates=include_candidates)
+
+
+def inspect_resolved_job(row: dict[str, Any], *, include_candidates: bool = False) -> dict[str, Any]:
     run_dir = Path(row["run_dir"])
     # Inspection returns catalog documents and may include artifact URIs owned
     # by peer workstations. Keep those references intact for the Results UI.
@@ -350,7 +354,7 @@ def inspect_job(reference: str, *, include_hidden: bool = False, include_candida
     input_payload = jobs.read_json_raw(run_dir / "input.json")
     result = jobs.read_json_raw(run_dir / "result.json")
     candidates_path = campaign_result_path(run_dir)
-    candidates = read_candidates(run_dir)
+    candidates = read_candidates(run_dir) if include_candidates else None
     from mn_molecular_design_studio.distributed_campaign_results import campaign_context_for_job
 
     return {
@@ -358,7 +362,7 @@ def inspect_job(reference: str, *, include_hidden: bool = False, include_candida
         "metadata": metadata,
         "input": input_payload,
         "result": result,
-        "candidate_count": len(candidates),
+        "candidate_count": len(candidates) if candidates is not None else candidate_count(run_dir),
         **({"candidates": candidates} if include_candidates else {}),
         "campaign_result_path": str(candidates_path) if candidates_path.exists() else None,
         "distributed_campaign_context": campaign_context_for_job(run_dir, metadata, input_payload),
@@ -372,6 +376,11 @@ def job_results(
     include_hidden: bool = False,
 ) -> dict[str, Any]:
     details = inspect_job(reference, include_hidden=include_hidden, include_candidates=include_candidates)
+    return saved_job_results(details)
+
+
+def saved_job_results(details: dict[str, Any]) -> dict[str, Any]:
+    """Build the Results payload from an already inspected job."""
     run_dir = Path(details["job"]["run_dir"])
     response: dict[str, Any] = {
         "job": details["job"],
@@ -379,7 +388,7 @@ def job_results(
         "candidate_count": details["candidate_count"],
         "campaign_result_path": details["campaign_result_path"],
     }
-    if include_candidates:
+    if "candidates" in details:
         response["candidates"] = details["candidates"]
     if (run_dir / "artifacts/active_learning/docking_scores.parquet").is_file():
         from mn_molecular_design_studio.bulk_screening_results import screening_results_payload

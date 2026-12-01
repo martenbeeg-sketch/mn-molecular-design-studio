@@ -7,6 +7,7 @@ from streamlit.testing.v1 import AppTest
 def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_path, monkeypatch):
     from mn_molecular_design_studio import logical_runs, molecular_database_results_ui
     from mn_molecular_design_studio.auth import development_user
+    from mn_molecular_design_studio.engine.workflow_engine.services import local_automation
 
     home = tmp_path / "studio"
     home.mkdir()
@@ -68,6 +69,14 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
 
     monkeypatch.setattr(logical_runs, "catalog", reject_eager_work)
     monkeypatch.setattr(molecular_database_results_ui, "render_run_database_actions", reject_eager_work)
+    parsed_collections = []
+    read_candidates = local_automation.read_candidates
+
+    def track_candidate_reads(path):
+        parsed_collections.append(path)
+        return read_candidates(path)
+
+    monkeypatch.setattr(local_automation, "read_candidates", track_candidate_reads)
     app_path = Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"
     app = AppTest.from_file(str(app_path), default_timeout=20)
     app.session_state["page"] = "Job details"
@@ -82,6 +91,7 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     assert not any(item.label == "Run result" for item in app.expander)
     assert any(item.proto.label == "Download run record (JSON)" for item in app.get("download_button"))
     assert not any(item.value == "Job files" for item in app.subheader)
+    assert parsed_collections == [run]
 
     app.session_state[f"job-detail-tabs-{run.name}"] = "Files"
     app.run()
@@ -96,6 +106,7 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     assert not app.json
     settings = next(table.value for table in app.dataframe if "Field" in table.value.columns)
     assert settings.set_index("Field").loc["Input › Params › Batch size", "Value"] == "50"
+    assert parsed_collections == [run]
 
     app.session_state[f"job-detail-tabs-{run.name}"] = "Results"
     step_key = f"pipeline-run-step-campaign/{run.name}"
@@ -129,6 +140,20 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     assert not app.exception
     assert app.session_state["selected-job-reference"] == f"campaign/{run.name}"
     assert any(item.label == "Open tool results" for item in app.button)
+
+    from mn_molecular_design_studio.pipeline_run_results import INLINE_CANDIDATE_BYTES
+
+    (output / "candidates.jsonl").write_text(json.dumps({
+        "candidate_id": "large-output", "fixture_padding": "x" * INLINE_CANDIDATE_BYTES,
+    }) + "\n")
+    parsed_collections.clear()
+    app.run()
+    assert not app.exception
+    assert not parsed_collections
+    assert any(item.value == "1 candidate record available." for item in app.caption)
+    app.button(key=f"job-load-details-button-{run.name}").click().run()
+    assert not app.exception
+    assert parsed_collections == [run]
 
 
 def test_result_details_preserve_values_and_bound_large_payloads():

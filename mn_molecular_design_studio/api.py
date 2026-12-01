@@ -46,7 +46,7 @@ from mn_molecular_design_studio.job_catalog import (
 from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import (
     AutomationError,
     cancel_job,
-    inspect_job,
+    inspect_resolved_job,
     job_results,
     load_campaign_request,
     resolve_job,
@@ -1579,8 +1579,8 @@ def get_job_facets(user: dict[str, Any] = Depends(_current_user)) -> dict[str, l
 
 @app.get("/api/v1/jobs/{reference}")
 def get_job(reference: str, include_hidden: bool = False, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
-    _resolve_api_job(reference, user, include_hidden=include_hidden)
-    return _call(inspect_job, reference, include_hidden=include_hidden)
+    row = _resolve_api_job(reference, user, include_hidden=include_hidden)
+    return _call(inspect_resolved_job, row)
 
 
 @app.get("/api/v1/jobs/{reference}/results")
@@ -1590,13 +1590,45 @@ def get_job_results(
     include_hidden: bool = False,
     user: dict[str, Any] = Depends(_current_user),
 ) -> dict[str, Any]:
-    _resolve_api_job(reference, user, include_hidden=include_hidden)
+    row = _resolve_api_job(reference, user, include_hidden=include_hidden)
     return _call(
         job_results,
-        reference,
+        f"{row['task_group']}/{row['run_id']}",
         include_candidates=include_candidates,
         include_hidden=include_hidden,
     )
+
+
+@app.get("/api/v1/jobs/{reference}/pipeline-steps")
+def get_pipeline_steps(
+    reference: str, step_id: str | None = None, include_candidates: bool = False,
+    refresh_workers: bool = False, user: dict[str, Any] = Depends(_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> dict[str, Any]:
+    """Read an authorized local pipeline's saved steps without loading complete result files."""
+    from mn_molecular_design_studio import logical_runs, pipeline_run_results
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
+
+    parent = _resolve_api_job(reference, user)
+    if not logical_runs.is_visual_pipeline(parent):
+        raise HTTPException(404, "Pipeline steps are unavailable for this job.")
+    if include_candidates and not step_id:
+        raise HTTPException(422, "Select a pipeline step to read its candidate preview.")
+    run_dir = Path(parent["run_dir"])
+    graph = read_json_raw(run_dir / "graph_snapshot.json")
+    execution = read_json_raw(run_dir / "graph_execution.json")
+    linked = []
+    if refresh_workers and execution.get("nodes"):
+        token = credentials.credentials if credentials else "development-mode" if is_development_mode() else ""
+        runs = _call(logical_runs.catalog, user, project_id=parent.get("project_id"), token=token)
+        linked = pipeline_run_results.linked_jobs(runs, parent)
+    parent_ref = f"{parent['task_group']}/{parent['run_id']}"
+    view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution, linked, run_dir=run_dir, step_id=step_id)
+    if step_id is not None and "step" not in view:
+        raise HTTPException(404, "Pipeline step not found.")
+    if include_candidates:
+        view["step"]["candidate_preview"] = pipeline_run_results.candidate_preview(run_dir, execution, step_id)
+    return {"reference": parent_ref, **view}
 
 
 @app.get("/api/v1/jobs/{reference}/artifacts")

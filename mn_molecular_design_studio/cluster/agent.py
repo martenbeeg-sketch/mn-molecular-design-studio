@@ -709,11 +709,13 @@ class Agent:
             if command["kind"] in {"workflow", "pipeline"}:
                 response = self.submit(command)
             elif command["kind"] == "inspect":
-                from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import inspect_job, job_results
+                from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import inspect_job, saved_job_results
                 ref = command["payload"]["local_reference"]
                 # The coordinator has already authorized this source job. Run
                 # results also include native batches hidden from normal lists.
-                response = inspect_job(ref, include_hidden=True) | {"results": job_results(ref, include_candidates=True, include_hidden=True)}
+                response = inspect_job(ref, include_hidden=True, include_candidates=True)
+                response["results"] = saved_job_results(response)
+                response.pop("candidates")
                 from mn_molecular_design_studio.binder_result_evidence import binder_results, structure_digests
                 candidates = response["results"].get("candidates") or []
                 if binder_results(response["job"], candidates, response.get("input")):
