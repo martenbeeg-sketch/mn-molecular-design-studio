@@ -900,6 +900,7 @@ def _render_project_selector(
         ),
         key=key,
         help="Every job must belong to a project. Select an existing project or create one.",
+        persist_state="session",
     )
     if add_col is not None and add_col.button("New", icon=":material/add:", key=f"{key_prefix}-create-project", help="Create a project"):
         _render_project_dialog(key)
@@ -3500,7 +3501,8 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
         st.code(profile["image"], language=None)
     name_col, project_col = st.columns([1.25, 1.25])
     with name_col:
-        job_name = st.text_input("Job name", value=f"{engine_id}-prediction", key=f"optimized-job-name-{engine_id}").strip()
+        job_name = st.text_input("Job name", value=f"{engine_id}-prediction", key=f"optimized-job-name-{engine_id}",
+                                 persist_state="session").strip()
     with project_col:
         project_id = _render_project_selector(f"optimized-prediction-{engine_id}")
     handled, task_count = render_batch_controls(
@@ -3517,8 +3519,10 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
             target_values = {}
             if profile["input_kind"] == "boltzgen":
                 st.caption("Upload the target structure and enter one binder protein chain below. MSAs are reused from reference files or fetched from ColabFold; a target A3M upload is optional.")
-                target_file = select_dataset_files('Target PDB structure', formats=['pdb', 'ent'], key=f'optimized-target-pdb-{engine_id}-{index}')
-                target_chain_id = st.text_input("Target chain ID", value="A", max_chars=1, key=f"optimized-target-chain-{engine_id}-{index}")
+                target_file = select_dataset_files("Target PDB structure", formats=("pdb", "ent"),
+                    project_id=project_id, key=f"optimized-target-pdb-{engine_id}-{index}")
+                target_chain_id = st.text_input("Target chain ID", value="A", max_chars=1,
+                    key=f"optimized-target-chain-{engine_id}-{index}", persist_state="session")
                 msa_file = st.file_uploader("Target chain A3M (optional)", type=["a3m", "txt"], key=f"optimized-target-msa-{engine_id}-{index}")
                 target_values = {
                     "target_pdb_text": target_file.getvalue().decode("utf-8", errors="replace") if target_file else "",
@@ -3614,6 +3618,7 @@ def _render_workflow_setup() -> None:
             "Prediction mode",
             list(group["modes"]),
             key=f"tool-group-mode-{group_id}",
+            persist_state="session",
         )
         workflow_id = group["modes"][mode_label]
         st.session_state["selected_workflow"] = workflow_id
@@ -3655,6 +3660,7 @@ def _render_workflow_setup() -> None:
                 list(optimized_prediction.ENGINE_PROFILES),
                 format_func=lambda key: optimized_prediction.ENGINE_PROFILES[key]["label"],
                 key="optimized-prediction-engine-fallback",
+                persist_state="session",
             )
         _render_optimized_prediction_setup(str(engine_id))
         return

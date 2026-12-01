@@ -121,6 +121,10 @@ render_capabilities('cap', lambda _: None)
     app.session_state["cap-capability"] = "Molecular dynamics"
     app.run()
     assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == ["tile_md_gromacs", "tile_md_openmm"]
+    app.selectbox(key="cap-capability").set_value("Structure preparation").run()
+    assert 'data-engine="tile_md_amber_prepare"' in app.text[0].value
+    assert "Build Amber topology and coordinates" in app.text[0].value
+    assert 'data-engine="tile_md_openmm"' not in app.text[0].value
     app.selectbox(key="cap-capability").set_value("Conformational sampling").run()
     assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == ["BioEmu-2"] * 3
     app.selectbox(key="cap-capability").set_value("Analysis & validation").run()
@@ -139,6 +143,20 @@ render_capabilities('cap', lambda _: None)
     assert "Pass, Fail, or Unresolved" in app.text[0].value
     assert "binder acceptance profile" in app.text[0].value
     assert not app.exception
+
+
+@pytest.mark.parametrize("kind", ["tile_md_openmm", "tile_md_gromacs"])
+def test_amber_preparation_can_feed_simulation_and_trajectory_analysis(kind):
+    from mn_molecular_design_studio.capability_pipeline import add_followup, build_capability_graph
+
+    draft = build_capability_graph("tile_md_amber_prepare")
+    draft = add_followup(draft, kind, handoff=True)
+    draft = add_followup(draft, "md_analysis")
+    kinds = {node["id"]: node["data"]["kind"] for node in draft["nodes"]}
+    assert {(kinds[e["source"]], kinds[e["target"]], e["targetHandle"]) for e in draft["edges"]} == {
+        ("tile_md_amber_prepare", kind, "amber_system"), (kind, "results", "in"),
+        (kind, "md_analysis", "in"), ("md_analysis", "results", "in"),
+    }
 
 
 @pytest.mark.parametrize("mode,project_designs", [

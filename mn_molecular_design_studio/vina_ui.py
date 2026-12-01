@@ -75,6 +75,7 @@ def _render_preparation_picker(owner_id: str, project_id: str | None, workflow: 
         "Saved preparation", ids, key=choice_key,
         format_func=lambda value: next(f"{row['name']} · {row['id'][:6]}" for row in records if row["id"] == value),
         help="Protein, compounds, pocket settings, and the linked prediction are saved for this project on this Studio installation.",
+        persist_state="session",
     )
     active = st.session_state.get("docking-active-preparation") or {}
     if active.get("preparation_id") != selected:
@@ -236,7 +237,8 @@ def _file_row(path: Path, name: str = "") -> None:
 def _render_target_input(owner_id: str, project_id: str = "") -> Path | None:
     from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
-    file_format = st.segmented_control("Protein format", ["PDB", "CIF"], default="PDB", key="vina-protein-format")
+    file_format = st.segmented_control("Protein format", ["PDB", "CIF"], default="PDB", key="vina-protein-format",
+                                      persist_state="session")
     selected = select_dataset_files("Receptor structure", key="vina-target-dataset", project_id=project_id,
         formats=("cif", "mmcif") if file_format == "CIF" else ("pdb", "ent"))
     raw_path = st.session_state.get("vina-target-path")
@@ -888,7 +890,8 @@ def _render_ligand_2d_preview(compound_set: dict) -> None:
 
 def _render_ligand_input(owner_id: str, project_id: str | None, compound_sets: list[dict]) -> dict | None:
     fmt = st.selectbox("Ligand Format", ["SDF File", "SMILES (CSV)", "Database compound set"], key="vina-ligand-format", width=300,
-        help="Upload SDF coordinates or a CSV containing a SMILES column, or choose a compound set from Studio Database.")
+        help="Upload SDF coordinates or a CSV containing a SMILES column, or choose a compound set from Studio Database.",
+        persist_state="session")
     if fmt == "Database compound set":
         saved_selection = st.session_state.get("vina-compound-input") or {}
         if (str(saved_selection.get("group_id") or "").startswith("selection:")
@@ -900,7 +903,7 @@ def _render_ligand_input(owner_id: str, project_id: str | None, compound_sets: l
             return None
         group_id = st.selectbox("My compounds", [str(row["group_id"]) for row in compound_sets],
             format_func=lambda value: next(f"{row['name']} · {row['compound_count']:,} compounds" for row in compound_sets if str(row["group_id"]) == value),
-            key="ligand-tool-compound-set-ligand.docking.vina")
+            key="ligand-tool-compound-set-ligand.docking.vina", persist_state="session")
         selected_set = next(row for row in compound_sets if str(row["group_id"]) == group_id)
         _render_ligand_2d_preview(selected_set)
         return selected_set
@@ -1007,7 +1010,8 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
         _render_preparation_picker(owner_id, project_id, workflow_id)
         for chain, text in st.session_state.pop("vina-pending-residue-text", {}).items():
             st.session_state[f"vina-residue-text-{chain}"] = text
-        job_name = name_col.text_input("Job Name", value=default_job_name, key=job_name_key).strip() or default_job_name
+        job_name = name_col.text_input("Job Name", value=default_job_name, key=job_name_key,
+                                      persist_state="session").strip() or default_job_name
         source_path = _render_target_input(owner_id, project_id or "")
         target_path = None
         target_text = ""

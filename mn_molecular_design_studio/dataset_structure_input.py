@@ -69,19 +69,27 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
     user = st.session_state.get("_molecular_database_user")
     if not user:
         return [] if multiple else None
-    search = st.text_input("Find a saved structure", placeholder="Name or dataset", key=key + "-find")
+    search = st.text_input("Find a saved structure", placeholder="Name or dataset", key=key + "-find",
+                           persist_state="session")
     try:
         root = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
         database = ReadOnlyLibrary(Path(root) if root else None)
         available = {row["id"]: row for row in options(database, user, project_id=project_id, formats=formats, search=search)
                      } if database.path.is_file() else {}
-        choice_key = key + "-selection-" + hashlib.sha256(repr((search, tuple(formats))).encode()).hexdigest()[:10]
+        scope = (project_id or "", search, tuple(formats))
+        choice_key = key + "-selection-" + hashlib.sha256(repr(scope).encode()).hexdigest()[:10]
         if multiple:
+            remembered = st.session_state.get(choice_key, [])
+            visible = [identifier for identifier in remembered if identifier in available]
+            if visible != remembered:
+                st.session_state[choice_key] = visible
             selected = st.multiselect(label, list(available), format_func=lambda value: available[value]["label"],
-                                      key=choice_key, help=help)
+                                      key=choice_key, help=help, persist_state="session")
         else:
+            if st.session_state.get(choice_key) not in available:
+                st.session_state.pop(choice_key, None)
             selected = st.selectbox(label, list(available), index=None, format_func=lambda value: available[value]["label"],
-                                    key=choice_key, help=help)
+                                    key=choice_key, help=help, persist_state="session")
             selected = [selected] if selected else []
         files = []
         for identifier in selected:

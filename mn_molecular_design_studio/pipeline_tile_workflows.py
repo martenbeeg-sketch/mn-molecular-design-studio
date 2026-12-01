@@ -79,7 +79,7 @@ TILES = {
                                           "centroid_manifest", (("features", "fingerprint_manifest"),), cpu=True),
     "tile_complex_prepare": TileWorkflow("Complex Preparation", "ligand.complex.prepare", "Structure preparation",
                                          "prepared_complex", cpu=True),
-    "tile_md_amber_prepare": TileWorkflow("Prepare Amber system", "ligand.md.prepare_amber", "Molecular dynamics",
+    "tile_md_amber_prepare": TileWorkflow("Prepare Amber system", "ligand.md.prepare_amber", "Structure preparation",
                                           "prepared_amber_system", MD_INPUTS, cpu=True),
     "tile_md_openmm": TileWorkflow("OpenMM", "ligand.md.openmm", "Molecular dynamics", "md_trajectory",
                                    MD_INPUTS + AMBER_SYSTEM),

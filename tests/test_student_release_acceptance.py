@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,121 @@ def test_students_sign_in_separately_and_cannot_read_private_exports(api_data):
     assert client.get("/api/v1/molecules/" + molecule, headers=second).status_code == 404
     assert client.get("/api/v1/admin/users", headers=first).status_code == 403
     assert client.get("/api/v1/molecules/groups", headers={"Authorization": ""}).status_code == 401
+
+
+@pytest.mark.parametrize(("workflow", "engine", "prefix", "picker", "setting", "value"), [
+    ("ligand.docking.vina", "", "ligand-tool-ligand.docking.vina", "vina-target-dataset",
+     "ligand-vina-job-name", "Student docking"),
+    ("refolding.optimized_prediction", "boltzgen_fold", "optimized-prediction-boltzgen_fold",
+     "optimized-target-pdb-boltzgen_fold-1", "optimized-target-chain-boltzgen_fold-1", "B"),
+    ("ligand.md.openmm", "", "ligand-tool-ligand.md.openmm", "ligand-tool-target-ligand.md.openmm",
+     "ligand-ligand.md.openmm-replicas", 3),
+])
+def test_student_can_import_coordinates_return_to_setup_and_open_results(api_data, monkeypatch, workflow, engine,
+                                                                        prefix, picker, setting, value):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from test_molecular_database_policy import _pdb_acd
+
+    def fixture_coordinates(*_args, **_kwargs):
+        return "fixture.pdb", _pdb_acd().encode()
+
+    monkeypatch.setattr(molecule_imports, "fetch_identifier", fixture_coordinates)
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=20)
+    app.session_state["studio-session-token"] = api_data["student_token"]
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = workflow
+    if engine:
+        app.session_state["selected_workflow_engine"] = engine
+    app.run()
+    assert not app.exception
+
+    project_id = api_data["project"]["id"]
+    app.selectbox(key=prefix + "-project-id").set_value(project_id).run()
+    preparation_key = ""
+    preparation_id = ""
+    if workflow == "ligand.docking.vina":
+        preparation_key = next(field.key for field in app.selectbox if field.label == "Saved preparation")
+        first_preparation = app.selectbox(key=preparation_key).value
+        app.button(key="docking-new-preparation").click().run()
+        preparation_id = app.selectbox(key=preparation_key).value
+        assert preparation_id != first_preparation
+    elif workflow == "ligand.md.openmm":
+        app.number_input(key="ligand-openmm-temperature").set_value(310.0)
+        app.checkbox(key="openmm-mmgbsa").check().run()
+    widgets = app.text_input if isinstance(value, str) else app.number_input
+    widgets(key=setting).set_value(value).run()
+    app.button(key=picker + "-datasets").click().run()
+    assert not app.exception
+    assert app.session_state["page"] == "Datasets"
+    assert app.selectbox(key="molecular-import-project").value == project_id
+
+    app.text_input(key="molecular-import-group-name").set_value("Student input").run()
+    app.button(key="molecular-import-next").click().run()
+    app.radio(key="molecular-import-method").set_value("PDB coordinates").run()
+    app.text_input(key="molecular-import-identifier").set_value("1LYZ").run()
+    app.button(key="molecular-import-fetch").click().run()
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception
+    group = datasets.catalog(MolecularDatabase(), api_data["student"])[0]
+    assert group["name"] == "Student input"
+    assert datasets.project_references(group) == [project_id]
+    assert app.selectbox(key="datasets-project").value == project_id
+
+    app.button(key="datasets-return-to-setup").click().run()
+    assert not app.exception
+    assert app.session_state["selected_workflow"] == workflow
+    assert app.selectbox(key=prefix + "-project-id").value == project_id
+    widgets = app.text_input if isinstance(value, str) else app.number_input
+    assert widgets(key=setting).value == value
+    if preparation_key:
+        assert app.selectbox(key=preparation_key).value == preparation_id
+    if workflow == "ligand.md.openmm":
+        assert app.number_input(key="ligand-openmm-temperature").value == 310.0
+        assert app.checkbox(key="openmm-mmgbsa").value
+    saved_file = next(field for field in app.selectbox if field.key and field.key.startswith(picker + "-selection-"))
+    assert len(saved_file.options) == 1 and "Student input" in saved_file.options[0]
+    saved_file.select(saved_file.options[0]).run()
+    assert not app.exception
+
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job
+    from mn_molecular_design_studio.workspace import mark_studio_job
+
+    result = {}
+    if engine:
+        run = create_job("refolding", "complex_refolding", "optimized_prediction", {}, {"engine": engine}).run_dir
+        models = run / "artifacts" / "normalized_candidates"
+        models.mkdir()
+        (models / "candidates.jsonl").write_text(json.dumps({
+            "candidate_id": "prediction-1", "source_tool": "optimized_prediction",
+            "metrics": {"iptm": 0.8, "ranking_score": 0.9},
+        }) + "\n")
+    elif workflow == "ligand.docking.vina":
+        run = create_job("ligand-docking", "ligand_docking", "vina", {}).run_dir
+        (run / "artifacts" / "pose.pdb").write_text(_pdb_acd())
+        (run / "artifacts" / "docking_scores.csv").write_text(
+            "compound_id,status,best_score_kcal_mol,pose_path\nethanol,completed,-6.5,artifacts/pose.pdb\n")
+    else:
+        run = create_job("ligand-md", "ligand_md", "openmm_md", {}).run_dir
+        result["mmgbsa"] = {"status": "completed", "delta": {"delta_g_bind_total_kcal_mol": -32.5}}
+    mark_studio_job({"run_dir": str(run)}, project_id=project_id, owner_id=api_data["student"]["id"])
+    finish_job(run, success=True, result=result)
+
+    app.session_state["selected-job-reference"] = f"{run.parent.name}/{run.name}"
+    app.session_state["page"] = "Job details"
+    app.run()
+    assert not app.exception
+    assert not app.json
+    if engine:
+        assert any(item.value == "BoltzGen Fold predictions" for item in app.subheader)
+    elif workflow == "ligand.docking.vina":
+        assert any(field.label == "Docked pose" and "ethanol" in field.options[0] for field in app.selectbox)
+    else:
+        assert any("GB ΔG bind (kcal/mol)" in table.value.columns
+                   and table.value["GB ΔG bind (kcal/mol)"].iloc[0] == -32.5 for table in app.dataframe)
 
 
 def test_student_cannot_choose_a_server_input_directory(api_data):

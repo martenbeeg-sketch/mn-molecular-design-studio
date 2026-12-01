@@ -343,7 +343,8 @@ def render_capabilities(key, open_pipeline, *, database_user=None, project_id=No
     task = None
     if category == "Structure preparation":
         uses = {"tile_tmol": "Score, minimize, or FastRelax saved structures on a GPU",
-                "tile_complex_prepare": "Prepare protein–ligand complexes for simulation"}
+                "tile_complex_prepare": "Prepare protein–ligand complexes for simulation",
+                "tile_md_amber_prepare": "Build Amber topology and coordinates for OpenMM or GROMACS"}
     if category == _ANALYSIS_CATEGORY:
         tasks = {label: descriptions for label, descriptions in _ANALYSIS_TASKS.items()
                  if operations.keys() & descriptions.keys()}
@@ -479,7 +480,7 @@ def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affi
                                    ligand_design_mode=ligand_design_mode, bioemu2_mode=bioemu2_mode,
                                    source=source, prepare=prepare, design_task=design_task)
     added = []
-    if kind == "tile_complex_prepare":
+    if kind in {"tile_complex_prepare", "tile_md_amber_prepare"}:
         optional = _choose_step(graph, "Run a simulation", MD_ENGINES, key + "-simulation")
         if optional:
             graph = add_followup(graph, optional, handoff=True)

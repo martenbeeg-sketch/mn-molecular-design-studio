@@ -1109,10 +1109,17 @@ def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execu
     p2=runner.run_graph_pipeline(moved,"moved","owner","project")
     assert len(calls)==3
     cached = json.loads((p2/"graph_execution.json").read_text())["nodes"]
-    assert {node for node, state in cached.items() if state["status"] == "cached"} == {"rfd3-2", "foundry_mpnn-3", "rf3-4"}
+    assert {node for node, state in cached.items() if state["status"] == "cached"} == {
+        "rfd3-2", "foundry_mpnn-3", "rf3-4", "results-5",
+    }
+    assert json.loads((p2/"result.json").read_text())["outputs"]["candidates"] == json.loads(original)["outputs"]["candidates"]
     changed=copy.deepcopy(g);next(n for n in changed["nodes"] if n["data"]["kind"]=="foundry_mpnn")["data"]["params"]["sequences"]+=1
-    runner.run_graph_pipeline(changed,"changed","owner","project")
+    p3 = runner.run_graph_pipeline(changed,"changed","owner","project")
     assert calls==["rfd3","foundry_mpnn","rf3","foundry_mpnn","rf3"]
+    rerun = json.loads((p3/"graph_execution.json").read_text())["nodes"]
+    assert rerun["rfd3-2"]["status"] == "cached"
+    assert rerun["results-5"]["status"] == "completed"
+    assert rerun["results-5"]["fingerprint"] != cached["results-5"]["fingerprint"]
     assert (p1/"result.json").read_bytes()==original and (p1/"graph_snapshot.json").read_bytes()==snapshot
 
 

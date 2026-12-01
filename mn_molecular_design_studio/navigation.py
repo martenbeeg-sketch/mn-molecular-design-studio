@@ -49,6 +49,9 @@ def render_workspace_navigation(user, *, development=False):
         )
         if st.button(label, key="nav-" + label.lower().replace(" ", "-"), icon=icon,
                      type="primary" if active else "tertiary", use_container_width=True):
+            if current == "Datasets" and page != current:
+                st.session_state.pop("dataset-import-return", None)
+                st.session_state.pop("molecular-import-open", None)
             st.session_state["page"] = page
             if page == "All tools":
                 st.session_state.pop("selected_workflow", None)
@@ -61,6 +64,7 @@ def render_workspace_navigation(user, *, development=False):
 def open_workflow_tool(state, workflow):
     state.pop("selected_workflow_group", None)
     state.pop("selected_workflow_engine", None)
+    state.pop("dataset-import-return", None)
     state.update({"page": "Workflow setup", "selected_workflow": workflow})
 
 

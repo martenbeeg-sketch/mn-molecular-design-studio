@@ -700,7 +700,8 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
                     molecule_id = "mol-" + fingerprint[:32]
                     st.session_state["datasets-prepare-request"] = {"group_id": result["group_id"],
                         "molecule_id": molecule_id, "digest": hashlib.sha256(selected["files"][0]["content"]).hexdigest()}
-                open_datasets(st.session_state, group_id=result["group_id"], molecule_id=molecule_id)
+                open_datasets(st.session_state, project_id=st.session_state.get("datasets-project", ""),
+                              group_id=result["group_id"], molecule_id=molecule_id)
                 st.session_state.pop("molecular-preselect-group", None)
                 st.session_state.pop("molecular-preselect-collection", None)
             _reset_import()
