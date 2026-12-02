@@ -1518,7 +1518,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.caption("Protein binder design · the connected Target block provides structure, chains and hotspots.")
             primary = [f for f in spec["fields"] if f.get("section") == "basic"
                        or (spec["category"] == "Analysis" and kind != "md_analysis")]
-            optional = [f for f in spec["fields"] if f not in primary]
+            optional = [f for f in spec["fields"] if f not in primary and f["name"] != "attach_surface_predictions"]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
             if any(field["name"] == "use_target_template" for field in primary):
@@ -1680,6 +1680,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     ready = False
             if kind == "results":
                 parents, _ = _connected_inputs(graph, node["id"])
+                if values["attach_surface_predictions"] or any(
+                    parent["data"]["kind"] == "surface_analysis" or parent["data"]["kind"].startswith("tile_detection_")
+                    for parent in parents
+                ):
+                    values["attach_surface_predictions"] = _render_field(spec["fields"][0], values, key)
+                    st.caption("Attach predictions to the exact saved PDB for each connected surface-analysis step. The reports stay in My results.")
                 if any(port["type"] in {"md_analysis", "md_trajectory"}
                        for parent in parents for port in NODE_CATALOG[parent["data"]["kind"]]["outputs"]):
                     st.info("Collect trajectories and analysis from the connected MD steps. Review each replica in the pipeline run’s Results.")

@@ -121,6 +121,12 @@ def install(app, current_user):
             raise HTTPException(404, "Dataset not found or inaccessible.")
         return call(DatasetView(database, group_id).list_molecules, user, query=query, limit=limit, offset=offset)
 
+    @router.get("/datasets/{group_id}/structures/{structure_id}/surface-predictions")
+    def dataset_surface_predictions(group_id: str, structure_id: str, user=Depends(current_user)):
+        from mn_molecular_design_studio.dataset_surface_analysis import links_for_structure
+
+        return {"items": call(links_for_structure, MolecularDatabase(), user, group_id, structure_id)}
+
     @router.patch("/datasets/{group_id}/projects")
     def dataset_projects(group_id: str, payload: DatasetProjectsRequest, user=Depends(current_user)):
         from mn_molecular_design_studio.datasets import save_project_references

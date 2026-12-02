@@ -210,7 +210,8 @@ NODE_CATALOG = {
               help='For known topology atom identities, enter e.g. {"N1": 1, "O2": -1}. Leave blank to use explicit topology charges.'),
         field("chunk_size", "Frames per chunk", 100, minimum=1, maximum=10000),
         field("cpu_cores", "CPU threads", 8, minimum=1, maximum=256)]),
-    "results": _spec("results", "Results & comparison", "Results", "Collect candidate structures, measurements and linked runs from connected branches.", accepts=["backbone", "sequence", "prediction", "candidates", "analysis", "md_analysis", "md_trajectory"], output=None, color="#5d7b6c"),
+    "results": _spec("results", "Results & comparison", "Results", "Collect candidate structures, measurements and linked runs from connected branches.", accepts=["backbone", "sequence", "prediction", "candidates", "analysis", "md_analysis", "md_trajectory"], output=None, color="#5d7b6c", fields=[
+        field("attach_surface_predictions", "Attach surface predictions to the Dataset structure", False, kind="boolean")]),
     "ipsae": _spec("ipsae", "ipSAE & Structure Analysis", "Analysis", "Analyze saved candidate structures and any saved PAE matrices, then pass measured evidence forward with candidate identity and provenance intact. Pairwise PAE enables ipSAE, directional i_pAE, and i_pDAE. Separate design and cofold complexes enable both binder-fitted shape RMSD and target-aligned binder-pose RMSD. RFD4 native target-aligned refold RMSD remains separately attributed to RFD4. No prediction is launched.", accepts=["backbone", "sequence", "prediction", "candidates"], output="candidates", workflow="analysis.ipsae", color="#9a7854", fields=[field("pae_cutoff", "ipSAE PAE cutoff (Å)", 10., minimum=0., maximum=100., help="Used only for candidates with a saved pairwise PAE matrix."), field("dist_cutoff", "Directional i_pAE contact distance (Å)", 10., minimum=0., maximum=100., help="Cα contact distance for PAE-derived i_pAE measurements."), field("ipdae_contact_cutoff", "i_pDAE contact cutoff (Å)", 8., minimum=0., maximum=100., help="Cα contact cutoff used by the BindCraft2-definition i_pDAE recalculation."), field("structure_contact_cutoff", "Interface contact distance (Å)", 4., minimum=0., maximum=100., help="Heavy-atom distance for structure contacts and designed-interface preservation."), field("hotspot_contact_cutoff", "Hotspot contact distance (Å)", 5., minimum=0., maximum=100., help="Heavy-atom distance used only when target hotspot residues are annotated." )]),
     "rosetta_metrics": _spec("rosetta_metrics", "Rosetta Interface Analysis", "Analysis", "Calculate PyRosetta interface, packing, SASA, hydrogen-bond, and binder surface metrics.", accepts=["prediction"], output="prediction", workflow="analysis.rosetta", color="#9a7854", fields=[]),
 }
@@ -2470,6 +2471,17 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         if kind == "md_analysis":
             from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
             validate_analysis_parameters(node["data"]["params"])
+        if require_inputs and kind == "results" and node["data"]["params"].get("attach_surface_predictions"):
+            surface_steps = [source for source in incoming[node_id] if nodes[source]["data"]["kind"] == "surface_analysis"
+                             or nodes[source]["data"]["kind"].startswith("tile_detection_")]
+            if not surface_steps:
+                raise PipelineInputError(node_id, "Connect a surface prediction to these Results to attach it to a Dataset.")
+            for step in surface_steps:
+                if not any(nodes[source]["data"]["kind"] == "target"
+                           and nodes[source]["data"]["params"].get("target_source_structure_id")
+                           and nodes[source]["data"]["params"].get("target_source_molecule_id")
+                           for source in incoming[step]):
+                    raise PipelineInputError(node_id, "Connect a Target with a structure selected from Datasets to each surface prediction.")
         if kind in TEMPLATE_IDR_STEPS:
             from mn_molecular_design_studio import kejia_idr_input, peptide_trap_input
 

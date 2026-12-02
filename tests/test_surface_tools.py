@@ -126,6 +126,58 @@ def test_pesto_runner_rejects_unknown_interface(tmp_path):
         detection.run_pesto(tmp_path / "target.pdb", ["A"], interface="carbohydrate")  # type: ignore[arg-type]
 
 
+def test_surface_links_are_idempotent_and_bound_to_the_analyzed_dataset_structure(monkeypatch, tmp_path):
+    import json
+
+    from mn_molecular_design_studio import auth, dataset_surface_analysis, datasets, molecule_imports
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path / "studio"))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_AUTH_MODE", "development")
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    user = auth.development_user()
+    database = MolecularDatabase(tmp_path / "database")
+    origin = datasets.input_origin(user)
+    original = datasets.input_records(molecule_imports.parse_structure(PDB.encode(), "target.pdb"))
+    group = database.import_records(user, original, name="Target", origin=origin)["group_id"]
+    variant = datasets.input_records(molecule_imports.parse_structure(
+        PDB.replace("0.000", "1.000", 1).encode(), "variant.pdb",
+    ))
+    other_group = database.import_records(user, variant, name="Other representation", origin=origin)["group_id"]
+    view = datasets.DatasetView(database, group)
+    record = view.list_molecules(user)["items"][0]
+    structure_id = record["structures"][0]["id"]
+    variant_record = datasets.DatasetView(database, other_group).list_molecules(user)["items"][0]
+    assert variant_record["id"] == record["id"]
+    target_file = tmp_path / "target.pdb"
+    target_file.write_text(PDB)
+    parent = tmp_path / "campaign" / "pipeline"
+    sources = []
+    for mode in ("protein", "ligand"):
+        child = tmp_path / "detection" / mode
+        child.mkdir(parents=True)
+        (child / "metadata.json").write_text(json.dumps({"tool": "pesto"}))
+        (child / "result.json").write_text(json.dumps({"success": True}))
+        (child / "input.json").write_text(json.dumps({
+            "inputs": {"target_pdb": str(target_file)}, "params": {"interface": mode},
+        }))
+        sources.append({
+            "target": {"target_source_molecule_id": record["id"], "target_source_structure_id": structure_id,
+                       "target_chains": ["A"]},
+            "analysis_run": {"run_dir": str(child), "success": True},
+        })
+    args = {"owner_id": user["id"], "project_id": "", "database": database}
+    first = dataset_surface_analysis.attach(parent, sources, **args)
+    assert dataset_surface_analysis.attach(parent, sources, **args) == first
+    assert {row["mode"] for row in dataset_surface_analysis.links_for_structure(database, user, group, structure_id)} == {"protein", "ligand"}
+    assert dataset_surface_analysis.pipeline_reference(first[0]) == "local:campaign:pipeline"
+    with pytest.raises(ValueError, match="different coordinates"):
+        dataset_surface_analysis.attach(parent, [{**sources[0], "target": {
+            **sources[0]["target"], "target_source_structure_id": variant_record["structures"][0]["id"],
+        }}], **args)
+    assert not dataset_surface_analysis.links_for_structure(database, user, other_group, variant_record["structures"][0]["id"])
+
+
 def test_surface_analysis_workflow_schema_exposes_all_method_modes():
     parameters = {item["name"]: item for item in workflow_schema("detection.surface_analysis")["parameters"]}
 

@@ -223,6 +223,22 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     from mn_molecular_design_studio.dataset_preparation_ui import COORDINATE_FORMATS
 
                     chosen_structure = _render_structure(view, user, record, "")
+                    from mn_molecular_design_studio.dataset_surface_analysis import (
+                        SURFACE_TOOLS, links_for_structure, pipeline_reference,
+                    )
+
+                    links = links_for_structure(database, user, selected, chosen_structure)
+                    if links:
+                        with st.expander("Surface predictions", expanded=True):
+                            for link in links:
+                                label = SURFACE_TOOLS.get(link["tool"], link["tool"])
+                                mode = link.get("mode") or ""
+                                chains = ", ".join(link.get("target_chains") or [])
+                                st.caption(" · ".join(filter(None, (label, mode.title(), f"Chains {chains}" if chains else ""))))
+                                if st.button("Open pipeline results", key="dataset-surface-" + link["id"]):
+                                    from mn_molecular_design_studio.cluster.ui import _navigate_to_job_details
+
+                                    _navigate_to_job_details(pipeline_reference(link))
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],

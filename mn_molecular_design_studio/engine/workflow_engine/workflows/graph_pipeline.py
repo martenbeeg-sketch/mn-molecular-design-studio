@@ -1348,6 +1348,7 @@ def _child_analysis_output(child: Path, target: dict) -> dict:
         "run_dir": str(child),
         "run_id": str(metadata.get("run_id") or child.name),
         "task_group": str(metadata.get("task_group") or "detection"),
+        "tool": str(metadata.get("tool") or ""),
         "job_code": str(metadata.get("job_code") or ""),
         "success": result.get("success") is True,
     }
@@ -2039,7 +2040,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             current.update(status="failed", error=f"Child job {current.get('job_code') or child.name} did not complete successfully.");persist();progressed=True
                         continue
                     cached = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
-                    if cached and _cache_valid(cached):
+                    if cached and not params.get("attach_surface_predictions") and _cache_valid(cached):
                         if NODE_CATALOG[kind]["category"] == "Structure prediction":
                             cached = _attach_refold_input_references(cached, source, parent, node_id)
                         complete(node_id, cached, key, "cached");progressed=True;continue
@@ -2058,6 +2059,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         output = {"target": {"target_pdb": str(staged_target), "target_chains": chains,
                                              "hotspots": params["hotspots"], "coldspots": params.get("coldspots", ""),
                                              "target_type": params.get("target_type", "auto")}}
+                        if params.get("target_source_structure_id"):
+                            output["target"].update(
+                                target_source_structure_id=params["target_source_structure_id"],
+                                target_source_molecule_id=params.get("target_source_molecule_id", ""),
+                            )
                         target_label = node["data"]["label"]
                         if target_label != NODE_CATALOG["target"]["label"]:
                             output["target"]["target_name"] = target_label
@@ -2223,6 +2229,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             for row in rows:
                                 row.setdefault('raw_metadata', {})['partial_pool'] = dict(missing_branches=missing, candidate_batches=partial_batches)
                         output = _local_source(parent, node_id, rows, source.get("target"), analysis_runs if kind == "results" else [], final_evidence=kind == "results")
+                        if kind == "results" and params.get("attach_surface_predictions"):
+                            from mn_molecular_design_studio.dataset_surface_analysis import attach
+
+                            output["dataset_surface_links"] = attach(parent, upstream, owner_id=owner_id, project_id=project_id)
                         if kind == "filter" and source.get("candidate_set_manifest"):
                             output = candidate_sets.write_collection(parent, node_id, rows, source["target"])
                         if missing or partial_batches:

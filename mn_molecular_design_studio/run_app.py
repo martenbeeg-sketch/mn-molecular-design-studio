@@ -7411,12 +7411,13 @@ def _render_job_details() -> None:
                                 continue
                             from mn_molecular_design_studio import surface_ui
                             importlib.reload(surface_ui)
-                            surface_ui.render_surface_analysis_results(
-                                f"{run_id}-{node_id}",
-                                Path(child_details["job"]["run_dir"]).resolve(),
-                                _job_artifact_paths(child_details),
-                                child_details.get("input") if isinstance(child_details.get("input"), dict) else {},
-                            )
+                            child_tool = child_details["job"].get("tool")
+                            args = (f"{run_id}-{node_id}", Path(child_details["job"]["run_dir"]).resolve(),
+                                    _job_artifact_paths(child_details), child_details.get("input") or {})
+                            if child_tool in surface_tool_names - {"surface_analysis"}:
+                                surface_ui.render_results(child_tool, *args)
+                            else:
+                                surface_ui.render_surface_analysis_results(*args)
                         except (AutomationError, OSError, ValueError) as exc:
                             st.warning(f"Could not load the completed analysis step: {exc}")
         if surface_tool is not None:
