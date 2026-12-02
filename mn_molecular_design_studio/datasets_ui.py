@@ -10,7 +10,7 @@ import streamlit as st
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
-from mn_molecular_design_studio import datasets
+from mn_molecular_design_studio import dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace, render_library_actions, render_selection_actions
 from mn_molecular_design_studio.folder_tree import render_tree
@@ -19,6 +19,11 @@ from mn_molecular_design_studio.navigation import open_dataset_results, open_pro
 
 def _dismiss_references():
     st.session_state.pop("datasets-project-editor", None)
+
+
+def _reset_member_selection():
+    st.session_state["datasets-member-query"] = ""
+    st.session_state.pop("datasets-page-selection", None)
 
 
 @st.dialog("Dataset project references", width="large", on_dismiss=_dismiss_references)
@@ -60,7 +65,10 @@ def dataset_tree(groups, *, by_project=False, projects=()):
             root_id = "dataset-category:" + hashlib.sha256(category_id.encode()).hexdigest()[:16]
             identifier = root_id + ":" + group["id"]
             root = buckets.setdefault(root_id, {"id": root_id, "label": category, "children": []})
-            root["children"].append({"id": identifier, "label": group.get("display_label", group["name"]), "count": group["molecule_count"]})
+            label = group.get("display_label", group["name"])
+            if count := group.get("surface_count"):
+                label += f" · {count} surface prediction{'s' if count != 1 else ''}"
+            root["children"].append({"id": identifier, "label": label, "count": group["molecule_count"]})
             choices[identifier] = group["id"]
     return sorted(buckets.values(), key=lambda node: node["label"].casefold()), choices
 
@@ -100,41 +108,67 @@ def render_datasets(user, projects, *, database=None, submit=None):
     if not database.path.is_file():
         st.info("No datasets yet. Import a molecule library, sequence collection or structure, without creating a project first.")
         return
+    from mn_molecular_design_studio.dataset_surface_analysis import dataset_counts
+
     try:
         groups = datasets.catalog(database, user)
+        surface = dataset_counts(database, user, [group["id"] for group in groups])
     except ERRORS as exc:
         st.error("Datasets could not be loaded: " + str(exc))
         return
     requested = st.session_state.pop("datasets-open-group", "")
     if requested:
-        if requested in {group["id"] for group in groups}:
+        requested_group = next((group for group in groups if group["id"] == requested), None)
+        if requested_group:
             st.session_state["datasets-selected"] = requested
+            st.session_state["datasets-source"] = requested_group["source_kind"]
+            st.session_state["datasets-molecule-type"] = "All molecules"
             st.session_state["datasets-query"] = ""
             st.session_state["datasets-member-query"] = ""
+            if st.session_state.get("datasets-project") not in requested_group["project_references"]:
+                st.session_state["datasets-project"] = ""
         else:
             st.warning("The requested dataset is no longer accessible. No other dataset has been substituted.")
             st.session_state["datasets-selected"] = ""
     if not groups:
         st.info("Import inputs above, or start from a selection in Data browser.")
         return
+    project_names = {project["id"]: project["name"] for project in projects if not project.get("deleted_at")}
     labels = datasets.display_labels(groups, projects)
-    groups = [{**group, "display_label": labels[group["id"]]} for group in groups]
+    groups = [{**group, "display_label": labels[group["id"]],
+               "surface_count": sum(sum(representations.values()) for representations in surface.get(group["id"], {}).values())}
+              for group in groups]
     left, middle, right = resizable_columns("datasets", (24, 48, 28), adjustable={
         0: ("folders", "Browse datasets", (12, 34)),
         2: ("details", "Member details", (16, 50)),
     })
-    project_names = {project["id"]: project["name"] for project in projects if not project.get("deleted_at")}
     with left:
         st.markdown("### Browse datasets")
-        query = st.text_input("Find a dataset", placeholder="Library name or alias…", key="datasets-query").casefold().strip()
+        source = st.radio(
+            "Source", list(inventory.SOURCE_LABELS), format_func=inventory.SOURCE_LABELS.get, key="datasets-source",
+            on_change=_reset_member_selection, help="Imported data includes reusable files and libraries. Project inputs shows coordinates recorded as references for earlier runs. From results shows explicitly saved selections for reuse.",
+        )
+        type_options = {"All molecules": (), "My proteins": ("protein",), "My complexes": inventory.COMPLEX_KINDS}
+        molecule_type = st.selectbox("Show", [*type_options, "With surface predictions"], key="datasets-molecule-type",
+                                     on_change=_reset_member_selection)
+        member_kinds = type_options.get(molecule_type, ())
+        query = st.text_input("Find a dataset", placeholder="Dataset, PDB ID or structure name…", key="datasets-query").strip()
         options = ["", *project_names]
         if st.session_state.get("datasets-project") not in options:
             st.session_state["datasets-project"] = ""
         project = st.selectbox("Project use", options, format_func=lambda value: project_names.get(value, "All datasets — no project required"),
-            key="datasets-project")
-        by_project = st.selectbox("Organise folders", ["Input type", "Project references"], key="datasets-tree-order") == "Project references"
-        visible = [group for group in groups if (not project or project in group["project_references"]) and all(term in
-            " ".join([group["name"], *group.get("name_aliases", [])]).casefold() for term in query.split())]
+            key="datasets-project", on_change=_reset_member_selection)
+        by_project = st.selectbox("Organise folders", ["Input type", "Project references"],
+                                  index=1 if source == "project_inputs" else 0,
+                                  key="datasets-tree-order-" + source) == "Project references"
+        visible = [group for group in groups if group["source_kind"] == source
+                   and (not project or project in group["project_references"])
+                   and (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
+                   and (molecule_type != "With surface predictions" or group["surface_count"])]
+        if query:
+            with database.connection() as connection:
+                visible = [group for group in visible if inventory.matches_group_search(connection, group, query)]
+            visible.sort(key=lambda group: not group["surface_count"])
         lookup = {group["id"]: group for group in visible}
         selected = st.session_state.get("datasets-selected", "")
         if selected not in lookup:
@@ -147,29 +181,33 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.session_state["datasets-tree-event"] = event.get("token")
             if event.get("selectedId") in choices:
                 st.session_state["datasets-selected"] = choices[event["selectedId"]]
-                st.session_state["datasets-member-query"] = ""
-                st.session_state.pop("datasets-page-selection", None)
+                _reset_member_selection()
                 st.rerun()
         st.caption(f"{len(visible):,} datasets")
     if not selected:
         with middle:
-            st.info("No dataset matches this selection. Clear the dataset search or choose All datasets.")
+            st.info("No datasets match. Try another source, project, or molecule type.")
         return
     group = lookup[selected]
     view = datasets.DatasetView(database, selected)
+    surface_members = surface.get(selected, {})
+    managed_dataset = datasets.is_dataset(group)
     with middle:
         st.markdown("### " + group["name"])
         access = "Private to its owner" if not group["project_id"] else "Shared through its original project: " + project_names.get(group["project_id"], "Project")
-        st.caption(f"{group['molecule_count']:,} input members · {access}")
+        st.caption(f"{inventory.SOURCE_LABELS[source]} · {group['molecule_count']:,} members · {access}")
+        if group["surface_count"]:
+            st.caption(f"{group['surface_count']} attached surface predictions")
         if group.get("category") in {"Small-molecule libraries", "Empty datasets", "Mixed molecular datasets"}:
             from mn_molecular_design_studio.compound_import_history_ui import render_import_history
 
             render_import_history(database, user, group, prefix="datasets")
         scope = {"id": "dataset:" + selected, "label": group["name"], "entity": {"kind": "dataset", "group_id": selected}}
-        render_folder_properties(database, user, {}, scope, projects, read_only=read_only, key_prefix="datasets-folder")
+        render_folder_properties(database, user, {}, scope, projects, read_only=read_only or not managed_dataset,
+                                 key_prefix="datasets-folder")
         labels = [project_names.get(project_id, "Unavailable project") for project_id in group["project_references"]]
         st.caption("Referenced by projects: " + (", ".join(labels) or "None — reusable independent library"))
-        if st.button("Edit project references", key="datasets-project-references", disabled=read_only or group["read_only"] or (
+        if managed_dataset and st.button("Edit project references", key="datasets-project-references", disabled=read_only or group["read_only"] or (
                 user.get("role") != "admin" and group["owner_id"] != user["id"])):
             snapshot = database.group(selected, user)
             st.session_state["datasets-project-editor"] = {"group": snapshot, "revision": datasets.source_revision(snapshot)}
@@ -177,24 +215,33 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if request and request["group"]["id"] == selected:
             _reference_dialog(database, user, projects, request)
         member_query = st.text_input("Find a member", placeholder="Compound ID, name, sequence or SMILES…", key="datasets-member-query")
-        signature = hashlib.sha256(json.dumps([selected, member_query]).encode()).hexdigest()[:20]
+        signature = hashlib.sha256(json.dumps([selected, member_query, molecule_type]).encode()).hexdigest()[:20]
         page_key = "datasets-member-page-" + signature
         page = int(st.number_input("Member page", min_value=1, step=1, key=page_key))
-        listing = view.list_molecules(user, query=member_query, limit=100, offset=(page - 1) * 100)
+        listing = view.list_molecules(
+            user, query=member_query, limit=100, offset=(page - 1) * 100, member_kinds=member_kinds,
+            molecule_ids=list(surface_members) if molecule_type == "With surface predictions" else None,
+        )
         records = listing["items"]
-        context = (selected, member_query, page)
+        context = (selected, member_query, page, molecule_type)
         retained = st.session_state.get("datasets-page-selection") or {}
         selected_ids = retained.get("ids", []) if retained.get("context") == context else []
-        table = st.dataframe([{"Name": record["name"], "Type": record["type"].replace("small_molecule", "Small molecule"),
+        table = st.dataframe([{"Name": record["name"], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
             "Sequence / SMILES": " : ".join(component.get("sequence") or component.get("smiles") or component.get("ccd", "") for component in record["components"]),
-            "Structures": len(record["structures"])} for record in records], hide_index=True, width="stretch", height=530,
+            "Structures": len(record["structures"]),
+            **({"Surface predictions": sum(surface_members.get(record["id"], {}).values())} if surface_members else {}),
+            } for record in records], hide_index=True, width="stretch", height=530,
             on_select="rerun", selection_mode="multi-row", selection_default={"selection": {"rows": [position for position, record in enumerate(records) if record["id"] in selected_ids]}},
             key="datasets-members-" + signature + str(page))
         selected_ids = [records[position]["id"] for position in table.selection.rows if 0 <= position < len(records)]
         st.session_state["datasets-page-selection"] = {"context": context, "ids": selected_ids}
         st.caption(f"Page {page} · {len(records):,} input members shown. " + ("More members are available on the next page." if listing["next_offset"] is not None else "End of this member search."))
-        focus = st.session_state.pop("datasets-focus-molecule", "") or (selected_ids[-1] if selected_ids else records[0]["id"] if records else "")
-        chosen = [{"id": identifier, "result": {"group_id": selected, "molecule_id": identifier}} for identifier in selected_ids]
+        focus = st.session_state.pop("datasets-focus-molecule", "")
+        if not focus:
+            ranked = sorted(records, key=lambda record: record["id"] not in surface_members)
+            focus = selected_ids[-1] if selected_ids else ranked[0]["id"] if ranked else ""
+        chosen = [{"id": identifier, "source_kind": source, "result": {"group_id": selected, "molecule_id": identifier}}
+                  for identifier in selected_ids]
         render_selection_actions(view, user, projects, chosen)
         if st.button("Open connected results in Data browser", key="datasets-connected-results"):
             open_dataset_results(st.session_state, selected)
@@ -206,18 +253,12 @@ def render_datasets(user, projects, *, database=None, submit=None):
             record = next(iter(view.list_molecules(user, molecule_ids=[focus], limit=1)["items"]), None)
             if record:
                 st.markdown("### " + record["name"])
-                render_record_properties(database, user, record, read_only=read_only, key_prefix="datasets-member")
+                st.caption(inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]))
+                render_record_properties(database, user, record, read_only=read_only or not managed_dataset,
+                                         key_prefix="datasets-member", label="Molecule properties")
                 from mn_molecular_design_studio.compound_import_history_ui import render_member_reviews
 
                 render_member_reviews(record)
-                for component in record["components"]:
-                    st.caption(component["chain"] + " · " + component["type"].replace("small_molecule", "Small molecule"))
-                    if component.get("smiles"):
-                        from mn_molecular_design_studio.cofolding_input import _smiles_preview
-                        preview = _smiles_preview(component["smiles"])
-                        if preview:
-                            st.image(preview)
-                    st.code(component.get("sequence") or component.get("smiles") or component.get("ccd", ""), wrap_lines=True)
                 if record["structures"]:
                     from mn_molecular_design_studio.data_browser_ui import _render_structure
                     from mn_molecular_design_studio.dataset_preparation_ui import COORDINATE_FORMATS
@@ -228,28 +269,45 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     links = []
 
                     def surface_overlay(structure_id, path, height):
+                        if not managed_dataset or structure_id not in surface_members.get(record["id"], {}):
+                            return False
                         links[:] = links_for_structure(database, user, selected, structure_id)
                         return render_surface_overlay(
                             user, record, structure_id, path, height, links, projects,
                         )
 
-                    chosen_structure = _render_structure(view, user, record, "", render_overlay=surface_overlay)
+                    representation_counts = surface_members.get(record["id"], {})
+                    structure_record = {**record, "structures": [
+                        {**item, "label": f"{item['label']} · {representation_counts[item['id']]} surface predictions"}
+                        if item["id"] in representation_counts else item for item in record["structures"]
+                    ]}
+                    preferred = next(iter(representation_counts), "")
+                    chosen_structure = _render_structure(view, user, structure_record, preferred, render_overlay=surface_overlay)
                     render_surface_results_links(links)
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],
-                                                disabled=read_only or group["read_only"]):
+                                                disabled=read_only or group["read_only"] or not managed_dataset):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],
                                                                         "structure_id": chosen_structure}
                 else:
-                    st.caption("No coordinates are stored in this input dataset. This does not mean that no calculated structures exist elsewhere.")
+                    st.caption("This dataset member has no saved coordinates.")
+                with st.expander("Components & sequences", expanded=not record["structures"]):
+                    for component in record["components"]:
+                        st.caption(component["chain"] + " · " + component["type"].replace("small_molecule", "Small molecule"))
+                        if component.get("smiles"):
+                            from mn_molecular_design_studio.cofolding_input import _smiles_preview
+                            preview = _smiles_preview(component["smiles"])
+                            if preview:
+                                st.image(preview)
+                        st.code(component.get("sequence") or component.get("smiles") or component.get("ccd", ""), wrap_lines=True)
                 if st.button("Open this member’s results in Data browser", key="datasets-member-results"):
                     open_dataset_results(st.session_state, selected, record["id"])
                     st.rerun()
                 with st.expander("Input annotations & identifiers"):
                     render_result_details(st, record["metadata"])
     request = st.session_state.get("datasets-prepare-request")
-    if (request and request["group_id"] == selected and not read_only and not group["read_only"]
+    if (request and request["group_id"] == selected and managed_dataset and not read_only and not group["read_only"]
             and not any(st.session_state.get(key) for key in ("molecular-import-open", "data-browser-management", "datasets-project-editor"))):
         from mn_molecular_design_studio.dataset_preparation_ui import render_preparation_dialog
 

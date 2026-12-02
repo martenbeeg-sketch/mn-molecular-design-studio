@@ -625,6 +625,7 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
         if not all(math.isfinite(float(value)) for value in atom.coord):
             raise ValueError("The selected coordinate model contains nonfinite atom coordinates.")
     components = []
+    saw_nonpolymer = saw_protein = False
     for chain in model:
         chain_id = chain.id.strip() or "_"
         if chains is not None and chain_id not in chains:
@@ -640,10 +641,13 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
                 dna.append(code[-1].replace("I", "N"))
             elif code in {"A", "C", "G", "U", "I", "N"}:
                 rna.append(code.replace("I", "N"))
-            elif include_ligands and len(list(residue.get_atoms())) >= 1:
-                locator = f"{chain_id}:{residue.id[1]}{residue.id[2].strip()}"
-                components.append({"type": "small_molecule", "chain": f"{chain_id}_{residue.id[1]}{residue.id[2].strip()}",
-                                   "ccd": code, "residue_key": locator})
+            elif len(residue):
+                saw_nonpolymer |= residue.id[0].startswith("H_") and len(residue) > 1
+                if include_ligands:
+                    locator = f"{chain_id}:{residue.id[1]}{residue.id[2].strip()}"
+                    components.append({"type": "small_molecule", "chain": f"{chain_id}_{residue.id[1]}{residue.id[2].strip()}",
+                                       "ccd": code, "residue_key": locator})
+        saw_protein |= bool(protein)
         for kind, letters in (("protein", protein), ("dna", dna), ("rna", rna)):
             if letters:
                 identifier = chain_id if not any(row["chain"] == chain_id for row in components) else f"{chain_id}_{kind}"
@@ -653,7 +657,8 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
     components, _, _ = canonical_components(components)
     return [{"name": Path(filename).stem, "components": components, "metadata": {}, "model_id": str(model.id),
              "files": [{"name": Path(filename).name, "source_filename": Path(filename).name,
-                        "content": data, "label": "Imported structure", "dimensions": 3}]}]
+                        "content": data, "label": "Imported structure", "dimensions": 3,
+                        **({"coordinate_partner_type": "protein_ligand"} if saw_protein and saw_nonpolymer else {})}]}]
 
 
 def parse_archive(data: bytes) -> list[dict]:

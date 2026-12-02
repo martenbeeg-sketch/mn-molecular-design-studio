@@ -255,3 +255,38 @@ def test_connected_results_follow_exact_chemistry_across_distinct_pose_identitie
     results = subject_results(database, index, scopes[whole_dataset]["subject"])
     assert prediction["molecule_ids"][0] in {result["molecule_id"] for result in results}
     assert unrelated["molecule_ids"][0] not in {result["molecule_id"] for result in results}
+
+
+def test_catalog_separates_result_collections_from_imports_and_proven_project_structures(database):
+    from mn_molecular_design_studio.molecule_imports import parse_structure
+    from test_molecular_database_policy import _pdb_acd, _pdb_acd_with_generic_ligand, _pdb_acd_efg_complex
+
+    records = [
+        parse_structure(_pdb_acd_efg_complex().encode(), "protein assembly.pdb")[0],
+        parse_structure(_pdb_acd_with_generic_ligand().encode(), "bound.pdb", include_ligands=False)[0],
+    ]
+    imported = database.import_records(ADMIN, records, name="Reference coordinates")["group_id"]
+    result = database.import_records(ADMIN, compounds(), name="Reused molecules",
+        origin={"type": "explicit_results_selection"})["group_id"]
+    project_id = projects()[0]
+    target = parse_structure(_pdb_acd().encode(), "3XYZ-target.pdb")[0]
+    target["files"][0]["input_role"] = "target"
+    crop = {**target["files"][0], "name": "prediction.pdb", "input_role": "prediction_system"}
+    target["files"].extend([crop, {**target["files"][0], "label": "Same bytes captured again"}])
+    captured = database.import_records(ADMIN, [target, *records], name="Tool inputs",
+        project_id=project_id, import_method="tool_inputs", origin={"type": "job", "collection_kind": "inputs"})["group_id"]
+
+    assert [row["id"] for row in datasets.catalog(database, ADMIN, source="results")] == [result]
+    group, = datasets.catalog(database, ADMIN, source="imported")
+    assert group["id"] == imported and group["member_kinds"] == {"protein_ligand": 1, "protein_protein": 1}
+    group, = datasets.catalog(database, ADMIN, query="3XYZ", source="project_inputs")
+    assert group["id"] == captured and group["molecule_count"] == 1
+    view = datasets.DatasetView(database, captured)
+    record, = view.list_molecules(ADMIN)["items"]
+    structure, = record["structures"]
+    assert structure["context"]["input_role"] == "target"
+    with database.connection() as connection:
+        (prediction,) = connection.execute("SELECT id FROM molecule_structures WHERE group_id=? "
+            "AND json_extract(context,'$.input_role')='prediction_system'", (captured,)).fetchone()
+    with pytest.raises(PermissionError):
+        view.structure_file(ADMIN, prediction)

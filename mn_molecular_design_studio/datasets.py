@@ -73,11 +73,11 @@ def validate_projects(user, project_ids):
     return selected
 
 
-def input_origin(user, project_ids=()):
+def input_origin(user, project_ids=(), *, source_kind="imported"):
     if not user.get("id") or user.get("disabled"):
         raise PermissionError("An active signed-in account is required.")
     return {"type": "user", "user_id": user["id"], "collection_kind": "curated", "dataset_registration": {
-        "version": 1, "role": "inputs", "project_ids": validate_projects(user, project_ids) if project_ids else [],
+        "version": 1, "role": "inputs", "source_kind": source_kind, "project_ids": validate_projects(user, project_ids) if project_ids else [],
         "revision": uuid.uuid4().hex}}
 
 
@@ -89,10 +89,11 @@ def source_revision(group):
     return hashlib.sha256(json.dumps([group["project_id"], group["owner_id"], group.get("origin")], sort_keys=True).encode()).hexdigest()
 
 
-def create_dataset(database, user, name, *, molecule_ids=(), project_ids=()):
+def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
-    origin = input_origin(user, project_ids)
+    from_results = bool(molecule_ids) if from_results is None else from_results
+    origin = input_origin(user, project_ids, source_kind="results" if from_results else "imported")
     if molecule_ids:
         writable.molecules_by_ids(user, list(molecule_ids))
     group_id = writable.create_group(user, name, origin=origin)
@@ -129,33 +130,40 @@ def save_project_references(database, user, group_id, project_ids, *, expected_r
     return writable.group(group_id, user)
 
 
-def catalog(database, user, *, project_id="", query="", kind=""):
-    groups = [group for group in database.groups(user, collection="library", scope="all") if is_dataset(group)]
-    if project_id:
-        with database.connection() as connection:
-            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dataset_project_links'").fetchone():
-                linked = {row[0] for row in connection.execute("SELECT group_id FROM dataset_project_links WHERE project_id=?", (project_id,))}
-                groups = [group for group in groups if group["id"] in linked or group["project_id"] == project_id]
-    ids = [group["id"] for group in groups]
-    with database.connection() as connection:
-        counts = {row["group_id"]: dict(row) for row in connection.execute(
-            "SELECT mm.group_id,COUNT(*) AS members,COUNT(DISTINCT m.type) AS types,MIN(m.type) AS molecule_type,"
-            "SUM(m.type='small_molecule') AS compounds FROM molecule_members mm JOIN molecules m ON m.id=mm.molecule_id "
-            "WHERE mm.group_id IN (SELECT value FROM json_each(?)) GROUP BY mm.group_id", (json.dumps(ids),))}
-        with_coordinates = {row[0] for row in connection.execute("SELECT DISTINCT group_id FROM molecule_structures "
-            "WHERE group_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
+def catalog(database, user, *, project_id="", query="", kind="", source=""):
+    from mn_molecular_design_studio import dataset_inventory as inventory
+
+    candidates = database.groups(user, collection="all", scope="all")
+    persisted = [group for group in candidates if is_dataset(group) or
+                 (inventory.recorded_project_inputs(group) and not inventory.filtered_project_inputs(group))]
+    project_inputs = [group for group in candidates if inventory.filtered_project_inputs(group)]
+    summaries = inventory.summarize(database, [group["id"] for group in persisted])
+    summaries.update(inventory.summarize(database, [group["id"] for group in project_inputs], project_inputs=True))
     result = []
-    for group in groups:
-        summary = counts.get(group["id"], {})
-        category = ("Empty datasets" if not summary else "Small-molecule libraries" if summary["types"] == 1 and summary["molecule_type"] == "small_molecule"
-            else "Reference structures" if group["id"] in with_coordinates
-            else "Protein & sequence libraries" if summary["types"] == 1 and summary["molecule_type"] in {"protein", "dna", "rna"}
-            else "Mixed molecular datasets")
-        searchable = " ".join([group["name"], *group.get("name_aliases", []), *group.get("entity_properties", {}).values()]).casefold()
-        if (not project_id or project_id in project_references(group)) and (not kind or category == kind) and all(
-                term in searchable for term in query.casefold().split()):
-            result.append({**group, "category": category, "project_references": project_references(group),
-                "reference_revision": source_revision(group)})
+    for group in persisted + project_inputs:
+        summary = summaries.get(group["id"], {})
+        if not summary and inventory.filtered_project_inputs(group):
+            continue
+        member_kinds = summary.get("member_kinds", {})
+        category = (
+            "Empty datasets" if not member_kinds else
+            "Small-molecule libraries" if set(member_kinds) == {"small_molecule"} else
+            "Reference structures" if summary["has_coordinates"] else
+            "Protein & sequence libraries" if set(member_kinds) <= {"protein", "dna", "rna"} else
+            "Mixed molecular datasets"
+        )
+        source_kind = inventory.source_kind(group, summary)
+        references = project_references(group)
+        if ((project_id and project_id not in references) or (kind and category != kind)
+                or (source and source_kind != source)):
+            continue
+        result.append({**group, "category": category, "source_kind": source_kind,
+                       "project_references": references, "member_kinds": member_kinds,
+                       "molecule_count": sum(member_kinds.values()),
+                       "reference_revision": source_revision(group)})
+    if query.strip():
+        with database.connection() as connection:
+            result = [group for group in result if inventory.matches_group_search(connection, group, query)]
     return sorted(result, key=lambda group: (group["name"].casefold(), group["id"]))
 
 
@@ -172,7 +180,9 @@ def display_labels(groups, projects):
         label = group["name"]
         if duplicates[label.casefold()] > 1:
             context = names.get(group.get("project_id"), "Independent library")
-            label += " · " + context + " · " + str(group.get("molecule_count", 0)) + " members"
+            label += " · " + context
+            if peer := (group.get("origin") or {}).get("_replica_node"):
+                label += " · " + peer[:8]
         labels[group["id"]] = label
     return labels
 
@@ -187,13 +197,21 @@ class DatasetView:
         self.path = database.path
 
     def list_molecules(self, user, **kwargs):
+        from mn_molecular_design_studio import dataset_inventory as inventory
         from mn_molecular_design_studio.entity_names import component_id, group_scope, resolve_record, visible_records
         from mn_molecular_design_studio.entity_properties import entry_subject, label_for
         group = self.database.group(self.group_id, user)
         limit, offset = int(kwargs.get("limit", 100)), int(kwargs.get("offset", 0))
         if not 1 <= limit <= 100_000 or offset < 0:
             raise ValueError("Invalid dataset page size or offset.")
+        project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        member_kind = inventory.member_kind_sql(project_inputs=project_inputs)
         clause, parameters = "mm.group_id=?", [self.group_id]
+        if project_inputs:
+            clause += " AND (" + inventory.PROJECT_MEMBER + ")"
+        if kinds := kwargs.get("member_kinds"):
+            clause += f" AND ({member_kind}) IN (SELECT value FROM json_each(?))"
+            parameters.append(json.dumps(list(kinds)))
         if kwargs.get("molecule_ids") is not None:
             clause += " AND m.id IN (SELECT value FROM json_each(?))"
             parameters.append(json.dumps(kwargs["molecule_ids"]))
@@ -202,8 +220,11 @@ class DatasetView:
             labels = visible_records(connection, {group["id"]: group})
             if kwargs.get("query"):
                 needle = "%" + kwargs["query"] + "%"
-                match = "mm.name LIKE ? OR mm.components LIKE ? OR mm.metadata LIKE ?"
-                parameters.extend([needle] * 3)
+                structure_scope = f"AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
+                match = (f"mm.name LIKE ? OR mm.components LIKE ? OR mm.metadata LIKE ? OR EXISTS (SELECT 1 "
+                         f"FROM molecule_structures s WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id "
+                         f"{structure_scope} AND (s.label LIKE ? OR json_extract(s.context,'$.source_filename') LIKE ?))")
+                parameters.extend([needle] * 5)
                 if labels:
                     connection.create_function("studio_component_id", 1, component_id, deterministic=True)
                     connection.create_function("studio_dataset_entry", 1, lambda identifier: entry_subject(group, identifier), deterministic=True)
@@ -214,7 +235,7 @@ class DatasetView:
                 clause += " AND (" + match + ")"
             total = connection.execute("SELECT count(*) FROM molecules m JOIN molecule_members mm ON mm.molecule_id=m.id WHERE "
                 + clause, parameters).fetchone()[0]
-            rows = connection.execute("SELECT m.*,mm.name,mm.metadata,mm.components AS member_components "
+            rows = connection.execute(f"SELECT m.*,mm.name,mm.metadata,mm.components AS member_components, {member_kind} AS member_kind "
                 "FROM molecules m JOIN molecule_members mm ON mm.molecule_id=m.id WHERE " + clause
                 + " ORDER BY mm.added_at,m.id LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
             records = {row["id"]: {**dict(row), "components": json.loads(row["member_components"]), "metadata": json.loads(row["metadata"]),
@@ -222,9 +243,18 @@ class DatasetView:
                 "structures": [], "sources": [], "scores": {}, "score_sources": {}, "observations": [], "selected_evaluation": None}
                 for row in rows}
             selected = json.dumps(list(records))
-            for structure in connection.execute("SELECT * FROM molecule_structures WHERE group_id=? "
-                    "AND molecule_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC,id", (self.group_id, selected)):
-                records[structure["molecule_id"]]["structures"].append({**dict(structure), "context": json.loads(structure["context"])})
+            scope = f" AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
+            seen_coordinates = set()
+            for structure in connection.execute("SELECT * FROM molecule_structures s WHERE group_id=? "
+                    "AND molecule_id IN (SELECT value FROM json_each(?))" + scope + " ORDER BY created_at DESC,id",
+                    (self.group_id, selected)):
+                context = json.loads(structure["context"])
+                digest = context.get("portable_sha256") or context.get("sha256") or context.get("content_sha256")
+                coordinate = (structure["molecule_id"], structure["format"], digest or structure["path"])
+                if project_inputs and coordinate in seen_coordinates:
+                    continue
+                seen_coordinates.add(coordinate)
+                records[structure["molecule_id"]]["structures"].append({**dict(structure), "context": context})
             for source in connection.execute("SELECT * FROM molecule_sources WHERE group_id=? "
                     "AND molecule_id IN (SELECT value FROM json_each(?))", (self.group_id, selected)):
                 records[source["molecule_id"]]["sources"].append({"source_key": source["source_key"], **json.loads(source["provenance"])})
@@ -247,8 +277,13 @@ class DatasetView:
         return records
 
     def structure_file(self, user, structure_id):
-        self.database.group(self.group_id, user)
+        from mn_molecular_design_studio import dataset_inventory as inventory
+
+        group = self.database.group(self.group_id, user)
+        project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        scope = f" AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
         with self.database.connection() as connection:
-            if not connection.execute("SELECT 1 FROM molecule_structures WHERE id=? AND group_id=?", (structure_id, self.group_id)).fetchone():
+            if not connection.execute("SELECT 1 FROM molecule_structures s WHERE id=? AND group_id=?" + scope,
+                                      (structure_id, self.group_id)).fetchone():
                 raise PermissionError("This structure does not belong to the selected input dataset.")
         return self.database.structure_file(user, structure_id)

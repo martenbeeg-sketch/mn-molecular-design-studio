@@ -543,10 +543,13 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
                     "compound": "Import a compound library",
                     "sequence": "Import sequences"}.get(kind, "Choose where to save your inputs."))
     if step == 0:
-        groups = [row for row in database.groups(user, collection="library") if row["owner_id"] == user["id"] or user.get("role") == "admin"]
         if dataset_mode:
-            from mn_molecular_design_studio.datasets import display_labels, is_dataset
-            groups = [row for row in groups if is_dataset(row) and not row["read_only"]]
+            from mn_molecular_design_studio.datasets import catalog, display_labels, is_dataset
+
+            groups = [row for row in catalog(database, user, source="imported") if is_dataset(row) and not row["read_only"]]
+        else:
+            groups = database.groups(user, collection="library")
+        groups = [row for row in groups if row["owner_id"] == user["id"] or user.get("role") == "admin"]
         labels = display_labels(groups, projects) if dataset_mode else {row["id"]: row["name"] for row in groups}
         if st.session_state.get("molecular-import-group") not in {"", *(row["id"] for row in groups)}:
             st.session_state["molecular-import-group"] = ""
@@ -1112,7 +1115,7 @@ def _render_evaluation_measurements(result, *, compact=False):
 
 
 @st.dialog("Create molecule group", width="small", on_dismiss=_dismiss_library_dialog)
-def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False):
+def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False, from_results=None):
     database = database if database is not None else MolecularDatabase()
     if ids:
         st.caption(f"{len(ids):,} selected molecules")
@@ -1123,7 +1126,8 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
         try:
             if dataset_mode:
                 from mn_molecular_design_studio.datasets import create_dataset
-                group_id = create_dataset(database, user, name, molecule_ids=ids, project_ids=[project] if project else [])["id"]
+                group_id = create_dataset(database, user, name, molecule_ids=ids,
+                    project_ids=[project] if project else [], from_results=from_results)["id"]
             else:
                 group_id = database.create_group(user, name, project_id=project)
                 if ids:

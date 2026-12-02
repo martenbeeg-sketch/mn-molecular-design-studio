@@ -131,15 +131,15 @@ def test_empty_database_keeps_import_and_creation_accessible(database, monkeypat
         lambda user, projects, **kwargs: calls.append(kwargs["database"].root))
     app = _app(database, monkeypatch, inputs=True)
     assert not app.exception
-    assert not app.button(key="data-browser-import").disabled
-    app.button(key="data-browser-import").click().run()
+    assert not app.button(key="datasets-import").disabled
+    app.button(key="datasets-import").click().run()
     assert not app.exception and calls == [database.root]
     assert not database.path.exists()
 
 
 def test_import_into_configured_database_opens_the_new_collection(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="data-browser-import").click().run()
+    app.button(key="datasets-import").click().run()
     app.text_input(key="molecular-import-group-name").set_value("New research library").run()
     app.button(key="molecular-import-next").click().run()
     app.radio(key="molecular-import-method").set_value("SMILES").run()
@@ -155,7 +155,7 @@ def test_import_into_configured_database_opens_the_new_collection(database, monk
 
 def test_new_empty_collection_is_not_lost_and_metadata_columns_are_accessible(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="data-browser-new-collection").click().run()
+    app.button(key="datasets-new").click().run()
     app.text_input(key="molecular-group-name").set_value("New empty dataset").run()
     app.button(key="molecular-group-save").click().run()
     assert not app.exception
@@ -176,8 +176,8 @@ def test_read_only_preview_does_not_open_write_dialogs(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True, state={"molecular-import-open": True,
         "data-browser-management": {"kind": "group", "ids": []}})
     assert not app.exception
-    assert app.button(key="data-browser-import").disabled
-    assert app.button(key="data-browser-new-collection").disabled
+    assert app.button(key="datasets-import").disabled
+    assert app.button(key="datasets-new").disabled
     assert not app.get("dialog")
 
 

@@ -101,9 +101,9 @@ def install(app, current_user):
         return {"items": call(MolecularDatabase().groups, user, project_id=project_id, scope=scope, collection=collection)}
 
     @router.get("/datasets")
-    def datasets(project_id: str = "", query: str = "", kind: str = "", user=Depends(current_user)):
+    def datasets(project_id: str = "", query: str = "", kind: str = "", source: str = "", user=Depends(current_user)):
         from mn_molecular_design_studio.datasets import catalog
-        items = call(catalog, MolecularDatabase(), user, project_id=project_id, query=query, kind=kind)
+        items = call(catalog, MolecularDatabase(), user, project_id=project_id, query=query, kind=kind, source=source)
         return {"items": items, "total": len(items)}
 
     @router.post("/datasets", status_code=201)
@@ -115,9 +115,11 @@ def install(app, current_user):
     @router.get("/datasets/{group_id}/members")
     def dataset_members(group_id: str, query: str = "", limit: int = Query(100, ge=1, le=1000),
                         offset: int = Query(0, ge=0), user=Depends(current_user)):
+        from mn_molecular_design_studio.dataset_inventory import recorded_project_inputs
         from mn_molecular_design_studio.datasets import DatasetView, is_dataset
         database = MolecularDatabase()
-        if not is_dataset(call(database.group, group_id, user)):
+        group = call(database.group, group_id, user)
+        if not is_dataset(group) and not recorded_project_inputs({**group, "collection_kind": database._collection_kind(group)}):
             raise HTTPException(404, "Dataset not found or inaccessible.")
         return call(DatasetView(database, group_id).list_molecules, user, query=query, limit=limit, offset=offset)
 

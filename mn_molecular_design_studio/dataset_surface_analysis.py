@@ -101,6 +101,30 @@ def links_for_structure(database, user, group_id, structure_id):
     return links
 
 
+def dataset_counts(database, user, group_ids):
+    """Count attached predictions by exact representation for the Dataset browser."""
+    if not group_ids:
+        return {}
+    allowed = database._authorize_group_ids_for_query(user, group_ids)
+    projects = None if user.get("role") == "admin" else set(auth.accessible_project_ids(user))
+    with database.connection() as connection:
+        rows = connection.execute(
+            "SELECT s.group_id,s.molecule_id,s.id,json_extract(o.context,'$.project_id') AS project_id "
+            "FROM molecule_structures s JOIN molecule_observations o "
+            "ON o.molecule_id=s.molecule_id AND o.group_id=s.group_id "
+            "AND json_extract(o.context,'$.representation_id')=s.id "
+            "WHERE s.group_id IN (SELECT value FROM json_each(?)) AND o.namespace=? "
+            "ORDER BY o.created_at DESC,o.id",
+            (json.dumps(list(allowed)), NAMESPACE),
+        ).fetchall()
+    counts = {}
+    for row in rows:
+        if projects is None or row["project_id"] in projects:
+            representations = counts.setdefault(row["group_id"], {}).setdefault(row["molecule_id"], {})
+            representations[row["id"]] = representations.get(row["id"], 0) + 1
+    return counts
+
+
 def pipeline_reference(link):
     local = f"{link['parent_task_group']}/{link['parent_run_id']}"
     if link["workstation"] == config.identity():

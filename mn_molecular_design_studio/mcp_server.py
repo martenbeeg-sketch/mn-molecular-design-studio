@@ -448,9 +448,11 @@ def create_server(client=None):
                           "expected_revision": expected_revision, "version": version})
 
     @server.tool(annotations=read)
-    async def list_datasets(ctx: Context, project_id: str = "", query: str = "") -> dict[str, Any]:
-        """Discover reusable inputs by name and optional project reference."""
-        return await call(ctx, "GET", "/api/v1/molecules/datasets", query={"project_id": project_id, "query": query})
+    async def list_datasets(ctx: Context, project_id: str = "", query: str = "",
+                            source: str = "") -> dict[str, Any]:
+        """Browse Dataset files by name, PDB ID or project. Sources are imported, project_inputs and results."""
+        return await call(ctx, "GET", "/api/v1/molecules/datasets",
+                          query={"project_id": project_id, "query": query, "source": source})
 
     @server.tool(annotations=read)
     async def dataset_members(group_id: str, ctx: Context, query: str = "", offset: int = 0, limit: int = 25) -> dict[str, Any]:

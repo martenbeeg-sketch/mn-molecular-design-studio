@@ -195,9 +195,10 @@ def render_folder_properties(database, user, index, scope, projects, *, read_onl
         _launch(user, choices, read_only=read_only)
 
 
-def render_record_properties(database, user, record, *, index=None, outcome=None, read_only=False, key_prefix="record"):
+def render_record_properties(database, user, record, *, index=None, outcome=None, read_only=False, key_prefix="record",
+                             label="Result / molecule properties"):
     key = key_prefix + "-properties-" + record["id"] + ((outcome or {}).get("id") or "")
-    if not st.button("Result / molecule properties", icon=":material/info:", key=key):
+    if not st.button(label, icon=":material/info:", key=key):
         return
     if index is None:
         from mn_molecular_design_studio.database_browser import build_browser_index

@@ -126,7 +126,8 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
     elif not read_only and request.get("kind") in {"group", "column"}:
         if request["kind"] == "group":
             render_group_dialog(user, projects, request["ids"], request.get("project_id", ""),
-                database=MolecularDatabase(database.root), dataset_mode=dataset_mode)
+                database=MolecularDatabase(database.root), dataset_mode=dataset_mode,
+                from_results=request.get("from_results"))
         else:
             render_column_dialog(user, request["group_id"], database=MolecularDatabase(database.root))
 
@@ -141,10 +142,13 @@ def _selection_dialog(database, user, projects, entries, project_id):
     from mn_molecular_design_studio.molecule_exports import export_molecules
 
     ids = list(dict.fromkeys(entry["result"]["molecule_id"] for entry in entries))
-    st.caption(f"{len(entries):,} saved results · {len(ids):,} distinct molecules. No admission decisions are changed.")
+    from_results = not getattr(database, "input_only", False)
+    st.caption(f"{len(ids):,} selected molecules")
     read_only = read_only_workspace()
     if st.button("Save as reusable dataset", disabled=read_only, key="data-browser-collect-selection"):
-        st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id}
+        st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
+                                                     "from_results": from_results or any(
+                                                         entry.get("source_kind") == "results" for entry in entries)}
         _dismiss_selection()
         from mn_molecular_design_studio.navigation import open_datasets
         open_datasets(st.session_state)
