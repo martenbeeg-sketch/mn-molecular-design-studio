@@ -186,6 +186,111 @@ def test_concurrent_project_edits_converge_without_using_wall_clock(peers):
     assert len(set(descriptions))==1
 
 
+def test_openmm_protocol_catalog_syncs_private_and_shared_versions_across_three_peers(peers, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
+        ROE_BROOKS, make_recipe_version, roe_brooks_recipe,
+    )
+    from mn_molecular_design_studio.cluster.replication import OPENMM_PROTOCOL_FEATURE, OPENMM_PROTOCOL_KIND
+    from mn_molecular_design_studio.openmm_protocol_library import (
+        migrate_legacy_openmm_protocols, openmm_protocol_catalog, publish_openmm_protocol, save_openmm_protocol,
+    )
+    from mn_molecular_design_studio.runtime import app_home
+
+    nodes, on = peers
+    with on(0):
+        admin = auth.create_initial_admin("research_instructor", "Research Instructor", PASSWORD)
+        student = auth.create_user("student", "Student", PASSWORD, actor=admin)
+        private_one = make_recipe_version(uuid.uuid4().hex, 1, "Personal Roe–Brooks", roe_brooks_recipe())
+        legacy = app_home() / "users" / student["id"] / "openmm-protocols" / (private_one["id"] + ".json")
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text(json.dumps({"versions": [private_one]}))
+        shared_one = publish_openmm_protocol(admin, "Shared Roe–Brooks", roe_brooks_recipe(), base=ROE_BROOKS)
+        assert openmm_protocol_catalog(student["id"]) == ([shared_one], [private_one])
+        assert migrate_legacy_openmm_protocols() == 0
+        assert legacy.is_file()
+    network(peers, monkeypatch, set())
+    current_request = transport.request
+
+    def previous_release(path, payload=None, **options):
+        response = current_request(path, payload, **options)
+        if path.endswith("/peer/hello"):
+            response["replication_features"].remove(OPENMM_PROTOCOL_FEATURE)
+        if path.endswith("/peer/records") and payload:
+            assert all(record["kind"] != OPENMM_PROTOCOL_KIND for record in payload["records"])
+        return response
+
+    with monkeypatch.context() as older:
+        older.setattr(transport, "request", previous_release)
+        with on(0):
+            sync_peer(nodes[1], copy.deepcopy(SNAPSHOT))
+    with on(1):
+        assert openmm_protocol_catalog(student["id"]) == ([], [])
+    with on(0):
+        sync_peer(nodes[1], copy.deepcopy(SNAPSHOT))
+    with on(1):
+        assert openmm_protocol_catalog(student["id"]) == ([shared_one], [private_one])
+        assert openmm_protocol_catalog(admin["id"]) == ([shared_one], [])
+        changed = roe_brooks_recipe()
+        changed["stages"][6]["steps"] = 7500
+        private_two = save_openmm_protocol(student["id"], private_one["name"], changed, previous=private_one)
+        shared_two = publish_openmm_protocol(admin, shared_one["name"], changed, base=ROE_BROOKS, previous=shared_one)
+        assert shared_two["version"] == private_two["version"] == 2
+        sync_peer(nodes[2], copy.deepcopy(SNAPSHOT))
+    with on(2):
+        assert openmm_protocol_catalog(student["id"], include_history=True) == (
+            [shared_two, shared_one], [private_two, private_one],
+        )
+        assert openmm_protocol_catalog(admin["id"]) == ([shared_two], [])
+        app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
+st.session_state["selected"] = render_openmm_protocol("current_staged", key="protocol", owner_id={student["id"]!r})
+""").run()
+        assert not app.exception
+        assert "Shared Roe–Brooks · v2 · Shared" in app.selectbox(key="protocol").options
+        app.selectbox(key="protocol").set_value(private_two["revision"]).run()
+        assert app.session_state["selected"] == (ROE_BROOKS, private_two)
+        sync_peer(nodes[0], copy.deepcopy(SNAPSHOT))
+    with on(0):
+        assert openmm_protocol_catalog(student["id"]) == ([shared_two], [private_two])
+
+
+def test_openmm_protocol_versions_survive_concurrent_saves_and_reject_wrong_scope(peers):
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import roe_brooks_recipe
+    from mn_molecular_design_studio.openmm_protocol_library import (
+        RECORD_KIND, list_openmm_protocols, list_shared_openmm_protocols, save_openmm_protocol,
+    )
+
+    _, on = peers
+    owner, _ = account(on)
+    with on(0):
+        original = save_openmm_protocol(owner["id"], "Concurrent protocol", roe_brooks_recipe())
+        pages = Replica().export(include_openmm_protocols=False)
+        assert all(record["kind"] != RECORD_KIND for record in pages["records"])
+    transfer(on, 0, 1)
+    with on(0):
+        assert save_openmm_protocol(owner["id"], "Concurrent protocol", roe_brooks_recipe(), previous=original) == original
+        recipe = roe_brooks_recipe()
+        recipe["stages"][0]["steps"] = 1200
+        branch_a = save_openmm_protocol(owner["id"], "Concurrent protocol", recipe, previous=original)
+    with on(1):
+        recipe = roe_brooks_recipe()
+        recipe["stages"][0]["steps"] = 1500
+        branch_b = save_openmm_protocol(owner["id"], "Concurrent protocol", recipe, previous=original)
+    transfer(on, 0, 1)
+    transfer(on, 1, 0)
+    for index in (0, 1):
+        with on(index):
+            assert list_openmm_protocols(owner["id"]) == sorted([branch_a, branch_b], key=lambda record: record["revision"])
+    with on(1):
+        replica = Replica()
+        row = next(record for record in replica.export()["records"] if record["kind"] == RECORD_KIND)
+        assert replica.receive([{**row, "key": row["key"].replace(f"private:{owner['id']}:", "shared:")}]) == 0
+        assert list_shared_openmm_protocols() == []
+
+
 def test_membership_revocations_sync_as_tombstones_and_are_not_resurrected(peers):
     _,on=peers
     admin,project=account(on)

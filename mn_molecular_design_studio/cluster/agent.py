@@ -424,6 +424,7 @@ class Agent:
         self._schedule_library_transfers()
 
     def peer_heartbeat(self):
+        from mn_molecular_design_studio.openmm_protocol_library import migrate_legacy_openmm_protocols
         from .store import Store
         from .replication import Replica, _changed_peer_jobs, capture_identity, sync_peer, locked
         store = Store()
@@ -456,6 +457,7 @@ class Agent:
         with locked():
             capture_identity()
             replica = Replica()
+            migrate_legacy_openmm_protocols(replica)
             replica.compact_legacy_job_payloads()
             replica.capture_jobs()
         for peer in config.load().get("peers", []):

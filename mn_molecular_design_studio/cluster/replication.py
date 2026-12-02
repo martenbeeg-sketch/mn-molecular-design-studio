@@ -26,6 +26,8 @@ IDENTITY_KINDS = {"user", "membership", "project"}
 USER_FIELDS = ("id", "username", "display_name", "role", "password_hash", "must_change_password", "disabled", "created_at", "updated_at")
 MAX_MOLECULAR_RECORD_BYTES = 8 * 1024 * 1024
 MAX_METADATA_PAGE_BYTES = 16 * 1024 * 1024
+OPENMM_PROTOCOL_KIND = "openmm_protocol_version"
+OPENMM_PROTOCOL_FEATURE = "openmm-protocol-versions.v1"
 
 
 def metadata_record_limit(kind):
@@ -94,6 +96,7 @@ class Replica:
                     counter INTEGER NOT NULL, value TEXT NOT NULL, seq INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS records_sequence ON records(seq);
                 CREATE INDEX IF NOT EXISTS records_counter ON records(counter);
+                CREATE INDEX IF NOT EXISTS openmm_protocol_catalog ON records(key) WHERE kind='openmm_protocol_version';
                 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS conflicts (key TEXT PRIMARY KEY, record TEXT NOT NULL, error TEXT NOT NULL);
             """)
@@ -280,7 +283,7 @@ class Replica:
             return changed
 
     def export(self, since=0, limit=500, *, include_molecular=True, include_review_annotations=True, include_entity_names=True,
-               include_entity_properties=True):
+               include_entity_properties=True, include_openmm_protocols=True):
         if type(since) is not int or since < 0 or type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("Invalid synchronization cursor.")
         if type(include_molecular) is not bool:
@@ -297,6 +300,8 @@ class Replica:
             excluded.add("complex_review_annotation")
         if not include_entity_names:
             excluded.add("entity_name")
+        if not include_openmm_protocols:
+            excluded.add(OPENMM_PROTOCOL_KIND)
         with self.db() as db:
             if not excluded and include_entity_properties:
                 rows = db.execute("SELECT * FROM records WHERE seq>? ORDER BY seq LIMIT ?", (since, limit)).fetchall()
@@ -376,7 +381,7 @@ class Replica:
                 if not isinstance(record, dict) or set(record) != {'key','kind','author','counter','value'}:
                     raise ValueError("Invalid peer metadata record.")
                 key, kind, author, counter, value = (record[k] for k in ('key','kind','author','counter','value'))
-                if author not in known or kind not in IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry', 'external_library', 'complex_review_annotation', 'entity_name'} or not isinstance(key, str) or not key.startswith(kind + ':') or len(key) > 300 or type(counter) is not int or not 0 < counter < 2**62:
+                if author not in known or kind not in IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry', 'external_library', 'complex_review_annotation', 'entity_name', OPENMM_PROTOCOL_KIND} or not isinstance(key, str) or not key.startswith(kind + ':') or len(key) > 300 or type(counter) is not int or not 0 < counter < 2**62:
                     raise ValueError("Invalid metadata authority or version.")
                 if len(encoded(record).encode()) > metadata_record_limit(kind):
                     raise ValueError("A metadata record exceeds its synchronization size limit.")
@@ -511,6 +516,11 @@ class Replica:
 
     def _apply(self, kind, key, value, author, *, molecule_connection=None):
         identifier = key.split(':', 1)[1]
+        if kind == OPENMM_PROTOCOL_KIND:
+            from mn_molecular_design_studio.openmm_protocol_library import validate_replicated_protocol
+
+            validate_replicated_protocol(key, value)
+            return
         if kind == 'entity_name':
             from mn_molecular_design_studio.entity_names import apply_record
             from mn_molecular_design_studio.molecular_database import MolecularDatabase
@@ -739,6 +749,15 @@ def sync_peer(peer, snapshot, jobs=None):
         pull_cursor_name += "_properties_v1"
         state.setdefault(cursor_name, 0)
         state.setdefault(pull_cursor_name, 0)
+    supports_openmm_protocols = OPENMM_PROTOCOL_FEATURE in response.get("replication_features", [])
+    if not supports_openmm_protocols:
+        # Older peers can't apply protocol versions. Preserve the unfiltered
+        # cursors so upgrades can catch up on every version saved in between.
+        filtered_push = cursor_name + "_without_openmm_protocols"
+        filtered_pull = pull_cursor_name + "_without_openmm_protocols"
+        state.setdefault(filtered_push, state[cursor_name])
+        state.setdefault(filtered_pull, state[pull_cursor_name])
+        cursor_name, pull_cursor_name = filtered_push, filtered_pull
     # Independent durable cursors let a machine catch up after any length of outage.
     # A 500-row first-contact page can contain enough new job records to keep
     # the receiver in SQLite/index-trigger work past the HTTP timeout. Small
@@ -751,6 +770,7 @@ def sync_peer(peer, snapshot, jobs=None):
             include_review_annotations=supports_review_annotations,
             include_entity_names=supports_entity_names,
             include_entity_properties=supports_entity_properties,
+            include_openmm_protocols=supports_openmm_protocols,
         )
         if page['records']:
             transport.node_request('/peer/records', {'records':page['records']}, method='POST', base_url=peer['url'], timeout=15)
@@ -765,6 +785,7 @@ def sync_peer(peer, snapshot, jobs=None):
             + ("&include_review_annotations=true" if supports_review_annotations else "")
             + ("&include_entity_names=true" if supports_entity_names else "")
             + ("&include_entity_properties=true" if supports_entity_properties else "")
+            + ("&include_openmm_protocols=true" if supports_openmm_protocols else "")
             + f"&limit={replication_page_size}",
             base_url=peer['url'], timeout=15,
         )

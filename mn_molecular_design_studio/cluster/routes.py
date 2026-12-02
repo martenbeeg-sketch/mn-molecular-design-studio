@@ -331,6 +331,8 @@ def install(app, current_user, admin_user):
 
     @router.post("/node/peer/hello")
     def peer_hello(payload: dict = Body(...), actor=Depends(node), replica=Depends(peer_replica), store=Depends(coordinator)):
+        from .replication import OPENMM_PROTOCOL_FEATURE
+
         if payload.get("node_id") != actor["id"] or actor["id"] == config.identity():
             raise HTTPException(403, "A peer can publish only its own resource snapshot.")
         snapshot = payload.get("snapshot", {})
@@ -355,7 +357,8 @@ def install(app, current_user, admin_user):
         return {
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
-            "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1"],
+            "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
+                                     OPENMM_PROTOCOL_FEATURE],
         }
 
     @router.get("/node/peer/records")
@@ -364,6 +367,7 @@ def install(app, current_user, admin_user):
         include_molecular: bool = Query(True), include_review_annotations: bool = Query(False),
         include_entity_names: bool = Query(False),
         include_entity_properties: bool = Query(False),
+        include_openmm_protocols: bool = Query(False),
         actor=Depends(node), replica=Depends(peer_replica),
     ):
         response.headers["Cache-Control"] = "no-store"
@@ -373,6 +377,7 @@ def install(app, current_user, admin_user):
             include_review_annotations=include_review_annotations and sharing_enabled,
             include_entity_names=include_entity_names and sharing_enabled,
             include_entity_properties=include_entity_properties and sharing_enabled,
+            include_openmm_protocols=include_openmm_protocols,
         )
 
     @router.post("/node/peer/records")

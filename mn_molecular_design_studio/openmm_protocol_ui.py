@@ -1,6 +1,8 @@
 """Choose, inspect, and edit saved OpenMM preparation protocols."""
 
 import math
+import sqlite3
+from collections import Counter
 
 import streamlit as st
 
@@ -10,7 +12,7 @@ from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_
 )
 from mn_molecular_design_studio.md_settings import OPENMM_PREPARATION_PROTOCOLS
 from mn_molecular_design_studio.openmm_protocol_library import (
-    list_openmm_protocols, list_shared_openmm_protocols, publish_openmm_protocol, save_openmm_protocol,
+    current_protocol_versions, openmm_protocol_catalog, publish_openmm_protocol, save_openmm_protocol,
 )
 
 _DENSITY_FIELDS = (
@@ -135,7 +137,7 @@ def _edit_protocol(owner_id, recipe, *, base, key, previous, publisher):
             if publisher:
                 return publish_openmm_protocol(publisher, name, values, base=base, previous=previous), True
             return save_openmm_protocol(owner_id, name, values, base=base, previous=previous), True
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, sqlite3.Error) as exc:
             st.error(str(exc))
     return None, cancelled
 
@@ -145,22 +147,27 @@ def render_openmm_protocol(value, *, key, owner_id="", saved_recipe=None):
     from mn_molecular_design_studio.pipeline_graph import can_edit_shared_templates
 
     catalog = {}
-    owned, shared = set(), set()
+    owned, shared, editable_shared = set(), set(), set()
     try:
-        catalog = {item["revision"]: item for item in list_shared_openmm_protocols()}
-        shared = set(catalog)
-        if owner_id:
-            personal = {item["revision"]: item for item in list_openmm_protocols(owner_id)}
-            catalog.update(personal)
-            owned = set(personal)
+        shared_versions, personal_versions = openmm_protocol_catalog(owner_id, include_history=True)
+        catalog = {item["revision"]: item for item in [*shared_versions, *personal_versions]}
+        shared = {item["revision"] for item in shared_versions}
+        editable_shared = {item["revision"] for item in current_protocol_versions(shared_versions)}
+        owned = {item["revision"] for item in current_protocol_versions(personal_versions)}
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.error(f"Could not load saved OpenMM protocols. {exc}")
+    try:
         if saved_recipe is not None:
             pinned = validate_recipe_version(saved_recipe)
             catalog.setdefault(pinned["revision"], pinned)
-    except (ValueError, OSError) as exc:
-        st.error(f"Could not load saved OpenMM protocols. {exc}")
+    except ValueError as exc:
+        st.error(str(exc))
 
+    counts = Counter((item["id"], item["version"]) for item in catalog.values())
     labels = {**OPENMM_PREPARATION_PROTOCOLS, **{
-        revision: f"{record['name']} · v{record['version']}" + (" · Shared" if revision in shared else "")
+        revision: f"{record['name']} · v{record['version']}"
+        + (f" · {revision[:8]}" if counts[(record["id"], record["version"])] > 1 else "")
+        + (" · Shared" if revision in shared else "")
         for revision, record in catalog.items()
     }}
     default = saved_recipe["revision"] if isinstance(saved_recipe, dict) and saved_recipe.get("revision") in labels else value
@@ -180,9 +187,9 @@ def render_openmm_protocol(value, *, key, owner_id="", saved_recipe=None):
         edit_key = f"{key}-editing"
         editable = record if selected in owned else None
         mode = st.session_state.get(edit_key)
-        if mode in {(selected, "personal"), (selected, "shared")}:
-            publishing = mode[1] == "shared" and can_publish
-            previous = (record if selected in shared else None) if publishing else editable
+        if mode and mode[0] == selected and (mode[1] == "personal" or can_publish):
+            publishing = mode[1] == "shared"
+            previous = record if mode[2] else None
             with editor:
                 updated, close = _edit_protocol(
                     owner_id, recipe, base=base, key=f"{edit_key}-{selected}-{mode[1]}",
@@ -198,10 +205,11 @@ def render_openmm_protocol(value, *, key, owner_id="", saved_recipe=None):
                 editor.success(f"Saved {labels[selected]} and selected it for OpenMM.")
         else:
             editor.button("Edit a new version" if editable else "Duplicate and edit", key=f"{key}-edit",
-                          on_click=lambda: st.session_state.update({edit_key: (selected, "personal")}))
+                          on_click=lambda: st.session_state.update({edit_key: (selected, "personal", editable is not None)}))
             if can_publish:
-                editor.button("Edit shared preset" if selected in shared else "Create shared preset", key=f"{key}-publish",
-                              on_click=lambda: st.session_state.update({edit_key: (selected, "shared")}))
+                revise_shared = selected in editable_shared
+                editor.button("Edit shared preset" if revise_shared else "Create shared preset", key=f"{key}-publish",
+                              on_click=lambda: st.session_state.update({edit_key: (selected, "shared", revise_shared)}))
     with picker:
         choices = list(labels)
         selected = st.selectbox("Preparation protocol", choices, index=choices.index(selected),

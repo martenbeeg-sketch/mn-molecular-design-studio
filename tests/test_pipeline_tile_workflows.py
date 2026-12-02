@@ -225,6 +225,7 @@ def test_saved_openmm_protocol_versions_are_private_and_pipeline_pinned(tmp_path
     from mn_molecular_design_studio.openmm_protocol_library import list_openmm_protocols, save_openmm_protocol
 
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     owner = USER["id"]
     recipe = roe_brooks_recipe()
     first = save_openmm_protocol(owner, "Test refinement", recipe)
@@ -266,6 +267,7 @@ def test_shared_openmm_presets_can_only_be_revised_by_research_instructor(tmp_pa
     from mn_molecular_design_studio.openmm_protocol_library import list_shared_openmm_protocols, publish_openmm_protocol
 
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     owner = {**USER, "role": "admin", "username": "research_instructor"}
     recipe = {**standard_staged_recipe(), "nvt_steps": 6000}
     with pytest.raises(PermissionError, match="Only Research Instructor"):
