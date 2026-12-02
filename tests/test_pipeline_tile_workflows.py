@@ -197,9 +197,14 @@ st.session_state["values"], _ = _render_tile_workflow_settings(
 """).run()
     protocol = app.selectbox(key="md-preparation_protocol")
     assert protocol.options == ["Standard staged", "Roe–Brooks · density plateau"]
+    app.toggle(key="md-preparation_protocol-details").set_value(True).run()
+    assert any("250 steps at 1 fs per stage" in entry.value for entry in app.markdown)
+    protocol = app.selectbox(key="md-preparation_protocol")
     protocol.set_value("roe_brooks_2020").run()
     assert not app.exception
     assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
+    assert any("10 · NPT density stabilization" in entry.value for entry in app.markdown)
+    assert any("checks for a plateau every 1 ns" in entry.value for entry in app.caption)
     assert app.text_input(key="md-mmgbsa_backend").value == "openmm_gbsa"
 
     app.session_state["connected"] = True

@@ -22,11 +22,44 @@ def bound_ligand_label(residue):
 
 def render_openmm_protocol(value, *, key):
     choices = list(OPENMM_PREPARATION_PROTOCOLS)
-    return st.selectbox(
+    protocol = st.selectbox(
         "Preparation protocol", choices, index=choices.index(value) if value in choices else 0,
         format_func=OPENMM_PREPARATION_PROTOCOLS.get, key=key, persist_state="session",
-        help="Roe–Brooks uses staged heating and equilibration with a required density plateau before production.",
+        help="Choose the equilibration preset OpenMM runs before production.",
     )
+    if st.toggle("Show protocol stages", key=f"{key}-details", persist_state="session"):
+        if protocol == "roe_brooks_2020":
+            # The bundled OpenMM runner uses its dedicated Roe–Brooks sequence here.
+            st.markdown("""
+| Stage | Length | Positional restraints (kcal/mol/Å²) |
+|---|---|---|
+| 1 · Minimize | Up to 1,000 L-BFGS iterations | 5 on protein and ligand |
+| 2 · NVT at the target temperature | 15 ps at 1 fs | 5 on protein and ligand |
+| 3 · Minimize | Up to 1,000 L-BFGS iterations | 2 on protein and ligand |
+| 4 · Minimize | Up to 1,000 L-BFGS iterations | 0.1 on protein and ligand |
+| 5 · Minimize | Up to 1,000 L-BFGS iterations | Released |
+| 6 · NPT | 5 ps at 1 fs | 1 on protein and ligand |
+| 7 · NPT | 5 ps at 1 fs | 0.5 on protein and ligand |
+| 8 · NPT | 10 ps at 1 fs | 0.5 on backbone and ligand |
+| 9 · NPT | 10 ps at 2 fs | Released |
+| 10 · NPT density stabilization | 1–5 ns at the production timestep | Released |
+""")
+            st.caption(
+                "OpenMM samples density every 4 ps and checks for a plateau every 1 ns. "
+                "If density has yet to plateau at 5 ns, the run fails before production."
+            )
+        else:
+            st.markdown("""
+| Stage | What OpenMM runs |
+|---|---|
+| Minimize | Up to 5,000 L-BFGS iterations |
+| Heat | 6 stages from 50 K to the target temperature, with 250 steps at 1 fs per stage |
+| NVT | 2,500 steps at the target temperature |
+| NPT | 2,500 steps with gradual restraint release |
+""")
+            st.caption("Production follows the fixed NPT stage.")
+        st.caption("Stage lengths and restraint schedules are fixed in the presets. Set temperature, pressure, and production duration in the OpenMM settings.")
+    return protocol
 
 
 def _dataset_input(values, field, label, formats, project_id, key):
