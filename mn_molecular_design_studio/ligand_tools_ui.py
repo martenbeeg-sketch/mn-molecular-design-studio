@@ -15,8 +15,9 @@ from mn_molecular_design_studio.studio_layout import render_tool_header
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
-from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_openmm_protocol
+from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label
 from mn_molecular_design_studio.md_settings import AMBER_PROTEIN_FORCE_FIELDS, WATER_MODELS
+from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
 from mn_molecular_design_studio.target_editor import TargetSource
 
 
@@ -811,12 +812,14 @@ def render_setup(
             openmm_settings = {}
             amber = not is_openmm
             if is_openmm:
-                protocol = render_openmm_protocol("current_staged", key="openmm-preparation-protocol")
+                protocol, recipe = render_openmm_protocol("current_staged", key="openmm-preparation-protocol",
+                                                            owner_id=owner_id)
                 amber = st.checkbox("Use AmberTools topology", value=replica_count > 1 or protocol == "roe_brooks_2020",
                                     disabled=replica_count > 1, key=f"openmm-amber-{protocol}-{replica_count > 1}",
                                     persist_state="session")
                 openmm_settings = {
                     "preparation_protocol": protocol,
+                    **({"preparation_recipe": recipe} if recipe is not None else {}),
                     "mmgbsa_backend": "ambertools_mmpbsa" if amber else "openmm_gbsa",
                     "mmgbsa_enabled": st.checkbox("Calculate MM/GBSA", key="openmm-mmgbsa", persist_state="session"),
                     "replica_equilibration_ns": st.number_input(

@@ -1551,9 +1551,15 @@ def test_repeated_md_enqueues_one_pipeline_with_shared_preparation_and_analysis(
     assert len(graph["nodes"]) == 3
 
 
-@pytest.mark.parametrize("duration_ns,steps,report_interval", [(0.1, 50_000, 5000), (0.005, 2500, 2500)])
+@pytest.mark.parametrize("duration_ns,steps,report_interval,custom", [
+    (0.1, 50_000, 5000, False), (0.005, 2500, 2500, False), (0.1, 50_000, 5000, True),
+])
 def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_path, monkeypatch,
-                                                                         duration_ns, steps, report_interval):
+                                                                         duration_ns, steps, report_interval, custom):
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
+        ROE_BROOKS, make_recipe_version, roe_brooks_recipe,
+    )
+
     complex_path, sdf_path = _write_gromacs_inputs(tmp_path)
     runtime_root = tmp_path / "studio-ligand-runtime"
     (runtime_root / "mn_ligand" / "workflows").mkdir(parents=True)
@@ -1578,9 +1584,22 @@ def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_p
         return 0
 
     monkeypatch.setattr(ligand_tools, "run_docker_job", fake_docker)
+    protocol = ROE_BROOKS if custom else "current_staged"
+    recipe = roe_brooks_recipe()
+    recipe["stages"][1]["steps"] = 17500
+    version = make_recipe_version("a" * 32, 2, "Extended equilibration", recipe) if custom else None
+    request_path = tmp_path / "request.json"
+    request_path.write_text(json.dumps({
+        "schema_version": 1, "workflow": "ligand.md.openmm", "parameters": {
+            "complex_pdb": str(complex_path), "ligand_sdf": str(sdf_path), "ligand_key": "LIG|A|501|_",
+            "preparation_protocol": protocol, "preparation_recipe": version,
+        },
+    }))
+    assert workflow_automation.validate_workflow_request(request_path)["valid"]
     run_dir = ligand_tools.run_ligand_openmm_md(
         complex_path, sdf_path, "LIG|A|501|_", production_ns=duration_ns, cpu_cores=2,
         database_bound_source={"schema": "studio.bound-pose-source.v1", "structure_id": "source-pose"},
+        preparation_protocol=protocol, preparation_recipe=version,
     )
     contract = json.loads((run_dir / "artifact_contract.json").read_text())
     result = jobs.read_json(run_dir / "result.json")
@@ -1593,11 +1612,69 @@ def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_p
     assert config["production_steps"] == steps
     assert config["production_report_interval"] == report_interval
     assert config["mmgbsa_enabled"] is False
-    assert config["preparation_protocol"] == "current_staged"
+    assert config["preparation_protocol"] == protocol
+    snapshot = json.loads((run_dir / result["outputs"]["preparation_protocol_snapshot"]).read_text())
+    assert snapshot["base"] == protocol
+    if custom:
+        assert snapshot == version
+        assert config["roe_brooks_recipe"]["stages"][1]["steps"] == 17500
+    else:
+        assert snapshot["recipe"]["heating_steps_per_stage"] == config["heating_steps_per_stage"] == 250
+    assert jobs.read_json(run_dir / "metadata.json")["preparation_protocol_version"]["revision"] == snapshot["revision"]
     assert contract["workflow"] == "ligand.md.openmm"
     assert contract["outputs"][0]["type"] == "md_trajectory_set/v1"
     assert result["success"] is True
     assert jobs.read_json(run_dir / "input.json")["params"]["database_bound_source"]["structure_id"] == "source-pose"
+
+
+def test_roe_brooks_runner_applies_custom_stage_values(tmp_path, monkeypatch):
+    app = pytest.importorskip("openmm.app")
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.ligandx.services.md.utils import pdb_utils
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.ligandx.services.md.workflow import equilibration_runner as md
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import roe_brooks_recipe
+
+    dynamics, minimizations, restraints, density_checks = [], [], [], []
+    runner = md.EquilibrationRunner(tmp_path)
+    monkeypatch.setattr(app, "DCDReporter", lambda *args: args)
+    monkeypatch.setattr(pdb_utils, "write_pdb_file", lambda *_, **__: None)
+    monkeypatch.setattr(runner, "_set_barostat_frequency", lambda *args: None)
+    monkeypatch.setattr(runner, "_system_density_g_ml", lambda *args: 1.0)
+    monkeypatch.setattr(runner, "_run_minimization", lambda *_, **kw: minimizations.append(kw["max_iterations"]) or {})
+    monkeypatch.setattr(runner, "_set_roe_brooks_restraints", lambda _, **kw: restraints.append(kw) or kw)
+    monkeypatch.setattr(runner, "_list_active_restraint_params", lambda _: restraints[-1])
+
+    def fit(times, densities, *, limits):
+        density_checks.append((times, limits))
+        return {"plateau": True}
+
+    monkeypatch.setattr(md, "fit_density_plateau", fit)
+    simulation = SimpleNamespace(
+        reporters=[], step=dynamics.append, topology=None,
+        integrator=SimpleNamespace(),
+        context=SimpleNamespace(getState=lambda **_: SimpleNamespace(getPositions=lambda: None),
+                                setVelocitiesToTemperature=lambda _: None),
+    )
+    recipe = roe_brooks_recipe()
+    recipe["stages"][0]["steps"] = 777
+    recipe["stages"][1].update(steps=1234, timestep_fs=0.5, backbone=7)
+    recipe["stages"][8]["ligand"] = 2
+    recipe["density"].update(minimum_ns=0.001, maximum_ns=0.002, increment_ns=0.001,
+                             sample_interval_ps=0.1, max_difference=0.01)
+    result = runner._run_roe_brooks_preparation(
+        simulation, unit=SimpleNamespace(femtoseconds=1, kelvin=1), temperature=300,
+        nvt_traj_path="nvt.dcd", nvt_pdb_path="nvt.pdb", npt_traj_path="npt.dcd", npt_pdb_path="npt.pdb",
+        minimized_pdb_path="minimized.pdb", density_csv_path=tmp_path / "density.csv",
+        density_json_path=tmp_path / "density.json", density_min_ns=1, density_max_ns=5,
+        density_increment_ns=1, density_sample_interval_ps=4, density_plateau_required=True,
+        production_timestep_fs=2, recipe=recipe,
+    )
+    assert minimizations == [777, 1000, 1000, 1000]
+    assert dynamics[:5] == [1234, 5000, 5000, 10000, 5000]
+    assert result["stages"][1]["duration_ps"] == pytest.approx(0.617)
+    assert restraints[1]["backbone_k"] == pytest.approx(7 * 418.4)
+    assert restraints[-1]["ligand_k"] == 0
+    assert density_checks[0][0][-1] == pytest.approx(1.0)
+    assert density_checks[0][1]["max_difference"] == 0.01
 
 
 def test_gromacs_md_validates_bound_residue_against_sdf_heavy_atoms(tmp_path, monkeypatch):

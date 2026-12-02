@@ -13,6 +13,8 @@ import logging
 import math
 from typing import Dict, Any, Optional, List, Set, Tuple
 
+from .....openmm_protocols import DENSITY_LIMITS, roe_brooks_recipe, validate_roe_brooks_recipe
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,6 +50,8 @@ def emit_progress(progress: int, status: str, completed_stages: List[str]) -> No
 def fit_density_plateau(
     times_ps: List[float],
     densities_g_ml: List[float],
+    *,
+    limits: dict | None = None,
 ) -> Dict[str, Any]:
     """Fit the Roe–Brooks density relaxation model and apply its three gates."""
     import numpy as np
@@ -106,9 +110,10 @@ def fit_density_plateau(
     )
     second_half_mean = float(np.mean(densities[len(densities) // 2:]))
     final_difference = abs(density_final - second_half_mean)
-    slope_ok = final_slope < 1.0e-6
-    difference_ok = final_difference < 0.02
-    chi_squared_ok = chi_squared < 0.5
+    thresholds = limits if limits is not None else DENSITY_LIMITS
+    slope_ok = final_slope < thresholds["max_slope"]
+    difference_ok = final_difference < thresholds["max_difference"]
+    chi_squared_ok = chi_squared < thresholds["max_residual_sum_squares"]
     return {
         "plateau": bool(slope_ok and difference_ok and chi_squared_ok),
         "sample_count": int(len(times)),
@@ -119,10 +124,15 @@ def fit_density_plateau(
         "second_half_mean_g_ml": second_half_mean,
         "final_density_difference_g_ml": final_difference,
         "chi_squared": chi_squared,
+        "thresholds": thresholds,
         "criteria": {
             "slope_below_1e-6": bool(slope_ok),
             "final_difference_below_0_02": bool(difference_ok),
             "chi_squared_below_0_5": bool(chi_squared_ok),
+        } if thresholds == DENSITY_LIMITS else {
+            "slope_below_limit": bool(slope_ok),
+            "final_difference_below_limit": bool(difference_ok),
+            "residual_sum_squares_below_limit": bool(chi_squared_ok),
         },
     }
 
@@ -254,19 +264,19 @@ class EquilibrationRunner:
         density_sample_interval_ps: float,
         density_plateau_required: bool,
         production_timestep_fs: float,
+        recipe: dict | None = None,
     ) -> Dict[str, Any]:
         """Run the engine-portable Roe–Brooks preparation sequence in OpenMM."""
         from openmm.app import DCDReporter
         from ..utils.pdb_utils import write_pdb_file
 
-        kcal_a2_to_kj_nm2 = 418.4
-        restraint_schedule = {
-            "step_1": 5.0 * kcal_a2_to_kj_nm2,
-            "step_3": 2.0 * kcal_a2_to_kj_nm2,
-            "step_4": 0.1 * kcal_a2_to_kj_nm2,
-            "step_6": 1.0 * kcal_a2_to_kj_nm2,
-            "step_7_8": 0.5 * kcal_a2_to_kj_nm2,
-        }
+        selected = validate_roe_brooks_recipe(recipe) if recipe is not None else roe_brooks_recipe()
+        density = selected["density"]
+        if recipe is not None:
+            density_min_ns = density["minimum_ns"]
+            density_max_ns = density["maximum_ns"]
+            density_increment_ns = density["increment_ns"]
+            density_sample_interval_ps = density["sample_interval_ps"]
         stage_rows: List[Dict[str, Any]] = []
 
         def set_step_size(fs: float) -> None:
@@ -307,96 +317,40 @@ class EquilibrationRunner:
                 }
             )
 
-        # Steps 1–5: solvent relaxation followed by progressive solute release.
-        strong = restraint_schedule["step_1"]
-        self._set_roe_brooks_restraints(
-            simulation.context,
-            backbone_k=strong,
-            sidechain_k=strong,
-            ligand_k=strong,
-        )
-        step1 = self._run_minimization(
-            simulation,
-            minimized_pdb_path,
-            unit,
-            temperature,
-            max_iterations=1000,
-            tolerance_kjmol_nm=10.0,
-            progress_start=5,
-            progress_end=6,
-        )
-        stage_rows.append({"stage": "1", "kind": "minimization", **step1})
-
-        simulation.reporters.clear()
-        simulation.reporters.append(DCDReporter(nvt_traj_path, 1000))
-        dynamics("2", 15000, 1.0, npt=False, reset_velocities=True)
-        write_pdb_file(
-            simulation.topology,
-            simulation.context.getState(
-                getPositions=True, enforcePeriodicBox=True
-            ).getPositions(),
-            nvt_pdb_path,
-            keep_ids=True,
-        )
-        simulation.reporters.clear()
-
-        for name, force_constant in (
-            ("3", restraint_schedule["step_3"]),
-            ("4", restraint_schedule["step_4"]),
-            ("5", 0.0),
-        ):
-            self._set_roe_brooks_restraints(
+        for index, stage in enumerate(selected["stages"], 1):
+            restraints = self._set_roe_brooks_restraints(
                 simulation.context,
-                backbone_k=force_constant,
-                sidechain_k=force_constant,
-                ligand_k=force_constant,
+                backbone_k=stage["backbone"] * 418.4,
+                sidechain_k=stage["sidechain"] * 418.4,
+                ligand_k=stage["ligand"] * 418.4,
             )
-            result = self._run_minimization(
-                simulation,
-                minimized_pdb_path,
-                unit,
-                temperature,
-                max_iterations=1000,
-                tolerance_kjmol_nm=10.0,
-                progress_start=6,
-                progress_end=9,
-            )
-            stage_rows.append(
-                {"stage": name, "kind": "minimization", **result}
-            )
+            if stage["kind"] == "Minimize":
+                result = self._run_minimization(
+                    simulation, minimized_pdb_path, unit, temperature,
+                    max_iterations=stage["steps"], tolerance_kjmol_nm=10.0,
+                    progress_start=5 if index == 1 else 6,
+                    progress_end=6 if index == 1 else 9,
+                )
+                stage_rows.append({"stage": str(index), "kind": "minimization", **result,
+                                   "max_iterations": stage["steps"], "restraints": restraints})
+            elif stage["kind"] == "NVT":
+                simulation.reporters.clear()
+                simulation.reporters.append(DCDReporter(nvt_traj_path, min(stage["steps"], 1000)))
+                dynamics(str(index), stage["steps"], stage["timestep_fs"], npt=False, reset_velocities=True)
+                write_pdb_file(
+                    simulation.topology,
+                    simulation.context.getState(getPositions=True, enforcePeriodicBox=True).getPositions(),
+                    nvt_pdb_path, keep_ids=True,
+                )
+                simulation.reporters.clear()
+            else:
+                dynamics(str(index), stage["steps"], stage["timestep_fs"], npt=True, reset_velocities=index == 6)
 
-        # Steps 6–9: restrained then unrestrained NPT relaxation.
-        one_k = restraint_schedule["step_6"]
-        self._set_roe_brooks_restraints(
-            simulation.context,
-            backbone_k=one_k,
-            sidechain_k=one_k,
-            ligand_k=one_k,
-        )
-        dynamics("6", 5000, 1.0, npt=True, reset_velocities=True)
-
-        half_k = restraint_schedule["step_7_8"]
-        self._set_roe_brooks_restraints(
-            simulation.context,
-            backbone_k=half_k,
-            sidechain_k=half_k,
-            ligand_k=half_k,
-        )
-        dynamics("7", 5000, 1.0, npt=True)
-        self._set_roe_brooks_restraints(
-            simulation.context,
-            backbone_k=half_k,
-            sidechain_k=0.0,
-            ligand_k=half_k,
-        )
-        dynamics("8", 10000, 1.0, npt=True)
-        self._set_roe_brooks_restraints(
-            simulation.context,
-            backbone_k=0.0,
-            sidechain_k=0.0,
-            ligand_k=0.0,
-        )
-        dynamics("9", 5000, 2.0, npt=True)
+        # Density stabilization and production always begin with released restraints.
+        if any(selected["stages"][-1][name] for name in ("backbone", "sidechain", "ligand")):
+            self._set_roe_brooks_restraints(
+                simulation.context, backbone_k=0, sidechain_k=0, ligand_k=0,
+            )
 
         # Step 10: production-like unrestrained NPT until density plateaus.
         production_dt_fs = float(production_timestep_fs)
@@ -464,7 +418,7 @@ class EquilibrationRunner:
                     self._system_density_g_ml(simulation, unit)
                 )
             if completed_steps >= min_steps:
-                density_fit = fit_density_plateau(times_ps, densities)
+                density_fit = fit_density_plateau(times_ps, densities, limits={key: density[key] for key in DENSITY_LIMITS})
                 emit_progress(
                     min(
                         95,
@@ -534,16 +488,16 @@ class EquilibrationRunner:
             "stages": stage_rows,
             "density_stabilization": density_report,
             "energy_minimization": {
-                "initial_energy": step1.get("initial_energy"),
+                "initial_energy": stage_rows[0].get("initial_energy"),
                 "final_energy": stage_rows[4].get("final_energy"),
             },
             "nvt_equilibration": {
-                "steps": 15000,
-                "duration_ps": 15.0,
+                "steps": stage_rows[1]["steps"],
+                "duration_ps": stage_rows[1]["duration_ps"],
             },
             "npt_equilibration": {
-                "steps": int(25000 + completed_steps),
-                "duration_ps": 30.0 + completed_steps * 0.004,
+                "steps": sum(row["steps"] for row in stage_rows[5:]),
+                "duration_ps": sum(row["duration_ps"] for row in stage_rows[5:]),
                 "release_stage_details": stage_rows[5:9],
                 "final_scales": {
                     "protein": 0.0,
@@ -1112,7 +1066,8 @@ class EquilibrationRunner:
         production_timestep_fs: float = 4.0,
         replica_seed: int | None = None,
         temperature: float = 300.0,
-        pressure: float = 1.0
+        pressure: float = 1.0,
+        roe_brooks_recipe: dict | None = None,
     ) -> Dict[str, Any]:
         """
         Run the complete staged equilibration protocol.
@@ -1521,6 +1476,7 @@ class EquilibrationRunner:
                     production_timestep_fs=float(
                         production_timestep_fs
                     ),
+                    recipe=roe_brooks_recipe,
                 )
                 energy_summary = roe_brooks_result["energy_minimization"]
                 initial_energy_val = energy_summary.get("initial_energy")

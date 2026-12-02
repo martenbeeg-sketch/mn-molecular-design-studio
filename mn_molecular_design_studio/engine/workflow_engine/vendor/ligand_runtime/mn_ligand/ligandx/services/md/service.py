@@ -896,6 +896,7 @@ class MDOptimizationService:
             minimization_max_iterations=getattr(config, "minimization_max_iterations", 5000),
             minimization_tolerance_kjmol_nm=getattr(config, "minimization_tolerance_kjmol_nm", 10.0),
             preparation_protocol=str(getattr(config, "preparation_protocol", "current_staged")),
+            roe_brooks_recipe=getattr(config, "roe_brooks_recipe", None),
             density_stabilization_min_ns=float(getattr(config, "density_stabilization_min_ns", 1.0)),
             density_stabilization_max_ns=float(getattr(config, "density_stabilization_max_ns", 5.0)),
             density_stabilization_increment_ns=float(getattr(config, "density_stabilization_increment_ns", 1.0)),

@@ -592,7 +592,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
     ready = True
     if tile.workflow in {"ligand.md.prepare_amber", "ligand.md.openmm", "ligand.md.gromacs"}:
         from mn_molecular_design_studio.md_pipeline_inputs_ui import (
-            MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs, render_openmm_protocol,
+            MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs,
         )
 
         if not amber_source:
@@ -607,9 +607,18 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             return values, ready and settings_ready
         managed_fields = set(MOLECULAR_INPUT_FIELDS)
         if tile.workflow == "ligand.md.openmm":
-            values["preparation_protocol"] = render_openmm_protocol(values.get("preparation_protocol"),
-                                                                     key=f"{key}-preparation_protocol")
-            managed_fields.add("preparation_protocol")
+            from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
+
+            protocol, recipe = render_openmm_protocol(
+                values.get("preparation_protocol"), key=f"{key}-preparation_protocol",
+                owner_id=owner_id, saved_recipe=values.get("preparation_recipe"),
+            )
+            values["preparation_protocol"] = protocol
+            if recipe is not None:
+                values["preparation_recipe"] = recipe
+            else:
+                values.pop("preparation_recipe", None)
+            managed_fields.update(("preparation_protocol", "preparation_recipe"))
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
     if tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
         values["replica_count"] = st.number_input("Replicas", min_value=1, max_value=16,

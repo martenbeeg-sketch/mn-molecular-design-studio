@@ -2081,6 +2081,7 @@ def run_ligandx_md(config: dict[str, Any], output_path: Path) -> dict[str, Any]:
                 "minimization_max_iterations": int(config.get("minimization_max_iterations", 5000)),
                 "minimization_tolerance_kjmol_nm": float(config.get("minimization_tolerance_kjmol_nm", 10.0)),
                 "preparation_protocol": str(config.get("preparation_protocol", "current_staged")),
+                "roe_brooks_recipe": config.get("roe_brooks_recipe"),
                 "density_stabilization_min_ns": float(config.get("density_stabilization_min_ns", 1.0)),
                 "density_stabilization_max_ns": float(config.get("density_stabilization_max_ns", 5.0)),
                 "density_stabilization_increment_ns": float(config.get("density_stabilization_increment_ns", 1.0)),

@@ -23,6 +23,9 @@ import numpy as np
 from mn_molecular_design_studio.md_settings import (
     AMBER_ENGINES, AMBER_PROTEIN_FORCE_FIELDS, LIGAND_CHARGES, OPENMM_PREPARATION_PROTOCOLS, SOLVENT_BOXES, WATER_MODELS,
 )
+from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
+    ROE_BROOKS, builtin_protocol_snapshot, validate_recipe_version,
+)
 from mn_molecular_design_studio.engine.workflow_engine.core.docker_runner import (
     run_docker_job,
 )
@@ -770,6 +773,9 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         protocol = parameters.get("preparation_protocol", "current_staged")
         if protocol not in OPENMM_PREPARATION_PROTOCOLS:
             raise ValueError("Choose staged or Roe–Brooks OpenMM preparation.")
+        if parameters.get("preparation_recipe") is not None:
+            if validate_recipe_version(parameters["preparation_recipe"])["base"] != protocol:
+                raise ValueError("The saved recipe does not match the selected OpenMM base protocol.")
         if parameters.get("box_shape", "dodecahedron") not in SOLVENT_BOXES:
             raise ValueError("Choose dodecahedron, octahedron or cube for OpenMM.")
         if parameters.get("charge_method", "gasteiger") not in LIGAND_CHARGES:
@@ -3447,6 +3453,7 @@ def run_ligand_openmm_md(
     report_interval_ps: float | None = None,
     prepared_amber_system_file: Path | None = None,
     replica_count: int = 1,
+    preparation_recipe: dict | None = None,
 ) -> Path:
     """Run bound protein–ligand OpenMM MD, optionally reusing a prepared Amber system."""
     if replica_count != 1:
@@ -3465,6 +3472,8 @@ def run_ligand_openmm_md(
                   mmgbsa_enabled=mmgbsa_enabled, mmgbsa_backend=mmgbsa_backend,
                   mmgbsa_start_pct=mmgbsa_start_pct, mmgbsa_end_pct=mmgbsa_end_pct, mmgbsa_stride=mmgbsa_stride,
                   replica_equilibration_ns=replica_equilibration_ns, report_interval_ps=report_interval_ps)
+    if preparation_recipe is not None:
+        params["preparation_recipe"] = preparation_recipe
     if residue_mapping is not None:
         from mn_molecular_design_studio.md_residue_numbering import validate_residue_mapping
 
@@ -3474,6 +3483,10 @@ def run_ligand_openmm_md(
     _validate_gromacs_md_request(
         {**params, "complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)},
         require_files=True, engine="openmm",
+    )
+    protocol_snapshot = (
+        validate_recipe_version(preparation_recipe) if preparation_recipe is not None
+        else builtin_protocol_snapshot(preparation_protocol, OPENMM_PREPARATION_PROTOCOLS[preparation_protocol])
     )
     inputs = {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)}
     amber_files = {}
@@ -3531,15 +3544,26 @@ def run_ligand_openmm_md(
         "density_plateau_required": False, "density_sample_interval_ps": 4.0,
         **params,
     }
-    if preparation_protocol == "roe_brooks_2020":
-        config.update(heating_steps_per_stage=2500, heating_stages=6, nvt_steps=25000,
-                      npt_steps=175000, density_stabilization_min_ns=1.0,
-                      density_stabilization_max_ns=5.0, density_stabilization_increment_ns=1.0,
-                      density_plateau_required=True)
+    if preparation_protocol == ROE_BROOKS:
+        recipe = protocol_snapshot["recipe"]
+        density = recipe["density"]
+        config.update(
+            roe_brooks_recipe=recipe, density_plateau_required=True,
+            density_stabilization_min_ns=density["minimum_ns"],
+            density_stabilization_max_ns=density["maximum_ns"],
+            density_stabilization_increment_ns=density["increment_ns"],
+            density_sample_interval_ps=density["sample_interval_ps"],
+            nvt_steps=recipe["stages"][1]["steps"],
+            npt_steps=sum(stage["steps"] for stage in recipe["stages"] if stage["kind"] == "NPT"),
+        )
+    else:
+        config.update(protocol_snapshot["recipe"])
     config["production_timestep_fs"] = float(timestep_fs)
     config["ligand_refined_sdf_data"] = staged_ligand.read_text(encoding="utf-8", errors="replace")
     config_path = input_root / "openmm_config.json"
     write_json(config_path, config)
+    protocol_path = "artifacts/input/preparation_protocol.json"
+    write_json(job.run_dir / protocol_path, protocol_snapshot)
     (input_root / "openmm_tile_runner.py").write_text(_OPENMM_TILE_RUNNER, encoding="utf-8")
     metadata_path = job.run_dir / "metadata.json"
     metadata = read_json(metadata_path)
@@ -3547,6 +3571,7 @@ def run_ligand_openmm_md(
         "workflow": "ligand.md.openmm", "engine": "OpenMM",
         "result_type": "ligand_md_result/v1", "artifact_contract_version": 1,
         "selected_ligand_key": str(ligand_key), "production_ns": float(production_ns),
+        "preparation_protocol_version": {key: protocol_snapshot[key] for key in ("id", "name", "version", "revision")},
     })
     write_json(metadata_path, metadata)
     write_json(job.run_dir / "artifact_contract.json", {
@@ -3555,6 +3580,7 @@ def run_ligand_openmm_md(
         "inputs": [
             {"name": "protein_ligand_complex", "type": "protein_ligand_complex/pdb/v1", "path": "artifacts/input/complex.pdb"},
             {"name": "ligand_coordinates", "type": "ligand_coordinates/sdf/v1", "path": "artifacts/input/ligand.sdf", "selected_residue_key": str(ligand_key)},
+            {"name": "preparation_protocol", "type": "openmm_preparation_protocol/v1", "path": protocol_path},
         ],
         "outputs": [
             {"name": "trajectory_set", "type": "md_trajectory_set/v1", "path": "artifacts/md"},
@@ -3590,7 +3616,8 @@ def run_ligand_openmm_md(
         result["error"] = endpoint.get("error") or endpoint.get("reason") or "MM/GBSA did not complete."
     finish_job(job.run_dir, success, {
         "outputs": {"trajectory_set": "artifacts/md", "run_summary": "artifacts/md/result.json",
-                    "mmgbsa_status": endpoint.get("status"), "preparation_protocol": preparation_protocol},
+                    "mmgbsa_status": endpoint.get("status"), "preparation_protocol": preparation_protocol,
+                    "preparation_protocol_snapshot": protocol_path},
         "metrics": {
             "engine": "OpenMM", "ligand_key": str(ligand_key),
             "production_ns": float(production_ns), "timestep_fs": float(timestep_fs),

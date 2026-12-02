@@ -50,6 +50,7 @@ class MDOptimizationConfig:
     minimization_max_iterations: int = 5000
     minimization_tolerance_kjmol_nm: float = 10.0
     preparation_protocol: str = "current_staged"
+    roe_brooks_recipe: Optional[dict] = None
     density_stabilization_min_ns: float = 1.0
     density_stabilization_max_ns: float = 5.0
     density_stabilization_increment_ns: float = 1.0
@@ -282,6 +283,7 @@ class MDOptimizationConfig:
             minimization_max_iterations=data.get('minimization_max_iterations', 5000),
             minimization_tolerance_kjmol_nm=data.get('minimization_tolerance_kjmol_nm', 10.0),
             preparation_protocol=data.get('preparation_protocol', 'current_staged'),
+            roe_brooks_recipe=data.get('roe_brooks_recipe'),
             density_stabilization_min_ns=data.get('density_stabilization_min_ns', 1.0),
             density_stabilization_max_ns=data.get('density_stabilization_max_ns', 5.0),
             density_stabilization_increment_ns=data.get('density_stabilization_increment_ns', 1.0),

@@ -216,6 +216,92 @@ st.session_state["values"], _ = _render_tile_workflow_settings(
     assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
 
 
+def test_saved_openmm_protocol_versions_are_private_and_pipeline_pinned(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
+        roe_brooks_recipe, validate_recipe_version,
+    )
+    from mn_molecular_design_studio.openmm_protocol_library import list_openmm_protocols, save_openmm_protocol
+
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    owner = USER["id"]
+    recipe = roe_brooks_recipe()
+    first = save_openmm_protocol(owner, "Test refinement", recipe)
+    recipe["stages"][1]["steps"] = 20000
+    second = save_openmm_protocol(owner, "Test refinement", recipe, previous=first)
+    assert second["id"] == first["id"] and second["version"] == 2
+    assert list_openmm_protocols(owner) == [second]
+    assert not list_openmm_protocols("b" * 32)
+    assert validate_recipe_version(first)["recipe"]["stages"][1]["steps"] == 15000
+    with pytest.raises(ValueError, match="newer saved version"):
+        save_openmm_protocol(owner, "Test refinement", recipe, previous=first)
+    with pytest.raises(ValueError, match="differs from its saved version"):
+        validate_recipe_version({**first, "recipe": recipe})
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+node = {{"id": "md", "data": {{"label": "OpenMM"}}}}
+st.session_state["values"], _ = _render_tile_workflow_settings(
+    TILES["tile_md_openmm"], {{"preparation_protocol": "roe_brooks_2020", "preparation_recipe": {first!r}}},
+    node, {{"nodes": [node], "edges": []}}, "md", owner_id={owner!r},
+)
+""").run()
+    assert not app.exception
+    picker = app.selectbox(key="md-preparation_protocol")
+    assert picker.options[-2:] == ["Test refinement · v2", "Test refinement · v1"]
+    assert app.session_state["values"]["preparation_recipe"] == first
+    picker.set_value(second["revision"]).run()
+    assert app.session_state["values"]["preparation_recipe"] == second
+
+
+def test_shared_openmm_presets_can_only_be_revised_by_research_instructor(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
+        STANDARD_STAGED, standard_staged_recipe,
+    )
+    from mn_molecular_design_studio.openmm_protocol_library import list_shared_openmm_protocols, publish_openmm_protocol
+
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    owner = {**USER, "role": "admin", "username": "research_instructor"}
+    recipe = {**standard_staged_recipe(), "nvt_steps": 6000}
+    with pytest.raises(PermissionError, match="Only Research Instructor"):
+        publish_openmm_protocol({**owner, "username": "other_admin"}, "Shared staged", recipe, base=STANDARD_STAGED)
+    record = publish_openmm_protocol(owner, "Shared staged", recipe, base=STANDARD_STAGED)
+    assert list_shared_openmm_protocols() == [record]
+    source = f"""
+import streamlit as st
+from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
+user = st.session_state["test_user"]
+st.session_state["_molecular_database_user"] = user
+st.session_state["output"] = render_openmm_protocol(
+    "current_staged", key="test-protocol", owner_id=user["id"], saved_recipe={record!r},
+)
+"""
+    app = AppTest.from_string(source)
+    app.session_state["test_user"] = USER
+    app.run()
+    assert not app.exception
+    assert app.session_state["output"] == (STANDARD_STAGED, record)
+    assert app.button(key="test-protocol-edit").label == "Duplicate and edit"
+    assert not any(field.key == "test-protocol-publish" for field in app.button)
+    app.session_state["test_user"] = owner
+    app.run()
+    assert app.button(key="test-protocol-publish").label == "Edit shared preset"
+    app.button(key="test-protocol-publish").click().run()
+    assert not app.exception
+    assert app.number_input(key=f"test-protocol-editing-{record['revision']}-shared-nvt_steps").value == 6000
+    app.number_input(key=f"test-protocol-editing-{record['revision']}-shared-nvt_steps").set_value(8000)
+    next(field for field in app.button if field.label == "Publish shared version").click().run()
+    assert not app.exception
+    version_two, = list_shared_openmm_protocols()
+    assert version_two["version"] == 2 and version_two["recipe"]["nvt_steps"] == 8000
+    assert app.session_state["output"] == (STANDARD_STAGED, version_two)
+
+
 def test_connected_openmm_uses_verified_amber_inputs_at_submission(tmp_path, monkeypatch):
     from mn_molecular_design_studio.capability_pipeline import add_followup, build_capability_graph
     from mn_molecular_design_studio.cluster.service import schema_check
