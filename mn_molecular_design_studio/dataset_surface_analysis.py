@@ -104,5 +104,5 @@ def links_for_structure(database, user, group_id, structure_id):
 def pipeline_reference(link):
     local = f"{link['parent_task_group']}/{link['parent_run_id']}"
     if link["workstation"] == config.identity():
-        return "local:" + local.replace("/", ":")
+        return local
     return "cluster:" + config.job_id(link["workstation"], local)

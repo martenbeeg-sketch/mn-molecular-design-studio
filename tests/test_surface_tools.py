@@ -170,7 +170,7 @@ def test_surface_links_are_idempotent_and_bound_to_the_analyzed_dataset_structur
     first = dataset_surface_analysis.attach(parent, sources, **args)
     assert dataset_surface_analysis.attach(parent, sources, **args) == first
     assert {row["mode"] for row in dataset_surface_analysis.links_for_structure(database, user, group, structure_id)} == {"protein", "ligand"}
-    assert dataset_surface_analysis.pipeline_reference(first[0]) == "local:campaign:pipeline"
+    assert dataset_surface_analysis.pipeline_reference(first[0]) == "campaign/pipeline"
     with pytest.raises(ValueError, match="different coordinates"):
         dataset_surface_analysis.attach(parent, [{**sources[0], "target": {
             **sources[0]["target"], "target_source_structure_id": variant_record["structures"][0]["id"],
