@@ -827,6 +827,18 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
 
 def validate_ligand_tool_request(workflow_id: str, parameters: dict[str, Any], *, require_files: bool = True) -> None:
     """Validate user-visible tile requests before a worker is queued."""
+    if workflow_id == "ligand.md.prepare_amber":
+        from mn_molecular_design_studio.md_amber_system import AMBERTOOLS_BACKEND
+
+        engine = parameters.get("engine", "openmm")
+        if engine not in AMBER_ENGINES:
+            raise ValueError("Choose OpenMM or GROMACS for shared Amber preparation.")
+        _validate_gromacs_md_request(
+            {"forcefield_method": "gaff2", "protein_forcefield_method": "ff14SB", **parameters,
+             "use_gpu": False, "mmgbsa_backend": AMBERTOOLS_BACKEND},
+            require_files=require_files, engine=engine,
+        )
+        return
     if workflow_id == "ligand.complex.prepare":
         _validate_complex_preparation_request(parameters, require_files=require_files)
         return
@@ -3158,19 +3170,17 @@ def run_prepare_amber_md(
     ionic_strength: float = 0.15, charge_method: str = "gasteiger", cpu_cores: int = 8,
 ) -> Path:
     """Create one portable, solvated Amber system for independent replicas."""
-    from mn_molecular_design_studio.md_amber_system import export_amber_system
+    from mn_molecular_design_studio.md_amber_system import AMBERTOOLS_BACKEND, export_amber_system
 
-    if engine not in AMBER_ENGINES:
-        raise ValueError("Choose OpenMM or GROMACS for shared Amber preparation.")
     settings = {
         "engine": engine, "ligand_key": ligand_key, "forcefield_method": forcefield_method,
         "protein_forcefield_method": protein_forcefield_method, "water_model": water_model,
         "box_shape": box_shape, "padding_nm": padding_nm, "ionic_strength": ionic_strength,
         "charge_method": charge_method, "cpu_cores": cpu_cores, "use_gpu": False,
-        "mmgbsa_backend": "ambertools_mmpbsa",
+        "mmgbsa_backend": AMBERTOOLS_BACKEND,
     }
     inputs = {"complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)}
-    _validate_gromacs_md_request({**inputs, **settings}, require_files=True, engine=engine)
+    validate_ligand_tool_request("ligand.md.prepare_amber", {**inputs, **settings})
     readiness = openmm_md_runner_readiness() if engine == "openmm" else gromacs_md_runner_readiness()
     job = create_job("ligand-md-prep", "md_preparation", "amber_md_preparation", inputs, settings)
     root = job.run_dir / "artifacts"

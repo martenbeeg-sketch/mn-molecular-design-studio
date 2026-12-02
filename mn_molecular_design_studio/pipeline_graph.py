@@ -2455,10 +2455,14 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if Path(relative).is_absolute() or ".." in Path(relative).parts or "://" in relative or "\\" in relative:
                 raise PipelineInputError(node_id, "Choose a topology path relative to the selected MD run.")
         if kind in tile_workflows.TILES:
+            linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
+            amber_preparation = None
+            if kind == "tile_md_openmm" and "amber_system" in linked:
+                amber_preparation = nodes[linked["amber_system"]]["data"]["params"]["workflow_parameters"]
             try:
                 tile_workflows.validate_parameters(
                     tile_workflows.TILES[kind], node["data"]["params"]["workflow_parameters"],
-                    {edge.get("targetHandle", "in") for edge in incoming_edges[node_id]}, runnable=require_inputs,
+                    set(linked), runnable=require_inputs, amber_preparation=amber_preparation,
                     design_mode=node["data"]["params"].get("ligand_design_mode", ""),
                 )
             except ValueError as exc:
@@ -3141,9 +3145,14 @@ NODE_CATALOG["ligand_sdf_input"]["modalities"] = ["Ligand"]
 
 # SAbR already runs in the graph executor and annotates the input structures.
 NODE_CATALOG["sabr"]["workflow_aliases"] = ["analysis.sabr"]
+_MD_STEP_DESCRIPTIONS = {
+    "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
+    "tile_md_openmm": "Equilibrate the system and run production MD. Use a connected Amber system or prepare the complex and ligand here.",
+}
 for _kind, _tile in tile_workflows.TILES.items():
     _node = _spec(
-        _kind, _tile.label, _tile.category, "Run the registered Studio tool and retain its native Results.",
+        _kind, _tile.label, _tile.category,
+        _MD_STEP_DESCRIPTIONS.get(_kind, "Run the registered Studio tool and retain its native Results."),
         output=_tile.output, workflow=_tile.workflow, formats=("pdb", "cif")
         if _tile.output in {"candidates", "prediction"} else (),
         fields=[field("workflow_parameters", "Tool settings", {}, kind="object", section="basic",

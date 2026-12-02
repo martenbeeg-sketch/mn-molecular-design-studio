@@ -1078,7 +1078,12 @@ def _tile_output(kind: str, child: Path, target: dict, *, owner_id: str, project
                           "workflow": tile.workflow, "label": tile.label, "metrics": counts}
     paths = [child / "result.json"]
     if output.get("tile_artifact"):
-        paths.append(Path(output["tile_artifact"]["path"]))
+        artifact = Path(output["tile_artifact"]["path"])
+        paths.append(artifact)
+        if tile.output == "prepared_amber_system":
+            from mn_molecular_design_studio.md_amber_system import original_input_paths
+
+            paths.extend(original_input_paths(artifact).values())
     if output.get("candidates_jsonl"):
         paths.append(_path(output["candidates_jsonl"], child))
     output.setdefault("content_manifest", {}).update({str(path): file_digest(path) for path in paths})

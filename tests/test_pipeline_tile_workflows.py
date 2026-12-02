@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -87,12 +88,10 @@ def test_ligand_sdf_wires_use_the_workflows_registered_input_fields():
         assert request["parameters"]["complex_pdb"] == "/test/complex.pdb"
         assert request["parameters"]["ligand_sdf"] == "/test/ligand.sdf"
         assert "prepared_amber_system_file" not in request["parameters"]
-        if kind == "tile_md_openmm":
-            config = {**config, "mmgbsa_backend": "ambertools_mmpbsa",
-                      "forcefield_method": "gaff2", "protein_forcefield_method": "ff14SB"}
-        sources = {"complex": complex_, "ligand": ligand, "amber_system": {"tile_artifact": {"path": "/test/amber.zip"}}}
-        request = node_request(kind, {"workflow_parameters": config}, {"workflow_inputs": sources}, "MD")
-        assert request["parameters"]["prepared_amber_system_file"] == "/test/amber.zip"
+        if kind == "tile_md_gromacs":
+            sources = {"complex": complex_, "ligand": ligand, "amber_system": {"tile_artifact": {"path": "/test/amber.zip"}}}
+            request = node_request(kind, {"workflow_parameters": config}, {"workflow_inputs": sources}, "MD")
+            assert request["parameters"]["prepared_amber_system_file"] == "/test/amber.zip"
     kind = "tile_generation_lddm"
     assert connection_compatibility("ligand_sdf_input", kind, target_handle="reference_ligand")["compatible"]
     assert tiles.connected_parameter_names(tiles.TILES[kind], "reference_ligand") == {"reference_ligand_sdf"}
@@ -189,8 +188,11 @@ import streamlit as st
 from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
 from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 node = {"id": "md", "data": {"label": "OpenMM"}}
+amber = {"id": "amber", "data": {"label": "Amber preparation"}}
+edges = [{"source": "amber", "target": "md", "targetHandle": "amber_system"}]
 st.session_state["values"], _ = _render_tile_workflow_settings(
-    TILES["tile_md_openmm"], {}, node, {"nodes": [node], "edges": []}, "md",
+    TILES["tile_md_openmm"], {}, node,
+    {"nodes": [node, amber], "edges": edges if st.session_state.get("connected") else []}, "md",
 )
 """).run()
     protocol = app.selectbox(key="md-preparation_protocol")
@@ -198,6 +200,93 @@ st.session_state["values"], _ = _render_tile_workflow_settings(
     protocol.set_value("roe_brooks_2020").run()
     assert not app.exception
     assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
+    assert app.text_input(key="md-mmgbsa_backend").value == "openmm_gbsa"
+
+    app.session_state["connected"] = True
+    app.run()
+    assert not app.exception
+    assert any("Connected step · Amber preparation" == entry.value for entry in app.caption)
+    assert not any(field.label == "Bound ligand residue" for field in app.selectbox)
+    assert not {"md-mmgbsa_backend", "md-water_model"} & {field.key for field in app.text_input}
+    assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
+
+
+def test_connected_openmm_uses_verified_amber_inputs_at_submission(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.capability_pipeline import add_followup, build_capability_graph
+    from mn_molecular_design_studio.cluster.service import schema_check
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+    from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import validate_workflow_request
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
+    from mn_molecular_design_studio.md_amber_system import AMBER_TOPOLOGIES, read_amber_system
+    from mn_molecular_design_studio.md_repetition import expand
+    from test_ligand_tools import _write_gromacs_inputs
+
+    complex_path, ligand_path = _write_gromacs_inputs(tmp_path)
+    options = dict(forcefield_method="gaff2", protein_forcefield_method="ff19SB", water_model="opc",
+                   box_shape="cube", padding_nm=1.5, ionic_strength=0.1, charge_method="am1bcc")
+    graph = add_followup(build_capability_graph("tile_md_amber_prepare"), "tile_md_openmm", handoff=True)
+    amber = next(node for node in graph["nodes"] if node["data"]["kind"] == "tile_md_amber_prepare")
+    amber["data"]["params"]["workflow_parameters"] = {
+        "complex_pdb": str(complex_path), "ligand_sdf": str(ligand_path), "ligand_key": "LIG|A|501|_", **options,
+    }
+    md = next(node for node in graph["nodes"] if node["data"]["kind"] == "tile_md_openmm")
+    md["data"]["params"]["workflow_parameters"] = {
+        "preparation_protocol": "roe_brooks_2020", "production_ns": 10, "replica_count": 2,
+    }
+    planned = schema_check({"graph": graph}, "pipeline", tmp_path)["graph"]
+    compiled = expand(planned)
+    schema_check({"graph": compiled}, "pipeline", tmp_path)
+    md["data"]["params"]["workflow_parameters"].update(
+        ligand_key="stale", water_model="tip3p", mmgbsa_backend="openmm_gbsa", forcefield_method="openff-2.2.0",
+    )
+    schema_check({"graph": graph}, "pipeline", tmp_path)
+
+    monkeypatch.setattr(jobs, "runs_root", lambda: tmp_path / "runs")
+    monkeypatch.setattr(ligand_tools, "openmm_md_runner_readiness", lambda: {"ready": True, "source": str(tmp_path)})
+    monkeypatch.setattr(ligand_tools, "load_manifest", lambda _: {"image": "fixture", "gpu": False})
+
+    def fake_prepare(run_dir, *args, **kwargs):
+        md_root = run_dir / "artifacts/md"
+        topology = md_root / "ambertools_topology"
+        topology.mkdir()
+        for name in AMBER_TOPOLOGIES:
+            (topology / name).write_text(f"%VERSION  DATE = test\n%FLAG TITLE\n{name}\n")
+        for name in ("complex.inpcrd", "complex_solvated.pdb", "ligand.mol2", "ligand.frcmod"):
+            (topology / name).write_text(name)
+        (md_root / "result.json").write_text(json.dumps({
+            "success": True, "ambertools_topology": {"status": "success", "solvation": {"fixture": True}},
+        }))
+        return 0
+
+    monkeypatch.setattr(ligand_tools, "run_docker_job", fake_prepare)
+    prep_request = node_request("tile_md_amber_prepare", amber["data"]["params"], {}, "Prepare Amber")
+    request_path = tmp_path / "request.json"
+    request_path.write_text(json.dumps(prep_request))
+    assert validate_workflow_request(request_path)["valid"]
+    child = ligand_tools.run_prepare_amber_md(complex_path, ligand_path, "LIG|A|501|_", **options)
+    output = _tile_output("tile_md_amber_prepare", child, {}, owner_id="owner", project_id="project")
+    assert _cache_valid(output)
+    request = node_request("tile_md_openmm", md["data"]["params"], {"workflow_inputs": {
+        "amber_system": output, "ligand": {"tile_artifact": {"path": "/old/wired/ligand.sdf"}},
+    }}, "OpenMM")
+    params = request["parameters"]
+    assert params == {
+        **options, "complex_pdb": str(child / "artifacts/input/complex.pdb"),
+        "ligand_sdf": str(child / "artifacts/input/ligand.sdf"),
+        "ligand_key": "LIG|A|501|_",
+        "prepared_amber_system_file": str(child / "artifacts/prepared_amber_system.zip"),
+        "mmgbsa_backend": "ambertools_mmpbsa", "preparation_protocol": "roe_brooks_2020",
+        "production_ns": 10, "replica_count": 2,
+    }
+    request_path.write_text(json.dumps(request))
+    assert validate_workflow_request(request_path)["valid"]
+    _, provenance = read_amber_system(Path(params["prepared_amber_system_file"]), Path(params["complex_pdb"]),
+                                      Path(params["ligand_sdf"]), params)
+    assert provenance["source_run_id"] == child.name
+    Path(params["ligand_sdf"]).write_text("modified")
+    assert not _cache_valid(output)
+    with pytest.raises(ValueError, match="does not match its saved complex and ligand"):
+        node_request("tile_md_openmm", md["data"]["params"], {"workflow_inputs": {"amber_system": output}}, "OpenMM")
 
 
 def test_manifest_handoff_requires_real_artifact_and_checks_its_digest(tmp_path):

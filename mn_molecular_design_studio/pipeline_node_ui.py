@@ -554,7 +554,13 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         if edge["target"] == node["id"] and edge["source"] in parents:
             for name in connected_parameter_names(tile, edge.get("targetHandle", "in")):
                 sources[name] = parents[edge["source"]]
-    if sources:
+    amber_source = sources.get("prepared_amber_system_file") if tile.workflow == "ligand.md.openmm" else None
+    if amber_source:
+        with st.container(border=True):
+            st.markdown("**Prepared Amber system**")
+            st.caption(f"Connected step · {amber_source}")
+            st.caption("OpenMM uses the AmberTools topology and inherits the complex, ligand, bound residue, and preparation settings.")
+    elif sources:
         with st.container(border=True):
             st.markdown("**Supplied by connections**")
             for name, label in sorted(sources.items()):
@@ -589,7 +595,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs, render_openmm_protocol,
         )
 
-        ready = render_inputs(values, sources, key=key, project_id=project_id)
+        if not amber_source:
+            ready = render_inputs(values, sources, key=key, project_id=project_id)
         if tile.workflow == "ligand.md.prepare_amber":
             downstream_ids = {edge["target"] for edge in graph["edges"] if edge["source"] == node["id"]
                               and edge.get("targetHandle") == "amber_system"}
@@ -613,7 +620,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             for parameter in descriptors:
                 if parameter["name"] == "gpu_device":
                     parameter["default"] = "auto"
-            if tile.workflow == "ligand.md.openmm":
+            if tile.workflow == "ligand.md.openmm" and not amber_source:
                 st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
     if tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.tmol_ui import render_pipeline_inputs

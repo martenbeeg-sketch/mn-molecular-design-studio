@@ -6,6 +6,10 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from mn_molecular_design_studio.md_amber_system import (
+    AMBERTOOLS_BACKEND, ORIGINAL_INPUTS, PREPARATION_SETTINGS,
+)
+
 
 @dataclass(frozen=True)
 class TileWorkflow:
@@ -112,6 +116,7 @@ PORT_LABELS = {
 ARTIFACT_INPUT_FIELDS = {"compounds": "compound_set_file", "features": "feature_manifest",
                          "complex": "complex_pdb", "reference_ligand": "reference_ligand_sdf",
                          "ligand": "ligand_sdf", "amber_system": "prepared_amber_system_file"}
+OPENMM_AMBER_FIELDS = {*ORIGINAL_INPUTS, *PREPARATION_SETTINGS, "prepared_amber_system_file", "mmgbsa_backend"}
 
 
 @lru_cache(maxsize=None)
@@ -130,6 +135,8 @@ def connected_parameter_names(tile: TileWorkflow, port: str) -> set[str]:
     """Fields supplied by a connection without a manual override."""
     if tile.workflow == "structure.tmol" and port == "ligand":
         return {"structure_paths"}
+    if tile.workflow == "ligand.md.openmm" and port == "amber_system":
+        return OPENMM_AMBER_FIELDS.copy()
     names = {
         "target": {"target_pdb", "target_structure", "target_chains", "chain_ids"},
         "candidates": {"source_run_dir", "candidates_jsonl"},
@@ -153,7 +160,7 @@ def ligand_mode_fields(tile: TileWorkflow, mode: str) -> tuple[str, ...]:
 
 
 def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set[str], *, runnable: bool,
-                        design_mode: str = "") -> None:
+                        design_mode: str = "", amber_preparation: dict | None = None) -> None:
     parameters = dict(parameters_for(tile.workflow))
     unknown = set(settings) - parameters.keys()
     if unknown:
@@ -170,9 +177,18 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
-    if runnable and tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
+    if runnable and tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs", "ligand.md.prepare_amber"}:
         from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import validate_ligand_tool_request
 
+        if tile.workflow == "ligand.md.openmm" and "amber_system" in connected_ports:
+            preparation = amber_preparation or {}
+            settings = {
+                **{name: value for name, value in settings.items() if name not in OPENMM_AMBER_FIELDS},
+                **{p["name"]: preparation.get(p["name"], p["default"])
+                   for p in parameter_descriptors("ligand.md.prepare_amber")
+                   if p["name"] in PREPARATION_SETTINGS and not p["required"]},
+                "mmgbsa_backend": AMBERTOOLS_BACKEND,
+            }
         validate_ligand_tool_request(tile.workflow, settings, require_files=False)
     if runnable and tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.tmol import validate_inputs
@@ -207,7 +223,10 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
 def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str, *, design_mode: str = "") -> dict:
     parameters = dict(settings)
     accepted = dict(parameters_for(tile.workflow))
+    inherit_amber = tile.workflow == "ligand.md.openmm" and "amber_system" in inputs
     for handle, source in inputs.items():
+        if inherit_amber and handle in {"complex", "ligand"}:
+            continue
         if not source or not isinstance(source, dict):
             raise ValueError(f"{tile.label} received an empty input on {handle}.")
         if handle == "target":
@@ -234,6 +253,11 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             artifact = source.get("tile_artifact") or {}
             if not artifact.get("path"):
                 raise ValueError(f"The upstream workflow produced no {handle} artifact.")
+            if inherit_amber and handle == "amber_system":
+                from mn_molecular_design_studio.md_amber_system import connected_openmm_inputs
+
+                parameters.update(connected_openmm_inputs(Path(artifact["path"])))
+                continue
             if tile.workflow == "structure.tmol" and handle == "ligand":
                 if "structure_paths" in parameters:
                     raise ValueError("Choose either the connected ligand or uploaded structures.")

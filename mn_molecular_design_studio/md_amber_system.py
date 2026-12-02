@@ -8,10 +8,12 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 AMBER_TOPOLOGIES = ("complex.prmtop", "com.prmtop", "rec.prmtop", "lig.prmtop")
 _FILES = (*AMBER_TOPOLOGIES, "complex.inpcrd", "complex_solvated.pdb", "ligand.mol2", "ligand.frcmod")
-_SETTINGS = (
+PREPARATION_SETTINGS = (
     "ligand_key", "forcefield_method", "protein_forcefield_method", "water_model",
     "box_shape", "padding_nm", "ionic_strength", "charge_method",
 )
+ORIGINAL_INPUTS = {"complex_pdb": "complex.pdb", "ligand_sdf": "ligand.sdf"}
+AMBERTOOLS_BACKEND = "ambertools_mmpbsa"
 _LIMIT = 64 * 1024 * 1024
 
 
@@ -30,7 +32,7 @@ def _identity(complex_pdb, ligand_sdf, settings):
     return {
         "complex_sha256": _digest(Path(complex_pdb).read_bytes()),
         "ligand_sha256": _digest(Path(ligand_sdf).read_bytes()),
-        "parameters": {key: settings[key] for key in _SETTINGS},
+        "parameters": {key: settings[key] for key in PREPARATION_SETTINGS},
     }
 
 
@@ -60,20 +62,50 @@ def export_amber_system(run_dir: Path, destination: Path) -> None:
         archive.writestr("manifest.json", json.dumps(metadata))
 
 
+def _read_manifest(archive):
+    entries = archive.infolist()
+    expected = {"manifest.json", *_FILES}
+    if (len(entries) != len(expected) or {item.filename for item in entries} != expected
+            or sum(item.file_size for item in entries) > _LIMIT):
+        raise ValueError("The prepared Amber system has an unexpected file inventory or size.")
+    manifest = json.loads(archive.read("manifest.json"))
+    if manifest["schema_version"] != 1:
+        raise ValueError("The prepared Amber system archive version is unsupported.")
+    return manifest
+
+
+def original_input_paths(archive_path: Path) -> dict[str, Path]:
+    """The preparation job keeps its exact source coordinates beside the archive."""
+    return {key: archive_path.parent / "input" / name for key, name in ORIGINAL_INPUTS.items()}
+
+
+def connected_openmm_inputs(archive_path: Path) -> dict:
+    """Read the preparation settings and input coordinates from a graph-produced archive."""
+    inputs = original_input_paths(archive_path)
+    if any(not path.is_file() for path in inputs.values()):
+        raise ValueError("The prepared Amber system is missing its original complex PDB or ligand SDF. Rerun Prepare Amber system.")
+    try:
+        with ZipFile(archive_path) as archive:
+            identity = _read_manifest(archive)["identity"]
+        settings = {key: identity["parameters"][key] for key in PREPARATION_SETTINGS}
+        if identity != _identity(inputs["complex_pdb"], inputs["ligand_sdf"], settings):
+            raise ValueError("The prepared Amber system does not match its saved complex and ligand.")
+    except (BadZipFile, KeyError, TypeError) as exc:
+        raise ValueError("The prepared Amber system archive is invalid.") from exc
+    return {
+        **{key: str(path) for key, path in inputs.items()}, **settings,
+        "prepared_amber_system_file": str(archive_path), "mmgbsa_backend": AMBERTOOLS_BACKEND,
+    }
+
+
 def read_amber_system(path: Path, complex_pdb: Path, ligand_sdf: Path, settings: dict):
     """Verify the archived system matches the current molecular and preparation inputs."""
-    if settings.get("mmgbsa_backend") != "ambertools_mmpbsa":
+    if settings.get("mmgbsa_backend") != AMBERTOOLS_BACKEND:
         raise ValueError("A prepared Amber system requires the AmberTools backend.")
     try:
         with ZipFile(path) as archive:
-            entries = archive.infolist()
-            expected = {"manifest.json", *_FILES}
-            if (len(entries) != len(expected) or {item.filename for item in entries} != expected
-                    or sum(item.file_size for item in entries) > _LIMIT):
-                raise ValueError("The prepared Amber system has an unexpected file inventory or size.")
-            manifest = json.loads(archive.read("manifest.json"))
-            if (manifest["schema_version"] != 1
-                    or manifest["identity"] != _identity(complex_pdb, ligand_sdf, settings)):
+            manifest = _read_manifest(archive)
+            if manifest["identity"] != _identity(complex_pdb, ligand_sdf, settings):
                 raise ValueError("The prepared Amber system disagrees with the requested inputs or preparation settings.")
             files = {name: archive.read(name) for name in _FILES}
     except (BadZipFile, KeyError, TypeError) as exc:

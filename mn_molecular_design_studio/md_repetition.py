@@ -122,7 +122,8 @@ def expand(graph):
             if replica_params.get("use_gpu", True) and replica_params.get("gpu_device") in {None, "", "all", "auto", "any"}:
                 replica_params["gpu_device"] = "auto"
             nodes[repeat_id] = replica
-            edges.extend({**edge, "id": f"{repeat_id}-in-{i}", "target": repeat_id} for i, edge in enumerate(incoming))
+            if not (needs_preparation and kind == "tile_md_openmm"):
+                edges.extend({**edge, "id": f"{repeat_id}-in-{i}", "target": repeat_id} for i, edge in enumerate(incoming))
             if needs_preparation:
                 edges.append(_edge(f"{repeat_id}-system", prepare_id, repeat_id, "amber_system"))
             edges.extend({**edge, "id": f"{repeat_id}-out-{i}", "source": repeat_id}
