@@ -494,3 +494,29 @@ def test_imported_view_and_saved_result_selections_open_separately(database, mon
     assert not app.exception
     assert app.selectbox(key="saved-selection-group").value == result["id"]
     assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]
+
+
+def test_my_proteins_includes_protein_only_complexes_in_the_selected_project(database, monkeypatch):
+    from test_molecular_database_policy import _pdb_acd_efg_complex
+    from mn_molecular_design_studio.molecule_imports import parse_structure
+
+    project = workspace.create_project("Assembly project", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    record, = parse_structure(_pdb_acd_efg_complex().encode(), "assembly.pdb")
+    saved = database.import_records(USER, [record], name="Assembly inputs", project_id=project["id"])
+    app = _app(database, monkeypatch, inputs=True, projects=[project], state={
+        "datasets-project": project["id"], "datasets-molecule-type": "My proteins",
+    })
+    assert not app.exception
+    assert app.session_state["datasets-selected"] == saved["group_id"]
+    assert app.dataframe[0].value["Type"].tolist() == ["Protein–protein complex"]
+
+    app.selectbox(key="datasets-molecule-type").set_value("My complexes").run()
+    assert app.dataframe[0].value["Type"].tolist() == ["Protein–protein complex"]
+
+    app.selectbox(key="datasets-molecule-type").set_value("With surface predictions").run()
+    assert app.button(key="datasets-clear-empty-type")
+    app.button(key="datasets-clear-empty-type").click().run()
+    assert not app.exception
+    assert app.session_state["datasets-project"] == project["id"]
+    assert app.session_state["datasets-selected"] == saved["group_id"]

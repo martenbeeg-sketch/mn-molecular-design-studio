@@ -26,6 +26,11 @@ def _reset_member_selection():
     st.session_state.pop("datasets-page-selection", None)
 
 
+def _clear_dataset_filter(key, value):
+    st.session_state[key] = value
+    _reset_member_selection()
+
+
 @st.dialog("Dataset project references", width="large", on_dismiss=_dismiss_references)
 def _reference_dialog(database, user, projects, request):
     group = request["group"]
@@ -156,9 +161,13 @@ def render_datasets(user, projects, *, database=None, submit=None):
     })
     with left:
         st.markdown("### Browse datasets")
-        type_options = {"All molecules": (), "My proteins": ("protein",), "My complexes": inventory.COMPLEX_KINDS}
-        molecule_type = st.selectbox("Show", [*type_options, "With surface predictions"], key="datasets-molecule-type",
-                                     on_change=_reset_member_selection)
+        type_options = {"All molecules": (), "My proteins": ("protein", "protein_protein"),
+                        "My complexes": inventory.COMPLEX_KINDS}
+        molecule_type = st.selectbox(
+            "Show", [*type_options, "With surface predictions"], key="datasets-molecule-type",
+            on_change=_reset_member_selection,
+            help="My proteins includes single proteins and protein-only assemblies. My complexes includes assemblies and complexes with ligands.",
+        )
         member_kinds = type_options.get(molecule_type, ())
         query = st.text_input("Find a dataset", placeholder="Dataset, PDB ID or structure name…", key="datasets-query").strip()
         options = ["", *project_names]
@@ -168,9 +177,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
             key="datasets-project", on_change=_reset_member_selection)
         by_project = st.selectbox("Organise folders", ["Input type", "Project references"],
                                   key="datasets-tree-order") == "Project references"
-        visible = [group for group in groups if (not project or project in group["project_references"])
-                   and (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
-                   and (molecule_type != "With surface predictions" or group["surface_count"])]
+        project_groups = [group for group in groups if not project or project in group["project_references"]]
+        matching_type = [group for group in project_groups
+                         if (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
+                         and (molecule_type != "With surface predictions" or group["surface_count"])]
+        visible = matching_type
         if query:
             with database.connection() as connection:
                 visible = [group for group in visible if inventory.matches_group_search(connection, group, query)]
@@ -192,7 +203,19 @@ def render_datasets(user, projects, *, database=None, submit=None):
         st.caption(f"{len(visible):,} datasets")
     if not selected:
         with middle:
-            st.info("No datasets match. Try another project or molecule type.")
+            if project and not project_groups:
+                st.info(f"No reusable inputs are registered for {project_names[project]}.")
+            elif project_groups and not matching_type:
+                st.info(f"No datasets in this view match **{molecule_type}**.")
+                st.button("Show all molecule types", key="datasets-clear-empty-type", on_click=_clear_dataset_filter,
+                          args=("datasets-molecule-type", "All molecules"))
+            elif query:
+                st.info("No datasets match this search.")
+                st.button("Clear dataset search", key="datasets-clear-empty-query", on_click=_clear_dataset_filter,
+                          args=("datasets-query", ""))
+            if project:
+                st.button("Browse all projects", key="datasets-clear-empty-project", on_click=_clear_dataset_filter,
+                          args=("datasets-project", ""))
         return
     group = lookup[selected]
     view = datasets.DatasetView(database, selected)
