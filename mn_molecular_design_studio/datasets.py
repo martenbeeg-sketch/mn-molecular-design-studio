@@ -155,7 +155,8 @@ def catalog(database, user, *, project_id="", query="", kind="", source=""):
         source_kind = inventory.source_kind(group, summary)
         references = project_references(group)
         if ((project_id and project_id not in references) or (kind and category != kind)
-                or (source and source_kind != source)):
+                or (source == "imported" and source_kind == "results")
+                or (source and source != "imported" and source_kind != source)):
             continue
         result.append({**group, "category": category, "source_kind": source_kind,
                        "project_references": references, "member_kinds": member_kinds,
@@ -190,8 +191,9 @@ def display_labels(groups, projects):
 class DatasetView:
     input_only = True
 
-    def __init__(self, database, group_id):
+    def __init__(self, database, group_id, *, saved_results=False):
         self.database = database
+        self.saved_results = saved_results
         self.group_id = group_id
         self.root = database.root
         self.path = database.path
@@ -243,7 +245,11 @@ class DatasetView:
                 "structures": [], "sources": [], "scores": {}, "score_sources": {}, "observations": [], "selected_evaluation": None}
                 for row in rows}
             selected = json.dumps(list(records))
-            scope = f" AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
+            scope = ""
+            if project_inputs:
+                scope += f" AND ({inventory.PROJECT_REPRESENTATION})"
+            if not self.saved_results:
+                scope += f" AND ({inventory.INPUT_COORDINATES})"
             seen_coordinates = set()
             for structure in connection.execute("SELECT * FROM molecule_structures s WHERE group_id=? "
                     "AND molecule_id IN (SELECT value FROM json_each(?))" + scope + " ORDER BY created_at DESC,id",
@@ -282,8 +288,29 @@ class DatasetView:
         group = self.database.group(self.group_id, user)
         project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
         scope = f" AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
+        if not self.saved_results:
+            scope += f" AND ({inventory.INPUT_COORDINATES})"
         with self.database.connection() as connection:
             if not connection.execute("SELECT 1 FROM molecule_structures s WHERE id=? AND group_id=?" + scope,
                                       (structure_id, self.group_id)).fetchone():
                 raise PermissionError("This structure does not belong to the selected input dataset.")
         return self.database.structure_file(user, structure_id)
+
+
+    def input_versions(self, user, family):
+        """Read the exact versions explicitly linked inside this Dataset."""
+        from mn_molecular_design_studio.dataset_inventory import INPUT_COORDINATES
+
+        self.database.group(self.group_id, user)
+        with self.database.connection() as connection:
+            return [
+                {"id": row["id"], "molecule_id": row["molecule_id"], **json.loads(row["version"])}
+                for row in connection.execute(
+                    "SELECT s.id,s.molecule_id,json_extract(s.context,'$.input_version') AS version "
+                    "FROM molecule_structures s WHERE s.group_id=? "
+                    "AND json_extract(s.context,'$.input_version.family')=? "
+                    f"AND ({INPUT_COORDINATES}) "
+                    "ORDER BY json_extract(s.context,'$.input_version.order'),s.created_at DESC,s.id",
+                    (self.group_id, family),
+                )
+            ]

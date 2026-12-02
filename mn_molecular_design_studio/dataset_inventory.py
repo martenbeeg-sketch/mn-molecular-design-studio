@@ -19,6 +19,11 @@ MEMBER_LABELS = {
     "rna": "RNA",
 }
 COMPLEX_KINDS = ("protein_protein", "protein_ligand", "complex")
+INPUT_COORDINATES = """coalesce(json_extract(s.context,'$.database_structure_policy'),'')
+    NOT IN ('best_docking_pose','best_prediction','accepted_design')
+    AND coalesce(json_extract(s.context,'$.saved_selection'),0) <> 1
+"""
+
 # Native inputs are recorded on the representation. A molecule that was used
 # as a target can also have predictions, so molecule-level roles are insufficient.
 PROJECT_REPRESENTATION = """

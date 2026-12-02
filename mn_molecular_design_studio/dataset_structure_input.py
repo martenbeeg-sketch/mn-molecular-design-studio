@@ -28,33 +28,39 @@ class DatasetFile:
 
 
 def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search=""):
-    groups = {group["id"]: group["name"] for group in database.groups(user, collection="library", scope="all")
-              if datasets.is_dataset(group) and (not group["project_id"] or
-                  not project_id or project_id in datasets.project_references(group))}
+    from mn_molecular_design_studio.dataset_inventory import INPUT_COORDINATES, PROJECT_REPRESENTATION
+
+    groups = {group["id"]: group for group in datasets.catalog(database, user, source="imported")
+              if not group["project_id"] or not project_id or project_id in group["project_references"]}
+    captured = [identifier for identifier, group in groups.items() if group.get("source_kind") == "project_inputs"
+                and group.get("import_method") in {"tool_inputs", "agent_inputs"}]
     formats = sorted({str(value).lower().lstrip(".") for value in formats})
     if not groups or not formats:
         return []
     needle = "%" + search.strip().casefold() + "%"
     with database.connection() as connection:
-        rows = connection.execute("""
+        rows = connection.execute(f"""
             SELECT s.id, s.molecule_id, s.group_id, s.format, s.context, s.label, mm.name
             FROM molecule_structures s JOIN molecule_members mm ON mm.molecule_id=s.molecule_id AND mm.group_id=s.group_id
             JOIN molecule_groups g ON g.id=s.group_id
             WHERE s.group_id IN (SELECT value FROM json_each(?))
               AND lower(s.format) IN (SELECT value FROM json_each(?))
+              AND ({INPUT_COORDINATES})
+              AND (s.group_id NOT IN (SELECT value FROM json_each(?)) OR ({PROJECT_REPRESENTATION}))
               AND lower(mm.name || ' ' || g.name || ' ' || s.label || ' ' ||
                   coalesce(json_extract(s.context,'$.source_filename'), '')) LIKE ?
             ORDER BY mm.name COLLATE NOCASE, g.name, s.label, s.id LIMIT 200
-            """, (json.dumps(list(groups)), json.dumps(formats), needle)).fetchall()
+            """, (json.dumps(list(groups)), json.dumps(formats), json.dumps(captured), needle)).fetchall()
     answer = []
     for row in rows:
         context = json.loads(row["context"] or "{}")
         name = Path(context.get("source_filename") or (row["name"] + "." + row["format"])).name
         if Path(name).suffix.lower().lstrip(".") != row["format"]:
             name = Path(name).stem + "." + row["format"]
+        version = (context.get("input_version") or {}).get("label") or row["label"]
         answer.append({"id": row["id"], "molecule_id": row["molecule_id"], "name": name,
                        "content_sha256": context.get("content_sha256"),
-                       "label": f"{row['name']} · {row['label']} · {groups[row['group_id']]} · {row['format'].upper()}"})
+                       "label": f"{row['name']} · {version} · {groups[row['group_id']]['name']} · {row['format'].upper()}"})
     return answer
 
 

@@ -95,6 +95,13 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             prepared, = molecule_imports.parse_structure(changed, filename)
             prepared["files"][0].update(label="Prepared structure", derived_from_structure_id=selected,
                                         preparation=settings, preparation_history=history)
+            source_version = (structures[selected].get("context") or {}).get("input_version")
+            if source_version:
+                prepared["files"][0]["input_version"] = {
+                    "family": source_version["family"], "label": "Prepared variant · " + changed_sha[:8],
+                    "order": 90, "source_sha256": sha256(data),
+                    "summary": "Prepared from the selected input version.",
+                }
             writable = MolecularDatabase(view.root)
             writable.group(view.group_id, user, write=True)
             if molecule_imports.canonical_components(record["components"])[1] == molecule_imports.canonical_components(prepared["components"])[1]:

@@ -192,7 +192,7 @@ def _result_table_cell(field, value):
     return value
 
 
-def _render_structure(database, user, record, preferred, *, render_overlay=None):
+def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True, preparation_first=False):
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -209,11 +209,15 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None)
     model_context = (record["id"], preferred, selected_evaluation.get("id"))
     remembered = st.session_state.get("data-browser-model-choice") or {}
     default = remembered.get("chosen") if remembered.get("context") == model_context else preferred
-    chosen = st.selectbox("Saved structure", list(lookup),
-        index=list(lookup).index(default) if default in lookup else 0,
-        format_func=lambda value: lookup[value]["label"],
-        key="data-browser-structure-" + record["id"] + (preferred or "") + str(selected_evaluation.get("id") or ""))
-    st.session_state["data-browser-model-choice"] = {"context": model_context, "chosen": chosen}
+    if select_structure:
+        chosen = st.selectbox("Saved structure", list(lookup),
+            index=list(lookup).index(default) if default in lookup else 0,
+            format_func=lambda value: lookup[value]["label"],
+            key="data-browser-structure-" + record["id"] + (preferred or "") + str(selected_evaluation.get("id") or ""))
+        st.session_state["data-browser-model-choice"] = {"context": model_context, "chosen": chosen}
+    else:
+        chosen = preferred if preferred in lookup else next(iter(lookup))
+    history_container = st.container() if preparation_first else None
     viewer_height = 720 if st.session_state.get("data-browser-layout") == "Structure" else 320
     structure = lookup[chosen]
     if selected_evaluation.get("representation_id") and chosen != selected_evaluation["representation_id"]:
@@ -255,25 +259,32 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None)
         if history := context.get("preparation_history"):
             from mn_molecular_design_studio.preparation_history import portable_bundle, sha256, validate_history
 
-            validate_history(history, sha256(content))
-            with st.expander("Preparation history"):
-                st.caption(history.get("application") or "Source preparation")
-                if history.get("imported_from_bundle"):
-                    st.caption("Imported with a coordinate-matched preparation manifest.")
-                elif history.get("verification") == "archive_sha256":
-                    st.caption("Recovered from an exact coordinate match in the MN-Ligand archive.")
-                for step in history["steps"]:
-                    st.write(step["label"])
-                    if summary := step.get("summary"):
-                        st.caption(summary)
-                    if details := step.get("details"):
-                        render_result_details(st, details)
-                if artifacts := history.get("artifacts"):
-                    st.caption("Source runs · " + ", ".join(dict.fromkeys(
-                        item["run_id"] for item in artifacts if isinstance(item, dict) and item.get("run_id"))))
-            st.download_button("Download structure with history", lambda: portable_bundle(filename, content, history),
-                file_name=Path(filename).stem + "-preparation.zip", mime="application/zip",
-                key="data-browser-preparation-download-" + chosen)
+            container = history_container if history_container is not None else st
+            try:
+                validate_history(history, sha256(content))
+            except ValueError as exc:
+                container.warning(str(exc))
+            else:
+                with container.expander("Preparation history"):
+                    st.caption(history.get("application") or "Source preparation")
+                    if history.get("imported_from_bundle"):
+                        st.caption("Imported with a coordinate-matched preparation manifest.")
+                    elif history.get("verification") == "archive_sha256":
+                        st.caption("Recovered from an exact coordinate match in the MN-Ligand archive.")
+                    for step in history["steps"]:
+                        st.write(step["label"])
+                        if summary := step.get("summary"):
+                            st.caption(summary)
+                        if details := step.get("details"):
+                            render_result_details(st, details)
+                    if runs := list(dict.fromkeys(item["run_id"] for item in history.get("artifacts", [])
+                                                  if item.get("run_id"))):
+                        st.caption("Source runs · " + ", ".join(runs))
+                    st.download_button("Download structure with history", lambda: portable_bundle(filename, content, history),
+                        file_name=Path(filename).stem + "-preparation.zip", mime="application/zip",
+                        key="data-browser-preparation-download-" + chosen)
+        elif history_container is not None and context.get("input_version"):
+            history_container.caption("No preparation history was recorded for this version.")
     except (OSError, ValueError, PermissionError) as exc:
         st.warning("The saved coordinates could not be opened: " + str(exc))
         return
@@ -424,14 +435,24 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if destination and dataset_request and destination.get("group_id") == dataset_request["group_id"]:
         st.session_state["data-browser-dataset-context"] = dataset_request
     st.title("Data browser")
-    if st.session_state.pop("dataset-reuse-request", False):
-        st.info("Select the molecules you want to reuse. Then open Data actions and choose Save as reusable dataset.")
     st.caption("Saved scientific outcomes, structures and attached analyses. Reusable input libraries are managed in Datasets.")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
     render_notice()
     render_library_actions(database, user, projects, browser_only=True)
     if not database.path.is_file():
         st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
+        return
+    if destination:
+        st.session_state["data-browser-view"] = "Results"
+    if st.session_state.pop("data-browser-show-saved-selections", False):
+        st.session_state["data-browser-view"] = "Saved selections"
+    st.session_state.setdefault("data-browser-view", "Results")
+    mode = st.segmented_control("Browse", ["Results", "Saved selections"],
+                                selection_mode="single", key="data-browser-view")
+    if mode == "Saved selections":
+        from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
+
+        render_saved_selections(database, user, projects)
         return
     cache = _cache(database)
     with st.spinner("Opening saved data…"):

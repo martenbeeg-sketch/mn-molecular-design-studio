@@ -1119,12 +1119,13 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
     database = database if database is not None else MolecularDatabase()
     if ids:
         st.caption(f"{len(ids):,} selected molecules")
-    name = st.text_input("Dataset name" if dataset_mode else "Group name", key="molecular-group-name")
+    name = st.text_input("Selection name" if from_results else "Dataset name" if dataset_mode else "Group name",
+                         key="molecular-group-name")
     project = _projects(projects, "molecular-group-project", default=default_project,
-        label="Project reference (optional)" if dataset_mode else "Project")
-    if st.button("Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
+        label="Project reference (optional)" if dataset_mode or from_results else "Project")
+    if st.button("Save selection" if from_results else "Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
         try:
-            if dataset_mode:
+            if dataset_mode or from_results:
                 from mn_molecular_design_studio.datasets import create_dataset
                 group_id = create_dataset(database, user, name, molecule_ids=ids,
                     project_ids=[project] if project else [], from_results=from_results)["id"]
@@ -1139,9 +1140,13 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
         st.session_state["molecular-preselect-collection"] = "library"
         st.session_state["database-group-request"] = None
         _dismiss_library_dialog()
-        if dataset_mode:
+        if from_results:
+            st.session_state["data-browser-show-saved-selections"] = True
+            st.session_state["saved-selection-open"] = group_id
+        elif dataset_mode:
             from mn_molecular_design_studio.navigation import open_datasets
             open_datasets(st.session_state, group_id=group_id)
+        if from_results or dataset_mode:
             st.session_state.pop("molecular-preselect-group", None)
             st.session_state.pop("molecular-preselect-collection", None)
         st.rerun()

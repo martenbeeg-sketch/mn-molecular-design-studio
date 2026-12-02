@@ -101,7 +101,7 @@ def install(app, current_user):
         return {"items": call(MolecularDatabase().groups, user, project_id=project_id, scope=scope, collection=collection)}
 
     @router.get("/datasets")
-    def datasets(project_id: str = "", query: str = "", kind: str = "", source: str = "", user=Depends(current_user)):
+    def datasets(project_id: str = "", query: str = "", kind: str = "", source: str = "imported", user=Depends(current_user)):
         from mn_molecular_design_studio.datasets import catalog
         items = call(catalog, MolecularDatabase(), user, project_id=project_id, query=query, kind=kind, source=source)
         return {"items": items, "total": len(items)}

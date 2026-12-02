@@ -449,8 +449,8 @@ def create_server(client=None):
 
     @server.tool(annotations=read)
     async def list_datasets(ctx: Context, project_id: str = "", query: str = "",
-                            source: str = "") -> dict[str, Any]:
-        """Browse Dataset files by name, PDB ID or project. Sources are imported, project_inputs and results."""
+                            source: str = "imported") -> dict[str, Any]:
+        """Browse reusable Dataset files by name, PDB ID or project."""
         return await call(ctx, "GET", "/api/v1/molecules/datasets",
                           query={"project_id": project_id, "query": query, "source": source})
 

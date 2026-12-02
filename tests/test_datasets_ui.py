@@ -154,7 +154,7 @@ def test_saved_reference_structure_is_rendered_as_cartoon_without_result_scores(
     assert not any("Original result scores" in item.value for item in app.markdown)
 
 
-def test_input_ligand_preview_does_not_borrow_a_calculated_receptor(database, monkeypatch):
+def test_input_ligand_preview_excludes_docked_poses(database, monkeypatch):
     from rdkit import Chem
     from rdkit.Chem import AllChem
     from mn_molecular_design_studio import data_browser_ui
@@ -165,13 +165,17 @@ def test_input_ligand_preview_does_not_borrow_a_calculated_receptor(database, mo
     database.attach_structure(imported["group_id"], imported["molecule_ids"][0], {
         "name": "reference.pdb", "content": Chem.MolToPDBBlock(molecule).encode()},
         context={"database_structure_policy": "best_docking_pose"})
+    reference = database.attach_structure(imported["group_id"], imported["molecule_ids"][0], {
+        "name": "reference.pdb", "content": Chem.MolToPDBBlock(molecule).encode(), "label": "Imported ligand"})
     rendered = []
     monkeypatch.setattr(molstar_viewer, "molstar_custom_component", lambda visualizations, **kwargs: rendered.extend(visualizations))
     monkeypatch.setattr(data_browser_ui, "saved_receptor_file", lambda *args: (_ for _ in ()).throw(
         AssertionError("Input previews must not hydrate calculation contexts")))
     app = _app(database, monkeypatch, inputs=True, state={"datasets-focus-molecule": imported["molecule_ids"][0]})
     assert not app.exception
-    assert rendered and all(item.representation_type != "cartoon" for item in rendered)
+    assert len(rendered) == 1 and rendered[0].representation_type == "ball-and-stick"
+    structure = next(item for item in app.selectbox if item.label == "Saved structure")
+    assert structure.value == reference and structure.options == ["Imported ligand"]
 
 
 def test_protein_import_is_registered_and_automatic_reference_groups_are_hidden(database, monkeypatch):
@@ -476,3 +480,17 @@ def test_dataset_surface_hotspots_carry_the_exact_structure_into_a_pipeline(data
     assert params["target_source_structure_id"] == structure_id
     assert params["target_source_molecule_id"] == molecule_id
     assert file_digest(params["target_pdb"]) == digest
+
+
+def test_imported_view_and_saved_result_selections_open_separately(database, monkeypatch):
+    imported = _library(database, name="Input compounds")
+    result = datasets.create_dataset(database, USER, "Ranked selection", molecule_ids=imported["molecule_ids"])
+    app = _app(database, monkeypatch, inputs=True)
+    assert not app.exception
+    assert app.session_state["datasets-selected"] == imported["group_id"]
+    assert not any(item.key == "datasets-source" for item in app.radio)
+    app = _app(database, monkeypatch)
+    app.segmented_control(key="data-browser-view").set_value("Saved selections").run()
+    assert not app.exception
+    assert app.selectbox(key="saved-selection-group").value == result["id"]
+    assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]

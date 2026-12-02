@@ -277,8 +277,9 @@ def test_catalog_separates_result_collections_from_imports_and_proven_project_st
         project_id=project_id, import_method="tool_inputs", origin={"type": "job", "collection_kind": "inputs"})["group_id"]
 
     assert [row["id"] for row in datasets.catalog(database, ADMIN, source="results")] == [result]
-    group, = datasets.catalog(database, ADMIN, source="imported")
-    assert group["id"] == imported and group["member_kinds"] == {"protein_ligand": 1, "protein_protein": 1}
+    catalogue = {group["id"]: group for group in datasets.catalog(database, ADMIN, source="imported")}
+    assert set(catalogue) == {imported, captured}
+    assert catalogue[imported]["member_kinds"] == {"protein_ligand": 1, "protein_protein": 1}
     group, = datasets.catalog(database, ADMIN, query="3XYZ", source="project_inputs")
     assert group["id"] == captured and group["molecule_count"] == 1
     view = datasets.DatasetView(database, captured)

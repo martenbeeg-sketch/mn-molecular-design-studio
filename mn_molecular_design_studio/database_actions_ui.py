@@ -34,8 +34,9 @@ def _collections_dialog(database, user, projects, *, dataset_mode=False):
     historical = st.checkbox("Include historical indexed collections", key="data-browser-manage-history")
     groups = database.groups(user, collection="all" if historical else "library")
     if dataset_mode:
-        from mn_molecular_design_studio.datasets import is_dataset
-        groups = [group for group in groups if is_dataset(group)]
+        from mn_molecular_design_studio.datasets import catalog, is_dataset
+
+        groups = [group for group in catalog(database, user, source="imported") if is_dataset(group)]
     groups.sort(key=lambda group: (group["name"].casefold(), group["id"]))
     if not groups:
         st.info("No accessible collections. Import molecules or create a collection from Library actions.")
@@ -142,16 +143,21 @@ def _selection_dialog(database, user, projects, entries, project_id):
     from mn_molecular_design_studio.molecule_exports import export_molecules
 
     ids = list(dict.fromkeys(entry["result"]["molecule_id"] for entry in entries))
-    from_results = not getattr(database, "input_only", False)
+    from_results = (not getattr(database, "input_only", False)
+                    or any(entry.get("source_kind") == "results" for entry in entries))
     st.caption(f"{len(ids):,} selected molecules")
     read_only = read_only_workspace()
-    if st.button("Save as reusable dataset", disabled=read_only, key="data-browser-collect-selection"):
+    if st.button("Save result selection" if from_results else "Save as reusable dataset",
+                 disabled=read_only, key="data-browser-collect-selection"):
         st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
-                                                     "from_results": from_results or any(
-                                                         entry.get("source_kind") == "results" for entry in entries)}
+                                                     "from_results": from_results}
         _dismiss_selection()
-        from mn_molecular_design_studio.navigation import open_datasets
-        open_datasets(st.session_state)
+        if from_results:
+            st.session_state["data-browser-show-saved-selections"] = True
+        else:
+            from mn_molecular_design_studio.navigation import open_datasets
+
+            open_datasets(st.session_state)
         st.rerun(scope="app")
     if not read_only:
         render_use_selection(database, user, projects, ids, project_id)
