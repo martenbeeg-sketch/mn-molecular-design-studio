@@ -9,6 +9,7 @@ from mn_molecular_design_studio.dataset_structure_input import register_example
 
 from mn_molecular_design_studio import mpnn_input
 from mn_molecular_design_studio.auth import user_input_root
+from mn_molecular_design_studio.studio_layout import render_tool_header
 from mn_molecular_design_studio.target_editor import TargetSource, render_target_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
     StructureVisualization,
@@ -26,23 +27,16 @@ def _load_example(owner_id: str) -> None:
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, search_jobs) -> None:
-    st.markdown("""<style>
-    .st-key-sabr-surface{max-width:1100px;margin:auto;color:#233e31}
-    .st-key-sabr-surface h1{color:#183d30;letter-spacing:-.035em}
-    .st-key-sabr-surface [data-testid=stButton] button{border:1px solid #b8d0c0;border-radius:7px;color:#29644c;background:white}
-    .st-key-sabr-surface [data-testid=stButton] button[kind=primary]{background:#27674e;color:white;border-color:#27674e}
-    .st-key-sabr-surface [data-testid=stFileUploaderDropzone]{border:1px dashed #b8cfbf;background:#f6faf7}
-    </style>""", unsafe_allow_html=True)
     if st.button("← Back to All tools", key="sabr-back"):
         st.session_state["page"] = "All tools"
         st.session_state.pop("selected_workflow", None)
         st.rerun()
 
     with st.container(key="sabr-surface"):
-        st.caption("ANTIBODY NUMBERING · CDR ANNOTATION")
-        st.title("SAbR")
-        st.write("Number antibody chains and map IMGT CDR1, CDR2, and CDR3 positions onto the original structure.")
-        st.link_button("SAbR source code", "https://github.com/delalamo/sabr")
+        render_tool_header(
+            "SAbR", "Number antibody chains and map IMGT CDR1, CDR2, and CDR3 positions onto the original structure.",
+            links=(("SAbR source code", "https://github.com/delalamo/sabr"),),
+        )
         with st.expander("About SAbR"):
             st.write("SAbR uses the antibody backbone to assign residue numbering. CDR selections are mapped back to the input residue IDs, so downstream design tools can keep the framework fixed and act only on chosen loops. The numbering pass does not change the source file.")
 

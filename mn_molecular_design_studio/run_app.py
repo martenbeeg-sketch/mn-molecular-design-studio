@@ -31,6 +31,7 @@ if os.environ.get("MDS_READ_ONLY_PREVIEW") == "1":
         importlib.reload(importlib.import_module("mn_molecular_design_studio." + module))
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
+from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
 from mn_molecular_design_studio import cofolding_results
 from mn_molecular_design_studio import ligand_compounds
@@ -298,6 +299,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+render_studio_style()
 
 
 def _render_authentication_gate() -> dict:
@@ -512,9 +514,9 @@ def _render_tool_catalog() -> None:
             min-height: 236px !important;
             height: auto !important;
             padding: 1.05rem 1.15rem;
-            border: 1px solid #e3e9e5;
-            border-radius: 14px;
-            background: #ffffff;
+            border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+            border-radius: .75rem;
+            background: color-mix(in srgb, currentColor 2%, transparent);
             box-shadow: 0 2px 8px rgba(26, 52, 39, 0.06);
             text-align: left;
             align-items: flex-start;
@@ -536,7 +538,7 @@ def _render_tool_catalog() -> None:
             line-height: 1.4;
         }
         [class*="st-key-workflow-card-"] button [data-testid="stMarkdownContainer"] p:first-of-type {
-            color: #68766e;
+            color: color-mix(in srgb, currentColor 80%, transparent);
             font-size: 0.76rem;
             font-weight: 600;
             letter-spacing: 0.035em;
@@ -544,10 +546,9 @@ def _render_tool_catalog() -> None:
             width: fit-content;
             padding: 0.18rem 0.42rem;
             border-radius: 0.3rem;
-            background: #edf3ef;
+            background: color-mix(in srgb, currentColor 6%, transparent);
         }
         [class*="st-key-workflow-card-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(2) {
-            color: #1d3026;
             font-size: 1.2rem;
             font-weight: 700;
             line-height: 1.25;
@@ -556,7 +557,7 @@ def _render_tool_catalog() -> None:
             font-size: 0.9rem;
         }
         [class*="st-key-workflow-card-engine-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(3) {
-            color: #77837c;
+            color: color-mix(in srgb, currentColor 76%, transparent);
             font-size: 0.74rem;
             line-height: 1.2;
             margin-top: -0.16rem;
@@ -568,20 +569,17 @@ def _render_tool_catalog() -> None:
         }
         .tool-paper-links {
             margin: 0.22rem 0.4rem 0.45rem;
-            color: #68766e;
             font-size: 0.74rem;
             line-height: 1.4;
             overflow-wrap: anywhere;
         }
         .tool-paper-links a {
-            color: #397355 !important;
             font-weight: 600;
             text-decoration: underline;
             text-underline-offset: 2px;
         }
         [class*="st-key-workflow-card-"]:not([class*="st-key-workflow-card-engine-"]) button [data-testid="stMarkdownContainer"] p:nth-of-type(4),
         [class*="st-key-workflow-card-engine-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(5) {
-            color: #68766e;
             font-size: 0.68rem;
             font-weight: 600;
             letter-spacing: 0.02em;
@@ -911,30 +909,6 @@ def _render_project_selector(
 
 @st.dialog("Manage projects", width="medium")
 def _render_project_dialog(select_key: str | None = None) -> None:
-    st.markdown(
-        """
-        <style>
-        div[role="dialog"] [data-testid="stFormSubmitButton"] button,
-        div[role="dialog"] form button[type="submit"],
-        [data-testid="stFormSubmitButton"] button {
-            background: #2f6b50 !important;
-            border-color: #2f6b50 !important;
-            border-radius: 999px !important;
-            color: #ffffff !important;
-            font-weight: 600 !important;
-            padding-left: 1.1rem !important;
-            padding-right: 1.1rem !important;
-        }
-        div[role="dialog"] [data-testid="stFormSubmitButton"] button:hover,
-        div[role="dialog"] form button[type="submit"]:hover,
-        [data-testid="stFormSubmitButton"] button:hover {
-            background: #24553e !important;
-            border-color: #24553e !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
     st.caption("Create a project to keep jobs from different tools together.")
     with st.form("studio-project-create-form"):
         name = st.text_input("Project name", key="studio-project-new-name").strip()
@@ -997,24 +971,11 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
         st.rerun()
 
     with st.container():
-        st.markdown(
-            """
-            <style>
-            .bc2-tool-header { text-align: center; padding: .1rem 0 1rem; }
-            .bc2-tool-header h1 { margin: 0 0 .3rem; font-size: 2rem; }
-            .bc2-tool-header p { color: #66736d; margin: .4rem 0; }
-            .bc2-tool-meta { color: #738077; font-size: .84rem; }
-
-            [data-baseweb="tag"] { background: #e5f0e9 !important; color: #28583f !important; }
-            </style>
-            <div class="bc2-tool-header">
-              <h1>__TITLE__</h1>
-              <div class="bc2-tool-meta">__META__</div>
-              <p>Design binders for your target as miniproteins, antibodies, peptides or scaffolds.</p>
-            </div>
-            """.replace("__TITLE__", "BindCraft2 Generator" if generator_only else "BindCraft2")
-            .replace("__META__", "Gradient generation only · ProteinMPNN sequence redesign is a separate step" if generator_only else "De novo binder design · Long-running workflow"),
-            unsafe_allow_html=True,
+        render_tool_header(
+            "BindCraft2 Generator" if generator_only else "BindCraft2",
+            "Design binders for your target as miniproteins, antibodies, peptides or scaffolds.",
+            metadata=("Gradient generation only · ProteinMPNN sequence redesign is a separate step"
+                      if generator_only else "Full design workflow"),
         )
         with st.expander("About this workflow", expanded=False):
             st.write(schema["description"])
@@ -1852,34 +1813,12 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
         st.session_state.pop("selected_workflow", None)
         st.rerun()
 
-    st.markdown(
-        """
-        <style>
-        .boltzgen-tool-header { text-align: center; padding: .1rem 0 1rem; }
-        .boltzgen-tool-header h1 { margin: 0 0 .3rem; font-size: 2rem; }
-        .boltzgen-tool-meta { color: #738077; font-size: .84rem; }
-        .boltzgen-tool-header p { color: #66736d; margin: .4rem 0; }
-
-        .boltzgen-runtime-card {
-            border: 1px solid #dce5df;
-            background: #f8faf8;
-            border-radius: 12px;
-            padding: .9rem 1.1rem;
-            margin: .5rem 0 1rem;
-        }
-        .boltzgen-runtime-title { font-size: 1rem; font-weight: 650; color: #25352d; }
-        .boltzgen-runtime-note { color: #738077; font-size: .86rem; margin-top: .2rem; }
-        [data-baseweb="tag"] { background: #e5f0e9 !important; color: #28583f !important; }
-        </style>
-        <div class="boltzgen-tool-header">
-          <h1>__TITLE__</h1>
-          <div class="boltzgen-tool-meta">__META__</div>
-          <p>Run BoltzGen protein, nanobody, peptide, small-molecule, and redesign workflows.</p>
-        </div>
-        """.replace("__TITLE__", "MIMOSA · BoltzGen" if mimosa_only else ("BoltzGen Generator" if generator_only else "BoltzGen"))
-        .replace("__META__", "VHH nanobody scaffold design · geometry-only, sequence-fixed, or unconstrained" if mimosa_only else ("Backbone generation only · sequence redesign and evaluation are separate steps" if generator_only else "De novo binder design · Long-running workflow")),
-        unsafe_allow_html=True,
-    )
+    title = "MIMOSA · BoltzGen" if mimosa_only else "BoltzGen Generator" if generator_only else "BoltzGen"
+    metadata = ("VHH nanobody scaffold design" if mimosa_only else
+                "Backbone generation only · Sequence redesign and evaluation are separate steps" if generator_only
+                else "Full design workflow")
+    render_tool_header(title, "Run BoltzGen protein, nanobody, peptide, small-molecule, and redesign workflows.",
+                       metadata=metadata)
     with st.expander("About this workflow", expanded=False):
         st.write(schema["description"])
         st.caption("Each task maps to a native BoltzGen protocol or native design YAML feature.")
@@ -2544,11 +2483,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     except (ImportError, TypeError, ValueError, KeyError):
         runtime_label = "Varies"
         runtime_basis = "Actual time depends on GPU, campaign size, and queue load."
-    st.markdown(
-        f'<div class="boltzgen-runtime-card"><div class="boltzgen-runtime-title">Estimated runtime · {escape(str(runtime_label))}</div>'
-        f'<div class="boltzgen-runtime-note">{escape(runtime_basis)}</div></div>',
-        unsafe_allow_html=True,
-    )
+    st.caption(f"Estimated runtime · {runtime_label}. {runtime_basis}")
 
     parameters = {
         "task": selected_task,
@@ -3406,13 +3341,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
 
 
 def _render_cofolding_header(title: str, description: str) -> None:
-    st.html(
-        '<style>.cofolding-tool-header{text-align:center;margin:0 0 1.4rem}'
-        '.cofolding-tool-header h1{font-size:2rem;margin:0 0 .4rem}'
-        '.cofolding-tool-header p{color:#748087;font-size:.9rem;margin:.5rem 0}</style>'
-        f'<div class="cofolding-tool-header"><h1>{escape(title)}</h1>'
-        f'<p>{escape(description)}</p></div>'
-    )
+    render_tool_header(title, description)
 
 
 def _submit_cofolding_job(schema: dict, workflow_id: str, parameters: dict, project_id: str, settings: dict, label: str) -> dict | None:
@@ -3865,10 +3794,7 @@ def _render_workflow_setup() -> None:
         st.session_state.pop("selected_workflow_group", None)
         st.rerun()
 
-    st.caption(schema["category"].replace("_", " ").upper())
-    st.title(title)
-    st.write(schema["description"])
-    st.caption("This setup launches the existing workflow with the inputs you provide.")
+    render_tool_header(title, schema["description"], eyebrow=schema["category"].replace("_", " "))
     project_id = _render_project_selector(f"workflow-{workflow_id}")
 
     analysis_source_workflow = workflow_id in ANALYSIS_SOURCE_WORKFLOWS
@@ -4403,19 +4329,6 @@ def _navigate_to_local_job_details(reference: str) -> None:
 
 
 def _render_runs() -> None:
-    st.markdown(
-        """<style>
-        div[class*="st-key-results-row-view-"] button,
-        div[class*="st-key-results-row-view-"] button *,
-        [data-testid="stDataEditor"] button,
-        [data-testid="stDataEditor"] button *,
-        button[data-testid="stBaseButton-tertiary"],
-        button[data-testid="stBaseButton-tertiary"] * {
-            color: #2f6fba !important;
-        }
-        </style>""",
-        unsafe_allow_html=True,
-    )
     if cluster_config.enabled():
         from mn_molecular_design_studio.cluster.ui import render_runs
         render_runs(
@@ -9362,8 +9275,6 @@ def _render_settings() -> None:
 
 
 page = st.session_state["page"]
-from mn_molecular_design_studio.studio_layout import render_page_layout
-
 if page == "Workflow setup":
     render_page_layout("form")
 elif page in {"Database", "Data Browser", "Datasets"}:

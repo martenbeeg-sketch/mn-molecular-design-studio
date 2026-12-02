@@ -10,6 +10,7 @@ from typing import Any, Callable
 import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
@@ -474,7 +475,7 @@ def render_setup(
             title=title,
         )
         return
-    st.title(title)
+    render_tool_header(title, schema["description"])
     if is_complex_prepare:
         _render_complex_preparation_setup(
             workflow_id,

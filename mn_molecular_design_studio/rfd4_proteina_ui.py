@@ -7,6 +7,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
 from mn_molecular_design_studio import rfd4_proteina_input as inputs
@@ -106,18 +108,6 @@ def _load_example_inputs(example: str, owner_id: str) -> None:
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, folding=False) -> None:
-    st.html("""<style>
-    .st-key-rfd4-surface {--rfd4-green:#28674d;--rfd4-ink:#202426;--rfd4-mint:#edf5f0}
-    .st-key-rfd4-surface .rfd4-heading {text-align:center;padding:.5rem 0 .55rem}
-    .st-key-rfd4-surface .rfd4-heading h1 {font-size:24px;color:#17191b;margin:0;font-weight:700;letter-spacing:-.025em}
-    .st-key-rfd4-surface .rfd4-heading .badge {display:inline-block;vertical-align:middle;margin-left:.35rem;padding:.16rem .48rem;border-radius:1rem;background:#28674d;color:#fff;font-size:.62rem;font-weight:700;letter-spacing:.02em}
-    .st-key-rfd4-surface .rfd4-heading .hero-link {display:inline-block;vertical-align:middle;margin-left:.4rem;color:#68756e;text-decoration:none;font-size:.78rem;font-weight:650}
-    .st-key-rfd4-surface .rfd4-heading .hero-link:hover {color:#28674d}
-    .st-key-rfd4-surface .rfd4-heading p {font-size:14px;color:#4c4c4c;margin:1rem auto .45rem;max-width:700px;line-height:1.5}
-    .st-key-rfd4-surface .rfd4-meta {font-size:12px;color:#777;margin-top:1.15rem}
-    .st-key-rfd4-surface .rfd4-project-reminder {font-size:.78rem;color:#7b858b;margin:-.15rem 0 .65rem}
-    .st-key-rfd4-surface input {font-size:14px!important}
-    </style>""")
     with st.container(key="rfd4-surface"):
         _render_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit, folding=folding)
 
@@ -349,9 +339,11 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     if st.button('← Back to All tools',key='rfd4-back'):
         st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
     title='RFD4-Proteina Structure Prediction' if folding else 'RFD4-Proteina'
-    st.html(f'<div class="rfd4-heading"><h1>{title} <span class="badge">NEW</span> <a class="hero-link" title="Source code" href="https://github.com/RosettaCommons/RFD4-Proteina">⌘</a> <a class="hero-link" title="Paper" href="https://rfd4-proteina.org/">▤</a></h1>'
-            f'<div class="rfd4-meta">{"Structure Prediction" if folding else "Protein Design"}　◷ ~10m　<i>v0.0.3</i></div>'
-            '<p>Generates protein structure and sequence together, from scratch or around a target, motif or ligand.</p></div>')
+    render_tool_header(
+        title, "Generates protein structure and sequence together, from scratch or around a target, motif or ligand.",
+        metadata=("Structure prediction" if folding else "Protein design") + " · v0.0.3",
+        links=(("Source code", "https://github.com/RosettaCommons/RFD4-Proteina"), ("Paper", "https://rfd4-proteina.org/")),
+    )
     for col,label,text in zip(st.columns([1,1,1,.8]),['Show Outputs','Show Settings','API Docs','Details'],[
         'CIF structures, sequences and per-design metrics.','The task selects its matching controls.','[RFD4 API and documentation](https://rfd4-proteina.org/latest/)',
         'RFD4 native generation and sequence-conditioned folding. Select a separate folding engine for independent checks.']):

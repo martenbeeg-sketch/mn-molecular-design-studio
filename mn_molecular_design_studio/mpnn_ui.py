@@ -4,10 +4,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from html import escape
 from pathlib import Path
 
 import streamlit as st
+
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
@@ -17,31 +18,6 @@ from mn_molecular_design_studio.target_editor import TargetSource, render_target
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization, molstar_custom_component
-
-STYLE = """<style>
- .st-key-mpnn-surface{max-width:1000px;margin:auto;color:#233e31;--mpnn-green:#27674e}
- .mpnn-header{text-align:center;margin:1rem auto 1.3rem}.mpnn-header h1{font-size:2rem;letter-spacing:-.035em;color:#183d30;margin-bottom:.3rem}
- .mpnn-header p{font-size:.9rem;color:#819087}.mpnn-eyebrow{font-size:.68rem;letter-spacing:.13em;color:#7d9284;text-transform:uppercase}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stButton] button{border:1px solid #b8d0c0;border-radius:6px;color:#29644c;min-height:2.5rem;background:#fff}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stButton] button[kind=primary]{background:#27674e;color:white;border-color:#27674e}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stButton] button:disabled{background:#a6c1b1;color:white;border-color:#a6c1b1}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-variant=pills]{border:1px solid #c5d9cc!important;background:white!important;color:#39694f!important;border-radius:5px!important;padding:.35rem .8rem!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-variant=pills]:is([aria-checked=true],[aria-pressed=true]){background:#e4f0e8!important;color:#1f6545!important;border-color:#4c926c!important;box-shadow:inset 0 0 0 1px #4c926c}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-baseweb=input],:is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-baseweb=textarea],:is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-baseweb=select]>div{background:#f2f6f3!important;border-color:#d8e3dc!important;border-radius:6px!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) :is(input,textarea){background:#f2f6f3!important;color:#243e31!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-baseweb=tag]{background:#dfede4!important;color:#27674e!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-tag]{background:#dfede4!important;color:#27674e!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-tag] :is(span,button){color:#27674e!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stMultiSelect] .react-aria-ComboBox>[role=group]{background:#f2f6f3;border-color:#d8e3dc}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stCheckbox] label>div:first-of-type{border-color:#a4c0af}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stCheckbox] label:has(input:checked)>div:first-of-type{background:#27674e!important;border-color:#27674e!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stExpander]{border-color:#d8e4dc;border-radius:6px;background:#fcfefc}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stExpander] summary{background:#f5f9f6!important}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stFileUploaderDropzone]{border:1px dashed #b8cfbf;border-radius:7px;background:#f6faf7}
- :is(.st-key-mpnn-surface,.st-key-mpnn-node) [data-testid=stCaptionContainer]{color:#7d8e82}
- .st-key-mpnn-surface [data-testid=stLinkButton] a{border:0;color:#547963;font-size:.77rem;min-height:1.8rem;padding:.2rem}
- .mpnn-divider{border-top:1px solid #dfe8e2;margin:.6rem 0}
- </style>"""
 
 EXAMPLES = {
     "9F6O · Nanobody CDRs": dict(structure_path=str(inputs.ASSETS / "9F6O.pdb"), design_chains="B", designed_residues="B26-32 B52-56 B95-102", model_type="protein_mpnn"),
@@ -147,8 +123,6 @@ def _structure_fields(p, prefix, owner, *, single_chain=False, allow_non_protein
 
 
 def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn_only=False):
-    style = STYLE.replace("mpnn-surface", "abmpnn-surface") if abmpnn_only else STYLE
-    st.html(style)
     p = inputs.defaults() | copy.deepcopy(initial or {})
     if abmpnn_only:
         p.update(model_type="ab_mpnn", auto_detect_cdrs=True)
@@ -277,15 +251,13 @@ def _existing_results(project, search_jobs, prefix, *, antibody_backbones_only=F
 
 def render_setup(schema, *, owner_id, project_selector, submit, search_jobs, abmpnn_only=False):
     prefix = "abmpnn" if abmpnn_only else "mpnn"
-    style = STYLE.replace("mpnn-surface", "abmpnn-surface") if abmpnn_only else STYLE
-    st.html(style)
     if st.button("← Back to All tools", key=prefix + "-back"):
         st.session_state["page"] = "All tools"
         st.rerun()
     with st.container(key=prefix + "-surface"):
         title = "AbMPNN" if abmpnn_only else "ProteinMPNN"
         subtitle = "Antibody structure to CDR sequence redesign · SAbR IMGT loop detection" if abmpnn_only else "Protein structure to sequence design · ProteinMPNN family, LigandMPNN, HyperMPNN & AbMPNN"
-        st.html(f'<div class="mpnn-header"><div class="mpnn-eyebrow">Inverse folding</div><h1>{title}</h1><p>{subtitle}</p></div>')
+        render_tool_header(title, subtitle)
         a, b, c, d = st.columns(4)
         if a.button("Show outputs", key=prefix + "-outputs", use_container_width=True):
             st.session_state[prefix + "-show-outputs"] = not st.session_state.get(prefix + "-show-outputs", False)

@@ -2157,17 +2157,6 @@ def _rerun_results_app():
 
 
 def _render_runs_content(user, token, local_search, *, elapsed_label=None, elapsed_since=None, submit=None):
-    st.markdown(
-        """<style>
-        button[data-testid="stBaseButton-tertiary"],
-        button[data-testid="stBaseButton-tertiary"] *,
-        [data-testid="stDataEditor"] button,
-        [data-testid="stDataEditor"] button * {
-            color: #2f6fba !important;
-        }
-        </style>""",
-        unsafe_allow_html=True,
-    )
     if st.session_state.pop("cluster-results-reset-selection", False):
         for key in list(st.session_state):
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):

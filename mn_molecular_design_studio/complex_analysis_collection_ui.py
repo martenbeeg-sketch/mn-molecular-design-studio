@@ -2597,12 +2597,6 @@ def _render_database_connection() -> None:
 def render_collection_workspace(user: dict, run_rows: list[dict] | None = None, *,
                                 workflow_schema=None, submit=None) -> None:
     """Render saved Database work, evidence, visualization and explicit assessments."""
-    st.html("""<style>
-    [data-testid="stMetric"] {background:linear-gradient(135deg,#f1f7fa,#fafcff);
-      border:1px solid #dce8ef;border-radius:12px;padding:14px 18px;}
-    [data-testid="stMetricLabel"] {color:#50677b;}
-    [data-testid="stMetricValue"] {color:#163d50;}
-    </style>""")
     _render_database_connection()
     step = _workflow_steps()
     if step == "select":

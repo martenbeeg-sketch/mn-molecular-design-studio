@@ -7,6 +7,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -18,33 +20,17 @@ from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths impor
 from mn_molecular_design_studio.target_editor import _target_widget_keys, render_target_editor, render_target_source
 
 
-STYLE = """<style>
-.st-key-beta-pairing-surface{--beta-green:#27674e;--beta-ink:#183e31;color:#193e30}
-.st-key-beta-pairing-surface .beta-heading{text-align:center;padding:.5rem 0 1.3rem}
-.st-key-beta-pairing-surface .beta-heading h1{font-size:2.1rem;color:#173d31;margin:.2rem 0 .5rem;letter-spacing:-.04em}
-.st-key-beta-pairing-surface .beta-heading p{color:#71867a;font-size:.92rem;line-height:1.6;max-width:700px;margin:.4rem auto}
-.st-key-beta-pairing-surface .beta-eyebrow,.st-key-beta-pairing-surface .beta-section{font-size:.7rem;font-weight:650;letter-spacing:.11em;color:#658572;text-transform:uppercase}
-.st-key-beta-pairing-surface .beta-section{margin:.8rem 0 .6rem}
-.st-key-beta-pairing-surface [data-testid=stVerticalBlockBorderWrapper]{border-color:#d7e6dc!important;border-radius:10px!important}
-.st-key-beta-pairing-surface [data-testid=stTextInput] input,.st-key-beta-pairing-surface [data-testid=stNumberInput] input,.st-key-beta-pairing-surface textarea{background:#f3f7f4!important;color:#193e30!important}
-.st-key-beta-pairing-surface [data-baseweb=input],.st-key-beta-pairing-surface [data-baseweb=textarea],.st-key-beta-pairing-surface [data-baseweb=select]>div{border-color:#d5e2d8!important;background:#f3f7f4!important;border-radius:6px!important}
-.st-key-beta-pairing-surface [data-baseweb=tag]{background:#e0eee5!important;color:#27674e!important}
-.st-key-beta-pairing-surface [data-testid=stButton] button{border-radius:6px!important;border-color:#b7d0c0!important;color:#27674e;box-shadow:none!important}
-.st-key-beta-pairing-surface [data-testid=stButton] button:hover{border-color:#69977c!important;background:#f0f7f2!important;color:#174d32!important}
-.st-key-beta-pairing-surface button[kind=primary]{background:#27674e!important;border-color:#27674e!important;color:#fff!important}
-.st-key-beta-pairing-surface [data-testid=stExpander]{border-color:#d6e3da!important;border-radius:7px!important;background:#fcfefc}
-.st-key-beta-pairing-surface [data-testid=stFileUploaderDropzone]{border:1px dashed #bad1c1!important;background:#f5f9f6!important;border-radius:8px}
-</style>"""
-
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    st.html(STYLE)
     with st.container(key="beta-pairing-surface"):
         if st.button("← Back to All tools", key="beta-pairing-back"):
             st.session_state["page"] = "All tools"
             st.session_state.pop("selected_workflow", None)
             st.rerun()
-        st.html('<div class="beta-heading"><div class="beta-eyebrow">BETA-PAIRING BINDER GENERATION</div><h1>RFdiffusion β-pairing</h1><p>Condition RFdiffusion with explicit secondary-structure and adjacency tensors so a designed binder β-strand pairs with an exposed target edge strand.</p></div>')
+        render_tool_header(
+            "RFdiffusion β-pairing",
+            "Design a binder β-strand that pairs with a selected target edge strand.",
+        )
         with st.expander("How this method works", expanded=False):
             st.write("Studio builds the published SS/adjacency interface tensors for the selected target β-strand(s), then samples RFdiffusion backbones across the possible binder-strand registers. This is a backbone generator: run ProteinMPNN for sequences, then use AlphaFold2 Initial Guess or another structure-prediction step to evaluate them.")
             st.markdown("[Paper: Improved protein binder design using β-pairing targeted RFdiffusion](https://doi.org/10.1038/s41467-025-67866-3) · [RFdiffusion source](https://github.com/RosettaCommons/RFdiffusion) · [Published tensor script](https://files.ipd.uw.edu/pub/strand_pairing_binders_2025/interface_tensors.zip)")
@@ -56,7 +42,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
         with right:
             project = project_selector("beta-pairing")
 
-        st.html('<div class="beta-section">TARGET AND PAIRED EDGE STRAND</div>')
+        st.markdown("**Target and paired edge strand**")
         prefix = "beta-pairing-target"
         example = st.button("Load ALK2 paper example", icon=":material/science:", key="beta-pairing-example")
         if example:
@@ -113,7 +99,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                 error = str(exc)
 
         with st.container(border=True):
-            st.html('<div class="beta-section">BACKBONE SAMPLING</div>')
+            st.markdown("**Backbone sampling**")
             col1, col2 = st.columns(2)
             with col1:
                 binder_length = int(st.number_input("Binder length", 30, 500, 65, key="beta-pairing-binder-length"))

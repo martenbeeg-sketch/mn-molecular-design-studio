@@ -3,22 +3,18 @@ from __future__ import annotations
 
 import copy
 import hashlib
-from html import escape
 from pathlib import Path
 
 import streamlit as st
+
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
 from mn_molecular_design_studio import inverse_folding_input as inputs
 from mn_molecular_design_studio.auth import user_input_root
-from mn_molecular_design_studio.mpnn_ui import STYLE as MPNN_STYLE, _existing_results, _structure_fields
+from mn_molecular_design_studio.mpnn_ui import _existing_results, _structure_fields
 
-STYLE = MPNN_STYLE.replace("mpnn-surface", "inverse-surface").replace("mpnn-node", "inverse-node") + """<style>
- :is(.st-key-inverse-surface,.st-key-inverse-node) button[data-variant=segmented_control][aria-checked=true]{background:#e4f0e8!important;color:#27674e!important;border-color:#4c926c!important}
- :is(.st-key-inverse-surface,.st-key-inverse-node) button[data-variant=segmented_control][aria-checked=true] p{color:#27674e!important}
- :is(.st-key-inverse-surface,.st-key-inverse-node) [data-baseweb=checkbox] input:checked+div{background-color:#27674e!important;border-color:#27674e!important}
- </style>"""
 ASSETS = Path(__file__).with_name("assets") / "inverse_folding"
 MODEL_HELP = {
     "caliby": "General-purpose model trained on PDB protein chains. Use ensembles for the full Caliby protocol.",
@@ -72,7 +68,6 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
     if not connected:
         p.update(st.session_state.get(prefix + "-preset", {}))
     error = None
-    st.html(STYLE)
     if engine == "caliby":
         p["task"] = st.pills("Task", ["design", "score"], default=p["task"],
             format_func=lambda v: "Sequence Design" if v == "design" else "Scoring", key=prefix + "-field-task") or "design"
@@ -147,12 +142,11 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
 def render_setup(engine, schema, *, owner_id, project_selector, submit, search_jobs):
     meta = inputs.ENGINES[engine]
     prefix = "inverse-" + engine
-    st.html(STYLE)
     if st.button("← Back to All tools", key=prefix + "-back"):
         st.session_state["page"] = "All tools"
         st.rerun()
     with st.container(key="inverse-surface"):
-        st.html(f'<div class="mpnn-header"><div class="mpnn-eyebrow">Inverse folding</div><h1>{escape(meta["title"])}</h1><p>{escape(meta["description"])}</p></div>')
+        render_tool_header(meta["title"], meta["description"])
         a, b, c, d = st.columns(4)
         if a.button("Show Outputs", key=prefix + "-outputs", use_container_width=True):
             st.session_state[prefix + "-show-outputs"] = not st.session_state.get(prefix + "-show-outputs")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from html import escape
 import json
 import math
 from pathlib import Path
@@ -12,6 +11,8 @@ import re
 import altair as alt
 import pandas as pd
 import streamlit as st
+
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
@@ -69,16 +70,6 @@ SURFACE_TOOLS = {
 }
 
 
-_STYLE = """<style>
-.st-key-surface-tool-surface{--surface-green:#27674e;--surface-mint:#edf6f0}
-.st-key-surface-tool-surface .surface-heading{text-align:center;padding:.3rem 0 1.15rem}
-.st-key-surface-tool-surface .surface-eyebrow{font-size:.68rem;letter-spacing:.12em;font-weight:650;color:#698575}
-.st-key-surface-tool-surface h1{font-size:2.05rem;color:#173d31;letter-spacing:-.035em;margin:.45rem 0}
-.st-key-surface-tool-surface .surface-heading p{font-size:.92rem;color:#718478;margin:.55rem auto;max-width:620px}
-.st-key-surface-tool-surface .surface-version{color:#7c9284;font-size:.75rem}
-.st-key-surface-tool-surface .surface-section{font-size:.72rem;font-weight:650;letter-spacing:.09em;color:#5b7b67;margin:.1rem 0 .8rem}
-</style>"""
-
 _SCORE_COLOR_PARAMS = {
     "domain": [0, 100],
     "list": {"colors": [0xD72323, 0xF5F5F5, 0x1952E6]},
@@ -110,22 +101,16 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
         return
     slug = _slug(workflow_id)
 
-    st.html(_STYLE)
     with st.container(key="surface-tool-surface"):
         if st.button("← Back to All tools", key=f"{slug}-back"):
             st.session_state["page"] = "All tools"
             st.session_state.pop("selected_workflow", None)
             st.rerun()
-        st.html(
-            '<div class="surface-heading"><div class="surface-eyebrow">PROTEIN SURFACE ANALYSIS</div>'
-            f'<h1>{escape(config["title"])}</h1>'
-            f'<p>{escape(config["description"])}</p>'
-            f'<span class="surface-version">{escape(config["version"])}</span></div>'
-        )
+        render_tool_header(config["title"], config["description"], metadata=config["version"])
         with st.expander("About this tool", expanded=False):
             st.write(config["about"])
 
-        st.markdown('<div class="surface-section">TARGET STRUCTURE</div>', unsafe_allow_html=True)
+        st.markdown("**Target structure**")
         st.caption("Choose a saved structure. Import new coordinate files in Datasets.")
         source = render_target_source(
             key_prefix=f"{slug}-target",
@@ -274,7 +259,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                 help="MaSIF-seed searches one chain surface; the other methods use all selected chains.",
             )
 
-        st.markdown('<div class="surface-section">SAVE AND RUN</div>', unsafe_allow_html=True)
+        st.markdown("**Save and run**")
         project_id = project_selector(f"surface-{slug}")
         prioritize = st.checkbox(
             "Prioritize in scheduler queue",

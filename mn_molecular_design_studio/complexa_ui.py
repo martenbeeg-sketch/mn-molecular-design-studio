@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import copy
-from html import escape
 from pathlib import Path
 import shutil
 
 import pandas as pd
 import streamlit as st
+
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
@@ -17,20 +18,6 @@ from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.target_editor import render_target_source, render_target_editor, _target_widget_keys
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization, molstar_custom_component
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
-
-STYLE = '''<style>
-.st-key-complexa-surface{--cx-green:#27674e;--cx-mint:#edf6f0}
-.st-key-complexa-surface .cx-heading{text-align:center;padding:.5rem 0 1.3rem}
-.st-key-complexa-surface .cx-eyebrow{font-size:.68rem;letter-spacing:.12em;font-weight:650;color:#698575}
-.st-key-complexa-surface h1{font-size:2.1rem;color:#173d31;letter-spacing:-.035em;margin:.6rem 0}
-.st-key-complexa-surface .cx-heading p{font-size:.92rem;color:#718478;margin:.7rem auto;max-width:580px}
-.st-key-complexa-surface .cx-version{color:#7c9284;font-size:.75rem}
-.st-key-complexa-surface .cx-flow{display:flex;align-items:center;justify-content:center;gap:.6rem;flex-wrap:wrap;margin:1.1rem 0 1.4rem;font-size:.74rem;color:#67816e}
-.st-key-complexa-surface .cx-flow span{background:#edf6f0;border:1px solid #d6e5db;border-radius:6px;padding:.5rem .75rem;color:#38624b}
-[class*="st-key-complexa"][class*="-input-card"],[class*="st-key-complexa"][class*="-sampling-card"]{padding:1.2rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.5rem 0 .7rem}
-[class*="st-key-complexa"][class*="-sampling-card"]{background:#f4f9f5}
-.st-key-complexa-surface .cx-section{font-size:.72rem;font-weight:650;letter-spacing:.09em;color:#5b7b67;margin:.1rem 0 .8rem}
-</style>'''
 
 
 def example_parameters(task):
@@ -56,7 +43,7 @@ def job_parameters(parameters, jobs):
 def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, initial=None, connected_target=None, include_jobs=True):
     """The same task/structure/sampling form in a tool page or canvas node."""
     initial = copy.deepcopy(initial or {})
-    st.html('<div class="cx-section">DESIGN TASK</div>')
+    st.markdown("**Design task**")
     task = st.pills("Design task" if generation_only else "Pipeline", list(inputs.TASKS),
                     format_func=inputs.TASKS.get, selection_mode="single",
                     default=initial.get("pipeline_task", "protein_binder"),
@@ -71,7 +58,7 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
     p={"pipeline_task":task,"target_chains":[]}
     error=None
     fallback={**(connected_target or {}), **{k:v for k,v in defaults.items() if v not in (None,"",[])}}
-    with st.container(key=key_prefix+"-input-card"):
+    with st.container(key=key_prefix+"-input-card", border=True):
         if st.button("Load example inputs",icon=":material/science:",key=prefix+"-example"):
             example=example_parameters(task)
             source=Path(example["target_pdb"]);destination=user_input_root(owner_id)/"structures"/source.name
@@ -126,8 +113,8 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
         minimum=int(a.number_input("Binder length (min)",1,3000,int(lengths[0]),key=prefix+"-length-min"))
         maximum=int(b.number_input("Binder length (max)",1,3000,int(lengths[-1]),key=prefix+"-length-max"))
         p["binder_length"]=f"{minimum}-{maximum}"
-    with st.container(key=key_prefix+"-sampling-card"):
-        st.html('<div class="cx-section">DESIGN SAMPLING</div>')
+    with st.container(key=key_prefix+"-sampling-card", border=True):
+        st.markdown("**Design sampling**")
         a,b=st.columns(2)
         jobs=int(a.number_input("Number of jobs",1,100,1,key=prefix+"-jobs",help="Independent jobs, each scheduled on an available GPU.")) if include_jobs else 1
         p["num_designs"]=int(b.number_input("Designs per job" if include_jobs else "Number of designs",1,16,int(defaults.get("num_designs",default_count)),key=prefix+"-designs"))
@@ -158,15 +145,15 @@ def render_setup(schema, *, owner_id, project_selector, submit):
     generation_only=schema["workflow"]=="design.proteina_complexa_generate"
     prefix="complexa-generator" if generation_only else "complexa"
     title="Proteina-Complexa Generator" if generation_only else "Proteina-Complexa"
-    st.html(STYLE)
     with st.container(key="complexa-surface"):
         if st.button("← Back to All tools",key=prefix+"-back"):
             st.session_state["page"]="All tools";st.session_state.pop("selected_workflow",None);st.rerun()
-        st.html('<div class="cx-heading"><div class="cx-eyebrow">'+("DESIGN ENGINE" if generation_only else "DESIGN PIPELINE")+' · ALL-ATOM BINDER DESIGN</div><h1>'+title+'</h1>'
-                '<p>Design protein binders, ligand-binding proteins, and scaffolds around functional motifs.</p>'
-                f'<span class="cx-version">{inputs.CODE_VERSION}</span></div>')
+        render_tool_header(
+            title, "Design protein binders, ligand-binding proteins, and scaffolds around functional motifs.",
+            metadata=inputs.CODE_VERSION,
+        )
         steps=["Generate backbone + sequence","Choose downstream tools on canvas"] if generation_only else ["Generate","Filter","Sequence design & refold","Analyze"]
-        st.html('<div class="cx-flow">'+"→".join('<span>'+s+'</span>' for s in steps)+'</div>')
+        st.caption(" → ".join(steps))
         with st.expander("About this workflow"):
             st.write("Generate structures and sequences with the native design engine. Generated designs can feed sequence design and structure prediction nodes in Pipelines." if generation_only else "Each job runs the installed engine’s complete native pipeline: generation, filtering, refolding, task-specific success analysis, and sequence redesign where configured.")
             st.markdown("[Source code](https://github.com/NVIDIA-BioNeMo/Proteina-Complexa) · [Tamarind input reference](https://app.tamarind.bio/tools/proteina-complexa)")

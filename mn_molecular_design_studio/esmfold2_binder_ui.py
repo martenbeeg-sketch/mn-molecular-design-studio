@@ -5,6 +5,8 @@ import re
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.esmfold2_binder_frameworks import (
     get_vhh_framework,
     vhh_framework_choices,
@@ -53,17 +55,6 @@ def _template_from_text(text: str) -> str:
 
 
 def render_setup(schema: dict, *, project_selector, submit) -> None:
-    st.html("""<style>
-    .st-key-esm2bd-surface {--esm-green:#27674e;--esm-ink:#173d31;--esm-mint:#edf6f0}
-    .st-key-esm2bd-surface .esm2bd-heading {text-align:center;padding:.35rem 0 1.35rem}
-    .st-key-esm2bd-surface .esm2bd-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#658677;margin-bottom:.7rem}
-    .st-key-esm2bd-surface .esm2bd-heading h1 {font-size:2rem;color:#173d31;margin:0;font-weight:700;letter-spacing:-.035em}
-    .st-key-esm2bd-surface .esm2bd-heading p {font-size:.92rem;color:#6c8276;margin:.65rem auto .4rem;max-width:620px;line-height:1.6}
-    .st-key-esm2bd-input-card {padding:1.15rem 1.3rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.5rem 0 .8rem}
-    .st-key-esm2bd-sampling-card {padding:1rem 1.3rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.3rem 0 .6rem}
-    .st-key-esm2bd-surface .esm2bd-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .8rem}
-    .st-key-esm2bd-surface [data-testid="stCaptionContainer"] {color:#7c8f82}
-    </style>""")
     with st.container(key="esm2bd-surface"):
         _render_setup_content(schema, project_selector=project_selector, submit=submit)
 
@@ -74,10 +65,9 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
         st.session_state.pop("selected_workflow", None)
         st.rerun()
 
-    st.html(
-        '<div class="esm2bd-heading"><div class="esm2bd-eyebrow">DE NOVO BINDER DESIGN</div>'
-        '<h1>ESMFold2 Binder Design</h1>'
-        '<p>Design protein binders against a target sequence with gradient-guided ESMFold2 optimization.</p></div>'
+    render_tool_header(
+        "ESMFold2 Binder Design",
+        "Design protein binders against a target sequence with gradient-guided ESMFold2 optimization.",
     )
     with st.expander("About this workflow", expanded=False):
         st.write("The Biohub method optimizes binder sequences using ESMFold2 structure and interface predictions with ESMC sequence regularization. It runs from sequence alone; no target PDB or MSA is required.")
@@ -112,8 +102,8 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
         "vhh": "Design the three CDR loops on a single-domain VHH framework. Framework residues stay fixed.",
     }[binder_type])
 
-    with st.container(key="esm2bd-input-card"):
-        st.html('<div class="esm2bd-section">TARGET SEQUENCE</div>')
+    with st.container(key="esm2bd-input-card", border=True):
+        st.markdown("**Target sequence**")
         st.session_state.setdefault("esm2bd-target-sequence", "")
         target_text = st.text_area(
             "Target protein sequence",
@@ -176,8 +166,8 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
                     "The CDRs are redesigned; this is not transfer of the source antibody's binding sequence."
                 )
 
-    with st.container(key="esm2bd-sampling-card"):
-        st.html('<div class="esm2bd-section">DESIGN SAMPLING</div>')
+    with st.container(key="esm2bd-sampling-card", border=True):
+        st.markdown("**Design sampling**")
         num_designs = int(st.number_input("Number of designs", min_value=1, max_value=128, value=1, step=1, key="esm2bd-num-designs"))
 
     with st.expander("Optional settings"):

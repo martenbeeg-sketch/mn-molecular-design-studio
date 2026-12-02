@@ -6,6 +6,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
 from mn_molecular_design_studio.auth import user_input_root
@@ -181,25 +183,11 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         st.session_state.pop("selected_workflow_group", None)
         st.rerun()
 
-    st.html("""<style>
-      .bioemu2-heading{text-align:center;margin:.15rem auto .8rem}
-      .bioemu2-heading h1{font-size:1.9rem;color:#17191b;margin:0 0 .35rem;font-weight:650;letter-spacing:-.025em}
-      .bioemu2-heading .badge{display:inline-block;vertical-align:middle;margin-left:.35rem;padding:.16rem .48rem;border-radius:1rem;background:#28674d;color:#fff;font-size:.62rem;font-weight:700;letter-spacing:.02em}
-      .bioemu2-heading .hero-link{display:inline-block;vertical-align:middle;margin-left:.4rem;color:#68756e;text-decoration:none;font-size:.84rem}
-      .bioemu2-heading .meta{color:#69767f;font-size:.82rem;margin:.55rem 0 .2rem}
-      .bioemu2-heading p{color:#52616a;max-width:700px;margin:.55rem auto .65rem;line-height:1.5;font-size:.92rem}
-      .bioemu2-heading a{color:#526579;text-decoration:none;font-size:.9rem}
-      .bioemu2-note{padding:.75rem .95rem;border-radius:7px;background:#edf5f0;color:#315d47;line-height:1.55}
-      .bioemu2-project-reminder{font-size:.78rem;color:#7b858b;margin:-.15rem 0 .65rem}
-      .bioemu2-examples-title{font-size:.78rem;font-weight:700;letter-spacing:.05em;color:#33424b;margin:.7rem 0 .45rem}
-    </style>""")
-    st.markdown(
-        '<div class="bioemu2-heading"><h1>BioEmu 2 <span class="badge">NEW</span>'
-        '<a class="hero-link" href="https://github.com/microsoft/bioemu2/" target="_blank" title="Source code" aria-label="Source code">GH</a>'
-        '<a class="hero-link" href="https://github.com/microsoft/bioemu2/blob/main/MODEL_CARD.md" target="_blank" title="Paper and model card" aria-label="Paper and model card">▤</a></h1>'
-        '<div class="meta">Molecular Dynamics · ~10 min · BioEmu-2 0.1.0rc0</div>'
-        '<p>Predict structures, sample ensembles, and propagate complexes in time.</p></div>',
-        unsafe_allow_html=True,
+    render_tool_header(
+        "BioEmu 2", "Predict structures, sample ensembles, and propagate complexes in time.",
+        metadata="Conformational sampling · BioEmu-2 0.1.0rc0",
+        links=(("Source code", "https://github.com/microsoft/bioemu2/"),
+               ("Model card", "https://github.com/microsoft/bioemu2/blob/main/MODEL_CARD.md")),
     )
     action_cols = st.columns([1, 1, 1, .8])
     with action_cols[0]:
@@ -226,10 +214,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         job_name = st.text_input("Job Name", value="bioemu2-sampling", key="bioemu2-job-name").strip()
     with project_col:
         project_id = project_selector("bioemu2-project")
-    st.markdown(
-        '<div class="bioemu2-project-reminder">Recommended: keep related design, prediction, and analysis jobs in the same project so their inputs and results stay together.</div>',
-        unsafe_allow_html=True,
-    )
+    st.caption("Keep related design, prediction, and analysis jobs in the same project to see their inputs and results together.")
 
     mode_labels = {label: mode for mode, (label, _) in BIOEMU2_MODES.items()}
     mode_label = st.pills(
@@ -243,7 +228,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
     ) or "Propagate Structure"
     mode = mode_labels[mode_label]
     st.caption(BIOEMU2_MODES[mode][1])
-    st.markdown('<div class="bioemu2-examples-title">EXAMPLES</div>', unsafe_allow_html=True)
+    st.markdown("**Examples**")
     example_columns = st.columns(len(BIOEMU2_EXAMPLES))
     for column, example_name in zip(example_columns, BIOEMU2_EXAMPLES):
         with column:
@@ -363,9 +348,9 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                     source_run_reference = st.selectbox("Run results", list(by_reference), format_func=lambda value: by_reference[value]["label"], key="bioemu2-source-run-" + project_id)
                     has_structures = True
                     st.caption("Propagate all complexes in this Run output. Source collections are processed on their owning workstations.")
-            st.markdown(
-                '<div class="bioemu2-note">Project designs lists complete Run outputs in the selected project. Choose Molecular database for saved designs such as Tau R3 100-Pass Binder Design, or upload target–design complexes. Each selected structure is propagated independently in one batch and produces an XTC ensemble, topology mmCIF, and physicality report.</div>',
-                unsafe_allow_html=True,
+            st.caption(
+                "Project designs lists complete run outputs in the selected project. "
+                "Each structure produces an XTC ensemble, topology mmCIF, and physicality report."
             )
     else:
         with st.container(border=True):

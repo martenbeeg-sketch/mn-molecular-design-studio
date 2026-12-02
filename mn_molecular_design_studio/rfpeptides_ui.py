@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -32,18 +34,6 @@ def _load_example_inputs(owner_id: str) -> None:
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    st.html("""<style>
-    .st-key-rfpeptides-page {--rfp-green:#2e6a50;--rfp-ink:#173d31;--rfp-mint:#eef6f1}
-    .st-key-rfpeptides-page .rfp-heading {text-align:center;padding:.45rem 0 1.3rem}
-    .st-key-rfpeptides-page .rfp-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#688575;margin-bottom:.6rem}
-    .st-key-rfpeptides-page .rfp-heading h1 {font-size:2.1rem;color:#173d31;margin:0;font-weight:700;letter-spacing:-.04em}
-    .st-key-rfpeptides-page .rfp-heading p {font-size:.92rem;color:#6c8276;margin:.55rem auto .45rem;max-width:620px;line-height:1.6}
-    .st-key-rfpeptides-page .rfp-meta {font-size:.73rem;color:#789084}
-    .st-key-rfp-target-card {padding:1.2rem 1.25rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.45rem 0 .75rem}
-    .st-key-rfp-count-card {padding:1.05rem 1.25rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.35rem 0 .65rem}
-    .st-key-rfpeptides-page .rfp-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .7rem}
-    .st-key-rfpeptides-page [data-testid="stCaptionContainer"] {color:#7c8f82}
-    </style>""")
     with st.container(key="rfpeptides-page"):
         _render_setup_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit)
 
@@ -53,10 +43,9 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         st.session_state["page"] = "All tools"
         st.session_state.pop("selected_workflow", None)
         st.rerun()
-    st.html(
-        '<div class="rfp-heading"><div class="rfp-eyebrow">PROTEIN DESIGN</div><h1>RFpeptides</h1>'
-        '<p>Design macrocyclic peptide binder backbones for a selected protein surface.</p>'
-        f'<span class="rfp-meta">{inputs.CODE_VERSION} · GPU required</span></div>'
+    render_tool_header(
+        "RFpeptides", "Design macrocyclic peptide binder backbones for a selected protein surface.",
+        metadata=f"{inputs.CODE_VERSION} · GPU required",
     )
     with st.expander("About RFpeptides", expanded=False):
         st.write("This standalone tool runs the RFpeptides macrocyclic binder protocol from RFdiffusion.")
@@ -73,8 +62,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     with project_col:
         project = project_selector("rfpeptides")
 
-    with st.container(key="rfp-target-card"):
-        st.html('<div class="rfp-section">TARGET</div>')
+    with st.container(key="rfp-target-card", border=True):
+        st.markdown("**Target**")
         target_format = st.pills(
             "PDB File", ["PDB", "CIF"], selection_mode="single", default="PDB",
             key="rfpeptides-target-format", label_visibility="collapsed",
@@ -134,8 +123,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         "cpu_cores": 4,
         "gpu_device": "0",
     }
-    with st.container(key="rfp-count-card"):
-        st.html('<div class="rfp-section">NUMBER OF DESIGNS</div>')
+    with st.container(key="rfp-count-card", border=True):
+        st.markdown("**Number of designs**")
         settings["number_of_designs"] = int(st.number_input(
             "Number of Designs", min_value=1, max_value=100000, value=1, step=1,
             key="rfpeptides-count", help="Total number of cyclic peptide backbone designs to generate.",

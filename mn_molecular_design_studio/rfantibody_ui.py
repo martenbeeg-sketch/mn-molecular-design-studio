@@ -8,6 +8,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -135,18 +137,6 @@ def _load_mimosa_paper_example_from_button(owner_id: str, example_id: str) -> No
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
-    st.html("""<style>
-    .st-key-rfantibody-page {--rf-green:#2e6a50;--rf-ink:#173d31;--rf-mint:#eef6f1}
-    .st-key-rfantibody-page .rfab-heading {text-align:center;padding:.45rem 0 1.35rem}
-    .st-key-rfantibody-page .rfab-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#688575;margin-bottom:.6rem}
-    .st-key-rfantibody-page .rfab-heading h1 {font-size:2.1rem;color:#173d31;margin:0;font-weight:700;letter-spacing:-.04em}
-    .st-key-rfantibody-page .rfab-heading p {font-size:.92rem;color:#6c8276;margin:.55rem auto .45rem;max-width:600px;line-height:1.6}
-    .st-key-rfantibody-page .rfab-meta {font-size:.73rem;color:#789084}
-    .st-key-rfab-input-card {padding:1.25rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.45rem 0 .75rem}
-    .st-key-rfab-design-count-card {padding:1.05rem 1.25rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.35rem 0 .65rem}
-    .st-key-rfantibody-page .rfab-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .7rem}
-    .st-key-rfantibody-page [data-testid="stCaptionContainer"] {color:#7c8f82}
-    </style>""")
     with st.container(key="rfantibody-page"):
         _render_setup_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit, mimosa_only=mimosa_only)
 
@@ -157,9 +147,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         st.session_state.pop("selected_workflow", None)
         st.rerun()
     page_title = "RFantibody · MIMOSA" if mimosa_only else "RFantibody"
-    st.html(f'<div class="rfab-heading"><div class="rfab-eyebrow">ANTIBODY DESIGN</div><h1>{page_title}</h1>'
-            '<p>Design antibody and nanobody binders with RFdiffusion, ProteinMPNN and RF2.</p>'
-            f'<span class="rfab-meta">{inputs.CODE_VERSION} · GPU required</span></div>')
+    render_tool_header(
+        page_title, "Design antibody and nanobody binders with RFdiffusion, ProteinMPNN and RF2.",
+        metadata=f"{inputs.CODE_VERSION} · GPU required",
+    )
     with st.expander("About this tool", expanded=False):
         st.write("RFantibody runs backbone generation, CDR sequence design and complex prediction as one standalone design job.")
         st.markdown("[RFantibody source](https://github.com/RosettaCommons/RFantibody) · "
@@ -175,7 +166,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     with right:
         project = project_selector("rfantibody")
 
-    st.html('<div class="rfab-section">DESIGN MODE</div>')
+    st.markdown("**Design mode**")
     if mimosa_only:
         task = "nanobody"
         st.info("The paper’s MIMOSA validation starts with VHH nanobody design.")
@@ -189,8 +180,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     framework = st.selectbox("Framework", framework_choices, format_func=inputs.FRAMEWORKS.get, key="rfab-framework",
                              help="Choose an RFantibody framework or upload a custom Chothia-numbered framework.")
 
-    with st.container(key="rfab-input-card"):
-        st.html('<div class="rfab-section">TARGET ANTIGEN</div>')
+    with st.container(key="rfab-input-card", border=True):
+        st.markdown("**Target antigen**")
         st.session_state.setdefault("rfab-target-format", "PDB")
         target_format = st.pills(
             "Target file format", ["PDB", "CIF"], selection_mode="single",
@@ -234,7 +225,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     light_chain = "L"
     if framework == "custom":
         with st.container(key="rfab-framework-card"):
-            st.html('<div class="rfab-section">CUSTOM FRAMEWORK</div>')
+            st.markdown("**Custom framework**")
             st.caption("Upload a Chothia-numbered framework PDB. RFantibody converts selected chains into its H/L/T format.")
             framework_upload = select_dataset_files('Framework PDB', formats=['pdb', 'ent'], key='rfab-framework-upload')
             if framework_upload is not None:
@@ -246,7 +237,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
             if task == "antibody":
                 light_chain = st.text_input("Light chain ID", "L", max_chars=1, key="rfab-light-chain").strip() or "L"
 
-    st.html('<div class="rfab-section">REGIONS TO DESIGN</div>')
+    st.markdown("**Regions to design**")
     available_regions = list(inputs.NANOBODY_REGIONS if task == "nanobody" else inputs.CDR_REGIONS)
     regions_key = "rfab-mimosa-regions" if mimosa_only else "rfab-regions"
     previous_regions = st.session_state.get(regions_key)
@@ -479,8 +470,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         "custom_heavy_chain": heavy_chain, "custom_light_chain": light_chain, "regions": list(regions), "loop_lengths": {},
         "job_name": job_name,
     })
-    with st.container(key="rfab-design-count-card"):
-        st.html('<div class="rfab-section">NUMBER OF DESIGNS</div>')
+    with st.container(key="rfab-design-count-card", border=True):
+        st.markdown("**Number of designs**")
         settings["number_of_designs"] = int(st.number_input(
             "Number of designs", min_value=1, max_value=100000, value=1, step=1, key="rfab-count",
             help="Total number of antibody or nanobody designs to generate. Larger runs need more GPU time and storage.",

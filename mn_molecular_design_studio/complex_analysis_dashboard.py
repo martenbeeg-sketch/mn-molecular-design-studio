@@ -1575,21 +1575,6 @@ def _render_secondary(user: dict, mode: str, *, workflow_schema=None, project_se
 def render_complex_analysis_dashboard(user: dict, *, workflow_schema=None, project_selector=None, submit=None) -> None:
     from mn_molecular_design_studio.complex_analysis_landing import render_landing
 
-    st.html("""<style>
-    [data-testid="stMainBlockContainer"]{max-width:1800px;padding:1.35rem 1.6rem 3rem}
-    [data-testid="stHeader"]{height:0;background:transparent}
-    [data-testid="stToolbar"]{display:none}
-    [data-testid="stSidebar"]{min-width:240px!important;max-width:240px!important;background:linear-gradient(120deg,#f7f9fc,#fafbfc);border-right:1px solid #edf0f5}
-    [data-testid="stSidebarHeader"]{height:12px;min-height:12px}
-    [data-testid="stSidebarUserContent"]{padding-top:.25rem}
-    [data-testid="stSidebarCollapseButton"]{position:absolute;right:3px;top:6px;opacity:.4}
-    [data-testid="stSidebarCollapseButton"]:hover{opacity:1}
-    [data-testid="stSidebar"] h3{font-size:1rem;letter-spacing:-.3px}
-    [data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.8rem}
-    [data-testid="stSidebar"] hr{margin:1.1rem 0}
-    iframe[title*="studio_analysis_landing"]{display:block;border:0;color-scheme:light}
-    @media(max-width:800px){[data-testid="stMainBlockContainer"]{padding:1rem}}
-    </style>""")
     next_tab = st.session_state.pop("complex-analysis-next-tab", None)
     if next_tab:
         st.session_state["complex-analysis-main-tab"] = next_tab

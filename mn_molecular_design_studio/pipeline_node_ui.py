@@ -4,7 +4,6 @@ from __future__ import annotations
 import copy
 import json
 from functools import lru_cache
-from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -12,6 +11,7 @@ import streamlit as st
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 
 @lru_cache(maxsize=32)
@@ -796,17 +796,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         values["distributed_campaign"] = copy.deepcopy(node["data"]["params"]["distributed_campaign"])
     if kind == "boltz2":
         values["prediction_config_version"] = 2
-    st.html('''<style>
-      [role="dialog"]:has(.st-key-pipeline-node-form){width:min(960px,calc(100vw - 48px));max-width:960px}
-      .st-key-pipeline-node-form {color:#193e30}
-      .st-key-pipeline-node-form .node-form-heading{text-align:center;padding:.1rem 0 1rem}
-      .st-key-pipeline-node-form .node-form-heading h2{margin:.3rem 0;color:#173d31;font-size:1.9rem;letter-spacing:-.035em}
-      .st-key-pipeline-node-form .node-form-heading p{margin:.5rem auto;color:#718478;font-size:.9rem;max-width:640px}
-      .st-key-pipeline-node-form .node-form-eyebrow{color:#688974;text-transform:uppercase;font-size:.68rem;letter-spacing:.12em}
-    </style>''')
     with st.container(key="pipeline-node-form"):
-        st.html(f'<div class="node-form-heading"><div class="node-form-eyebrow">{escape(spec["category"])} · Pipeline step</div>'
-                f'<h2>{escape(node["data"].get("label") or spec["label"])}</h2><p>{escape(node["data"].get("description") or spec["description"])}</p></div>')
+        render_tool_header(node["data"].get("label") or spec["label"],
+                           node["data"].get("description") or spec["description"],
+                           eyebrow=spec["category"], step=True)
         replacements = compatible_node_replacements(node, graph)
         replacement_kind = None
         if replacements:

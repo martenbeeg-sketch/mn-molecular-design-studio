@@ -127,7 +127,11 @@ _matrix = st.components.v2.component(
             padding: .32rem .5rem;
             cursor: pointer;
         }
-        button[data-pipeline] { color: #14543e; background: #e7f5ee; border-color: #8bb8a4; }
+        button[data-pipeline] {
+            --accent: var(--st-primary-color, #28674d);
+            background: color-mix(in srgb, var(--accent) 12%, transparent);
+            border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+        }
         button:hover, button:focus-visible { outline: 2px solid var(--st-primary-color, #267356); }
     """,
     js="""

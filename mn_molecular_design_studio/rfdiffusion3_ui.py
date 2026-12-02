@@ -11,6 +11,8 @@ import zipfile
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -63,19 +65,6 @@ def store_json_structures(uploaded, owner_id: str) -> list[Path]:
 
 
 def render_setup(schema: dict, *, owner_id: str, header, project_selector, submit) -> None:
-    st.html("""<style>
-    .st-key-rfd3-surface {--rfd-green:#27674e;--rfd-ink:#163d31;--rfd-mint:#edf6f0}
-    .st-key-rfd3-surface .rfd3-heading {text-align:center;padding:.5rem 0 1.7rem}
-    .st-key-rfd3-surface .rfd3-eyebrow {font-size:.69rem;letter-spacing:.13em;font-weight:650;color:#658677;margin-bottom:.7rem}
-    .st-key-rfd3-surface .rfd3-heading h1 {font-size:2.1rem;color:#173d31;margin:0;font-weight:700;letter-spacing:-.04em}
-    .st-key-rfd3-surface .rfd3-heading p {font-size:.92rem;color:#6c8276;margin:.65rem auto .6rem;max-width:570px;line-height:1.6}
-    .st-key-rfd3-surface .rfd3-meta {font-size:.73rem;color:#789084}
-    .st-key-rfd3-input-card {padding:1.3rem!important;background:#fff;border:1px solid #d7e6dc;border-radius:12px;margin:.5rem 0 .8rem}
-    .st-key-rfd3-sampling-card {padding:1.1rem 1.3rem!important;background:#f3f8f5;border:1px solid #d7e6dc;border-radius:12px;margin:.3rem 0 .6rem}
-    .st-key-rfd3-surface .rfd3-section {font-size:.72rem;font-weight:650;letter-spacing:.1em;color:#5c7b68;margin:0 0 .8rem}
-    .st-key-rfd3-surface .rfd3-task-description {color:#537260;font-size:.88rem;line-height:1.5;margin:.2rem 0 .4rem}
-    .st-key-rfd3-surface [data-testid="stCaptionContainer"] {color:#7c8f82}
-    </style>""")
     with st.container(key="rfd3-surface"):
         _render_setup_content(schema, owner_id=owner_id, header=header, project_selector=project_selector, submit=submit)
 
@@ -85,9 +74,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
         st.session_state["page"] = "All tools"
         st.session_state.pop("selected_workflow", None)
         st.rerun()
-    st.html('<div class="rfd3-heading"><div class="rfd3-eyebrow">ALL-ATOM PROTEIN DESIGN</div><h1>RFdiffusion3</h1>'
-            '<p>Design protein backbones around proteins, catalytic motifs, DNA, RNA and small molecules.</p>'
-            f'<span class="rfd3-meta">{inputs.CODE_VERSION}</span></div>')
+    render_tool_header(
+        "RFdiffusion3", "Design protein backbones around proteins, catalytic motifs, DNA, RNA and small molecules.",
+        metadata=inputs.CODE_VERSION,
+    )
     with st.expander("About this workflow"):
         st.caption(inputs.CODE_VERSION)
         st.markdown("[RFdiffusion3 documentation](https://github.com/RosettaCommons/foundry/tree/production/models/rfd3) · "
@@ -100,7 +90,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
         job_name = st.text_input("Job name", "rfdiffusion3-design", key="rfd3-job-name").strip()
     with b:
         project = project_selector("rfd3")
-    st.html('<div class="rfd3-section">DESIGN TASK</div>')
+    st.markdown("**Design task**")
     task = st.pills("Task", list(inputs.TASKS), format_func=inputs.TASKS.get, selection_mode="single", default="protein_binder", key="rfd3-task-pills", label_visibility="collapsed") or "protein_binder"
     descriptions = {"protein_binder": "Design a new protein that binds a selected surface on your target.",
                     "cyclic_peptide_binder": "Generate peptide backbones with cyclic positional encoding for a protein target.",
@@ -112,7 +102,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
     prefix = f"rfd3-{task}"
     p = {"task": task, "job_name": job_name or "rfdiffusion3-design"}
     error = None
-    with st.container(key="rfd3-input-card"):
+    with st.container(key="rfd3-input-card", border=True):
         if task == "json":
             st.caption("Provide named RFdiffusion3 dialect-2 specifications. Input filenames must match the uploaded structures. Each specification receives the number of designs below.")
             config_file = st.file_uploader("JSON configuration", type=["json"], key=prefix+"-json-upload")
@@ -192,8 +182,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
                                                        "ligand": st.column_config.SelectboxColumn("Ligand", options=p["ligands"], required=True),
                                                        "atoms": st.column_config.TextColumn("Atom names")}, key=prefix+"-conditions")
                 p["atom_conditions"] = edited.fillna("").to_dict("records")
-    with st.container(key="rfd3-sampling-card"):
-        st.html('<div class="rfd3-section">DESIGN SAMPLING</div>')
+    with st.container(key="rfd3-sampling-card", border=True):
+        st.markdown("**Design sampling**")
         a,b = st.columns(2)
         with a:
             p["num_designs"] = int(st.number_input("Number of designs", 1, 10000, 8, key="rfd3-count"))

@@ -910,7 +910,7 @@ def _render_ligand_input(owner_id: str, project_id: str | None, compound_sets: l
     st.markdown('<p class="vina-label">Ligand File</p>', unsafe_allow_html=True)
     st.caption("SDF structure file for your ligand" if fmt == "SDF File" else "CSV file with a SMILES column and optional compound names")
     with st.container(key="vina-ligand-source"):
-        upload_col, database_col = st.columns([12, 1.4], gap="small")
+        upload_col, database_col = st.columns([3, 1], gap="small")
         uploaded = upload_col.file_uploader("Ligand File", label_visibility="collapsed", type=["sdf", "mol"] if fmt == "SDF File" else ["csv", "tsv", "smi"],
             key=f"vina-ligand-upload-{fmt}-{st.session_state.get('vina-input-epoch', 0)}", accept_multiple_files=False)
         with database_col.popover("My compounds", use_container_width=True):
@@ -991,20 +991,19 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
         "unidock-pro": ("https://github.com/dptech-corp/Uni-Dock", "https://doi.org/10.1093/bioinformatics/btac490"),
         "rosetta": ("https://github.com/RosettaCommons/rosetta", "https://docs.rosettacommons.org/docs/latest/rosettaligand-cleaned-dock"),
     }
-    info_link_label = "Protocol docs ↗" if is_rosetta else "Paper ↗"
+    info_link_label = "Protocol docs" if is_rosetta else "Paper"
     source_url, paper_url = paper_links[tool_key]
-    st.markdown("<style>" + (vina_inputs.EXAMPLE_ROOT / "form.css").read_text() + "</style>", unsafe_allow_html=True)
+    from mn_molecular_design_studio.studio_layout import render_tool_header
+
+    st.html(vina_inputs.EXAMPLE_ROOT / "form.css")
     with st.container(key="vina-page"):
-        st.markdown(
-            f'<div class="vina-heading"><h1>{html.escape(page_title)}</h1><p>Protein-ligand docking</p><nav>'
-            f'<a href="{html.escape(source_url)}" target="_blank">Source code ↗</a>'
-            f'<a href="{html.escape(paper_url)}" target="_blank">{info_link_label}</a>'
-            '</nav></div>', unsafe_allow_html=True)
+        render_tool_header(page_title, "Dock compounds against a selected receptor and search box.",
+                           links=(("Source code", source_url), (info_link_label, paper_url)))
         if is_rosetta:
             st.caption("RosettaLigand uses Studio's bundled OpenVS runner.")
             if not rosetta_readiness["ready"]:
                 st.warning(f"The bundled RosettaLigand runner is unavailable at {rosetta_readiness['source']}.")
-        name_col, project_col, _ = st.columns([2.4, 1.9, 4])
+        name_col, project_col = st.columns(2)
         with project_col:
             project_id = project_selector(f"ligand-tool-{workflow_id}")
         _render_preparation_picker(owner_id, project_id, workflow_id)
@@ -1073,7 +1072,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             for axis in "xyz":
                 st.session_state[f"vina-box-center-{axis}"] = center[axis]
                 st.session_state[f"vina-box-size-{axis}"] = size[axis]
-        st.markdown('<div class="vina-box-title">Set Docking Box</div>', unsafe_allow_html=True)
+        st.html('<h2 class="vina-box-title">Docking box</h2>')
         mode = "Manual"
         pocket_ready = True
         padding = 10.0
@@ -1393,16 +1392,13 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                 kwargs={"owner_id": owner_id, "project_id": str(project_id or ""), "job_name_key": job_name_key, "example_job_name": example_names[tool_key]},
                 key="vina-load-example")
         runtime_estimate = (
-            "Depends on ligand count, box size, LGA runs per compound, and GPU availability."
+            "depends on ligand count, box size, LGA runs per compound, and GPU availability."
             if is_autodock_gpu else
-            "Depends on ligand count, concurrent compound workers, CNN mode, and GPU availability."
+            "depends on ligand count, concurrent compound workers, CNN mode, and GPU availability."
             if is_gnina else
-            "Depends on ligand count, box size, CPU allocation, and exhaustiveness."
+            "depends on ligand count, box size, CPU allocation, and exhaustiveness."
         )
-        st.markdown(
-            f'<div class="vina-runtime"><strong>Estimated Runtime</strong>{html.escape(runtime_estimate)}</div>',
-            unsafe_allow_html=True,
-        )
+        st.caption(f"Estimated runtime {runtime_estimate}")
         with st.container(key="vina-submit"):
             rosetta_ready = not is_rosetta or rosetta_readiness["ready"]
             reference_required = is_rosetta and reference_mode == "reference_guided"

@@ -4,12 +4,13 @@ from __future__ import annotations
 import copy
 import hashlib
 import inspect
-from html import escape
 from pathlib import Path
 import re
 import shutil
 
 import streamlit as st
+
+from mn_molecular_design_studio.studio_layout import render_tool_header
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import generator_input as inputs
@@ -18,22 +19,6 @@ from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_vi
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor, render_target_source
-
-STYLE='''<style>
- .st-key-generator-surface{--generator-green:#27674e;color:#193e30}
- .st-key-generator-surface .gen-heading{text-align:center;padding:.5rem 0 1.25rem}
- .gen-heading h1{color:#173f31;font-size:2.15rem!important;letter-spacing:-.035em;margin:.25rem 0 .5rem!important}
- .gen-heading p{color:#75877c;font-size:.93rem;margin:.5rem auto;max-width:660px;line-height:1.6}
- .gen-eyebrow,.gen-section{font-size:.7rem;font-weight:600;letter-spacing:.11em;color:#658572;text-transform:uppercase}
- .gen-section{margin:.9rem 0 .7rem}.gen-version{font-size:.73rem;color:#82958a}
- .gen-mode{display:inline-block;border:1px solid #bdd4c6;color:#27674e;background:#edf6f0;border-radius:6px;padding:.35rem .8rem;font-size:.78rem}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stExpander]{border-color:#d6e3da!important;border-radius:7px!important;background:#fcfefc}
- [class*=st-key-generator][class*=-sampling-card]{padding:1rem 1.2rem!important;background:#f3f8f5;border:1px solid #d8e6dc;border-radius:10px;margin:.7rem 0}
- [class*=st-key-generator][class*=-input-card]{padding:1rem 1.2rem!important;border:1px solid #dbe6de;border-radius:10px;background:white;margin:.6rem 0}
- :is(.st-key-generator-surface,.st-key-pipeline-node-form) [data-testid=stCaptionContainer]{color:#809186}
- .st-key-generator-surface [data-testid=stLinkButton] a{border:none;color:#597766;font-size:.76rem;padding:.15rem .3rem;min-height:1.8rem}
- .st-key-generator-surface [data-testid=stButtonGroup]{gap:.45rem}
- </style>'''
 
 
 def public_parameters(engine,p):
@@ -133,9 +118,8 @@ def _file(label,current,prefix,owner_id):
 
 
 def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=None,include_jobs=True):
-    st.html(STYLE)
     spec=inputs.ENGINES[engine];initial=copy.deepcopy(initial or {})
-    st.html('<div class="gen-section">CHOOSE TASK</div>')
+    st.markdown("**Choose task**")
     task=st.pills('Design task',list(spec['tasks']),format_func=spec['tasks'].get,selection_mode='single',
         default=initial.get('task','binder'),key=key_prefix+'-task',label_visibility='collapsed') or 'binder'
     p=inputs.default_parameters(engine,task)
@@ -165,7 +149,7 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
             on_click=_load_example,args=(engine,example,owner_id,key_prefix))
     needs_structure=task not in {'unconditional','symmetry'}
     source=TargetSource()
-    with st.container(key=key_prefix+'-input-card'):
+    with st.container(key=key_prefix+'-input-card', border=True):
         if needs_structure:
             format_value=st.pills('Structure format',['PDB','CIF'],selection_mode='single',default='CIF' if Path(p.get('target_pdb') or '').suffix.lower() in {'.cif','.mmcif'} else 'PDB',key=prefix+'-format',label_visibility='collapsed') or 'PDB'
             source=render_target_source(key_prefix=prefix,label='Target' if task in {'binder','fold'} else 'Input',
@@ -240,8 +224,8 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
             if p['scaffold_preset']=='custom':
                 scaffold=render_target_source(key_prefix=prefix+'-scaffold',label='Binder',owner_id=owner_id,allow_cif=True,)
                 p['scaffold_pdb']=str(scaffold.path) if scaffold.path else p.get('scaffold_pdb')
-    with st.container(key=key_prefix+'-sampling-card'):
-        st.html('<div class="gen-section">DESIGN SAMPLING</div>')
+    with st.container(key=key_prefix+'-sampling-card', border=True):
+        st.markdown("**Design sampling**")
         p['num_designs']=int(st.number_input('Number of designs'+(' per length' if engine=='genie3' and task=='unconditional' else ''),1,10000,int(p['num_designs']),key=prefix+'-designs'))
         st.caption('Generation only · sequence redesign and structure prediction are selected on the pipeline canvas.')
     settings_open=st.session_state.get(key_prefix+'-show-settings',False)
@@ -316,11 +300,10 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
 def render_setup(schema,*,owner_id,project_selector,submit):
     engine=next(k for k,v in inputs.WORKFLOWS.items() if v==schema['workflow']);spec=inputs.ENGINES[engine]
     prefix='generator-'+engine
-    st.html(STYLE)
     with st.container(key='generator-surface'):
         if st.button('← Back to All tools',key=prefix+'-back'):
             st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
-        st.html('<div class="gen-heading"><div class="gen-eyebrow">DESIGN ENGINE</div><h1>'+escape(spec['title'])+'</h1><p>'+escape(spec['description'])+'</p><span class="gen-version">'+escape(spec['version'])+'</span></div>')
+        render_tool_header(spec["title"], spec["description"], metadata=spec["version"])
         a,b,c,d=st.columns(4)
         if a.button('Show settings',icon=':material/tune:',key=prefix+'-settings-link',use_container_width=True):st.session_state[prefix+'-show-settings']=True
         if b.button('Batch mode',icon=':material/stacks:',key=prefix+'-batch-link',use_container_width=True):st.session_state[prefix+'-show-batch']=True
