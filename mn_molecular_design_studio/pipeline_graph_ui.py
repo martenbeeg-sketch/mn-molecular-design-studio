@@ -737,11 +737,12 @@ def _activate_graph(prefix, graph, revision=None):
     _close_node_editor(prefix)
 
 
-def open_capability_graph(graph, prefix=None):
+def open_capability_graph(graph, prefix=None, *, project_id=None):
     if prefix is None:
         st.session_state.pop(_TEMPLATE_VIEW_PREFIX + "-open", None)
-        st.session_state["pipeline-pending-draft"] = {"project_id": None, "graph": graph}
-        st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = ""
+        st.session_state["pipeline-pending-draft"] = {"project_id": project_id, "graph": graph}
+        st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id or ""
+        st.session_state["pipeline-workspace-view"] = "Node canvas"
         st.session_state["page"] = "Pipelines"
     else:
         _activate_graph(prefix, graph)

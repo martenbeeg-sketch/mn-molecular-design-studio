@@ -418,3 +418,61 @@ def test_completed_preparation_can_be_saved_in_datasets_without_reupload(databas
         "label": "MODELLER existing-loop remodelling", "details": {"chain": "A", "start": 2, "end": 2},
     }]
     assert history["artifacts"][0]["report_sha256"] == sha256(report.read_bytes())
+
+
+def test_dataset_surface_hotspots_carry_the_exact_structure_into_a_pipeline(database, monkeypatch):
+    from mn_molecular_design_studio import dataset_surface_analysis, dataset_surface_ui
+    from mn_molecular_design_studio.evaluations import file_digest
+    from test_molecular_database_policy import _pdb_acd
+
+    project = workspace.create_project("Surface prediction project", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    imported = database.import_records(USER, [{"name": "Reference structure", "components": [
+        {"chain": "A", "type": "protein", "sequence": "ACD"}]}], name="Input structures", origin=datasets.input_origin(USER))
+    group_id = imported["group_id"]
+    molecule_id, = imported["molecule_ids"]
+    structure_id = database.attach_structure(group_id, molecule_id, {
+        "name": "reference.pdb", "content": _pdb_acd().encode()})
+    digest = file_digest(database.structure_file(USER, structure_id))
+    for mode in ("protein", "ligand"):
+        database.add_observation(
+            group_id, molecule_id, dataset_surface_analysis.NAMESPACE, f"{mode}-run", {},
+            context={"representation_id": structure_id, "source_structure_digest": digest,
+                     "tool": "pesto", "mode": mode, "target_chains": ["A"], "project_id": project["id"]},
+        )
+    scores = {
+        "protein": b"chain,residue,score\nA,1,0.9\nA,2,0.1\nB,1,1.0\n",
+        "ligand": b"chain,residue,score\nA,1,0.2\nA,2,0.8\n",
+    }
+    monkeypatch.setattr(dataset_surface_ui, "_score_bytes", lambda user, link: scores[link["mode"]])
+    viewer = {}
+
+    def render(structures, **kwargs):
+        viewer["structure"] = structures[0]
+        return viewer.get("click")
+
+    monkeypatch.setattr(dataset_surface_ui, "molstar_custom_component", render)
+    monkeypatch.setattr(dataset_surface_ui, "render_surface_results_links", lambda links: None)
+    app = _app(database, monkeypatch, inputs=True, projects=[project], state={"datasets-open-group": group_id})
+    assert not app.exception
+    comparison = next(frame.value for frame in app.dataframe if "Protein interface" in frame.value.columns)
+    assert comparison.loc["A1"].to_dict() == {"Protein interface": 0.9, "Ligand binding": 0.2}
+    assert "B1" not in comparison.index
+    assert viewer["structure"].color == "uncertainty"
+    assert viewer["structure"].pdb.splitlines()[0][60:66].strip() == "90.00"
+
+    viewer["click"] = {"residuePick": {"eventId": "click-1", "chainId": "A", "residueNumber": 1}}
+    app.run()
+    assert not app.exception
+    assert next(item.value for item in app.multiselect if item.label == "Selected hotspots") == ["A1"]
+    assert viewer["structure"].highlighted_selections == ["A1"]
+    next(item for item in app.button if item.label == "Use hotspots in new pipeline").click().run()
+    assert not app.exception and not app.error
+    request = app.session_state["pipeline-pending-draft"]
+    assert request["project_id"] == project["id"]
+    target, = request["graph"]["nodes"]
+    params = target["data"]["params"]
+    assert params["hotspots"] == "A1" and params["target_chains"] == "A"
+    assert params["target_source_structure_id"] == structure_id
+    assert params["target_source_molecule_id"] == molecule_id
+    assert file_digest(params["target_pdb"]) == digest

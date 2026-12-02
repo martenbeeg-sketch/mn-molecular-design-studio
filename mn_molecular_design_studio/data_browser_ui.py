@@ -192,7 +192,7 @@ def _result_table_cell(field, value):
     return value
 
 
-def _render_structure(database, user, record, preferred):
+def _render_structure(database, user, record, preferred, *, render_overlay=None):
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -227,6 +227,8 @@ def _render_structure(database, user, record, preferred):
 
         if path.stat().st_size > 50_000_000:
             st.caption("This structure is too large for the inline viewer. Download it for inspection.")
+        elif render_overlay and render_overlay(chosen, path, viewer_height):
+            pass
         elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "best_prediction"}:
             from mn_molecular_design_studio.docking_results import pose_visualizations
             visualizations = pose_visualizations(path.read_text(errors="replace"), path.name,
