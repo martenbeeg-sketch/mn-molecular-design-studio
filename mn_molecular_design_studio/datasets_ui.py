@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import streamlit as st
@@ -76,6 +77,44 @@ def dataset_tree(groups, *, by_project=False, projects=()):
             root["children"].append({"id": identifier, "label": label, "count": group["molecule_count"]})
             choices[identifier] = group["id"]
     return sorted(buckets.values(), key=lambda node: node["label"].casefold()), choices
+
+
+def coordinate_tree(groups, entries, surface):
+    """List saved coordinate variants under their recorded PDB entry."""
+    by_id = {group["id"]: group for group in groups}
+    accessions = defaultdict(set)
+    for entry in entries:
+        if entry["accession"]:
+            accessions[entry["digest"]].add(entry["accession"])
+    unique = {}
+    priority = sorted(entries, key=lambda entry: (
+        entry["structure_id"] not in surface.get(entry["group_id"], {}).get(entry["molecule_id"], {}),
+        by_id[entry["group_id"]]["source_kind"] == "project_inputs", entry["name"].casefold(),
+    ))
+    for entry in priority:
+        same_file = accessions[entry["digest"]]
+        if not entry["accession"] and len(same_file) == 1:
+            accession = next(iter(same_file))
+            entry = {**entry, "accession": accession, "name": inventory.structure_name(entry["name"], accession)}
+        unique.setdefault((entry["accession"], entry["digest"]), entry)
+    buckets, choices = {}, {}
+    counts = Counter((entry["accession"], entry["name"]) for entry in unique.values())
+    duplicates = Counter()
+    for entry in sorted(unique.values(), key=lambda entry: (not entry["accession"], entry["accession"], entry["name"].casefold())):
+        accession = entry["accession"]
+        root = buckets.setdefault(accession, {"id": "dataset-pdb:" + accession,
+            "label": accession or "Structures without a recorded PDB ID", "children": []})
+        identifier = "dataset-structure:" + entry["structure_id"]
+        label = entry["name"]
+        if counts[(accession, label)] > 1:
+            duplicates[(accession, label)] += 1
+            label += f" · version {duplicates[(accession, entry['name'])]}"
+        root["children"].append({"id": identifier, "label": label})
+        choices[identifier] = entry
+    represented = {entry["group_id"] for entry in entries}
+    other_nodes, other_choices = dataset_tree([group for group in groups if group["id"] not in represented])
+    choices.update({identifier: {"group_id": group_id} for identifier, group_id in other_choices.items()})
+    return [*buckets.values(), *other_nodes], choices
 
 
 def render_datasets(user, projects, *, database=None, submit=None):
@@ -167,6 +206,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         st.session_state["datasets-selected"] = restored[st.session_state["datasets-selected"]]
     requested = st.session_state.pop("datasets-open-group", "")
     if requested:
+        st.session_state.pop("datasets-coordinate-entry", None)
         if requested in restored:
             requested = restored[requested]
             st.session_state.pop("datasets-focus-molecule", None)
@@ -210,8 +250,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.session_state["datasets-project"] = ""
         project = st.selectbox("Project use", options, format_func=lambda value: project_names.get(value, "All datasets — no project required"),
             key="datasets-project", on_change=_reset_member_selection, persist_state="session")
-        by_project = st.selectbox("Organise folders", ["Input type", "Project references"],
-                                  key="datasets-tree-order", persist_state="session") == "Project references"
+        folder_order = st.selectbox("Organise folders", ["PDB ID", "Input type", "Project references"],
+                                   key="datasets-folder-order", persist_state="session")
         project_groups = [group for group in groups if not project or project in group["project_references"]]
         matching_type = [group for group in project_groups
                          if (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
@@ -222,17 +262,40 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 visible = [group for group in visible if inventory.matches_group_search(connection, group, query)]
             visible.sort(key=lambda group: not group["surface_count"])
         lookup = {group["id"]: group for group in visible}
+        if folder_order == "PDB ID":
+            entries = inventory.structure_entries(database, visible, member_kinds=member_kinds)
+            if molecule_type == "With surface predictions":
+                entries = [entry for entry in entries if entry["structure_id"] in surface.get(entry["group_id"], {}).get(entry["molecule_id"], {})]
+            if query:
+                terms = query.casefold().split()
+                exact = [entry for entry in entries if all(term in f"{entry['name']} {entry['version']}".casefold() for term in terms)]
+                if exact:
+                    entries = exact
+                    matching_groups = {entry["group_id"] for entry in entries}
+                    visible = [group for group in visible if group["id"] in matching_groups]
+                    lookup = {group["id"]: group for group in visible}
+            nodes, choices = coordinate_tree(visible, entries, surface)
+        else:
+            nodes, group_choices = dataset_tree(visible, by_project=folder_order == "Project references", projects=projects)
+            choices = {identifier: {"group_id": group_id} for identifier, group_id in group_choices.items()}
         selected = st.session_state.get("datasets-selected", "")
+        selected_node = st.session_state.get("datasets-coordinate-entry", "")
+        if choices.get(selected_node, {}).get("group_id") != selected:
+            selected_node = ""
         if selected not in lookup:
-            selected = next(iter(lookup), "") if not requested else ""
+            selected_node = next(iter(choices), "") if not requested else ""
+            selected = choices.get(selected_node, {}).get("group_id", "")
+        if not selected_node and not requested:
+            selected_node = next((identifier for identifier, entry in choices.items() if entry["group_id"] == selected), "")
         st.session_state["datasets-selected"] = selected
-        nodes, choices = dataset_tree(visible, by_project=by_project, projects=projects)
-        selected_node = next((identifier for identifier, group_id in choices.items() if group_id == selected), "")
+        coordinate_entry = choices.get(selected_node, {})
+        st.session_state["datasets-coordinate-entry"] = selected_node
         event = render_tree(nodes, selected_id=selected_node, expanded_ids=[node["id"] for node in nodes], key="datasets-tree")
         if event and event.get("token") != st.session_state.get("datasets-tree-event"):
             st.session_state["datasets-tree-event"] = event.get("token")
             if event.get("selectedId") in choices:
-                st.session_state["datasets-selected"] = choices[event["selectedId"]]
+                st.session_state["datasets-selected"] = choices[event["selectedId"]]["group_id"]
+                st.session_state["datasets-coordinate-entry"] = event["selectedId"]
                 _reset_member_selection()
                 st.rerun()
         st.caption(f"{len(visible):,} datasets")
@@ -257,7 +320,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
     surface_members = surface.get(selected, {})
     managed_dataset = datasets.is_dataset(group)
     with middle:
-        st.markdown("### " + group["name"])
+        st.markdown("### " + coordinate_entry.get("name", group["name"]))
         access = "Private to its owner" if not group["project_id"] else "Shared through its original project: " + project_names.get(group["project_id"], "Project")
         st.caption(f"{group['molecule_count']:,} members · {access}")
         if group["surface_count"]:
@@ -290,7 +353,12 @@ def render_datasets(user, projects, *, database=None, submit=None):
         context = (selected, member_query, page, molecule_type)
         retained = st.session_state.get("datasets-page-selection") or {}
         selected_ids = retained.get("ids", []) if retained.get("context") == context else []
-        table = st.dataframe([{"Name": record["name"], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
+        accessions = {record["id"]: ", ".join(sorted({accession for item in record["structures"]
+            if (accession := inventory.structure_accession(item["context"], record["metadata"]))})) for record in records}
+        show_accession = any(accessions.values())
+        table = st.dataframe([{
+            **({"PDB ID": accessions[record["id"]]} if show_accession else {}),
+            "Name": record["name"], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
             "Sequence / SMILES": " : ".join(component.get("sequence") or component.get("smiles") or component.get("ccd", "") for component in record["components"]),
             "Structures": len(record["structures"]),
             **({"Surface predictions": sum(surface_members.get(record["id"], {}).values())} if surface_members else {}),
@@ -303,7 +371,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         focus = st.session_state.pop("datasets-focus-molecule", "")
         if not focus:
             ranked = sorted(records, key=lambda record: record["id"] not in surface_members)
-            focus = selected_ids[-1] if selected_ids else ranked[0]["id"] if ranked else ""
+            focus = selected_ids[-1] if selected_ids else coordinate_entry.get("molecule_id") or (ranked[0]["id"] if ranked else "")
         chosen = [{"id": identifier, "result": {"group_id": selected, "molecule_id": identifier}}
                   for identifier in selected_ids]
         render_selection_actions(view, user, projects, chosen)
@@ -318,8 +386,16 @@ def render_datasets(user, projects, *, database=None, submit=None):
             if record:
                 from mn_molecular_design_studio.dataset_versions_ui import select_input_version
 
-                record, input_version = select_input_version(view, user, record, surface_members.get(record["id"], {}))
-                st.markdown("### " + record["name"])
+                selected_structure = coordinate_entry.get("structure_id", "") if coordinate_entry.get("molecule_id") == focus else ""
+                record, input_version = select_input_version(view, user, record, surface_members.get(record["id"], {}), preferred_id=selected_structure)
+                reference = next((item for item in record["structures"] if item["id"] == (input_version or selected_structure)), None)
+                title = record["name"]
+                if reference:
+                    reference_accession = inventory.structure_accession(reference["context"], record["metadata"])
+                    if reference["id"] == selected_structure:
+                        reference_accession = reference_accession or coordinate_entry.get("accession", "")
+                    title = inventory.structure_title(title, reference["label"], reference["context"], reference_accession)
+                st.markdown("### " + title)
                 st.caption(inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]))
                 render_record_properties(database, user, record, read_only=read_only or not managed_dataset,
                                          key_prefix="datasets-member", label="Molecule properties")
@@ -348,12 +424,23 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         {**item, "label": f"{item['label']} · {representation_counts[item['id']]} surface predictions"}
                         if item["id"] in representation_counts else item for item in record["structures"]
                     ]}
-                    preferred = input_version or next(iter(representation_counts), "")
+                    preferred = input_version or selected_structure or next(iter(representation_counts), "")
                     chosen_structure = _render_structure(
                         view, user, structure_record, preferred, render_overlay=surface_overlay,
                         select_structure=not input_version, preparation_first=True,
                     )
                     render_surface_results_links(links)
+                    selected_context = next((item["context"] for item in record["structures"] if item["id"] == chosen_structure), {})
+                    provenance = selected_context.get("run_input") or {}
+                    pdb_provenance = selected_context.get("pdb_provenance") or {}
+                    if provenance or pdb_provenance:
+                        with st.expander("Input provenance"):
+                            if accession := inventory.structure_accession(selected_context, record["metadata"]):
+                                st.caption("Source PDB · " + accession)
+                            if provenance:
+                                st.caption(provenance.get("role", "Saved run input") + " · " + provenance.get("verified_from", "Run archive"))
+                                if run_id := provenance.get("source_run_id"):
+                                    st.caption("Source run · " + run_id)
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],

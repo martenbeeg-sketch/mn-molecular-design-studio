@@ -28,7 +28,9 @@ class DatasetFile:
 
 
 def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search=""):
-    from mn_molecular_design_studio.dataset_inventory import INPUT_COORDINATES, PROJECT_REPRESENTATION
+    from mn_molecular_design_studio.dataset_inventory import (
+        ACCESSION_SEARCH, INPUT_COORDINATES, PROJECT_REPRESENTATION, structure_accession, structure_title,
+    )
 
     groups = {group["id"]: group for group in datasets.catalog(database, user, source="imported")
               if not group["project_id"] or not project_id or project_id in group["project_references"]}
@@ -40,7 +42,7 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
     needle = "%" + search.strip().casefold() + "%"
     with database.connection() as connection:
         rows = connection.execute(f"""
-            SELECT s.id, s.molecule_id, s.group_id, s.format, s.context, s.label, mm.name
+            SELECT s.id, s.molecule_id, s.group_id, s.format, s.context, s.label, mm.name, mm.metadata
             FROM molecule_structures s JOIN molecule_members mm ON mm.molecule_id=s.molecule_id AND mm.group_id=s.group_id
             JOIN molecule_groups g ON g.id=s.group_id
             WHERE s.group_id IN (SELECT value FROM json_each(?))
@@ -48,7 +50,7 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
               AND ({INPUT_COORDINATES})
               AND (s.group_id NOT IN (SELECT value FROM json_each(?)) OR ({PROJECT_REPRESENTATION}))
               AND lower(mm.name || ' ' || g.name || ' ' || s.label || ' ' ||
-                  coalesce(json_extract(s.context,'$.source_filename'), '')) LIKE ?
+                  coalesce(json_extract(s.context,'$.source_filename'), '') || ' ' || {ACCESSION_SEARCH}) LIKE ?
             ORDER BY mm.name COLLATE NOCASE, g.name, s.label, s.id LIMIT 200
             """, (json.dumps(list(groups)), json.dumps(formats), json.dumps(captured), needle)).fetchall()
     answer = []
@@ -58,10 +60,11 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
         if Path(name).suffix.lower().lstrip(".") != row["format"]:
             name = Path(name).stem + "." + row["format"]
         version = (context.get("input_version") or {}).get("label") or row["label"]
+        title = structure_title(row["name"], version, context, structure_accession(context, json.loads(row["metadata"])))
         answer.append({"id": row["id"], "molecule_id": row["molecule_id"], "name": name,
                        "content_sha256": context.get("content_sha256"),
-                       "label": f"{row['name']} · {version} · {groups[row['group_id']]['name']} · {row['format'].upper()}"})
-    return answer
+                       "label": " · ".join(dict.fromkeys((title, version, groups[row['group_id']]['name'], row["format"].upper())))})
+    return sorted(answer, key=lambda row: row["label"].casefold())
 
 
 def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
@@ -81,7 +84,7 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
     if not user:
         return [] if multiple else None
     search = st.text_input("Find a saved ligand" if ligand else "Find a saved structure",
-                           placeholder="Name or dataset", key=key + "-find",
+                           placeholder="PDB ID, name or dataset", key=key + "-find",
                            persist_state="session")
     try:
         root = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()

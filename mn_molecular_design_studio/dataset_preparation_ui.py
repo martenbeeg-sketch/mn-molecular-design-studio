@@ -91,11 +91,16 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             history = extend_history((structures[selected].get("context") or {}).get("preparation_history"),
                 sha256(data), changed_sha, [{"label": "Trim structure", "details": settings}])
         if save:
+            from mn_molecular_design_studio.dataset_inventory import structure_accession
+
             filename = Path(record["name"]).stem + "-prepared" + path.suffix
             prepared, = molecule_imports.parse_structure(changed, filename)
             prepared["files"][0].update(label="Prepared structure", derived_from_structure_id=selected,
                                         preparation=settings, preparation_history=history)
-            source_version = (structures[selected].get("context") or {}).get("input_version")
+            source_context = structures[selected].get("context") or {}
+            if accession := structure_accession(source_context, record["metadata"]):
+                prepared["files"][0]["pdb_id"] = accession
+            source_version = source_context.get("input_version")
             if source_version:
                 prepared["files"][0]["input_version"] = {
                     "family": source_version["family"], "label": "Prepared variant · " + changed_sha[:8],

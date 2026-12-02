@@ -598,7 +598,7 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
     if suffix in {".sdf", ".mol"}:
         return parse_sdf(data, filename)
     try:
-        structure = read_coordinate_structure(data, filename)
+        structure, document = read_coordinate_file(data, filename)
         models = list(structure.get_models())
         if not models:
             raise ValueError("No coordinate models were found.")
@@ -655,9 +655,13 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
     if not components:
         raise ValueError("No supported molecular chains were found in the structure.")
     components, _, _ = canonical_components(components)
+    accession = document.get("_entry.id") if suffix in {".cif", ".mmcif"} else document.get("idcode")
+    if isinstance(accession, list):
+        accession = accession[0] if len(accession) == 1 else None
+    reference = {"pdb_id": accession.upper()} if isinstance(accession, str) and re.fullmatch(r"[0-9][A-Za-z0-9]{3}", accession) else {}
     return [{"name": Path(filename).stem, "components": components, "metadata": {}, "model_id": str(model.id),
              "files": [{"name": Path(filename).name, "source_filename": Path(filename).name,
-                        "content": data, "label": "Imported structure", "dimensions": 3,
+                        "content": data, "label": "Imported structure", "dimensions": 3, **reference,
                         **({"coordinate_partner_type": "protein_ligand"} if saw_protein and saw_nonpolymer else {})}]}]
 
 

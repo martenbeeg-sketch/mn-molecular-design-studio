@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 
 SOURCE_LABELS = {
@@ -19,6 +20,12 @@ MEMBER_LABELS = {
     "rna": "RNA",
 }
 COMPLEX_KINDS = ("protein_protein", "protein_ligand", "complex")
+ACCESSION_SEARCH = " || ' ' || ".join(
+    f"coalesce(json_extract({column},'$.{key}'),'')" for column, keys in (
+        ("s.context", ("pdb_id", "target_pdb_id", "source_pdb_id", "target_reference.pdb_id", "input_version.family")),
+        ("mm.metadata", ("pdb_id", "target_pdb_id", "source_pdb_id", "reference_pdb_id")),
+    ) for key in keys
+)
 INPUT_COORDINATES = """coalesce(json_extract(s.context,'$.database_structure_policy'),'')
     NOT IN ('best_docking_pose','best_prediction','accepted_design')
     AND coalesce(json_extract(s.context,'$.saved_selection'),0) <> 1
@@ -114,6 +121,65 @@ def source_kind(group, summary):
     return "imported"
 
 
+def structure_accession(context, metadata):
+    """Use recorded coordinate provenance, with member metadata as a fallback."""
+    from mn_molecular_design_studio.target_registration import reference_context
+
+    for source in (context, {"pdb_id": (context.get("input_version") or {}).get("family")},
+                   {**metadata, "source_pdb_id": metadata.get("reference_pdb_id") or metadata.get("source_pdb_id")}):
+        reference = reference_context(source)["target_reference"]
+        if reference["status"] != "unspecified" or (source.get("target_reference") or {}).get("status") == "conflicting":
+            return reference["pdb_id"]
+    return ""
+
+
+def structure_name(name, accession):
+    if not accession:
+        return name
+    title = re.sub(rf"(?<!\w){re.escape(accession)}(?![A-Za-z0-9])", "", name, flags=re.IGNORECASE)
+    title = " · ".join(part.strip(" -·_:") for part in title.split("·") if part.strip(" -·_:"))
+    return f"{accession} · {title}" if title else accession
+
+
+def structure_title(name, label, context, accession):
+    # Older recovered docking labels were based on collection names. Use the
+    # actual target recorded for the exact coordinates when those labels differ.
+    if (context.get("pdb_provenance") or {}).get("basis") == "recorded_target_checksum":
+        name = " · ".join(part for part in name.split(" · ") if not re.fullmatch(r"[0-9][A-Za-z0-9]{3}", part))
+    if name.casefold() in {"content", "receptor", "target"} or re.fullmatch(r"target-[a-f0-9]+", name):
+        name = label
+    return structure_name(name, accession)
+
+
+def structure_entries(database, groups, *, member_kinds=()):
+    """Read coordinate-backed entries from authorized input collections in one query."""
+    if not groups:
+        return []
+    group_ids = [group["id"] for group in groups]
+    captured = [group["id"] for group in groups if filtered_project_inputs(group)]
+    member_kind = member_kind_sql()
+    with database.connection() as connection:
+        rows = connection.execute(f"""
+            SELECT s.id,s.molecule_id,s.group_id,s.context,s.label,mm.name,mm.metadata
+            FROM molecule_structures s JOIN molecule_members mm ON mm.group_id=s.group_id AND mm.molecule_id=s.molecule_id
+            JOIN molecules m ON m.id=s.molecule_id
+            WHERE s.group_id IN (SELECT value FROM json_each(?))
+              AND lower(s.format) IN ('pdb','ent','cif','mmcif') AND ({INPUT_COORDINATES})
+              AND (s.group_id NOT IN (SELECT value FROM json_each(?)) OR ({PROJECT_REPRESENTATION}))
+              AND (?='[]' OR ({member_kind}) IN (SELECT value FROM json_each(?)))
+            ORDER BY s.created_at DESC,s.id
+        """, (json.dumps(group_ids), json.dumps(captured), json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
+    entries = []
+    for row in rows:
+        context = json.loads(row["context"])
+        accession = structure_accession(context, json.loads(row["metadata"]))
+        label = (context.get("input_version") or {}).get("label") or row["label"]
+        entries.append({"group_id": row["group_id"], "molecule_id": row["molecule_id"], "structure_id": row["id"],
+            "accession": accession, "name": structure_title(row["name"], label, context, accession), "version": label,
+            "digest": context.get("portable_sha256") or context.get("content_sha256") or context.get("sha256") or row["id"]})
+    return entries
+
+
 def matches_group_search(connection, group, query):
     """Search group labels and structure/member names within the authorized group."""
     if not query:
@@ -123,9 +189,7 @@ def matches_group_search(connection, group, query):
     terms = [term for term in query.casefold().split() if term not in searchable]
     if not terms:
         return True
-    match = """lower(mm.name || ' ' || coalesce(json_extract(mm.metadata,'$.pdb_id'),'') || ' ' ||
-        coalesce(json_extract(mm.metadata,'$.target_pdb_id'),'') || ' ' ||
-        coalesce(json_extract(s.context,'$.target_pdb_id'),'') || ' ' || coalesce(s.label,'') || ' ' ||
+    match = f"""lower(mm.name || ' ' || {ACCESSION_SEARCH} || ' ' || coalesce(s.label,'') || ' ' ||
         coalesce(json_extract(s.context,'$.source_filename'),'')) LIKE ?"""
     project_only = filtered_project_inputs(group)
     structure_scope = f"AND ({PROJECT_REPRESENTATION})" if project_only else ""

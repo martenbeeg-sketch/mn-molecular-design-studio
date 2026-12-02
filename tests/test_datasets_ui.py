@@ -1,6 +1,7 @@
 from streamlit.testing.v1 import AppTest
 
-from mn_molecular_design_studio import datasets, workspace
+from mn_molecular_design_studio import datasets, molecule_imports, workspace
+from mn_molecular_design_studio.dataset_structure_input import options
 from mn_molecular_design_studio.datasets_ui import dataset_tree
 from test_database_browser import USER, database
 from test_database_workspace import _app, _library, _select_rows
@@ -82,6 +83,42 @@ def test_project_tree_uses_project_identity_not_identical_display_names():
         {"id": "first", "name": "Research"}, {"id": "second", "name": "Research"}])
     assert len(nodes) == 2 and nodes[0]["id"] != nodes[1]["id"]
     assert len(choices) == 2 and set(choices.values()) == {"dataset"}
+
+
+def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_inputs(database, monkeypatch):
+    from test_molecular_database_policy import _pdb_acd
+
+    data = ("HEADER    REFERENCE PROTEIN".ljust(62) + "1MEL\n" + _pdb_acd()).encode()
+    original, = molecule_imports.parse_structure(data, "original.pdb")
+    assert original["files"][0]["pdb_id"] == "1MEL"
+    imported = database.import_records(USER, [original], name="Protein Library")
+    project = workspace.create_project("Reference analysis", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    historical, = molecule_imports.parse_structure(data + b"\n", "prepared.pdb")
+    historical["files"][0].update(label="Prepared receptor", input_role="target")
+    recovered = database.import_records(USER, [historical], name="Tool inputs", project_id=project["id"],
+        import_method="tool_inputs", origin={"type": "job", "collection_kind": "inputs"})
+    dispatched = set()
+
+    def select_prepared(nodes, **kwargs):
+        pdb = next(node for node in nodes if node["label"] == "1MEL")
+        assert [node["label"] for node in pdb["children"]] == ["1MEL · original", "1MEL · prepared"]
+        if not dispatched:
+            dispatched.add(True)
+            return {"token": "select-prepared", "selectedId": pdb["children"][1]["id"]}
+        assert kwargs["selected_id"] == pdb["children"][1]["id"]
+
+    monkeypatch.setattr("mn_molecular_design_studio.datasets_ui.render_tree", select_prepared)
+    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    assert not app.exception
+    assert app.session_state["datasets-selected"] == recovered["group_id"]
+    table = next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id)
+    assert table.value["PDB ID"].tolist() == ["1MEL"]
+    expected, = datasets.DatasetView(database, recovered["group_id"]).list_molecules(USER)["items"][0]["structures"]
+    assert any(box.label == "Saved structure" and box.value == expected["id"] for box in app.selectbox)
+    assert all(row["label"].startswith("1MEL ·") for row in options(database, USER, search="1mel"))
+    assert len(options(database, USER, search="1mel")) == 2
+    assert imported["group_id"] != recovered["group_id"]
 
 
 def test_data_browser_has_a_visible_handoff_instead_of_a_competing_input_importer(database, monkeypatch):
