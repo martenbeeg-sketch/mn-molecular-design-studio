@@ -28,7 +28,8 @@ INPUT_COORDINATES = """coalesce(json_extract(s.context,'$.database_structure_pol
 # as a target can also have predictions, so molecule-level roles are insufficient.
 PROJECT_REPRESENTATION = """
     lower(s.format) IN ('pdb','ent','cif','mmcif')
-    AND json_extract(s.context,'$.input_role') IN ('target','receptor','source_structure')
+    AND (json_extract(s.context,'$.input_role') IN ('target','receptor','source_structure')
+         OR json_extract(s.context,'$.database_structure_policy')='docking_receptor')
     AND json_extract(s.context,'$.structural_reference') IS NOT 0
     AND (coalesce(json_extract(s.context,'$.portable_sha256'),json_extract(s.context,'$.sha256'),
                   json_extract(s.context,'$.content_sha256'),'') <> '' OR instr(s.path,'/molecular_files/') > 0)

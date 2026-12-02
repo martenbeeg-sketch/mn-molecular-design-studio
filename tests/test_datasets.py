@@ -272,7 +272,10 @@ def test_catalog_separates_result_collections_from_imports_and_proven_project_st
     target = parse_structure(_pdb_acd().encode(), "3XYZ-target.pdb")[0]
     target["files"][0]["input_role"] = "target"
     crop = {**target["files"][0], "name": "prediction.pdb", "input_role": "prediction_system"}
-    target["files"].extend([crop, {**target["files"][0], "label": "Same bytes captured again"}])
+    receptor = {**target["files"][0], "name": "docking receptor.pdb", "label": "Docking receptor",
+                "content": target["files"][0]["content"] + b"\n", "database_structure_policy": "docking_receptor"}
+    receptor.pop("input_role")
+    target["files"].extend([crop, receptor, {**target["files"][0], "label": "Same bytes captured again"}])
     captured = database.import_records(ADMIN, [target, *records], name="Tool inputs",
         project_id=project_id, import_method="tool_inputs", origin={"type": "job", "collection_kind": "inputs"})["group_id"]
 
@@ -284,8 +287,11 @@ def test_catalog_separates_result_collections_from_imports_and_proven_project_st
     assert group["id"] == captured and group["molecule_count"] == 1
     view = datasets.DatasetView(database, captured)
     record, = view.list_molecules(ADMIN)["items"]
-    structure, = record["structures"]
-    assert structure["context"]["input_role"] == "target"
+    assert len(record["structures"]) == 2
+    assert any(item["context"].get("input_role") == "target" for item in record["structures"])
+    docking, = [item for item in record["structures"]
+                if item["context"].get("database_structure_policy") == "docking_receptor"]
+    assert view.structure_file(ADMIN, docking["id"]).read_bytes() == receptor["content"]
     with database.connection() as connection:
         (prediction,) = connection.execute("SELECT id FROM molecule_structures WHERE group_id=? "
             "AND json_extract(context,'$.input_role')='prediction_system'", (captured,)).fetchone()
