@@ -84,7 +84,6 @@ def render_datasets(user, projects, *, database=None, submit=None):
         database = ReadOnlyLibrary(Path(configured) if configured else None)
     read_only = read_only_workspace()
     st.title("Datasets")
-    st.caption("Import and inspect reusable molecular inputs and their preparation history.")
     from mn_molecular_design_studio.entity_properties_ui import render_folder_properties, render_notice, render_record_properties
     render_notice()
     if return_to := st.session_state.get("dataset-import-return"):
@@ -93,6 +92,41 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.session_state.pop("dataset-import-return", None)
             st.session_state.pop("molecular-import-open", None)
             st.rerun()
+
+    view_key = "datasets-view"
+    if next_view := st.session_state.pop("datasets-next-view", ""):
+        st.session_state[view_key] = next_view
+    if st.session_state.get("molecular-import-open"):
+        st.session_state[view_key] = "Imported data"
+    elif requested := st.session_state.get("datasets-open-group"):
+        st.session_state[view_key] = "Imported data"
+        if database.path.is_file():
+            try:
+                saved = datasets.catalog(database, user, source="results")
+            except ERRORS as exc:
+                st.error("Datasets could not be loaded: " + str(exc))
+                return
+            if any(group["id"] == requested for group in saved):
+                st.session_state[view_key] = "Data from results"
+                st.session_state["saved-selection-open"] = requested
+                st.session_state.pop("datasets-open-group", None)
+                st.session_state.pop("datasets-focus-molecule", None)
+    if not st.session_state.get(view_key):
+        st.session_state[view_key] = "Imported data"
+    view_mode = st.segmented_control(
+        "Dataset source", ["Imported data", "Data from results"], key=view_key,
+        selection_mode="single", label_visibility="collapsed",
+    )
+    if view_mode == "Data from results":
+        from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
+
+        if database.path.is_file():
+            render_saved_selections(database, user, projects)
+        else:
+            st.info("No result selections have been saved.")
+        return
+
+    st.caption("Import and inspect reusable molecular inputs and their preparation history.")
     columns = st.columns(5)
     for column, label, kind, icon in zip(
         columns, ("Import structures", "Import proteins", "Import compounds", "Import sequences", "Other formats"),
@@ -165,18 +199,19 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         "My complexes": inventory.COMPLEX_KINDS}
         molecule_type = st.selectbox(
             "Show", [*type_options, "With surface predictions"], key="datasets-molecule-type",
-            on_change=_reset_member_selection,
+            on_change=_reset_member_selection, persist_state="session",
             help="My proteins includes single proteins and protein-only assemblies. My complexes includes assemblies and complexes with ligands.",
         )
         member_kinds = type_options.get(molecule_type, ())
-        query = st.text_input("Find a dataset", placeholder="Dataset, PDB ID or structure name…", key="datasets-query").strip()
+        query = st.text_input("Find a dataset", placeholder="Dataset, PDB ID or structure name…",
+                              key="datasets-query", persist_state="session").strip()
         options = ["", *project_names]
         if st.session_state.get("datasets-project") not in options:
             st.session_state["datasets-project"] = ""
         project = st.selectbox("Project use", options, format_func=lambda value: project_names.get(value, "All datasets — no project required"),
-            key="datasets-project", on_change=_reset_member_selection)
+            key="datasets-project", on_change=_reset_member_selection, persist_state="session")
         by_project = st.selectbox("Organise folders", ["Input type", "Project references"],
-                                  key="datasets-tree-order") == "Project references"
+                                  key="datasets-tree-order", persist_state="session") == "Project references"
         project_groups = [group for group in groups if not project or project in group["project_references"]]
         matching_type = [group for group in project_groups
                          if (not member_kinds or set(member_kinds) & group["member_kinds"].keys())

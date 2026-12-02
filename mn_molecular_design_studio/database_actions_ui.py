@@ -153,6 +153,7 @@ def _selection_dialog(database, user, projects, entries, project_id):
                                                      "from_results": from_results}
         _dismiss_selection()
         if from_results:
+            st.session_state["page"] = "Data Browser"
             st.session_state["data-browser-show-saved-selections"] = True
         else:
             from mn_molecular_design_studio.navigation import open_datasets

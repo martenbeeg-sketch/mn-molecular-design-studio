@@ -101,7 +101,8 @@ def open_project_database(state, project_id):
 
 
 def open_datasets(state, *, project_id="", group_id="", molecule_id=""):
-    state.update({"page": "Datasets", "datasets-project": project_id, "datasets-open-group": group_id,
+    state.update({"page": "Datasets", "datasets-next-view": "Imported data",
+        "datasets-project": project_id, "datasets-open-group": group_id,
         "datasets-focus-molecule": molecule_id, "datasets-query": "", "datasets-member-query": ""})
     state.pop("datasets-page-selection", None)
 

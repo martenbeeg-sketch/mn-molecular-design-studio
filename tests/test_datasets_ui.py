@@ -488,7 +488,13 @@ def test_imported_view_and_saved_result_selections_open_separately(database, mon
     app = _app(database, monkeypatch, inputs=True)
     assert not app.exception
     assert app.session_state["datasets-selected"] == imported["group_id"]
-    assert not any(item.key == "datasets-source" for item in app.radio)
+    assert app.segmented_control(key="datasets-view").value == "Imported data"
+    app.segmented_control(key="datasets-view").set_value("Data from results").run()
+    assert not app.exception
+    assert app.selectbox(key="saved-selection-group").value == result["id"]
+    assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]
+    app.segmented_control(key="datasets-view").set_value("Imported data").run()
+    assert app.session_state["datasets-selected"] == imported["group_id"]
     app = _app(database, monkeypatch)
     app.segmented_control(key="data-browser-view").set_value("Saved selections").run()
     assert not app.exception
