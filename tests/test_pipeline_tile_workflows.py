@@ -180,6 +180,89 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
     assert next(field for field in app.selectbox if field.label == "Matching ligand (SDF)").value
 
 
+def test_openmm_template_selects_dataset_pdb_and_uses_the_prepared_complex(database, monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from mn_molecular_design_studio.pipeline_graph import new_graph, validate_graph
+    from test_ligand_tools import _write_gromacs_inputs
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    with pytest.raises(ValueError, match="Choose a source PDB from Datasets"):
+        validate_graph(new_graph("md_simulation"), require_inputs=True, require_files=False)
+    complex_path, ligand_path = _write_gromacs_inputs(tmp_path)
+    origin = datasets.input_origin(USER)
+    for path in (complex_path, ligand_path):
+        database.import_records(USER, datasets.input_records(molecule_imports.parse_structure(path.read_bytes(), path.name)),
+                                name=f"Saved {path.stem}", origin=origin)
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+st.session_state["_molecular_database_user"] = {USER!r}
+if "graph" not in st.session_state:
+    st.session_state["graph"] = new_graph("md_simulation")
+graph = st.session_state["graph"]
+step = st.session_state.get("step", "tile_complex_prepare")
+node = next(item for item in graph["nodes"] if item["id"] == step)
+values, label, action, _ = render_node_form(node, graph, key=step, render_input=None, owner_id={USER["id"]!r})
+if action == "apply":
+    node["data"]["params"] = values
+""").run()
+    assert not app.exception
+    assert not any(field.label == "Source pdb *" for field in app.text_input)
+    assert not app.text_area
+    complex_picker = next(field for field in app.selectbox if field.label == "Structure to prepare (PDB)")
+    complex_picker.select(complex_picker.options[0]).run()
+    next(field for field in app.checkbox if field.label == "Keep selected residue ranges").set_value(True).run()
+    assert not app.exception
+    assert next(field for field in app.number_input if field.label == "First residue").value == 1
+    app.button(key="tile_complex_prepare-apply").click().run()
+    prep = app.session_state["graph"]["nodes"][0]["data"]["params"]["workflow_parameters"]
+    assert Path(prep["source_pdb"]).read_bytes() == complex_path.read_bytes()
+    assert json.loads(prep["trim_ranges_json"]) == {"A": [1, 1]}
+
+    app.session_state["step"] = "tile_md_openmm"
+    app.run()
+    assert not app.exception
+    assert not any(field.label == "Protein–ligand complex (PDB)" for field in app.selectbox)
+    assert not any(field.label == "Bound ligand residue key" for field in app.text_input)
+    residues = next(field for field in app.selectbox if field.label == "Bound ligand residue")
+    assert residues.options == ["LIG · chain A · residue 501 · 3 heavy atoms"]
+    assert residues.value == "LIG|A|501|_"
+    matching_ligand = next(field for field in app.selectbox if field.label == "Matching ligand (SDF)")
+    matching_ligand.select(matching_ligand.options[0]).run()
+    app.selectbox(key="tile_md_openmm-preparation_protocol").set_value("roe_brooks_2020").run()
+    app.number_input(key="tile_md_openmm-production_ns").set_value(10).run()
+    app.button(key="tile_md_openmm-apply").click().run()
+    graph = app.session_state["graph"]
+    settings = graph["nodes"][1]["data"]["params"]
+    assert settings["workflow_parameters"]["production_ns"] == 10.0
+    assert settings["workflow_parameters"]["preparation_protocol"] == "roe_brooks_2020"
+    assert not any(field in settings["workflow_parameters"] for field in ("complex_pdb", "source_pdb"))
+    validate_graph(graph, require_inputs=True, require_files=False)
+    request = node_request("tile_md_openmm", settings, {
+        "workflow_inputs": {"complex": {"tile_artifact": {"path": "/test/prepared_complex.pdb"}}},
+    }, "MD")
+    assert request["parameters"]["complex_pdb"] == "/test/prepared_complex.pdb"
+    assert request["parameters"]["ligand_sdf"] == settings["workflow_parameters"]["ligand_sdf"]
+    assert Path(request["parameters"]["ligand_sdf"]).is_file()
+
+    app.session_state["step"] = "md_analysis"
+    app.run()
+    assert not app.exception
+    assert app.text_input(key="md_analysis-ligand_selection").value == "resname LIG"
+    assert any(expander.label == "Optional settings" for expander in app.expander)
+    app.text_input(key="md_analysis-end_ns").set_value("-1").run()
+    assert app.button(key="md_analysis-apply").disabled
+    app.session_state["step"] = "results"
+    app.run()
+    assert not app.exception
+    assert any("Review each replica" in message.value for message in app.info)
+
+
 def test_openmm_canvas_exposes_the_standalone_preparation_protocols():
     from streamlit.testing.v1 import AppTest
 

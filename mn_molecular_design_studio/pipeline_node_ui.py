@@ -513,11 +513,11 @@ def _render_workflow_parameter(parameter, value, key):
     from mn_molecular_design_studio.workflow_json_schema import type_schema
 
     name = parameter["name"]
-    label = name.replace("_", " ").capitalize() + (" *" if parameter["required"] else "")
+    label = parameter.get("label", name.replace("_", " ").capitalize()) + (" *" if parameter["required"] else "")
     schema = type_schema(parameter["type"])
     variants = [item for item in schema.get("anyOf", [schema]) if item.get("type") != "null"]
     schema = variants[0] if len(variants) == 1 else {}
-    kwargs = {"key": key + "-" + name, "help": f"Workflow field: {name} ({parameter['type']})"}
+    kwargs = {"key": key + "-" + name, "help": parameter.get("help", f"Workflow field: {name} ({parameter['type']})")}
     if options := schema.get("enum"):
         return st.selectbox(label, options, index=options.index(value) if value in options else None,
                             format_func=str, **kwargs)
@@ -548,12 +548,16 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
     )
 
-    parents = {item["id"]: item["data"]["label"] for item in graph["nodes"]}
+    parents = {item["id"]: item["data"] for item in graph["nodes"]}
     sources = {}
+    prepared_source = None
     for edge in graph["edges"]:
         if edge["target"] == node["id"] and edge["source"] in parents:
+            parent = parents[edge["source"]]
             for name in connected_parameter_names(tile, edge.get("targetHandle", "in")):
-                sources[name] = parents[edge["source"]]
+                sources[name] = parent["label"]
+                if name == "complex_pdb" and parent.get("kind") == "tile_complex_prepare":
+                    prepared_source = parent.get("params", {}).get("workflow_parameters", {}).get("source_pdb") or ""
     amber_source = sources.get("prepared_amber_system_file") if tile.workflow == "ligand.md.openmm" else None
     if amber_source:
         with st.container(border=True):
@@ -564,7 +568,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.container(border=True):
             st.markdown("**Supplied by connections**")
             for name, label in sorted(sources.items()):
-                st.caption(f"{name.replace('_', ' ').capitalize()} · {label}")
+                input_label = {"complex_pdb": "Prepared complex (PDB)", "ligand_sdf": "Matching ligand (SDF)"}
+                st.caption(f"{input_label.get(name, name.replace('_', ' ').capitalize())} · {label}")
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
                    if parameter["name"] not in sources]
@@ -590,13 +595,30 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     values = dict(settings)
     ready = True
+    if tile.workflow == "ligand.complex.prepare":
+        from mn_molecular_design_studio.complex_preparation_ui import render_preparation_settings
+        from mn_molecular_design_studio.md_pipeline_inputs_ui import select_md_dataset_input
+
+        with st.container(border=True):
+            st.markdown("**Source structure**")
+            source = select_md_dataset_input(
+                values, "source_pdb", "Structure to prepare (PDB)", ("pdb", "ent"), project_id=project_id, key=key,
+                help="Select a protein–ligand complex registered in Datasets.",
+            )
+        try:
+            pdb_data = source.read_text(encoding="utf-8", errors="replace") if source is not None else ""
+        except OSError as exc:
+            st.error(f"Could not read the selected PDB: {exc}")
+            return values, False
+        return render_preparation_settings(pdb_data, values, key=key)
+
     if tile.workflow in {"ligand.md.prepare_amber", "ligand.md.openmm", "ligand.md.gromacs"}:
         from mn_molecular_design_studio.md_pipeline_inputs_ui import (
             MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs,
         )
 
         if not amber_source:
-            ready = render_inputs(values, sources, key=key, project_id=project_id)
+            ready = render_inputs(values, sources, key=key, project_id=project_id, prepared_source=prepared_source)
         if tile.workflow == "ligand.md.prepare_amber":
             downstream_ids = {edge["target"] for edge in graph["edges"] if edge["source"] == node["id"]
                               and edge.get("targetHandle") == "amber_system"}
@@ -621,10 +643,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             managed_fields.update(("preparation_protocol", "preparation_recipe"))
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
     if tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
-        values["replica_count"] = st.number_input("Replicas", min_value=1, max_value=16,
+        duration, replicas = st.columns(2)
+        production = next(parameter for parameter in descriptors if parameter["name"] == "production_ns")
+        with duration:
+            values["production_ns"] = _render_workflow_parameter(
+                {**production, "label": "Production duration (ns)",
+                 "help": "Time simulated in each replica after equilibration."},
+                values.get("production_ns", production["default"]), key)
+        values["replica_count"] = replicas.number_input("Replicas", min_value=1, max_value=16,
             value=int(settings.get("replica_count", 1)), step=1, key=f"{key}-replicas",
             help="Replicas share one prepared system and one Results entry. Connected MD Analysis runs on each trajectory.")
-        descriptors = [parameter for parameter in descriptors if parameter["name"] != "replica_count"]
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in {"production_ns", "replica_count"}]
         if values["replica_count"] > 1:
             for parameter in descriptors:
                 if parameter["name"] == "gpu_device":
@@ -1487,7 +1516,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             _render_connection_card(node, graph)
             if kind == "rfd3":
                 st.caption("Protein binder design · the connected Target block provides structure, chains and hotspots.")
-            primary = [f for f in spec["fields"] if f.get("section")=="basic" or spec["category"]=="Analysis"]
+            primary = [f for f in spec["fields"] if f.get("section") == "basic"
+                       or (spec["category"] == "Analysis" and kind != "md_analysis")]
             optional = [f for f in spec["fields"] if f not in primary]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
@@ -1640,8 +1670,21 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if kind == "af2":
                 from mn_molecular_design_studio.prediction_configuration import AF2_MODES
                 st.caption(AF2_MODES[values.get("af2_validation_mode", "conditioned_self_consistency")])
+            if kind == "md_analysis":
+                from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
+
+                try:
+                    validate_analysis_parameters(values)
+                except ValueError as exc:
+                    st.error(str(exc))
+                    ready = False
             if kind == "results":
-                st.info("Collect candidate structures and metrics from the connected branches. Existing results remain available when you edit the pipeline.")
+                parents, _ = _connected_inputs(graph, node["id"])
+                if any(port["type"] in {"md_analysis", "md_trajectory"}
+                       for parent in parents for port in NODE_CATALOG[parent["data"]["kind"]]["outputs"]):
+                    st.info("Collect trajectories and analysis from the connected MD steps. Review each replica in the pipeline run’s Results.")
+                else:
+                    st.info("Collect candidate structures and metrics from the connected branches. Existing results remain available when you edit the pipeline.")
             if kind == "campaign_stop":
                 st.info("This node uses the upstream Shared scientific filters policy to configure the existing native distributed campaign controller. The campaign stops at the first reached limit: passing-design target, maximum design attempts, runtime, or absolute deadline.")
                 st.caption("Native jobs retain their engine settings, job identities, retries and recovery. Designs per native job is separate from the model's internal GPU microbatch. Rejected structures remain on their producing workstation when the RFD4 accepted-only transfer path is available.")

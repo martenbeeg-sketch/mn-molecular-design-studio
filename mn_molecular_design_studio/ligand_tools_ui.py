@@ -255,146 +255,11 @@ def _render_complex_preparation_setup(
             source_content = pending_path.read_bytes()
         except OSError as exc:
             st.error(f"Could not read the preloaded structure: {exc}")
-    pdb_data = ""
-    chain_ranges: dict[str, dict[str, Any]] = {}
-    if source_content is not None:
-        try:
-            pdb_data = source_content.decode("utf-8")
-            chain_ranges = ligand_tools._pdb_polymer_chain_ranges(pdb_data)
-        except (UnicodeDecodeError, ValueError) as exc:
-            st.error(f"Could not read the complex PDB: {exc}")
-    if not chain_ranges and source_content is not None:
-        st.warning("No canonical protein chains with readable residue numbers were found.")
+    from mn_molecular_design_studio.complex_preparation_ui import render_preparation_settings
 
-    st.subheader("Protein repair")
-    repair = st.checkbox(
-        "Repair missing atoms and eligible internal gaps",
-        value=True,
-        key=f"ligand-complex-repair-{workflow_id}",
-        help="Uses Studio's bundled MODELLER/PDBFixer preparation workflow. Missing terminal residues are left unchanged unless you add a C-terminal sequence below.",
-    )
-    repair_cols = st.columns(3)
-    map_modified = repair_cols[0].checkbox(
-        "Map supported modified residues",
-        value=True,
-        disabled=not repair,
-        key=f"ligand-complex-map-modified-{workflow_id}",
-    )
-    skip_terminal = repair_cols[1].checkbox(
-        "Skip missing terminal residues",
-        value=True,
-        disabled=not repair,
-        key=f"ligand-complex-skip-terminal-{workflow_id}",
-    )
-    max_gap = int(
-        repair_cols[2].number_input(
-            "Largest internal gap to rebuild",
-            min_value=0,
-            max_value=100,
-            value=15,
-            step=1,
-            disabled=not repair,
-            key=f"ligand-complex-max-gap-{workflow_id}",
-        )
-    )
-
-    st.subheader("Optional C-terminal extension")
-    add_terminal = st.checkbox(
-        "Append a modeled sequence to a protein chain",
-        value=False,
-        key=f"ligand-complex-add-terminal-{workflow_id}",
-    )
-    extension_chain = ""
-    extension_sequence = ""
-    extension_models = 10
-    if add_terminal and chain_ranges:
-        extension_cols = st.columns(3)
-        chains = list(chain_ranges)
-        extension_chain = extension_cols[0].selectbox(
-            "Chain to extend",
-            chains,
-            format_func=lambda chain: "Blank chain" if chain == "_" else chain,
-            key=f"ligand-complex-extension-chain-{workflow_id}",
-        )
-        extension_sequence = extension_cols[1].text_input(
-            "Residues to append",
-            placeholder="e.g. GSG",
-            help="Canonical one-letter amino-acid codes, up to 30 residues.",
-            key=f"ligand-complex-extension-sequence-{workflow_id}",
-        ).strip().upper()
-        extension_models = int(
-            extension_cols[2].number_input(
-                "MODELLER conformations",
-                min_value=1,
-                max_value=50,
-                value=10,
-                step=1,
-                key=f"ligand-complex-extension-models-{workflow_id}",
-            )
-        )
-
-    st.subheader("Optional chain trimming")
-    trim_protein = st.checkbox(
-        "Keep selected residue ranges and trim the rest",
-        value=False,
-        key=f"ligand-complex-trim-{workflow_id}",
-        help="Trimming keeps the selected protein ranges and retains the complex ligand and other non-water heterogens.",
-    )
-    trim_ranges: dict[str, list[int]] = {}
-    if trim_protein and chain_ranges:
-        for chain, row in chain_ranges.items():
-            st.markdown(f"**Chain {'(blank)' if chain == '_' else chain}**")
-            columns = st.columns(3)
-            keep_chain = columns[0].checkbox(
-                "Keep this chain",
-                value=True,
-                key=f"ligand-complex-keep-chain-{workflow_id}-{chain}",
-            )
-            minimum, source_end = int(row["start"]), int(row["end"])
-            extra = len(extension_sequence) if add_terminal and chain == extension_chain else 0
-            maximum = source_end + extra
-            start = int(
-                columns[1].number_input(
-                    "First residue",
-                    min_value=minimum,
-                    max_value=maximum,
-                    value=minimum,
-                    step=1,
-                    key=f"ligand-complex-trim-start-{workflow_id}-{chain}",
-                )
-            )
-            end = int(
-                columns[2].number_input(
-                    "Last residue",
-                    min_value=minimum,
-                    max_value=maximum,
-                    value=maximum,
-                    step=1,
-                    key=f"ligand-complex-trim-end-{workflow_id}-{chain}",
-                )
-            )
-            if keep_chain:
-                trim_ranges[chain] = [start, end]
-
-    project_settings = project_id
-    trim_json = json.dumps(trim_ranges, sort_keys=True) if trim_ranges else ""
-    parameters = {
-        "repair": repair,
-        "map_modified_residues": map_modified,
-        "skip_terminal_missing_residues": skip_terminal,
-        "max_internal_gap": max_gap,
-        "extension_chain": extension_chain,
-        "extension_sequence": extension_sequence,
-        "extension_models": extension_models,
-        "trim_ranges_json": trim_json,
-    }
-    if source_content is not None:
-        st.caption(f"Detected protein chains: {', '.join('blank' if key == '_' else key for key in chain_ranges)}")
-    disabled = not project_id or source_content is None or not readiness["ready"] or not chain_ranges
-    if add_terminal and not extension_sequence:
-        disabled = True
-    if trim_protein and not trim_ranges:
-        disabled = True
+    pdb_data = source_content.decode("utf-8", errors="replace") if source_content is not None else ""
+    parameters, ready = render_preparation_settings(pdb_data, {}, key=f"ligand-complex-{workflow_id}")
+    disabled = not project_id or not pdb_data or not readiness["ready"] or not ready
     if st.button(
         "Prepare complex",
         type="primary",
@@ -406,7 +271,7 @@ def _render_complex_preparation_setup(
             previous_run_id = previous_job.get("run_id") if isinstance(previous_job, dict) else None
             source_path = _save_target_upload(owner_id, source_name, source_content)
             parameters["source_pdb"] = str(source_path)
-            submit(schema, workflow_id, parameters, str(project_settings), {}, title)
+            submit(schema, workflow_id, parameters, str(project_id), {}, title)
             current_job = st.session_state.get("last_submitted_job") or {}
             if isinstance(current_job, dict) and current_job.get("run_id") and current_job.get("run_id") != previous_run_id:
                 st.session_state.pop("ligand-complex-prepare-pending-source", None)

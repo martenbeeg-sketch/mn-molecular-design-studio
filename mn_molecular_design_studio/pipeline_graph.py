@@ -201,7 +201,7 @@ NODE_CATALOG = {
         field("protein_selection", "Protein atom selection (MDTraj)", "protein", kind="text", section="basic"),
         field("stride", "Frame stride", 1, minimum=1, maximum=100000, section="basic"),
         field("start_ns", "Window start (ns)", 0., minimum=0., section="basic"),
-        field("end_ns", "Window end (ns; blank = last frame)", "", kind="text"),
+        field("end_ns", "Window end (ns, blank for last frame)", "", kind="text", section="basic"),
         field("contact_cutoff_angstrom", "Geometric contact cutoff (Å)", 4.5, minimum=.1, maximum=20.),
         field("pbc_mode", "Periodic-boundary handling", "auto", kind="select", options=["auto", "require", "none"]),
         field("dcd_frame_interval_ps", "DCD timing override: interval (ps)", "", kind="text"),
@@ -3146,6 +3146,7 @@ NODE_CATALOG["ligand_sdf_input"]["modalities"] = ["Ligand"]
 # SAbR already runs in the graph executor and annotates the input structures.
 NODE_CATALOG["sabr"]["workflow_aliases"] = ["analysis.sabr"]
 _MD_STEP_DESCRIPTIONS = {
+    "tile_complex_prepare": "Select a protein–ligand PDB from Datasets, then repair or trim the protein for simulation.",
     "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
     "tile_md_openmm": "Equilibrate the system and run production MD. Use a connected Amber system or prepare the complex and ligand here.",
 }
