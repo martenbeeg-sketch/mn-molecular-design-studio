@@ -86,7 +86,7 @@ def test_project_tree_uses_project_identity_not_identical_display_names():
 
 
 def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_inputs(database, monkeypatch):
-    from test_molecular_database_policy import _pdb_acd
+    from test_molecular_database_policy import _pdb_acd, _pdb_acd_efg_complex
 
     data = ("HEADER    REFERENCE PROTEIN".ljust(62) + "1MEL\n" + _pdb_acd()).encode()
     original, = molecule_imports.parse_structure(data, "original.pdb")
@@ -96,7 +96,12 @@ def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_
     monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
     historical, = molecule_imports.parse_structure(data + b"\n", "prepared.pdb")
     historical["files"][0].update(label="Prepared receptor", input_role="target")
-    recovered = database.import_records(USER, [historical], name="Tool inputs", project_id=project["id"],
+    shared_member, = molecule_imports.parse_structure(data.replace(b"1MEL", b"2GHI"), "other-accession.pdb")
+    historical["files"].append({**shared_member["files"][0], "label": "2GHI receptor", "input_role": "target"})
+    other_complex, = molecule_imports.parse_structure(
+        ("HEADER    REFERENCE COMPLEX".ljust(62) + "2GHI\n" + _pdb_acd_efg_complex()).encode(), "other-complex.pdb")
+    other_complex["files"][0].update(label="2GHI complex", input_role="target")
+    recovered = database.import_records(USER, [historical, other_complex], name="Tool inputs", project_id=project["id"],
         import_method="tool_inputs", origin={"type": "job", "collection_kind": "inputs"})
     dispatched = set()
 
@@ -114,8 +119,13 @@ def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_
     assert app.session_state["datasets-selected"] == recovered["group_id"]
     table = next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id)
     assert table.value["PDB ID"].tolist() == ["1MEL"]
-    expected, = datasets.DatasetView(database, recovered["group_id"]).list_molecules(USER)["items"][0]["structures"]
-    assert any(box.label == "Saved structure" and box.value == expected["id"] for box in app.selectbox)
+    assert table.value["Structures"].tolist() == [1]
+    saved = next(box for box in app.selectbox if box.label == "Saved structure")
+    assert saved.options == ["Prepared receptor"]
+    group_view = datasets.DatasetView(database, recovered["group_id"])
+    expected, = [item for record in group_view.list_molecules(USER)["items"] for item in record["structures"]
+                if item["context"].get("pdb_id") == "1MEL"]
+    assert saved.value == expected["id"]
     assert all(row["label"].startswith("1MEL ·") for row in options(database, USER, search="1mel"))
     assert len(options(database, USER, search="1mel")) == 2
     assert imported["group_id"] != recovered["group_id"]

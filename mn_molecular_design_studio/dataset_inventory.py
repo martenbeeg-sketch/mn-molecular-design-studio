@@ -151,24 +151,25 @@ def structure_title(name, label, context, accession):
     return structure_name(name, accession)
 
 
-def structure_entries(database, groups, *, member_kinds=()):
+def structure_entries(database, groups, *, member_kinds=(), include_ligands=False):
     """Read coordinate-backed entries from authorized input collections in one query."""
     if not groups:
         return []
     group_ids = [group["id"] for group in groups]
     captured = [group["id"] for group in groups if filtered_project_inputs(group)]
     member_kind = member_kind_sql()
+    formats = ("pdb", "ent", "cif", "mmcif", "sdf", "mol") if include_ligands else ("pdb", "ent", "cif", "mmcif")
     with database.connection() as connection:
         rows = connection.execute(f"""
             SELECT s.id,s.molecule_id,s.group_id,s.context,s.label,mm.name,mm.metadata
             FROM molecule_structures s JOIN molecule_members mm ON mm.group_id=s.group_id AND mm.molecule_id=s.molecule_id
             JOIN molecules m ON m.id=s.molecule_id
             WHERE s.group_id IN (SELECT value FROM json_each(?))
-              AND lower(s.format) IN ('pdb','ent','cif','mmcif') AND ({INPUT_COORDINATES})
+              AND lower(s.format) IN (SELECT value FROM json_each(?)) AND ({INPUT_COORDINATES})
               AND (s.group_id NOT IN (SELECT value FROM json_each(?)) OR ({PROJECT_REPRESENTATION}))
               AND (?='[]' OR ({member_kind}) IN (SELECT value FROM json_each(?)))
             ORDER BY s.created_at DESC,s.id
-        """, (json.dumps(group_ids), json.dumps(captured), json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
+        """, (json.dumps(group_ids), json.dumps(formats), json.dumps(captured), json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
     entries = []
     for row in rows:
         context = json.loads(row["context"])
@@ -178,6 +179,16 @@ def structure_entries(database, groups, *, member_kinds=()):
             "accession": accession, "name": structure_title(row["name"], label, context, accession), "version": label,
             "digest": context.get("portable_sha256") or context.get("content_sha256") or context.get("sha256") or row["id"]})
     return entries
+
+
+def accession_entries(database, group, selected):
+    """Keep the chosen file and variants explicitly linked to its accession."""
+    entries = {(selected["molecule_id"], selected["digest"]): selected}
+    if accession := selected["accession"]:
+        for entry in structure_entries(database, [group], include_ligands=True):
+            if entry["accession"] == accession:
+                entries.setdefault((entry["molecule_id"], entry["digest"]), entry)
+    return list(entries.values())
 
 
 def matches_group_search(connection, group, query):

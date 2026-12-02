@@ -316,15 +316,20 @@ def render_datasets(user, projects, *, database=None, submit=None):
                           args=("datasets-project", ""))
         return
     group = lookup[selected]
-    view = datasets.DatasetView(database, selected)
     surface_members = surface.get(selected, {})
+    scoped_entries = inventory.accession_entries(database, group, coordinate_entry) if coordinate_entry.get("structure_id") else []
+    by_structure = {entry["structure_id"]: entry for entry in scoped_entries}
+    view = datasets.DatasetView(database, selected, structure_ids=list(by_structure) if scoped_entries else None)
+    if scoped_entries:
+        surface_members = {molecule_id: matches for molecule_id, counts in surface_members.items()
+            if (matches := {identifier: count for identifier, count in counts.items() if identifier in by_structure})}
     managed_dataset = datasets.is_dataset(group)
     with middle:
         st.markdown("### " + coordinate_entry.get("name", group["name"]))
         access = "Private to its owner" if not group["project_id"] else "Shared through its original project: " + project_names.get(group["project_id"], "Project")
-        st.caption(f"{group['molecule_count']:,} members · {access}")
-        if group["surface_count"]:
-            st.caption(f"{group['surface_count']} attached surface predictions")
+        st.caption(access if scoped_entries else f"{group['molecule_count']:,} members · {access}")
+        if surface_count := sum(sum(counts.values()) for counts in surface_members.values()):
+            st.caption(f"{surface_count} attached surface predictions")
         if group.get("category") in {"Small-molecule libraries", "Empty datasets", "Mixed molecular datasets"}:
             from mn_molecular_design_studio.compound_import_history_ui import render_import_history
 
@@ -342,7 +347,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if request and request["group"]["id"] == selected:
             _reference_dialog(database, user, projects, request)
         member_query = st.text_input("Find a member", placeholder="Compound ID, name, sequence or SMILES…", key="datasets-member-query")
-        signature = hashlib.sha256(json.dumps([selected, member_query, molecule_type]).encode()).hexdigest()[:20]
+        scope_id = coordinate_entry.get("structure_id", "")
+        signature = hashlib.sha256(json.dumps([selected, scope_id, member_query, molecule_type]).encode()).hexdigest()[:20]
         page_key = "datasets-member-page-" + signature
         page = int(st.number_input("Member page", min_value=1, step=1, key=page_key))
         listing = view.list_molecules(
@@ -350,15 +356,25 @@ def render_datasets(user, projects, *, database=None, submit=None):
             molecule_ids=list(surface_members) if molecule_type == "With surface predictions" else None,
         )
         records = listing["items"]
-        context = (selected, member_query, page, molecule_type)
+        context = (selected, scope_id, member_query, page, molecule_type)
         retained = st.session_state.get("datasets-page-selection") or {}
         selected_ids = retained.get("ids", []) if retained.get("context") == context else []
-        accessions = {record["id"]: ", ".join(sorted({accession for item in record["structures"]
-            if (accession := inventory.structure_accession(item["context"], record["metadata"]))})) for record in records}
+        accessions, names = {}, {}
+        if scoped_entries:
+            accession = coordinate_entry["accession"]
+            for record in records:
+                entry = coordinate_entry if record["id"] == coordinate_entry["molecule_id"] else by_structure[record["structures"][0]["id"]]
+                accessions[record["id"]] = accession
+                names[record["id"]] = entry["name"].removeprefix(accession + " · ")
+        else:
+            for record in records:
+                names[record["id"]] = record["name"]
+                accessions[record["id"]] = ", ".join(sorted({accession for item in record["structures"]
+                    if (accession := inventory.structure_accession(item["context"], record["metadata"]))}))
         show_accession = any(accessions.values())
         table = st.dataframe([{
             **({"PDB ID": accessions[record["id"]]} if show_accession else {}),
-            "Name": record["name"], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
+            "Name": names[record["id"]], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
             "Sequence / SMILES": " : ".join(component.get("sequence") or component.get("smiles") or component.get("ccd", "") for component in record["components"]),
             "Structures": len(record["structures"]),
             **({"Surface predictions": sum(surface_members.get(record["id"], {}).values())} if surface_members else {}),

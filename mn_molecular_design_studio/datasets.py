@@ -191,12 +191,25 @@ def display_labels(groups, projects):
 class DatasetView:
     input_only = True
 
-    def __init__(self, database, group_id, *, saved_results=False):
+    def __init__(self, database, group_id, *, saved_results=False, structure_ids=None):
         self.database = database
         self.saved_results = saved_results
         self.group_id = group_id
         self.root = database.root
         self.path = database.path
+        self._selected_structures = None if structure_ids is None else json.dumps(sorted(set(structure_ids)))
+
+    def _structure_scope(self, project_inputs, *, input_only):
+        from mn_molecular_design_studio import dataset_inventory as inventory
+
+        scope = f" AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
+        if input_only:
+            scope += f" AND ({inventory.INPUT_COORDINATES})"
+        parameters = ()
+        if self._selected_structures is not None:
+            scope += " AND s.id IN (SELECT value FROM json_each(?))"
+            parameters = (self._selected_structures,)
+        return scope, parameters
 
     def list_molecules(self, user, **kwargs):
         from mn_molecular_design_studio import dataset_inventory as inventory
@@ -207,10 +220,15 @@ class DatasetView:
         if not 1 <= limit <= 100_000 or offset < 0:
             raise ValueError("Invalid dataset page size or offset.")
         project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        scope, scope_parameters = self._structure_scope(project_inputs, input_only=not self.saved_results)
         member_kind = inventory.member_kind_sql(project_inputs=project_inputs)
         clause, parameters = "mm.group_id=?", [self.group_id]
         if project_inputs:
             clause += " AND (" + inventory.PROJECT_MEMBER + ")"
+        if self._selected_structures is not None:
+            clause += (" AND EXISTS (SELECT 1 FROM molecule_structures s "
+                       "WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id" + scope + ")")
+            parameters.extend(scope_parameters)
         if kinds := kwargs.get("member_kinds"):
             clause += f" AND ({member_kind}) IN (SELECT value FROM json_each(?))"
             parameters.append(json.dumps(list(kinds)))
@@ -222,11 +240,10 @@ class DatasetView:
             labels = visible_records(connection, {group["id"]: group})
             if kwargs.get("query"):
                 needle = "%" + kwargs["query"] + "%"
-                structure_scope = f"AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
                 match = (f"mm.name LIKE ? OR mm.components LIKE ? OR mm.metadata LIKE ? OR EXISTS (SELECT 1 "
                          f"FROM molecule_structures s WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id "
-                         f"{structure_scope} AND (s.label LIKE ? OR json_extract(s.context,'$.source_filename') LIKE ?))")
-                parameters.extend([needle] * 5)
+                         f"{scope} AND (s.label LIKE ? OR json_extract(s.context,'$.source_filename') LIKE ?))")
+                parameters.extend((needle, needle, needle, *scope_parameters, needle, needle))
                 if labels:
                     connection.create_function("studio_component_id", 1, component_id, deterministic=True)
                     connection.create_function("studio_dataset_entry", 1, lambda identifier: entry_subject(group, identifier), deterministic=True)
@@ -245,15 +262,10 @@ class DatasetView:
                 "structures": [], "sources": [], "scores": {}, "score_sources": {}, "observations": [], "selected_evaluation": None}
                 for row in rows}
             selected = json.dumps(list(records))
-            scope = ""
-            if project_inputs:
-                scope += f" AND ({inventory.PROJECT_REPRESENTATION})"
-            if not self.saved_results:
-                scope += f" AND ({inventory.INPUT_COORDINATES})"
             seen_coordinates = set()
             for structure in connection.execute("SELECT * FROM molecule_structures s WHERE group_id=? "
                     "AND molecule_id IN (SELECT value FROM json_each(?))" + scope + " ORDER BY created_at DESC,id",
-                    (self.group_id, selected)):
+                    (self.group_id, selected, *scope_parameters)):
                 context = json.loads(structure["context"])
                 digest = context.get("portable_sha256") or context.get("sha256") or context.get("content_sha256")
                 coordinate = (structure["molecule_id"], structure["format"], digest or structure["path"])
@@ -287,21 +299,18 @@ class DatasetView:
 
         group = self.database.group(self.group_id, user)
         project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
-        scope = f" AND ({inventory.PROJECT_REPRESENTATION})" if project_inputs else ""
-        if not self.saved_results:
-            scope += f" AND ({inventory.INPUT_COORDINATES})"
+        scope, parameters = self._structure_scope(project_inputs, input_only=not self.saved_results)
         with self.database.connection() as connection:
             if not connection.execute("SELECT 1 FROM molecule_structures s WHERE id=? AND group_id=?" + scope,
-                                      (structure_id, self.group_id)).fetchone():
-                raise PermissionError("This structure does not belong to the selected input dataset.")
+                                      (structure_id, self.group_id, *parameters)).fetchone():
+                raise PermissionError("This structure is outside the selected input view.")
         return self.database.structure_file(user, structure_id)
 
 
     def input_versions(self, user, family):
         """Read the exact versions explicitly linked inside this Dataset."""
-        from mn_molecular_design_studio.dataset_inventory import INPUT_COORDINATES
-
         self.database.group(self.group_id, user)
+        scope, parameters = self._structure_scope(False, input_only=True)
         with self.database.connection() as connection:
             return [
                 {"id": row["id"], "molecule_id": row["molecule_id"], **json.loads(row["version"])}
@@ -309,8 +318,8 @@ class DatasetView:
                     "SELECT s.id,s.molecule_id,json_extract(s.context,'$.input_version') AS version "
                     "FROM molecule_structures s WHERE s.group_id=? "
                     "AND json_extract(s.context,'$.input_version.family')=? "
-                    f"AND ({INPUT_COORDINATES}) "
+                    f"{scope} "
                     "ORDER BY json_extract(s.context,'$.input_version.order'),s.created_at DESC,s.id",
-                    (self.group_id, family),
+                    (self.group_id, family, *parameters),
                 )
             ]
