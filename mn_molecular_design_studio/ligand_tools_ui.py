@@ -15,6 +15,8 @@ from mn_molecular_design_studio.studio_layout import render_tool_header
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
+from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_openmm_protocol
+from mn_molecular_design_studio.md_settings import AMBER_PROTEIN_FORCE_FIELDS, WATER_MODELS
 from mn_molecular_design_studio.target_editor import TargetSource
 
 
@@ -475,7 +477,7 @@ def render_setup(
             title=title,
         )
         return
-    render_tool_header(title, schema["description"])
+    render_tool_header(title, schema.get("description", ""))
     if is_complex_prepare:
         _render_complex_preparation_setup(
             workflow_id,
@@ -593,16 +595,14 @@ def render_setup(
             saved_complex = Path(database_md["complex_pdb"]) if database_md else _save_target_upload(owner_id, uploaded.name, uploaded.getvalue())
             bound_ligands = ligand_tools.bound_ligand_choices(saved_complex)
             if bound_ligands:
-                keys = [str(item["key"]) for item in bound_ligands]
+                residues = {item["key"]: item for item in bound_ligands}
+                keys = list(residues)
                 preferred = database_md.get("ligand_key") if database_md else None
                 selected_ligand_key = st.selectbox(
                     "Bound ligand residue *",
                     keys,
                     index=keys.index(preferred) if preferred in keys else 0,
-                    format_func=lambda key: next(
-                        f"{item['resname']} · chain {item['chain']} · residue {item['resseq']} · {item['heavy_atom_count']} heavy atoms"
-                        for item in bound_ligands if item["key"] == key
-                    ),
+                    format_func=lambda key: bound_ligand_label(residues[key]),
                     key="ligand-gromacs-bound-residue",
                 )
             else:
@@ -811,11 +811,7 @@ def render_setup(
             openmm_settings = {}
             amber = not is_openmm
             if is_openmm:
-                protocol = st.selectbox(
-                    "Preparation protocol", ["current_staged", "roe_brooks_2020"],
-                    format_func={"current_staged": "Standard staged", "roe_brooks_2020": "Roe–Brooks · density plateau"}.get,
-                    key="openmm-preparation-protocol", persist_state="session",
-                )
+                protocol = render_openmm_protocol("current_staged", key="openmm-preparation-protocol")
                 amber = st.checkbox("Use AmberTools topology", value=replica_count > 1 or protocol == "roe_brooks_2020",
                                     disabled=replica_count > 1, key=f"openmm-amber-{protocol}-{replica_count > 1}",
                                     persist_state="session")
@@ -840,12 +836,12 @@ def render_setup(
                                                   persist_state="session"),
                 }
             ligand_forcefields = (["gaff2"] if amber else ["openff-2.2.0", "gaff2"]) if is_openmm else ["gaff2", "gaff"]
-            protein_forcefields = ["ff14SB", "ff19SB", "ff15ipq", "ff03.r1"] if amber else ["amber14-all", "amber19-all"]
+            protein_forcefields = AMBER_PROTEIN_FORCE_FIELDS if amber else ("amber14-all", "amber19-all")
             forcefield_method = md_cols[0].selectbox("Ligand force field", ligand_forcefields,
                 key=f"ligand-{engine_key}-ligand-ff-{amber}", persist_state="session")
             protein_forcefield_method = md_cols[1].selectbox("Protein force field", protein_forcefields,
                 key=f"ligand-{engine_key}-protein-ff-{amber}", persist_state="session")
-            water_model = md_cols[2].selectbox("Water model", ["tip3p", "opc", "spce", "tip4pew"],
+            water_model = md_cols[2].selectbox("Water model", list(WATER_MODELS), format_func=WATER_MODELS.get,
                 key=f"ligand-{engine_key}-water", persist_state="session")
             hydrogen_mass_repartitioning = st.checkbox("Hydrogen-mass repartitioning for 4 fs", value=True,
                 disabled=timestep_fs != 4.0, key=f"ligand-{engine_key}-hmr", persist_state="session")

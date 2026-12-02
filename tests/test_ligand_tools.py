@@ -15,6 +15,7 @@ from mn_molecular_design_studio.engine.workflow_engine.services import workflow_
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
 from mn_molecular_design_studio.engine.workflow_engine.workflows import autodock_gpu_runner
 from mn_molecular_design_studio import ligand_tools_ui
+from test_database_browser import USER, database
 
 
 def test_vina_box_from_points_centers_selected_atoms_with_padding():
@@ -263,7 +264,7 @@ ui._render_vina_setup(
 )
 ''').run()
     assert not app.exception
-    assert any(title in str(element.value) for element in app.markdown)
+    assert any(f"<h1>{title}</h1>" in element.proto.body for element in app.get("html"))
     app.button(key="vina-load-example").click().run()
     assert not app.exception
     assert any(
@@ -293,12 +294,12 @@ ui._render_vina_setup(
         assert submitted["parameters"]["cnn_scoring"] == "rescore"
 
 
-def test_nesso_setup_submits_vina_example_target_and_database_compound_set(tmp_path, monkeypatch):
+def test_nesso_setup_submits_vina_example_target_and_database_compound_set(database, monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
 
-    from mn_molecular_design_studio import vina_inputs
+    from mn_molecular_design_studio import datasets, molecule_imports, vina_inputs
 
-    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     # The form must be exercisable without the large Nesso model/reference bundle;
     # actual readiness and inference are outside this UI smoke test.
     monkeypatch.setattr(
@@ -315,26 +316,30 @@ def test_nesso_setup_submits_vina_example_target_and_database_compound_set(tmp_p
         },
     )
     target, example_set = vina_inputs.stage_example(
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", project_id="project-1",
+        USER["id"], project_id="project-1",
     )
+    records = molecule_imports.parse_structure(target.read_bytes(), "1iep.pdb")
+    database.import_records(USER, datasets.input_records(records), name="Imatinib receptor",
+                            origin=datasets.input_origin(USER))
     app = AppTest.from_string(f'''\
 import streamlit as st
 from mn_molecular_design_studio import ligand_tools_ui as ui
+
+st.session_state["_molecular_database_user"] = {USER!r}
 
 def submit(schema, workflow, parameters, project, settings, title):
     st.session_state["test-nesso-submission"] = {{"workflow": workflow, "parameters": parameters}}
 
 ui.render_setup(
-    "ligand.affinity.nesso", {{}}, owner_id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ligand.affinity.nesso", {{}}, owner_id={USER["id"]!r},
     compound_sets=[{{"group_id": "example-imatinib", "path": {example_set["path"]!r},
         "name": "Imatinib example", "compound_count": 1}}],
     project_selector=lambda key: "project-1", submit=submit,
 )
 ''').run()
     assert not app.exception
-    app.file_uploader(key="ligand-tool-target-ligand.affinity.nesso").set_value(
-        ("1iep.pdb", target.read_bytes(), "chemical/x-pdb"),
-    ).run()
+    receptor = next(field for field in app.selectbox if field.label == "Target protein structure (PDB) *")
+    receptor.select(receptor.options[0]).run()
     assert not app.exception
     run_button = app.button(key="ligand-tool-run-ligand.affinity.nesso")
     assert not run_button.disabled

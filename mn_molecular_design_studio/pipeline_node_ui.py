@@ -543,7 +543,7 @@ def _render_workflow_parameter(parameter, value, key):
     return parsed
 
 
-def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode=""):
+def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id=""):
     from mn_molecular_design_studio.pipeline_tile_workflows import (
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
     )
@@ -584,6 +584,26 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     values = dict(settings)
     ready = True
+    if tile.workflow in {"ligand.md.prepare_amber", "ligand.md.openmm", "ligand.md.gromacs"}:
+        from mn_molecular_design_studio.md_pipeline_inputs_ui import (
+            MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs, render_openmm_protocol,
+        )
+
+        ready = render_inputs(values, sources, key=key, project_id=project_id)
+        if tile.workflow == "ligand.md.prepare_amber":
+            downstream_ids = {edge["target"] for edge in graph["edges"] if edge["source"] == node["id"]
+                              and edge.get("targetHandle") == "amber_system"}
+            downstream_kinds = {item["data"].get("kind") for item in graph["nodes"] if item["id"] in downstream_ids}
+            preferred_engine = "gromacs" if downstream_kinds == {"tile_md_gromacs"} else None
+            defaults = {parameter["name"]: parameter.get("default") for parameter in descriptors}
+            settings_ready = render_amber_parameters(values, defaults, key=key, preferred_engine=preferred_engine)
+            return values, ready and settings_ready
+        managed_fields = set(MOLECULAR_INPUT_FIELDS)
+        if tile.workflow == "ligand.md.openmm":
+            values["preparation_protocol"] = render_openmm_protocol(values.get("preparation_protocol"),
+                                                                     key=f"{key}-preparation_protocol")
+            managed_fields.add("preparation_protocol")
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
     if tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
         values["replica_count"] = st.number_input("Replicas", min_value=1, max_value=16,
             value=int(settings.get("replica_count", 1)), step=1, key=f"{key}-replicas",
@@ -847,7 +867,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 )
             values["workflow_parameters"], ready = _render_tile_workflow_settings(
                 tile, values["workflow_parameters"], node, graph, key, owner_id,
-                design_mode=values.get("ligand_design_mode", ""),
+                design_mode=values.get("ligand_design_mode", ""), project_id=project_id,
             )
         elif kind == "active_results":
             _render_connection_card(node, graph)

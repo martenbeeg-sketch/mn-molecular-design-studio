@@ -9,6 +9,7 @@ from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline 
 from mn_molecular_design_studio.pipeline_graph import connection_compatibility
 from mn_molecular_design_studio.run_graph import source_request
 from mn_molecular_design_studio.tool_connections import connection_catalog
+from test_database_browser import USER, database
 
 
 def test_visible_tiles_have_registered_canvas_operations():
@@ -119,6 +120,84 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
     app.number_input(key="tool-center_y").set_value(2.5).run()
     assert not app.exception
     assert app.session_state["values"]["center_y"] == 2.5
+
+
+def test_amber_canvas_selects_dataset_coordinates_and_the_bound_residue(database, monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from test_ligand_tools import _write_gromacs_inputs
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    complex_path, ligand_path = _write_gromacs_inputs(tmp_path)
+    complex_bytes = complex_path.read_bytes()
+    extra = b"HETATM    5  C1  COF B 502       1.000   1.000   1.000  1.00 20.00           C\n"
+    complex_bytes = complex_bytes.replace(b"END\n", extra + b"END\n")
+    origin = datasets.input_origin(USER)
+    for data, name, group in ((complex_bytes, "complex.pdb", "Saved complex"),
+                              (ligand_path.read_bytes(), "ligand.sdf", "Saved ligand")):
+        database.import_records(USER, datasets.input_records(molecule_imports.parse_structure(data, name)),
+                                name=group, origin=origin)
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+st.session_state["_molecular_database_user"] = {USER!r}
+node = {{"id": "amber", "data": {{"label": "Prepare Amber system", "kind": "tile_md_amber_prepare"}}}}
+st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_settings(
+    TILES["tile_md_amber_prepare"], st.session_state.get("saved", {{}}),
+    node, {{"nodes": [node], "edges": []}}, st.session_state.get("editor", "amber"),
+)
+""").run()
+    assert not app.exception
+    complex_picker = next(field for field in app.selectbox if field.label == "Protein–ligand complex (PDB)")
+    ligand_picker = next(field for field in app.selectbox if field.label == "Matching ligand (SDF)")
+    complex_picker.select(complex_picker.options[0])
+    ligand_picker.select(ligand_picker.options[0]).run()
+    residues = next(field for field in app.selectbox if field.label == "Bound ligand residue")
+    assert residues.options == ["LIG · chain A · residue 501 · 3 heavy atoms", "COF · chain B · residue 502 · 1 heavy atoms"]
+    assert residues.value is None
+    residues.set_value("COF|B|502|_").run()
+    assert not app.session_state["ready"]
+    assert any("does not match the selected PDB residue" in message.value for message in app.error)
+    app.selectbox(key=residues.key).set_value("LIG|A|501|_").run()
+    app.selectbox(key="amber-openmm-water_model").set_value("opc").run()
+    app.selectbox(key="amber-openmm-charge_method").set_value("am1bcc").run()
+    values = app.session_state["values"]
+    assert app.session_state["ready"] and not app.exception
+    assert values["ligand_key"] == "LIG|A|501|_"
+    assert values["water_model"] == "opc" and values["charge_method"] == "am1bcc"
+    assert {field.label for field in app.selectbox} >= {
+        "Simulation engine", "Ligand force field", "Protein force field", "Solvent box",
+    }
+    tiles.validate_parameters(tiles.TILES["tile_md_amber_prepare"], values, set(), runnable=True)
+
+    app.session_state["saved"] = values
+    app.session_state["editor"] = "amber-reopened"
+    app.run()
+    assert not app.exception and app.session_state["values"] == values
+    assert next(field for field in app.selectbox if field.label == "Protein–ligand complex (PDB)").value
+    assert next(field for field in app.selectbox if field.label == "Matching ligand (SDF)").value
+
+
+def test_openmm_canvas_exposes_the_standalone_preparation_protocols():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+node = {"id": "md", "data": {"label": "OpenMM"}}
+st.session_state["values"], _ = _render_tile_workflow_settings(
+    TILES["tile_md_openmm"], {}, node, {"nodes": [node], "edges": []}, "md",
+)
+""").run()
+    protocol = app.selectbox(key="md-preparation_protocol")
+    assert protocol.options == ["Standard staged", "Roe–Brooks · density plateau"]
+    protocol.set_value("roe_brooks_2020").run()
+    assert not app.exception
+    assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
 
 
 def test_manifest_handoff_requires_real_artifact_and_checks_its_digest(tmp_path):

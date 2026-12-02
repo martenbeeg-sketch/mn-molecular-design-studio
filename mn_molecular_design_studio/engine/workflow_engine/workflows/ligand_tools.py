@@ -20,6 +20,9 @@ from Bio.PDB import PDBParser
 from Bio.SeqUtils import seq1
 import numpy as np
 
+from mn_molecular_design_studio.md_settings import (
+    AMBER_ENGINES, AMBER_PROTEIN_FORCE_FIELDS, LIGAND_CHARGES, OPENMM_PREPARATION_PROTOCOLS, SOLVENT_BOXES, WATER_MODELS,
+)
 from mn_molecular_design_studio.engine.workflow_engine.core.docker_runner import (
     run_docker_job,
 )
@@ -568,8 +571,18 @@ def _sdf_heavy_atom_elements(path: Path) -> list[str]:
     return elements
 
 
-def _sdf_heavy_atom_count(path: Path) -> int:
-    return len(_sdf_heavy_atom_elements(path))
+def validate_bound_ligand_sdf(path: Path, residue: dict[str, Any]) -> None:
+    elements = _sdf_heavy_atom_elements(path)
+    if len(elements) != int(residue["heavy_atom_count"]):
+        raise ValueError(
+            "The ligand SDF does not match the selected PDB residue: "
+            f"{len(elements)} SDF heavy atoms versus {residue['heavy_atom_count']} PDB heavy atoms."
+        )
+    if elements != list(residue["heavy_atom_elements"]):
+        raise ValueError(
+            "The bound-ligand SDF must preserve the selected PDB residue's heavy-atom element order. "
+            f"PDB: {residue['heavy_atom_elements']}; SDF: {elements}."
+        )
 
 
 def _validate_generation_request(workflow_id: str, parameters: dict[str, Any], *, require_files: bool) -> None:
@@ -752,14 +765,14 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
     if type(cores) is not int or not 1 <= cores <= 256:
         raise ValueError(f"{engine_label} CPU allocation must be between 1 and 256 cores.")
     allowed_ligand_ff = {"openff-2.2.0", "gaff2"} if engine == "openmm" else {"gaff", "gaff2"}
-    allowed_protein_ff = {"amber14-all", "amber19-all"} if engine == "openmm" else {"ff14SB", "ff19SB", "ff15ipq", "ff03.r1"}
+    allowed_protein_ff = ("amber14-all", "amber19-all") if engine == "openmm" else AMBER_PROTEIN_FORCE_FIELDS
     if engine == "openmm":
         protocol = parameters.get("preparation_protocol", "current_staged")
-        if protocol not in {"current_staged", "roe_brooks_2020"}:
+        if protocol not in OPENMM_PREPARATION_PROTOCOLS:
             raise ValueError("Choose staged or Roe–Brooks OpenMM preparation.")
-        if parameters.get("box_shape", "dodecahedron") not in {"dodecahedron", "octahedron", "cube"}:
+        if parameters.get("box_shape", "dodecahedron") not in SOLVENT_BOXES:
             raise ValueError("Choose dodecahedron, octahedron or cube for OpenMM.")
-        if parameters.get("charge_method", "gasteiger") not in {"gasteiger", "am1bcc"}:
+        if parameters.get("charge_method", "gasteiger") not in LIGAND_CHARGES:
             raise ValueError("Choose Gasteiger or AM1-BCC ligand charges.")
         amber_backend = parameters.get("mmgbsa_backend", "openmm_gbsa")
         if count > 1 and amber_backend != "ambertools_mmpbsa":
@@ -772,7 +785,7 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         if amber_backend not in {"ambertools_mmpbsa", "openmm_gbsa"}:
             raise ValueError("Choose AmberTools or OpenMM MM/GBSA.")
         if amber_backend == "ambertools_mmpbsa":
-            allowed_protein_ff = {"ff14SB", "ff19SB", "ff15ipq", "ff03.r1"}
+            allowed_protein_ff = AMBER_PROTEIN_FORCE_FIELDS
             if parameters.get("forcefield_method") != "gaff2":
                 raise ValueError("AmberTools-backed OpenMM requires GAFF2 ligand parameters.")
         start = float(parameters.get("mmgbsa_start_pct", 20.0))
@@ -795,7 +808,7 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         raise ValueError(f"The ligand force field is unsupported by the {engine_label} adapter.")
     if parameters.get("protein_forcefield_method", "ff14SB" if engine == "gromacs" else "amber14-all") not in allowed_protein_ff:
         raise ValueError(f"The protein force field is unsupported by the {engine_label} adapter.")
-    if parameters.get("water_model", "tip3p") not in {"tip3p", "opc", "spce", "tip4pew"}:
+    if parameters.get("water_model", "tip3p") not in WATER_MODELS:
         raise ValueError(f"The selected water model is not supported by the {engine_label} preparation adapter.")
     if bool(parameters.get("use_gpu", True)) and str(parameters.get("gpu_device", "0")).strip().lower() in {"", "none", "cpu", "off"}:
         raise ValueError("Select a CUDA GPU device or turn off GPU acceleration.")
@@ -806,18 +819,7 @@ def _validate_gromacs_md_request(parameters: dict[str, Any], *, require_files: b
         selected = next((item for item in bound_ligand_choices(complex_path) if item["key"] == str(parameters.get("ligand_key") or "")), None)
         if selected is None:
             raise ValueError("The selected bound ligand residue is not present in the uploaded complex PDB.")
-        sdf_heavy_atoms = _sdf_heavy_atom_count(sdf_path)
-        if sdf_heavy_atoms != int(selected["heavy_atom_count"]):
-            raise ValueError(
-                "The ligand SDF does not match the selected PDB residue: "
-                f"{sdf_heavy_atoms} SDF heavy atoms versus {selected['heavy_atom_count']} PDB heavy atoms."
-            )
-        sdf_elements = _sdf_heavy_atom_elements(sdf_path)
-        if sdf_elements != list(selected["heavy_atom_elements"]):
-            raise ValueError(
-                "The bound-ligand SDF must preserve the selected PDB residue's heavy-atom element order. "
-                f"PDB: {selected['heavy_atom_elements']}; SDF: {sdf_elements}."
-            )
+        validate_bound_ligand_sdf(sdf_path, selected)
         readiness = openmm_md_runner_readiness() if engine == "openmm" else gromacs_md_runner_readiness()
         if not readiness["ready"]:
             raise ValueError(f"Studio's bundled {engine_label} runtime is unavailable at {readiness['source']}.")
@@ -3158,7 +3160,7 @@ def run_prepare_amber_md(
     """Create one portable, solvated Amber system for independent replicas."""
     from mn_molecular_design_studio.md_amber_system import export_amber_system
 
-    if engine not in {"openmm", "gromacs"}:
+    if engine not in AMBER_ENGINES:
         raise ValueError("Choose OpenMM or GROMACS for shared Amber preparation.")
     settings = {
         "engine": engine, "ligand_key": ligand_key, "forcefield_method": forcefield_method,

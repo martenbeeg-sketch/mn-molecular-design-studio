@@ -53,23 +53,29 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
         if Path(name).suffix.lower().lstrip(".") != row["format"]:
             name = Path(name).stem + "." + row["format"]
         answer.append({"id": row["id"], "molecule_id": row["molecule_id"], "name": name,
+                       "content_sha256": context.get("content_sha256"),
                        "label": f"{row['name']} · {row['label']} · {groups[row['group_id']]} · {row['format'].upper()}"})
     return answer
 
 
-def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None):
+def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
+                         initial_path=None):
     from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
     from mn_molecular_design_studio.database_actions_ui import read_only_workspace
     from mn_molecular_design_studio.navigation import request_dataset_import
 
-    if st.button("Import coordinates in Datasets", key=key + "-datasets", disabled=read_only_workspace()):
+    formats = tuple(formats)
+    ligand = formats == ("sdf",)
+    import_label = "Import ligand coordinates in Datasets" if ligand else "Import coordinates in Datasets"
+    if st.button(import_label, key=key + "-datasets", disabled=read_only_workspace()):
         request_dataset_import(st.session_state, "structure", project_id=project_id or "",
                                return_to=st.session_state.get("page", ""))
         st.rerun(scope="app")
     user = st.session_state.get("_molecular_database_user")
     if not user:
         return [] if multiple else None
-    search = st.text_input("Find a saved structure", placeholder="Name or dataset", key=key + "-find",
+    search = st.text_input("Find a saved ligand" if ligand else "Find a saved structure",
+                           placeholder="Name or dataset", key=key + "-find",
                            persist_state="session")
     try:
         root = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
@@ -86,9 +92,15 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
             selected = st.multiselect(label, list(available), format_func=lambda value: available[value]["label"],
                                       key=choice_key, help=help, persist_state="session")
         else:
-            if st.session_state.get(choice_key) not in available:
+            if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in available:
                 st.session_state.pop(choice_key, None)
-            selected = st.selectbox(label, list(available), index=None, format_func=lambda value: available[value]["label"],
+            initial = None
+            if initial_path and Path(initial_path).parent.name == "database_structures":
+                saved = Path(initial_path)
+                initial = next((index for index, row in enumerate(available.values())
+                                if row["content_sha256"] == saved.stem
+                                and Path(row["name"]).suffix.lower() == saved.suffix.lower()), None)
+            selected = st.selectbox(label, list(available), index=initial, format_func=lambda value: available[value]["label"],
                                     key=choice_key, help=help, persist_state="session")
             selected = [selected] if selected else []
         files = []
@@ -97,7 +109,7 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
             path = database.structure_file(user, identifier)
             files.append(DatasetFile(row["name"], path, row["molecule_id"], identifier))
         if not available:
-            st.caption("No saved structures match.")
+            st.caption("No saved ligand SDF files match." if ligand else "No saved structures match.")
         return files if multiple else next(iter(files), None)
     except (OSError, ValueError, PermissionError, sqlite3.Error) as exc:
         st.error(f"Could not read saved structures: {exc}")
