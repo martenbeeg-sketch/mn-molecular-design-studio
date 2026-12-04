@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -153,6 +153,46 @@ def test_pipeline_results_use_one_table_and_load_only_requested_steps(isolated, 
         "child-2-0", "child-2-1", "child-2-2",
     }
     assert len(catalog_calls) == 1
+
+
+def test_results_calendar_shows_filtered_logical_runs_and_opens_visible_run(isolated, monkeypatch):
+    from mn_molecular_design_studio import results_calendar_ui, workspace
+
+    root = {"cluster_job_id": "root", "run_id": "parent", "tool": "visual_pipeline", "node_id": "remote",
+            "campaign_name": "Run in December", "project_id": "first", "status": "completed",
+            "created_at": "2026-12-10T12:00:00+00:00"}
+    rows = [root, {**root, "cluster_job_id": "child", "run_id": "child", "tool": "boltz2",
+                   "campaign_id": "parent", "campaign_step": "Prediction"},
+            {**root, "cluster_job_id": "other", "run_id": "other", "project_id": "second", "tool": "md"},
+            {**root, "cluster_job_id": "november", "run_id": "november", "tool": "md",
+             "created_at": "2026-11-18T12:00:00+00:00"}]
+    monkeypatch.setattr(ui, "catalog", lambda *a, **kw: ({"items": rows, "total": len(rows)}, False))
+    monkeypatch.setattr(workspace, "load_organization", lambda: {"projects": [
+        {"id": "first", "name": "First project"}, {"id": "second", "name": "Second project"}]})
+    captured, event, opened = {}, {}, []
+
+    def render(**data):
+        captured.update(data)
+        return event
+
+    monkeypatch.setattr(results_calendar_ui, "_render_component", render)
+    monkeypatch.setattr(ui, "_navigate_to_job_details", opened.append)
+    at = AppTest.from_string('from mn_molecular_design_studio.cluster import ui\n'
+        'ui.render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})').run()
+    at.session_state["cluster-results-calendar-date"] = date(2026, 12, 4)
+    at.selectbox(key="cluster-results-project").set_value("first")
+    at.segmented_control(key="cluster-results-view").set_value("Calendar").run()
+    assert not at.exception
+    assert captured["month"] == "December 2026"
+    assert captured["total"] == 1
+    assert [run["reference"] for week in captured["weeks"] for day in week for run in day["runs"]] == ["root"]
+    event.update(token="first", action="open", day="2026-12-10", reference="other")
+    at.run()
+    assert not opened
+    event.update(token="second", reference="root")
+    at.run()
+    assert not at.exception and opened == ["cluster:root"]
+    assert at.session_state["cluster-results-calendar-date"] == date(2026, 12, 10)
 
 
 def test_results_table_selection_selects_and_clears_the_whole_pipeline(monkeypatch):

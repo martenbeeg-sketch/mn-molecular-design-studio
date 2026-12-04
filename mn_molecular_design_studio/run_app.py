@@ -4343,6 +4343,8 @@ def _render_runs() -> None:
     st.title("My results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
+    view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
+                                key="results-view", persist_state="session")
     try:
         facets = job_list_facets()
     except Exception as exc:
@@ -4357,6 +4359,7 @@ def _render_runs() -> None:
         placeholder="Search job name, workflow, or job ID…",
         label_visibility="collapsed",
         key="results-search",
+        persist_state="session",
     ).strip().casefold()
     projects = _studio_projects()
     project_options = ["", "__none__", *[str(project["id"]) for project in projects]]
@@ -4372,16 +4375,44 @@ def _render_runs() -> None:
         ),
         key="results-project-filter",
         label_visibility="collapsed",
+        persist_state="session",
     )
     if not set(st.session_state.get("results-status-filter", [])).issubset(facets["statuses"]):
         st.session_state["results-status-filter"] = []
     chosen_statuses = status_col.multiselect(
         "Status", facets["statuses"], key="results-status-filter", placeholder="All statuses",
-        label_visibility="collapsed",
+        label_visibility="collapsed", persist_state="session",
     )
     with filter_col.popover("Add filter", icon=":material/filter_alt:", use_container_width=True):
-        chosen_tools = st.multiselect("Tool", facets["tools"], key="results-tool-filter")
+        chosen_tools = st.multiselect("Tool", facets["tools"], key="results-tool-filter", persist_state="session")
     selected_project_id = selected_project if selected_project else None
+
+    if view == "Calendar":
+        from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
+
+        rows = []
+        try:
+            while True:
+                page = search_jobs(query=query, statuses=chosen_statuses, tools=chosen_tools,
+                                   project_id=selected_project_id, limit=1000, offset=len(rows))
+                rows.extend(page["items"])
+                if not page["items"] or len(rows) >= page["total"]:
+                    break
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            st.error(f"Could not search jobs: {exc}")
+            return
+        project_names = {project["id"]: project["name"] for project in projects}
+        calendar_runs = [
+            {"reference": f"{row['task_group']}/{row['run_id']}", "created_at": row.get("created_at"),
+             "name": row.get("campaign_name") or display_tool_label(row) or "Run",
+             "project": project_names.get(row.get("project_id"), ""),
+             "status": str(row.get("status") or "unknown").replace("_", " ").title()}
+            for row in rows
+        ]
+        if reference := render_results_calendar(calendar_runs, key="results-calendar"):
+            _navigate_to_local_job_details(reference)
+            st.rerun()
+        return
 
     sort_col, page_size_col = st.columns([0.58, 0.42])
     sort_by = sort_col.selectbox(

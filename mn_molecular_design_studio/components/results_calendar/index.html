@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Results calendar</title>
+  <link rel="stylesheet" href="calendar.css">
+  <script src="calendar.js" defer></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="month-nav">
+      <button id="previous" type="button" class="arrow" aria-label="Previous month">‹</button>
+      <button id="next" type="button" class="arrow" aria-label="Next month">›</button>
+      <button id="today" type="button">Today</button>
+    </div>
+    <div>
+      <h2 id="month"></h2>
+      <p id="count"></p>
+    </div>
+    <label class="jump">Jump to date <input id="jump" type="date" min="1900-01-01" max="9998-12-31"></label>
+  </header>
+  <table class="calendar" aria-labelledby="month">
+    <thead><tr id="weekdays"></tr></thead>
+    <tbody id="weeks"></tbody>
+  </table>
+  <section class="day-detail" aria-labelledby="day-heading">
+    <h3 id="day-heading"></h3>
+    <ul id="runs"></ul>
+    <p id="empty">No runs submitted on this date.</p>
+  </section>
+</body>
+</html>

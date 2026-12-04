@@ -96,6 +96,7 @@ include = ["mn_molecular_design_studio*"]
   "components/molecule_sketcher/**/*",
   "components/molecule_sketcher/*",
   "components/molecule_table/*",
+  "components/results_calendar/*",
   "components/complex_analysis/*",
   "components/binderscope_inspector/*",
   "components/resizable_panes/*.js",

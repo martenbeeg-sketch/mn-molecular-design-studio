@@ -2253,12 +2253,17 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     group_pipeline_runs = True
     group_campaign_batches = True
     st.caption("One Run contains its distributed jobs and named result outputs. Individual jobs are available under Execution details.")
-    search_col, machine_col, status_col, sort_col = st.columns([0.38, 0.21, 0.21, 0.20])
-    query = search_col.text_input("Search runs", placeholder="Name, engine, or run ID", key="cluster-results-query").casefold()
+    view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
+                                key="cluster-results-view", persist_state="session")
+    controls = st.columns([0.38, 0.21, 0.21] if view == "Calendar" else [0.38, 0.21, 0.21, 0.20])
+    search_col, machine_col, status_col = controls[:3]
+    query = search_col.text_input("Search runs", placeholder="Name, engine, or run ID", key="cluster-results-query",
+                                 persist_state="session").casefold()
     names = {r.get("node_id"): config.display_name(r.get("node_name") or "Not assigned") for r in rows if r.get("node_id")}
-    machine = machine_col.selectbox("Workstation", ["", *names], format_func=lambda v: names.get(v, "All workstations"), key="cluster-results-machine")
-    statuses = status_col.multiselect("Status", status_options, key=status_key, placeholder="All statuses")
-    sort_by = sort_col.selectbox(
+    machine = machine_col.selectbox("Workstation", ["", *names], format_func=lambda v: names.get(v, "All workstations"),
+                                  key="cluster-results-machine", persist_state="session")
+    statuses = status_col.multiselect("Status", status_options, key=status_key, placeholder="All statuses", persist_state="session")
+    sort_by = "active_desc" if view == "Calendar" else controls[-1].selectbox(
         "Sort runs",
         ["active_desc", "finished_desc", "name_asc", "status_asc"],
         format_func=lambda value: {
@@ -2317,6 +2322,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         project_options,
         format_func=lambda value: project_names.get(value, "All projects"),
         key="cluster-results-project",
+        persist_state="session",
     )
     filters_key = (query, machine, project, tuple(sorted(statuses)), sort_by, show_removed,
                    group_pipeline_runs, group_campaign_batches)
@@ -2421,6 +2427,32 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 })
             else:
                 display_entries.append({"kind": "job", "row": row})
+
+    if view == "Calendar":
+        from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
+
+        calendar_runs, targets = [], {}
+        for entry in display_entries:
+            row = entry.get("root") or entry["row"]
+            reference = _results_job_reference(row)
+            status = str(row.get("status") or "unknown").replace("_", " ").title()
+            if entry["kind"] == "campaign":
+                targets[reference] = entry["members"]
+                status, _ = _campaign_group_status(_grouped_pipeline_roots(entry["members"]) or entry["members"])
+            else:
+                targets[reference] = _job_details_reference(row)
+            calendar_runs.append({
+                "reference": reference, "created_at": row.get("created_at"), "status": status,
+                "name": config.display_text(entry.get("label") or row.get("campaign_name") or row.get("tool") or "Run"),
+                "project": project_names.get(row.get("project_id"), ""),
+            })
+        selected = render_results_calendar(calendar_runs, key="cluster-results-calendar")
+        if target := targets.get(selected):
+            if isinstance(target, list):
+                _render_results_campaign_batches(target, elapsed_label, token)
+            else:
+                _navigate_to_job_details(target)
+        return
 
     grouped_count = sum(entry["kind"] == "pipeline" for entry in display_entries)
     caption = f"{len(display_entries)} Runs · Execution status and file availability are tracked separately."
