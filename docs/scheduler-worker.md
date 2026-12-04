@@ -1,9 +1,39 @@
 # Scheduler worker paths and recovery
 
-The MN Compute Scheduler is a separate, shared service. Molecular Design
-Studio starts its own worker bridge when a job is submitted; the bridge claims
-only Studio jobs. Do not restart or edit the shared scheduler to fix a Studio
-worker-path problem.
+The MN Compute Scheduler is a separate, shared service. Studio's worker bridge
+claims Studio jobs. Studio starts it on demand when a job is submitted if a
+boot-managed worker is unavailable. Leave the shared scheduler running when
+repairing a Studio worker path.
+
+## Start the scheduler and Studio workers at boot
+
+On an installed workstation with `studio-api.service` running, run from a
+checkout of this repository:
+
+```bash
+python3 scripts/studio_scheduler_boot.py install
+```
+
+The installer keeps an existing scheduler unit and enables two user services
+for Studio calculations and pipeline controllers. The workers use the Python,
+release directory and workspace of the running Studio API. They wait for
+Studio's Results volume and Docker before claiming jobs. With user lingering
+enabled, these services start at system boot before anyone signs in. Docker
+and the Studio API and agent should also be enabled at boot.
+
+Use `install --enable-only` on a live workstation to stage the services before
+handing off an existing detached Studio bridge. Wait for active Studio jobs to
+finish before signalling the verified bridge PID with `SIGTERM`. Once it has
+released its worker lock, start and check the boot-managed services:
+
+```bash
+systemctl --user start studio-scheduler-worker@jobs.service studio-scheduler-worker@controllers.service
+systemctl --user status mn-compute-scheduler.service studio-scheduler-worker@jobs.service studio-scheduler-worker@controllers.service
+curl -fsS 'http://127.0.0.1:8765/v1/workers?app_id=mn-molecular-design-studio'
+```
+
+The scheduler can pick up eligible queued jobs after boot. Recovery of a job
+interrupted during execution depends on its retry policy and checkpoints.
 
 ## Isolated development previews
 
