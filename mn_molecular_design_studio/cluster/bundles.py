@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import ARTIFACT_PROVENANCE_KEYS
+
 from . import config
 
 MAX_BYTES = 512 * 1024 * 1024
@@ -175,7 +177,7 @@ def restore(payload, *, staging, node_id):
     if isinstance(payload, dict):
         # Historical evidence may contain origin-only paths and cluster URIs.
         # It describes prior work and is never an input to restore on this node.
-        return {k: (copy.deepcopy(v) if k in {'metrics', 'native_measurements', 'source_provenance'}
+        return {k: (copy.deepcopy(v) if k in ARTIFACT_PROVENANCE_KEYS or k in {'metrics', 'native_measurements', 'source_provenance'}
                     else restore(v, staging=staging, node_id=node_id))
                 for k, v in payload.items()}
     if isinstance(payload, list):

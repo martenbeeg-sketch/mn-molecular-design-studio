@@ -161,14 +161,14 @@ def data_hashes(value):
     Scientific reference structures/MSAs still receive ordinary content checks.
     """
     from mn_molecular_design_studio.runtime import reference_root
-    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import ARTIFACT_PROVENANCE_KEYS, resolve_stored_path
     root = reference_root().resolve()
     seen, result = set(), {}
     scientific = {'.pdb', '.cif', '.mmcif', '.a3m', '.fasta', '.fa', '.sdf', '.mol2', '.pdbqt'}
     def visit(item, base=None):
         if isinstance(item, dict):
             for key, child in item.items():
-                if key not in {'candidate_execution', 'checkpoint_provenance'}:
+                if key not in ARTIFACT_PROVENANCE_KEYS and key not in {'candidate_execution', 'checkpoint_provenance'}:
                     visit(child, base)
         elif isinstance(item, list):
             for child in item:

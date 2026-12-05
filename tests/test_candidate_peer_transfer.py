@@ -468,3 +468,27 @@ def test_worker_local_assessment_never_downloads_coordinate_artifacts(tmp_path, 
     assert status == 'completed'
     assert json.loads(Path(output['candidates_jsonl']).read_text()) == row
     assert set(requested) == set(expected)
+
+
+def test_pose_origin_and_worker_links_remain_catalog_references(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
+
+    monkeypatch.setenv('MDS_CLUSTER_HOME', str(tmp_path / 'cluster'))
+    structure = tmp_path / 'pose.pdbqt'
+    structure.write_text('ATOM')
+    collection = tmp_path / 'selected.jsonl'
+    locator = {'artifact': 'cluster://origin/campaign/docking/artifacts/pose.pdbqt', 'workstation_id': 'origin'}
+    row = {'candidate_id': 'stable', 'complex_pdb': str(structure),
+           'raw_metadata': {'docking_pose_locator': locator,
+                            'worker_structure': 'cluster://other/analysis/assessment/artifacts/refined.pdb'}}
+    collection.write_text(json.dumps(row) + '\n')
+    request = {'workflow': 'analysis.docked_pose_assess',
+               'parameters': {'source_run_dir': str(tmp_path), 'candidates_jsonl': str(collection)}}
+    archive = tmp_path / 'poses.zip'
+    prepared, checksum, _, _ = cb.pack_request(request, archive)
+    worker = tmp_path / 'worker'
+    bundles.unpack(archive, worker, expected_digest=checksum)
+    restored = bundles.restore(prepared, staging=worker, node_id='worker')
+    candidate = read_candidates(Path(restored['parameters']['candidates_jsonl']))[0]
+    assert candidate['raw_metadata'] == row['raw_metadata']
+    assert Path(candidate['complex_pdb']).is_relative_to(worker)

@@ -82,7 +82,9 @@ def pack_request(request, destination):
     by just the candidate snapshot, rather than copying a run or its database.
     """
     from mn_molecular_design_studio.runtime import reference_root
-    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import is_operational_path_key, resolve_stored_path
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import (
+        ARTIFACT_PROVENANCE_KEYS, is_operational_path_key, resolve_stored_path,
+    )
     reference = reference_root().resolve()
     files, source_paths, checksums, refs = {}, {}, {}, set()
     total = 0
@@ -113,6 +115,8 @@ def pack_request(request, destination):
         return relative
 
     def transform(value, base, key=''):
+        if key in ARTIFACT_PROVENANCE_KEYS:
+            return copy.deepcopy(value)
         if isinstance(value, dict):
             # Measurements are historical data, including native checkpoint labels;
             # they are not operational paths for the downstream worker.

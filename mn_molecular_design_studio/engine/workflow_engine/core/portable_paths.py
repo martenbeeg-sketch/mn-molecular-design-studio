@@ -11,6 +11,7 @@ RUNS_SCHEME: Final = "runs"
 REFERENCE_SCHEME: Final = "reference"
 APP_SCHEME: Final = "app"
 PORTABLE_SCHEMES: Final = frozenset({RUNS_SCHEME, REFERENCE_SCHEME, APP_SCHEME, "cluster"})
+ARTIFACT_PROVENANCE_KEYS: Final = frozenset({"docking_pose_locator", "worker_structure"})
 _PATH_KEY_PARTS: Final = (
     "cache", "checkpoint", "database", "dataset", "directory", "file", "folder", "input",
     "model_path", "output", "path", "repository", "root", "run_dir", "source", "structure",
@@ -112,7 +113,8 @@ def _is_inline_content_key(key: str) -> bool:
 
 def is_provenance_key(key: str) -> bool:
     lowered = key.lower()
-    return lowered == "sha256" or lowered.endswith("_sha256") or any(part in lowered for part in _PROVENANCE_KEY_PARTS)
+    return (lowered in ARTIFACT_PROVENANCE_KEYS or lowered == "sha256" or lowered.endswith("_sha256")
+            or any(part in lowered for part in _PROVENANCE_KEY_PARTS))
 
 
 def _relative_path_key(key: str) -> bool:
