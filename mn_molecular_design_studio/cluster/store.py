@@ -140,6 +140,9 @@ class Store:
                 CREATE INDEX IF NOT EXISTS cluster_submissions_auto_dispatch
                     ON submissions(command_id,job_id)
                     WHERE placement='auto' AND affinity_node IS NULL AND cancelled=0 AND command_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS cluster_submissions_serial_batches
+                    ON submissions(job_id)
+                    WHERE command_id IS NOT NULL AND json_extract(requirements,'$.batch_step_group') IS NOT NULL;
             """)
             if not cancellation_history_exists:
                 db.execute("INSERT OR IGNORE INTO job_cancellations SELECT id,owner_id,project_id,'Earlier cancellation request' FROM jobs WHERE json_extract(payload,'$.cancel_requested')=1 OR json_extract(payload,'$.status') IN ('cancelled','canceled','stopped')")
@@ -434,6 +437,9 @@ class Store:
         return {"items": [{k: v for k, v in item.items() if k not in {"artifacts", "request_summary"}} for item in items], "total": total}
 
     def submit(self, request, requirements, user, *, origin_node, placement="auto", affinity_node=None, idempotency_key=None):
+        group = requirements.get("batch_step_group")
+        if group is not None and (not isinstance(group, str) or not re.fullmatch(r"[a-f0-9]{64}", group)):
+            raise ValueError("Invalid pipeline batch step identifier.")
         pool = requirements.get("allowed_workstations")
         registered = {n["id"] for n in self.nodes()} if pool is not None or placement not in {"auto", "local"} else set()
         if placement not in {"auto", "local"} and placement not in registered:
@@ -679,10 +685,30 @@ class Store:
                     "WHERE kind IN ('workflow','pipeline') AND status IN ('queued','claimed')"
                 )
             }
-            rows = db.execute("SELECT * FROM submissions WHERE command_id IS NULL AND cancelled=0").fetchall()
-            for row in rows:
+            rows = [(row, json.loads(row["requirements"])) for row in
+                    db.execute("SELECT s.*,j.project_id FROM submissions s JOIN jobs j ON s.job_id=j.id "
+                               "WHERE s.command_id IS NULL AND s.cancelled=0")]
+            occupied_batch_slots = set()
+            if any(needs.get("batch_step_group") for _, needs in rows):
+                # The command and job records reserve a slot from dispatch
+                # through completion, including worker acceptance and restarts.
+                occupied_batch_slots = {
+                    (row["owner_id"], row["project_id"], row["origin_node"], row["batch_step_group"], row["node_id"])
+                    for row in db.execute(
+                        "SELECT s.owner_id,j.project_id,s.origin_node,j.node_id,"
+                        "json_extract(s.requirements,'$.batch_step_group') AS batch_step_group "
+                        "FROM submissions s JOIN jobs j ON j.id=s.job_id "
+                        "WHERE s.command_id IS NOT NULL AND j.node_id IS NOT NULL "
+                        "AND json_extract(s.requirements,'$.batch_step_group') IS NOT NULL "
+                        "AND lower(json_extract(j.payload,'$.status')) NOT IN ("
+                        + ",".join("?" for _ in TERMINAL) + ")",
+                        tuple(sorted(TERMINAL)),
+                    )
+                }
+            for row, needs in rows:
                 target = row["affinity_node"] or (row["placement"] if row["placement"] != "auto" else None)
-                needs = json.loads(row["requirements"])
+                group = needs.get("batch_step_group")
+                step = (row["owner_id"], row["project_id"], row["origin_node"], group) if group else None
                 choices = []
                 wait_reason = "Waiting for a compatible workstation."
                 for node in nodes:
@@ -727,6 +753,9 @@ class Store:
                             wait_reason = f"{node['name']} is running a different Studio code revision."
                         else:
                             wait_reason = f"{node['name']} is not accepting jobs or its scheduler is offline."
+                        continue
+                    if step and (*step, node["id"]) in occupied_batch_slots:
+                        wait_reason = f"Waiting for the previous batch of this step to finish on {node['name']}."
                         continue
                     reserved = node["id"] in reserved_node_ids
                     usage = usage_by_node.get(node["id"], {})
@@ -775,6 +804,8 @@ class Store:
                            (cmd, node_id, row["job_id"], request["kind"], encoded(request), row["owner_id"], request["project_id"], stamp(self.clock())))
                 db.execute("UPDATE submissions SET command_id=? WHERE job_id=?", (cmd, row["job_id"]))
                 reserved_node_ids.add(node_id)
+                if step:
+                    occupied_batch_slots.add((*step, node_id))
                 job = json.loads(self._job(db, row["job_id"])["payload"])
                 job.update(node_id=node_id, status="dispatching", wait_reason="Inputs are being staged on the selected workstation.")
                 db.execute("UPDATE jobs SET node_id=?,payload=? WHERE id=?", (node_id, encoded(job), row["job_id"]))

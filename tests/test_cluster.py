@@ -514,6 +514,31 @@ def test_automatic_dispatch_does_not_overbook_unacknowledged_work(cluster):
     assert jobs[3]["node_id"] is None
 
 
+def test_serial_pipeline_step_waits_for_previous_batch_on_each_workstation(cluster):
+    store, nodes, user, needs, snapshot, request, _ = cluster
+    origin = nodes[0]["node_id"]
+    snapshot["resources"]["cpu_free"] = 48
+    for node in nodes:
+        store.heartbeat(node["node_id"], snapshot, [])
+    cpu_needs = dict(needs, gpu_count=0, cpu_threads=16, batch_step_group="a" * 64)
+    jobs = [store.submit(request, cpu_needs, user, origin_node=origin)["job"] for _ in nodes]
+    assert {job["node_id"] for job in jobs} == {node["node_id"] for node in nodes}
+
+    command = store.claim(origin)
+    first_batch = {"task_group": "analysis", "run_id": "first-batch", "status": "queued",
+                   "owner_id": user["id"], "project_id": request["project_id"],
+                   "cluster_job_id": command["job_id"]}
+    store.finish(origin, command["id"], command["lease_token"], response={"job": first_batch})
+    waiting = store.submit(request, cpu_needs, user, origin_node=origin)["job"]
+    assert waiting["status"] == "waiting_for_workstation"
+    assert waiting["node_id"] is None
+
+    store.heartbeat(origin, snapshot, [dict(first_batch, status="running")])
+    assert store.claim(origin) is None
+    store.heartbeat(origin, snapshot, [dict(first_batch, status="completed")])
+    assert store.claim(origin)["job_id"] == waiting["cluster_job_id"]
+
+
 def test_work_request_for_all_gpus_requires_all_local_devices_to_be_free(cluster):
     store, nodes, user, needs, snapshot, request, _ = cluster
     partial = copy.deepcopy(snapshot)

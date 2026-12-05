@@ -1761,12 +1761,16 @@ _show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
     resource_key = f"resource-test-{graph_id}"
     app.checkbox(key=resource_key + "-resources-sharded").set_value(True).run()
     assert not app.exception
+    app.checkbox(key=resource_key + "-resources-serial-batches").set_value(True).run()
+    app.number_input(key=resource_key + "-resources-cpu").set_value(16).run()
     app.button(key=f"resource-test-{graph_id}-resources-apply").click().run()
     assert not app.exception
     policy = app.session_state["resource-test-graph"]["candidate_execution"]
     assert policy["mode"] == "sharded"
     assert policy["placement"] == "local"
     assert policy["gpu_device"] == "all"
+    assert policy["one_batch_per_workstation"] is True
+    assert policy["cpu_cores"] == 16
 
 
 def test_canvas_campaign_dialog_keeps_shared_objective_editor_available():

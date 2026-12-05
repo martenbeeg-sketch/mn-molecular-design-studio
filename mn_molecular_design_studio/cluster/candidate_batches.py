@@ -205,6 +205,8 @@ def submit(request, manifest, submission_key, settings, *, owner_id, project_id,
         placement = requested_placement
         if settings.get('workstation_pool'):
             needs['allowed_workstations'] = settings['workstation_pool']
+        if settings.get('batch_step_group'):
+            needs['batch_step_group'] = settings['batch_step_group']
         if requested_placement == 'eligible':
             selection = select_eligible_peer(
                 needs,

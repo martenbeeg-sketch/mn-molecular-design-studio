@@ -185,6 +185,8 @@ def _render_step_execution(node, graph, key):
             updates["execution"] = None
             if inherited["mode"] == "sharded" and candidate_execution.supports(kind, {"candidates_jsonl": "preview"}):
                 st.caption(f"Inherited · {inherited['batch_size']} candidates per batch · {inherited['max_in_flight']} batches in flight.")
+                if inherited.get("one_batch_per_workstation"):
+                    st.caption("Runs one batch at a time per workstation.")
             return updates, True
 
         policy = dict(inherited)
@@ -204,6 +206,11 @@ def _render_step_execution(node, graph, key):
             )
             policy["mode"] = "sharded" if distribute else "native"
             if distribute:
+                policy["one_batch_per_workstation"] = st.checkbox(
+                    "Run one batch at a time per workstation", value=policy.get("one_batch_per_workstation", False),
+                    key=key + "-execution-serial-batches",
+                    help="This step starts its next batch on a workstation once the current batch finishes there.",
+                )
                 left, right = st.columns(2)
                 policy["batch_size"] = int(left.number_input(
                     "Candidates per scheduler batch", min_value=1, max_value=10000,
@@ -228,6 +235,8 @@ def _render_step_execution(node, graph, key):
             policy["mode"] = "native"
             policy.pop("max_runtime_seconds", None)
             policy.pop("deadline_at", None)
+        if not distribute:
+            policy.pop("one_batch_per_workstation", None)
 
         nodes = []
         try:
@@ -289,6 +298,7 @@ def _render_step_execution(node, graph, key):
         columns = st.columns(3)
         policy["cpu_cores"] = int(columns[0].number_input(
             "CPU cores per job", min_value=1, max_value=256, value=policy["cpu_cores"], key=key + "-execution-cpu",
+            help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
         ))
         policy["ram_gb"] = float(columns[1].number_input(
             "RAM per job (GiB)", min_value=0., value=float(policy["ram_gb"]), key=key + "-execution-ram",

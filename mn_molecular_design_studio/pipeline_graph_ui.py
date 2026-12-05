@@ -995,6 +995,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         ).strip() or "all"
         settings["cpu_cores"] = int(middle.number_input(
             "CPU cores per job", min_value=1, max_value=256, value=settings["cpu_cores"], key=resource_key + "-resources-cpu",
+            help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
         ))
         settings["min_vram_gb"] = float(right.number_input(
             "Minimum free VRAM (GiB)", min_value=0., value=float(settings["min_vram_gb"]), key=resource_key + "-resources-vram",
@@ -1005,6 +1006,11 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         saved_batches = settings.pop("workstation_batches", {})
         if sharded:
             settings["mode"] = "sharded"
+            settings["one_batch_per_workstation"] = st.checkbox(
+                "Run one batch at a time per workstation", value=settings.get("one_batch_per_workstation", False),
+                key=resource_key + "-resources-serial-batches",
+                help="For each step, a workstation finishes its current batch before starting the next. Other workstations can run batches in parallel.",
+            )
             columns = st.columns(4)
             settings["batch_size"] = int(columns[0].number_input(
                 "Candidates per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
@@ -1058,6 +1064,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
                 settings.update(limits)
         else:
             settings["mode"] = "native"
+            settings.pop("one_batch_per_workstation", None)
             settings.pop("max_runtime_seconds", None)
             settings.pop("deadline_at", None)
 

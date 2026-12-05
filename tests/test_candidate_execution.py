@@ -66,7 +66,9 @@ def test_duplicate_and_unrelated_results_are_rejected(tmp_path):
 
 def test_policy_is_opt_in_and_validated():
     assert ce.policy()['mode'] == 'native'
-    for change in ({'batch_size': 0}, {'retries': True}, {'min_vram_gb': float('nan')}, {'placement': 'unknown'}, {'bogus': 1}):
+    assert ce.policy({'mode': 'sharded', 'one_batch_per_workstation': True})['one_batch_per_workstation']
+    for change in ({'batch_size': 0}, {'retries': True}, {'min_vram_gb': float('nan')}, {'placement': 'unknown'}, {'bogus': 1},
+                   {'one_batch_per_workstation': True}, {'mode': 'sharded', 'one_batch_per_workstation': 1}):
         with pytest.raises((ValueError, TypeError)):
             ce.policy(change)
 
@@ -77,7 +79,7 @@ def test_automatic_workstation_batches_freeze_and_dispatch_equal_shards(tmp_path
 
     workers = [f"00000000-0000-0000-0000-{i:012d}" for i in range(1, 4)]
     settings = ce.policy(dict(mode="sharded", placement="auto", batch_size=50, max_in_flight=6,
-                              workstation_batches=dict.fromkeys(workers, 2)))
+                              workstation_batches=dict.fromkeys(workers, 2), one_batch_per_workstation=True))
     monkeypatch.setattr(config, "enabled", lambda: True)
     monkeypatch.setattr(ce, "runs_with_submission_key", lambda *a: [])
     monkeypatch.setattr(gp, "node_request", lambda kind, params, source, name:
@@ -87,6 +89,7 @@ def test_automatic_workstation_batches_freeze_and_dispatch_equal_shards(tmp_path
     def submit(request, manifest, key, dispatch, **kwargs):
         frozen = json.loads(Path(manifest).read_text())
         assert frozen["workstation"] == dispatch["placement"]
+        assert dispatch["batch_step_group"] == ce.digest([str(tmp_path), "generator"])
         assert request["resources"]["gpu_device"] == "auto"
         assert request["database_collection_policy"] == "none"
         jobs.append((dispatch["placement"], request["parameters"]["num_designs"], request["parameters"]["seed"]))
@@ -246,7 +249,8 @@ def test_processing_dispatch_limits_roundtrip_in_saved_graph():
     assert restored['candidate_execution']['deadline_at'] == '2026-10-31T07:00:00+00:00'
 
 
-def test_tick_runs_bounded_batches_retries_once_and_replays_without_duplicates(tmp_path, monkeypatch):
+@pytest.mark.parametrize("serial", [False, True])
+def test_tick_runs_bounded_batches_retries_once_and_replays_without_duplicates(tmp_path, monkeypatch, serial):
     from mn_molecular_design_studio import runtime
     monkeypatch.setattr(runtime, 'runs_root', lambda: tmp_path / 'runs')
     source = gp._local_source(tmp_path, 'source', [dict(candidate_id=f'c{i}') for i in range(3)])
@@ -268,7 +272,8 @@ def test_tick_runs_bounded_batches_retries_once_and_replays_without_duplicates(t
         return path
     monkeypatch.setattr(gp, '_submit', submit)
     current = {}
-    settings = ce.policy(dict(mode='sharded', batch_size=1, max_in_flight=1, retries=1))
+    settings = ce.policy(dict(mode='sharded', batch_size=1, max_in_flight=3 if serial else 1,
+                              retries=1, one_batch_per_workstation=serial))
     arguments = dict(graph=gp, owner_id='user', project_id='project', gpu_device='all', persist=lambda: None)
     result = None
     for _ in range(10):

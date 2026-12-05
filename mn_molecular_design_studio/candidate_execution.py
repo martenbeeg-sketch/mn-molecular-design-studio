@@ -33,7 +33,8 @@ def policy(value=None):
     defaults = dict(mode='native', placement='local', batch_size=4, max_in_flight=2,
                     retries=1, failure_policy='all', min_vram_gb=8., ram_gb=0.,
                     cpu_cores=4, stall_timeout_seconds=1800, incremental_cpu=False)
-    optional = {'gpu_device', 'max_runtime_seconds', 'deadline_at', 'workstation_batches', 'workstation_pool'}
+    optional = {'gpu_device', 'max_runtime_seconds', 'deadline_at', 'workstation_batches', 'workstation_pool',
+                'one_batch_per_workstation'}
     if set(value) - defaults.keys() - optional:
         raise ValueError('Unsupported candidate execution settings: ' + ', '.join(sorted(set(value) - defaults.keys() - optional)))
     result = defaults | value
@@ -54,6 +55,13 @@ def policy(value=None):
         raise ValueError('Choose native/sharded execution and all/partial failure policy.')
     if type(result['incremental_cpu']) is not bool:
         raise ValueError('incremental_cpu must be true or false.')
+    serial = value.get('one_batch_per_workstation', False)
+    if type(serial) is not bool:
+        raise ValueError('one_batch_per_workstation must be true or false.')
+    if serial and result['mode'] != 'sharded':
+        raise ValueError('One batch per workstation requires partitioned batches.')
+    if not serial:
+        result.pop('one_batch_per_workstation', None)
     if result['placement'] not in {'auto', 'local'}:
         uuid.UUID(str(result['placement']))
     for key, low, high in [('batch_size', 1, 10000), ('max_in_flight', 1, 32), ('retries', 0, 5),
@@ -649,6 +657,19 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             if active >= settings['max_in_flight']:
                 continue
             manifest = read_manifest(batch)
+            remote_dispatch = False
+            source_node = manifest.get('source_node_id')
+            local_source = False
+            if settings['placement'] != 'local':
+                from mn_molecular_design_studio.cluster import candidate_batches, config
+                # Keep saved collections on their owning workstation and keep
+                # a recovered cluster submission on its original receipt.
+                local_source = (source_node and source_node == config.identity()
+                                and 'prepared_envelope' not in batch)
+                remote_dispatch = config.enabled() and not local_source
+            if settings.get('one_batch_per_workstation') and not remote_dispatch and any(
+                    b.get('job_run_dir') and b['status'] not in TERMINAL for b in batches):
+                continue
             attempt_index = len(batch['attempts'])
             submission_key = digest([str(parent), node['id'], key, batch['batch_id'], attempt_index])
             if shared_campaign_ledger and not shared_campaign_ledger.reserve_job(
@@ -684,15 +705,11 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             persist()
             started = time.monotonic()
             if settings['placement'] != 'local':
-                from mn_molecular_design_studio.cluster import candidate_batches, config
-                source_node = manifest.get('source_node_id')
-                # A saved collection already on this workstation needs no
-                # transfer. Keep any prior cluster submission on its receipt.
-                local_source = (source_node and source_node == config.identity()
-                                and 'prepared_envelope' not in batch)
-                if config.enabled() and not local_source:
+                if remote_dispatch:
                     request['resources']['gpu_device'] = selected_gpu
                     dispatch_settings = {**settings, 'placement': source_node or manifest.get('workstation') or settings['placement']}
+                    if settings.get('one_batch_per_workstation'):
+                        dispatch_settings['batch_step_group'] = digest([str(parent), node['id']])
                     result = candidate_batches.submit(request, batch['manifest'], submission_key, dispatch_settings,
                         owner_id=owner_id, project_id=project_id, state=batch,
                         allow_development=allow_development)
@@ -824,7 +841,8 @@ def tick_incremental(parent, node, current, upstream_state, upstream_output, set
                      for g in groups.values() for b in g['state'].get('batches', []))
         state = group['state']
         has_active = any(b['status'] not in TERMINAL | {'pending', 'retrying'} for b in state.get('batches', []))
-        if active >= settings['max_in_flight'] and not has_active:
+        concurrency = 1 if settings.get('one_batch_per_workstation') else settings['max_in_flight']
+        if active >= concurrency and not has_active:
             continue
         local_node = copy.deepcopy(node); local_node['id'] = f'{node["id"]}_{batch_id}'
         key = digest([kind, params, group['upstream_manifest'], current['incremental_runtime']])
