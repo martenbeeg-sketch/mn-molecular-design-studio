@@ -52,7 +52,8 @@ def interaction_residues(structural):
         grouped.setdefault(residue, []).append({"residue": residue, "occupancies": values,
             "ligand_atom": str(row.get("top_ligand_atom") or "").strip(),
             "atom_endpoints": row.get("atom_endpoints") if isinstance(row.get("atom_endpoints"), dict) else {},
-            "protein_atom": str(row.get("top_protein_atom") or "").strip()})
+            "protein_atom": str(row.get("top_protein_atom") or "").strip(),
+            "protein_regions": str(row.get("protein_regions") or "").strip()})
     return [rows[0] for _, rows in sorted(grouped.items()) if all(row == rows[0] for row in rows)]
 
 
@@ -237,9 +238,10 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
             INTERACTIONS[kind][0] if pose else f"{INTERACTIONS[kind][0]} {value:.1%}" for kind, value in values.items()
         ))
         measure = "" if pose else f"{max(values.values()):.1%}"
+        sublabel = row["protein_regions"] if pose and row["protein_regions"] else chain[:18] if separator else "Residue"
         parts.extend([f'<g><title>{title}</title><circle cx="{node_x:.2f}" cy="{node_y:.2f}" r="{radius}" fill="white" stroke="{INTERACTIONS[dominant][2]}" stroke-width="2"/>',
             f'<text x="{node_x:.2f}" y="{node_y - 18:.2f}" text-anchor="middle" font-size="14" font-weight="bold">{escape(residue[:17])}</text>',
-            f'<text x="{node_x:.2f}" y="{node_y - 1:.2f}" text-anchor="middle" font-size="11" fill="#64748b">{escape(chain[:18] if separator else "Residue")}</text>',
+            f'<text x="{node_x:.2f}" y="{node_y - 1:.2f}" text-anchor="middle" font-size="11" fill="#64748b">{escape(sublabel)}</text>',
             f'<text x="{node_x:.2f}" y="{node_y + 16:.2f}" text-anchor="middle" font-size="14">{measure}</text>',
             f'<text x="{node_x:.2f}" y="{node_y + 33:.2f}" text-anchor="middle" font-size="11">atom: {escape(atom_name[:16])}</text></g>'])
     for atom_name in sorted(atom_names & set(atom_positions)):

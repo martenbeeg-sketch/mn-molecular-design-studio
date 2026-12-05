@@ -5,7 +5,9 @@ import re
 
 import streamlit as st
 
-from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS, contact_diagram_data, pose_atoms, pose_contacts
+from mn_molecular_design_studio.ligand_pose_contacts import (
+    POSE_METHODS, PROTEIN_REGIONS, contact_diagram_data, pose_atoms, pose_contacts,
+)
 from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, build_interaction_diagram
 
 
@@ -117,15 +119,29 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
     if kinds & _POLAR:
         options = {"polar": "Polar contacts", **options}
     selection_key = key + "-focus"
-    mode = st.selectbox("Show interactions", list(options), format_func=options.get, key=key + "-filter",
-                        on_change=lambda: st.session_state.pop(selection_key, None),
-                        help="Polar contacts include hydrogen bonds, salt bridges, water bridges and halogen bonds.")
-    filtered = [contact for contact in contacts if mode == "all" or contact.kind == mode or
-                (mode == "polar" and contact.kind in _POLAR)]
+    def clear_focus():
+        st.session_state.pop(selection_key, None)
+
+    interaction_column, region_column = st.columns(2)
+    with interaction_column:
+        mode = st.selectbox("Show interactions", list(options), format_func=options.get, key=key + "-filter",
+                            on_change=clear_focus,
+                            help="Polar contacts include hydrogen bonds, salt bridges, water bridges and halogen bonds.")
+    with region_column:
+        regions = {"all": "All protein regions", **{region: label for region, label in PROTEIN_REGIONS.items()
+                    if any(contact.protein_region == region for contact in contacts)}}
+        region = st.selectbox("Protein region", list(regions), format_func=regions.get, key=key + "-region",
+                              on_change=clear_focus)
+
+    filtered = [contact for contact in contacts if (region == "all" or contact.protein_region == region)
+                and (mode == "all" or contact.kind == mode or (mode == "polar" and contact.kind in _POLAR))]
+    if not filtered:
+        st.info("No recorded contacts match these filters.")
+        return
     diagram = build_interaction_diagram(contact_diagram_data(filtered), ligand_smiles=smiles,
                                         ligand_pdb=ligand_pdb, minimum_occupancy=0, scope=POSE_METHODS[method])
     left, right = st.columns(2)
-    table_key, map_key = f"{key}-{mode}-pairs", key + "-map"
+    table_key, map_key = f"{key}-{mode}-{region}-pairs", key + "-map"
 
     def pick_map():
         residue = st.session_state[map_key].get("residue")
@@ -155,10 +171,11 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer")
         st.caption("Select a residue in 2D or an atom pair below to focus the pocket view. Longer blue dashes mark distance-only hydrogen bonds.")
         if selected_residue:
-            st.button("Clear interaction focus", on_click=lambda: st.session_state.pop(selection_key, None),
+            st.button("Clear interaction focus", on_click=clear_focus,
                       key=key + "-clear")
     st.dataframe([{
-        "Interaction": contact.label, "Residue": contact.residue, "Protein atom": contact.protein_atom or "—",
+        "Interaction": contact.label, "Residue": contact.residue, "Protein region": PROTEIN_REGIONS[contact.protein_region],
+        "Protein atom": contact.protein_atom or "—",
         "Ligand atom": contact.ligand_atom or "—", "Evidence": contact.evidence,
         "Distance (Å)": contact.distance,
     } for contact in filtered], hide_index=True, height=220, on_select=pick_pair, selection_mode="single-row", key=table_key)

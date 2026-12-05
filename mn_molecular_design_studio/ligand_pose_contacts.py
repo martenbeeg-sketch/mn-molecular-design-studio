@@ -11,6 +11,11 @@ from itertools import islice
 from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS
 
 
+PROTEIN_REGIONS = {"BB": "Backbone (BB)", "SC": "Side chain (SC)", "unassigned": "Unassigned"}
+_BACKBONE_ATOMS = {"N", "CA", "C", "O", "OXT", "OT1", "OT2", "H", "HN", "H1", "H2", "H3",
+                   "1H", "2H", "3H", "HA", "HA1", "HA2", "HA3", "1HA", "2HA", "3HA"}
+
+
 POSE_METHODS = {
     "native_ligand_interactions": "Native Ligand Interactions",
     "plip": "PLIP",
@@ -38,6 +43,7 @@ class PoseContact:
     distance: float | None
     evidence: str
     endpoints: tuple[int, int] | None = None
+    protein_region: str = "unassigned"
 
 
 def pose_atoms(pdb):
@@ -113,6 +119,7 @@ def pose_contacts(method, data, atoms):
         lookup[key].append(atom)
     contacts = []
     for row in islice(csv.DictReader(io.StringIO(data)), 20000):
+        reported_sidechain = ""
         if method == "native_ligand_interactions":
             kind = row.get("interaction")
             if kind not in INTERACTIONS:
@@ -140,6 +147,7 @@ def pose_contacts(method, data, atoms):
             evidence = POSE_METHODS[method]
             distance = _finite_distance(row.get("distance_angstrom"))
             ids = _plip_atom_ids(kind, fields) if method == "plip" else None
+            reported_sidechain = str(fields.get("sidechain", "")).casefold() if method == "plip" else ""
         if not residue:
             continue
         if ids:
@@ -155,7 +163,12 @@ def pose_contacts(method, data, atoms):
         if len(left) == len(right) == 1 and distance is not None and kind != "water_bridge":
             if abs(math.dist(left[0].position, right[0].position) - distance) <= 0.06:
                 endpoints = (left[0].serial, right[0].serial)
-        contacts.append(PoseContact(kind, label, residue, str(protein), str(ligand), distance, evidence, endpoints))
+        region = "unassigned"
+        if len(left) == 1:
+            region = "BB" if left[0].name.upper() in _BACKBONE_ATOMS else "SC"
+        elif reported_sidechain in {"true", "false"}:
+            region = "SC" if reported_sidechain == "true" else "BB"
+        contacts.append(PoseContact(kind, label, residue, protein, ligand, distance, evidence, endpoints, region))
     return contacts
 
 
@@ -165,9 +178,13 @@ def contact_diagram_data(contacts):
     ordered = sorted(contacts, key=lambda contact: (contact.endpoints is None,
                     contact.distance if contact.distance is not None else math.inf))
     for contact in ordered:
-        row = residues.setdefault(contact.residue, {"residue": contact.residue, "atom_endpoints": {}})
+        row = residues.setdefault(contact.residue, {"residue": contact.residue, "atom_endpoints": {}, "protein_regions": set()})
+        row["protein_regions"].add(contact.protein_region)
         row[INTERACTIONS[contact.kind][1]] = 1.0
         row["atom_endpoints"].setdefault(contact.kind, {
             "ligand_atom": contact.ligand_atom, "protein_atom": contact.protein_atom, "evidence": contact.evidence,
         })
+    for row in residues.values():
+        row["protein_regions"] = " / ".join(region for region in ("BB", "SC", "Unassigned")
+            if ("unassigned" if region == "Unassigned" else region) in row["protein_regions"])
     return {"input_type": "pose", "contacts": {"residues": list(residues.values())}}
