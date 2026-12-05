@@ -20,11 +20,11 @@ def check_selection(selections, *, require_cutoffs=False):
         raise ValueError("Select up to 48 saved docking runs.")
     seen = set()
     for entry in selections:
-        if not isinstance(entry, dict) or set(entry) != {"source", "field", "direction", "threshold"}:
+        if not isinstance(entry, dict) or set(entry) != {"source_job", "field", "direction", "threshold"}:
             raise ValueError("Each docking input needs a saved run, score field, direction and cutoff.")
-        if not re.fullmatch(r"[a-z0-9_-]+/[a-zA-Z0-9_-]+", str(entry["source"])) or entry["source"] in seen:
+        if not re.fullmatch(r"[a-z0-9_-]+/[a-zA-Z0-9_-]+", str(entry["source_job"])) or entry["source_job"] in seen:
             raise ValueError("Select distinct managed docking runs.")
-        seen.add(entry["source"])
+        seen.add(entry["source_job"])
         if not isinstance(entry["field"], str) or not entry["field"] or entry["direction"] not in {"lower", "higher"}:
             raise ValueError("Choose a recorded score field and cutoff direction for each docking run.")
         threshold = entry["threshold"]
@@ -120,7 +120,7 @@ def dataset_targets(user, project_id):
 def prepare_sources(params, user, project_id):
     selections = params["docking_sources"]
     check_selection(selections, require_cutoffs=True)
-    records = [(entry, source_info(entry["source"], user, project_id)) for entry in selections]
+    records = [(entry, source_info(entry["source_job"], user, project_id)) for entry in selections]
     chosen = params["target_source_structure_id"]
     library, entries = dataset_targets(user, project_id)
     digests = {record["receptor_sha256"] for _, record in records}
@@ -135,9 +135,9 @@ def prepare_sources(params, user, project_id):
         raise ValueError("The selected jobs used different prepared receptors. Choose runs with the same receptor for one shortlist.")
     for entry, record in records:
         if entry["field"] not in record["score_fields"]:
-            raise ValueError(f"{entry['field']} is unavailable in {entry['source']}. Choose a score recorded by this job.")
+            raise ValueError(f"{entry['field']} is unavailable in {entry['source_job']}. Choose a score recorded by this job.")
         if record["archival"] and entry["direction"] != record["direction"]:
-            raise ValueError(f"The cutoff direction contradicts the saved scoring protocol for {entry['source']}.")
+            raise ValueError(f"The cutoff direction contradicts the saved scoring protocol for {entry['source_job']}.")
     return records
 
 
@@ -156,7 +156,7 @@ def collect(params, user, project_id):
         if record["archival"]:
             candidates, unavailable = _archived_poses(rule, record, limit)
         else:
-            candidates = [candidate for candidate in docking_candidates(record["root"], source_job_reference=rule["source"],
+            candidates = [candidate for candidate in docking_candidates(record["root"], source_job_reference=rule["source_job"],
                           all_available=True) if passes(score(candidate["metrics"].get(rule["field"])), rule)]
             candidates.sort(key=lambda candidate: score(candidate["metrics"][rule["field"]]),
                             reverse=rule["direction"] == "higher")
@@ -165,12 +165,12 @@ def collect(params, user, project_id):
             raw = candidate["raw_metadata"]
             raw["shortlist_pose_id"] = candidate["candidate_id"]
             raw["shortlist_docking_score"] = candidate["metrics"][rule["field"]]
-            raw["shortlist_docking_source"] = rule["source"]
+            raw["shortlist_docking_source"] = rule["source_job"]
             raw["shortlist_docking_protocol"] = {key: record[key] for key in ("engine", "mode", "units")}
             raw["pose_shortlist_contact_rules"] = params["target_contacts"]
             if numbering:
                 raw["target_residue_numbering"] = numbering
-        summary.append({"source": rule["source"], "selected": len(candidates), "missing_pose": unavailable,
+        summary.append({"source": rule["source_job"], "selected": len(candidates), "missing_pose": unavailable,
                         "score_field": rule["field"], "direction": rule["direction"], "threshold": rule["threshold"]})
         pool.extend(candidates)
     if not pool:
@@ -203,11 +203,11 @@ def _archived_poses(rule, record, limit):
                 missing += 1
                 continue
             pose_digest = file_digest(path)
-            identifier = hashlib.sha256(f"{rule['source']}:{row['compound_id']}:{pose_digest}".encode()).hexdigest()[:32]
+            identifier = hashlib.sha256(f"{rule['source_job']}:{row['compound_id']}:{pose_digest}".encode()).hexdigest()[:32]
             candidates.append({"candidate_id": identifier, "source_tool": record["engine"], "stage": "analysis",
                 "target_pdb": str(receptor), "complex_pdb": str(path),
                 "metrics": {rule["field"]: float(row["score"])}, "raw_metadata": {
-                    "source_job_reference": rule["source"], "source_structure_digest": pose_digest,
+                    "source_job_reference": rule["source_job"], "source_structure_digest": pose_digest,
                     "pose_id": identifier, "artifact_kind": "protein_ligand_pose",
                     "compound_id": row["compound_id"], "compound_name": row.get("compound_name") or row["compound_id"],
                     "ligand_smiles": row["smiles"], "target_structure_digest": record["receptor_sha256"],

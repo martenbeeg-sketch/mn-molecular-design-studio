@@ -70,6 +70,23 @@ def _protein_key(line):
     return line[12:16].strip(), line[17:27]
 
 
+def same_backbone_frame(original, refined):
+    """Match the unchanged protein backbone to the receptor used by the query."""
+    def coordinates(path):
+        atoms = {}
+        for line in _atoms(path.read_text(), "ATOM  "):
+            key = _protein_key(line)
+            if key[0] in BACKBONE:
+                if key in atoms:
+                    return {}
+                atoms[key] = _xyz(line)
+        return atoms
+
+    reference, current = coordinates(original), coordinates(refined)
+    return bool(reference) and reference.keys() == current.keys() and all(
+        math.dist(reference[key], current[key]) <= 0.003 for key in reference)
+
+
 def _final_score(path, field="total_score"):
     header = None
     for line in path.read_text().splitlines():

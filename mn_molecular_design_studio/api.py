@@ -1065,7 +1065,7 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
                 _call(prepare_sources, params, user, project_id)
             else:
                 for rule in params.get("docking_sources", []):
-                    _call(source_info, rule["source"], user, project_id)
+                    _call(source_info, rule["source_job"], user, project_id)
         if node["data"]["kind"] == "run_source":
             params = node["data"]["params"]
             reference = params.get("run_reference")

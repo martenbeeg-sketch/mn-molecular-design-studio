@@ -273,8 +273,13 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                 prepare(item, candidate, run, ligand_selection=candidate_ligand_selection, **preparation_options)
                 item["structure_digest"] = _digest(candidate["complex_pdb"])
                 item["target_key"] = _digest(candidate["target_pdb"])
-                if (frame := raw.get("pose_frame_receptor_sha256")) and raw.get("rosetta_refined_receptor_sha256") == item["receptor_digest"]:
-                    item["verified_pose_frame_receptor_sha256"] = frame
+                if tool == "pharmit_pose_match" and raw.get("shortlist_frame_receptor_pdb"):
+                    from .rosetta_fastrelax import same_backbone_frame
+
+                    anchor = _resolve_path(source_run_dir, raw["shortlist_frame_receptor_pdb"])
+                    actual = run / "artifacts/input" / item["id"] / "receptor.pdb"
+                    if anchor and anchor.is_file() and same_backbone_frame(anchor, actual):
+                        item["verified_pose_frame_receptor_sha256"] = _digest(anchor)
                 if tool == "pharmit_pose_match":
                     candidate.update(source_coordinates)
                     candidate["binder_chains"] = item["binder_chains"]
@@ -411,8 +416,12 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                     source["raw_metadata"][FIELD] = transfer_target_residue_numbering(numbering, original_receptor, receptor)
                 except (OSError, RuntimeError, ValueError) as exc:
                     source["raw_metadata"]["target_numbering_issue"] = str(exc)
-            source["raw_metadata"].update(pose_frame_receptor_sha256=item["receptor_digest"],
-                                          rosetta_refined_receptor_sha256=_digest(receptor))
+            frame_directory = output / "frame_receptors"
+            frame_directory.mkdir(exist_ok=True)
+            anchor = frame_directory / (item["receptor_digest"] + ".pdb")
+            if not anchor.is_file():
+                shutil.copyfile(run / "artifacts/input" / item["id"] / "receptor.pdb", anchor)
+            source["raw_metadata"]["shortlist_frame_receptor_pdb"] = str(anchor)
             refined.append(source)
         table.append({"candidate_id": source["candidate_id"], "name": source["raw_metadata"].get("compound_name") or source["raw_metadata"].get("name") or item["candidate_id"],
                       "compound_id": source["raw_metadata"].get("compound_id") or "", "smiles": item.get("smiles") or "",

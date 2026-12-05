@@ -1758,6 +1758,10 @@ def clean_graph(graph: dict) -> dict:
             params["distributed_campaign"] = validate_campaign_config(campaign)
             if kind == "rfd4" and (params.get("task") != "protein_binder" or params.get("input_mode") not in {"guided", "guided_binder", "condition_spec"}):
                 raise ValueError("RFD4 distributed campaigns support one guided or condition-spec protein-binder input.")
+        if kind == "docked_pose_source" and isinstance(params.get("docking_sources"), list):
+            for rule in params["docking_sources"]:
+                if isinstance(rule, dict) and "source" in rule and "source_job" not in rule:
+                    rule["source_job"] = rule.pop("source")
         if "selected_candidate_ids" in params and (not isinstance(params["selected_candidate_ids"], list) or not all(isinstance(v, str) for v in params["selected_candidate_ids"])):
             raise ValueError("Selected designs must be a list of candidate IDs.")
         selected_docking_poses = params.get("selected_docking_poses") if kind == "run_source" else None

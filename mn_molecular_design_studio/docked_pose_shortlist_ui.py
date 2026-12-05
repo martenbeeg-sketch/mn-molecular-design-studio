@@ -28,7 +28,7 @@ def render(values, *, owner_id, project_id, key):
             info[reference] = profile
             title = job.get("campaign_name") or job.get("job_name") or job.get("tool") or "Docking"
             labels[reference] = " · ".join(dict.fromkeys([title, profile["mode"] or profile["engine"], job["run_id"]]))
-    old = {entry["source"]: entry for entry in values["docking_sources"]}
+    old = {entry["source_job"]: entry for entry in values["docking_sources"]}
     selected = st.multiselect("Completed docking runs", list(info), default=[ref for ref in old if ref in info],
                               format_func=labels.get, key=key + "-sources")
     picked = []
@@ -48,7 +48,7 @@ def render(values, *, owner_id, project_id, key):
         cutoff = threshold.number_input("Cutoff" + (f' ({profile["units"]})' if profile["units"] else ""),
                                         value=float(rule["threshold"]) if rule.get("threshold") is not None else None,
                                         placeholder="Set before running", step=0.1, key=f"{key}-{reference}-cutoff")
-        picked.append({"source": reference, "field": score_field, "direction": comparison, "threshold": cutoff})
+        picked.append({"source_job": reference, "field": score_field, "direction": comparison, "threshold": cutoff})
     values["docking_sources"] = picked
     _, targets = dataset_targets(user, project_id)
     digests = {info[reference]["receptor_sha256"] for reference in selected}
