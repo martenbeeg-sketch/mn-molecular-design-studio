@@ -171,7 +171,7 @@ def docking_pose_options(source_run_dir=None, *, source_job_reference="", source
 
 
 def docking_candidates(source_run_dir, candidate_ids=None, *, source_job_reference="", source_node_id="",
-                       source_workstation=""):
+                       source_workstation="", all_available=False):
     """Adapt selected raw docking poses to the shared normalized-candidate row.
 
     No protein sequence is invented: ligand chemistry and pose provenance live
@@ -196,6 +196,8 @@ def docking_candidates(source_run_dir, candidate_ids=None, *, source_job_referen
             detail = next((unavailable[value] for value in missing if value in unavailable), None)
             raise ValueError(detail or "One or more selected docking poses are unavailable in the authorized source job.")
         chosen = [by_id[value] for value in selected_ids]
+    elif all_available:
+        chosen = [row for row in options if row["available"]]
     else:
         from mn_molecular_design_studio.ligand_compounds import load_compound_set
         compound_path = source / "artifacts/input/compound_set.json"
@@ -212,6 +214,8 @@ def docking_candidates(source_run_dir, candidate_ids=None, *, source_job_referen
     result_path = source / "result.json"
     if result_path.is_file() and json.loads(result_path.read_text()).get("success") is not True:
         raise ValueError("Only a successfully completed docking result can be analyzed.")
+    if not chosen:
+        return []
     metadata = json.loads((source / "metadata.json").read_text()) if (source / "metadata.json").is_file() else {}
     input_data = json.loads((source / "input.json").read_text()) if (source / "input.json").is_file() else {}
     parameters = input_data.get("params") if isinstance(input_data.get("params"), dict) else {}
@@ -437,7 +441,15 @@ def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction
     requested_residue = ligand_selection.get("residue_key") or (selected_component or {}).get("residue_key") or ""
     requested_ccd = ligand_selection.get("ccd") or (selected_component or {}).get("ccd") or ""
     selected_model_id = str(item.get("model_id") or saved_selection.get("model_id") or "").strip()
-    if explicit_ligand_pose:
+    if source.suffix.lower() == ".pdbqt" and raw.get("shortlist_pose_id"):
+        from mn_molecular_design_studio.bound_docking import pose_molecule
+
+        smiles = prepared_pdbqt_smiles(source, smiles)
+        molecule, atom_map = pose_molecule(source, {}, smiles, return_provenance=True)
+        raw["shortlist_atom_mapping"] = atom_map
+        template = Chem.MolFromSmiles(smiles)
+        protein_text = receptor.read_text() if receptor else ""
+    elif explicit_ligand_pose:
         poses = [m for m in Chem.SDMolSupplier(str(source), removeHs=False) if m is not None]
         if len(poses) != 1:
             raise ValueError("Select one coordinate-bearing ligand pose per analysis input.")

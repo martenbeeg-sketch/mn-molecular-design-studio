@@ -423,8 +423,30 @@ for _key, _profile in QUALITY_TOOLS.items():
         _fields.append(field("coverage", "Alignment coverage", .8, minimum=.01, maximum=1.))
     if _key == "pharmit_pose_match":
         _fields.append(field("pharmacophore_query", "Pharmit query", "", kind="text", section="basic"))
+        _fields.append(field("skip_without_query", "Skip if no reference query is selected", False, kind="boolean"))
+    if _key == "rosetta_fastrelax":
+        _fields.extend([field("relax_repeats", "Relax repeats", 1, minimum=1, maximum=5, section="basic"),
+                        field("pocket_radius", "Flexible side-chain radius (Å)", 6.0, minimum=0., maximum=12., section="basic")])
     NODE_CATALOG[_key] = _spec(_key, _profile["name"], "Analysis", "Analyze one collection as a batch; retain all candidates and their per-item outcomes.",
         accepts=["sequence", "prediction", "candidates"], output="prediction", workflow="analysis." + _key, fields=_fields, color="#9a7854")
+
+
+NODE_CATALOG.update({
+    "docked_pose_source": _spec("docked_pose_source", "Docking results and target", "Input",
+        "Select saved docking runs and a score cutoff for each. Reuse the saved docking receptor or confirm its exact Dataset entry.",
+        output="candidates", fields=[
+            field("docking_sources", "Docking runs and their score cutoffs", [], kind="json", section="basic"),
+            field("target_source_structure_id", "Target from Datasets", "", kind="text", section="basic"),
+            field("target_contacts", "Required contacts in author numbering", [], kind="json"),
+            field("pose_limit_per_run", "Maximum poses per input run", 250, minimum=1, maximum=100000),
+        ]),
+    "docked_pose_rank": _spec("docked_pose_rank", "Rank MD shortlist", "Collection",
+        "Join results by exact pose. Require valid geometry and configured target contacts, then rank by reference features and Rosetta interface score.",
+        accepts=["prediction", "candidates"], output="candidates", fields=[
+            field("shortlist_limit", "Maximum shortlisted poses", 12, minimum=1, maximum=1000, section="basic"),
+        ]),
+})
+NODE_CATALOG["docked_pose_rank"]["inputs"][0]["multiple"] = True
 
 
 # These are the same public workflow parameters used by the standalone input
@@ -935,6 +957,26 @@ ACTIVE_LEARNING_LAYOUT = {
 
 
 def new_graph(template="foundry") -> dict[str, Any]:
+    if template == "docked_pose_shortlist":
+        from mn_molecular_design_studio.docked_pose_shortlist import BRANCHES, NAME
+
+        nodes = [("docked_pose_source", 40, 350, {}), ("rosetta_fastrelax", 350, 350, {})]
+        nodes += [(branch, 660, 40 + 155 * index, {"skip_without_query": True} if branch == "pharmit_pose_match" else {})
+                  for index, branch in enumerate(BRANCHES)]
+        nodes += [("docked_pose_rank", 990, 350, {}), ("results", 1300, 350, {})]
+        links = [("docked_pose_source", "rosetta_fastrelax"), ("rosetta_fastrelax", "docked_pose_rank"),
+                 ("docked_pose_rank", "results")]
+        links += [(source, target) for branch in BRANCHES
+                  for source, target in (("rosetta_fastrelax", branch), (branch, "docked_pose_rank"))]
+        return clean_graph({"schema_version": SCHEMA, "id": uuid.uuid4().hex, "name": NAME, "template_id": template,
+            "nodes": [{"id": kind, "type": "studio", "position": {"x": x, "y": y},
+                       "data": {"kind": kind, "label": NODE_CATALOG[kind]["label"], "params": params}}
+                      for kind, x, y, params in nodes],
+            "edges": [{"id": f"{source}-to-{target}", "source": source, "target": target,
+                       "sourceHandle": "out", "targetHandle": "in"} for source, target in links],
+            "candidate_execution": {"mode": "sharded", "placement": "auto", "batch_size": 24, "cpu_cores": 8,
+                                    "max_in_flight": 6, "failure_policy": "partial", "incremental_cpu": True},
+            "viewport": {"x": 0, "y": 0, "zoom": .72}})
     if template in {"md_analysis", "md_simulation"}:
         kinds = (["md_source", "md_analysis", "results"] if template == "md_analysis" else
                  ["tile_complex_prepare", "tile_md_openmm", "md_analysis", "results"])
@@ -2596,6 +2638,14 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             match = re.fullmatch(r"(\d+)(?:-(\d+))?", length)
             if not match or not 1 <= int(match[1]) <= int(match[2] or match[1]) <= 10000:
                 raise ValueError("Binder length must be a positive length or range, such as 74 or 60-100.")
+        if kind == "docked_pose_source":
+            from mn_molecular_design_studio.docked_pose_shortlist import check_contacts, check_selection
+
+            try:
+                check_selection(node["data"]["params"]["docking_sources"], require_cutoffs=require_inputs)
+                check_contacts(node["data"]["params"]["target_contacts"])
+            except ValueError as exc:
+                raise PipelineInputError(node_id, str(exc)) from exc
         if require_inputs and kind == "run_source" and not str(node["data"]["params"].get("run_reference") or "").startswith("run:"):
             raise ValueError("Select a Run output from this project.")
         if require_inputs and kind == "design_source" and not node["data"]["params"].get("source_run_dir"):
@@ -2788,6 +2838,7 @@ SHARED_TEMPLATE_STARTERS = {
     "protein_design": ("Protein design", "Start with a target, design a new fold, or redesign a saved structure."),
     "unidock_active_learning": ("Large-library screen", "Screen a registered compound library over successive rounds."),
     "md_simulation": ("OpenMM simulation", "Prepare a complex, run a simulation, and analyze the trajectory."),
+    "docked_pose_shortlist": ("Docked poses to MD shortlist", "Refine and compare saved docking poses, then review a shortlist for MD."),
     "md_analysis": ("Analyze an MD run", "Open a saved production segment and summarize its trajectory."),
 }
 
@@ -2929,7 +2980,7 @@ _TEMPLATE_INPUT_FIELDS = {
     "bioemu2_structure_text", "centroid_manifest", "condition_spec", "dna_sequences", "feature_manifest",
     "library_id", "ligand", "ligand_ccd_codes", "ligand_selection", "ligand_smiles", "manual_ids",
     "motif_example", "partner_protein_sequences", "protein_selection", "protein_sequences", "rna_sequences",
-    "run_reference", "scaffold_ids", "selected_candidate_ids", "selected_docking_poses", "target_name",
+    "docking_sources", "target_contacts", "run_reference", "scaffold_ids", "selected_candidate_ids", "selected_docking_poses", "target_name",
     "target_protein_sequences", "target_sequence", "target_source_molecule_id", "target_source_structure_id",
     "topology_relative_path", "worker_nodes", "gpu_selection", "ssh_user", "deadline_at",
     "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job",
@@ -3139,7 +3190,8 @@ STARTER_TEMPLATES = (
     MAIN_STARTERS | {label: mode for mode, label in MODES.items()}
     | {spec["label"]: key for key, spec in TASKS.items() if key not in MAIN_STARTERS.values()}
     | {"Multi-Generator Binder Design & Evaluation": "multi_generator_binder",
-       "Prepare complex → OpenMM → MD Analysis": "md_simulation", "Blank canvas": "blank"}
+       "Prepare complex → OpenMM → MD Analysis": "md_simulation",
+       "Docked poses to MD shortlist": "docked_pose_shortlist", "Blank canvas": "blank"}
 )
 SUPPORTED_TEMPLATE_IDS = (set(LEGACY_STARTER_TEMPLATES.values()) | set(STARTER_TEMPLATES.values())
                           | {'bindcraft2', 'boltzgen', 'complexa', 'rfdiffusion_beta_pairing'}

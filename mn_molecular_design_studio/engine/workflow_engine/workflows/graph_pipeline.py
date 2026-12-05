@@ -586,6 +586,8 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         return _optimized_prediction_request(OPTIMIZED_PREDICTION_NODE_ENGINES[kind], params, source, name)
     workflow = NODE_CATALOG[kind]["workflow"]
     p = copy.deepcopy(params)
+    if kind == "pharmit_pose_match":
+        p.pop("skip_without_query", None)
     if kind == "md_analysis":
         from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
         if not source.get("md_source"):
@@ -1608,7 +1610,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                              fingerprint(node_id, {'objective_stop': current['stop_reason']}, []), 'skipped')
                     progressed = True
                     continue
-                if (settings['mode'] == 'sharded' and settings['incremental_cpu'] and len(parents) == 1
+                optional_query = node["data"]["kind"] == "pharmit_pose_match" and node["data"]["params"].get("skip_without_query")
+                query_missing = optional_query and not node["data"]["params"].get("pharmacophore_query")
+                if (not query_missing and settings['mode'] == 'sharded' and settings['incremental_cpu'] and len(parents) == 1
                         and candidate_execution.incremental_cpu_kind(node['data']['kind'])
                         and node_states.get(parents[0], {}).get('batches')):
                     upstream_state = node_states[parents[0]]
@@ -1699,6 +1703,31 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         cached = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
                         output = cached if cached and _cache_valid(cached) else candidate_pipeline.replay(parent, node, source, retained, key)
                         complete(node_id, output, key, "cached" if output is cached else "completed")
+                        progressed = True; continue
+                    if kind == "docked_pose_source":
+                        from mn_molecular_design_studio.cluster.candidate_batches import actor
+                        from mn_molecular_design_studio.docked_pose_shortlist import collect
+
+                        user = actor(owner_id, project_id, allow_development=bool(
+                            read_json(parent / "metadata.json").get("studio_development_mode")))
+                        rows, target, summary = collect(params, user, project_id)
+                        output = _local_source(parent, node_id, rows, target)
+                        write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
+                        complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue
+                    if query_missing:
+                        output = _local_source(parent, node_id, [], source.get("target"))
+                        output["disabled"] = True
+                        current["detail"] = "No reference pharmacophore selected."
+                        complete(node_id, output, fingerprint(kind, params, []), "skipped")
+                        progressed = True; continue
+                    if kind == "docked_pose_rank":
+                        from mn_molecular_design_studio.docked_pose_shortlist import rank
+
+                        collections = [(nodes[edge["source"]]["data"]["kind"], _absolute_candidates(item))
+                                       for edge, item in zip(input_edges, upstream) if not item.get("disabled")]
+                        rows = rank(collections, params["shortlist_limit"])
+                        output = _local_source(parent, node_id, rows, source.get("target"))
+                        complete(node_id, output, fingerprint(kind, params, [item["fingerprint"] for item in upstream]))
                         progressed = True; continue
                     if kind == "run_source":
                         from mn_molecular_design_studio.run_graph import load_source

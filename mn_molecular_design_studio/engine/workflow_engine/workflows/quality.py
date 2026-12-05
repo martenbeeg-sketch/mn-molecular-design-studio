@@ -37,7 +37,7 @@ def protocol_revision():
     runtime_files = [module / "quality.py", module / "quality_runner.py", module / "quality_ligands.py",
                      *sorted((module / "qc_ovo").glob("*.py")), *sorted((module / "qc_ovo").glob("*.json"))]
     source_root = module.parents[2]
-    runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py",
+    runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
                           source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py"))
     digest = hashlib.sha256()
     for path in runtime_files:
@@ -268,11 +268,13 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         if profile["kind"] == "ligand" and not item.get("input_error"):
             from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import prepare
             try:
-                preparation_options = {"keep_interaction_context": True} if tool in {"native_ligand_interactions", "pharmit_pose_match"} else {}
+                preparation_options = {"keep_interaction_context": True} if tool in {"native_ligand_interactions", "pharmit_pose_match", "rosetta_fastrelax"} else {}
                 source_coordinates = {key: candidate.get(key) for key in ("complex_pdb", "binder_pdb", "target_pdb")}
                 prepare(item, candidate, run, ligand_selection=candidate_ligand_selection, **preparation_options)
                 item["structure_digest"] = _digest(candidate["complex_pdb"])
                 item["target_key"] = _digest(candidate["target_pdb"])
+                if (frame := raw.get("pose_frame_receptor_sha256")) and raw.get("rosetta_refined_receptor_sha256") == item["receptor_digest"]:
+                    item["verified_pose_frame_receptor_sha256"] = frame
                 if tool == "pharmit_pose_match":
                     candidate.update(source_coordinates)
                     candidate["binder_chains"] = item["binder_chains"]
@@ -328,6 +330,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         shutil.copyfile(_INTERACTION_SCRIPT, runtime / _INTERACTION_SCRIPT.name)
     if tool == "pharmit_pose_match":
         shutil.copyfile(module / "pharmit_pose.py", runtime / "pharmit_pose.py")
+    if tool == "rosetta_fastrelax":
+        shutil.copyfile(module / "rosetta_fastrelax.py", runtime / "rosetta_fastrelax.py")
     shutil.copyfile(Path(__file__), runtime / "quality.py")
     shutil.copytree(module / "qc_ovo", runtime / "qc_ovo", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     gpu_args = []
@@ -337,7 +341,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         gpu_args = docker_gpu_args(gpu_device or "0")
         from mn_molecular_design_studio.runtime import reference_root
         reference_args = ["-v", f"{reference_root()}/esm_models:/reference/esm_models:ro", "-e", "TORCH_HOME=/reference"]
-    command = ["docker", "run", "--rm", "--network", "none", "--entrypoint", "python3", *docker_user_args(), *gpu_args, *reference_args,
+    command = ["docker", "run", "--rm", "--network", "none", "--entrypoint", profile.get("python", "python3"), *docker_user_args(), *gpu_args, *reference_args,
                "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1", "-e", "NUMBA_CACHE_DIR=/tmp/studio-numba-cache",
                "-v", f"{run}:/work", "-v", f"{runtime}:/opt/studio-qc:ro",
                "-w", "/work/artifacts/analysis", profile["image"], "/opt/studio-qc/quality_runner.py", "--manifest", "/work/artifacts/analysis/batch_manifest.json"]
@@ -358,12 +362,32 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     results = {item["id"]: item for item in status.get("items", [])}
     table = []
     outcomes = []
+    refined = []
     for source, item in zip(enhanced, items):
         result = results.get(item["id"], {"status": "failed", "metrics": {}, "error": f"Container exited {return_code} without an item result; see Logs."})
+        if tool == "rosetta_fastrelax" and result["status"] == "completed":
+            pose_directory = output / item["id"]
+            ligand = pose_directory / "refined_ligand.sdf"
+            receptor = pose_directory / "refined_receptor.pdb"
+            complex_path = pose_directory / "refined_complex.pdb"
+            if not all(path.is_file() for path in (ligand, receptor, complex_path)):
+                result = {"status": "failed", "error": "FastRelax did not publish the refined ligand, receptor and complex."}
         numbering = numbering_by_digest.get(item.get("target_numbering_digest"))
         if numbering and result["status"] == "completed":
             _save_author_contact_export(run, tool, item, numbering)
         measured = dict(result.get("metrics") or {})
+        rules = source["raw_metadata"].get("pose_shortlist_contact_rules")
+        if tool == "native_ligand_interactions" and numbering and rules and result["status"] == "completed":
+            import csv
+            classified = output / item["id"] / "author_contacts.csv"
+            if classified.is_file():
+                with classified.open(newline="") as stream:
+                    hits = {(row["author_residue"], row["protein_atom"], row["interaction"])
+                            for row in csv.DictReader(stream)}
+                if all(rule["residue"] in numbering["residues"].values() for rule in rules):
+                    measured["shortlist_target_contacts_passed"] = all(
+                        (rule["residue"], rule["atom"], rule["interaction"]) in hits for rule in rules)
+
         outcome = measurement_outcome(measured, profile["metrics"],
             result.get("error") or ("QC item did not complete: " + str(result["status"]) if result["status"] != "completed" else ""),
             boolean_fields=("posebusters_passed_all", "pharmit_all_features_matched"))
@@ -374,11 +398,27 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         source["raw_metadata"].update(analysis_parameters=settings, image_digest=image_digest, measurement_status=outcome,
                                       clustering_run_id=str(run) if profile.get("cohort") else "",
                                       structure_digest=item.get("structure_digest", ""), target_structure_digest=item["target_key"])
+        if tool == "rosetta_fastrelax" and outcome["status"] == "measured":
+            source.update(complex_pdb=str(ligand), target_pdb=str(receptor), binder_pdb=None)
+            source["raw_metadata"].update(refined_complex_pdb=str(complex_path),
+                structure_digest=_digest(complex_path), target_structure_digest=_digest(receptor),
+                ligand_provenance={**item["ligand_provenance"], "pose_coordinates_sha256": _digest(ligand),
+                                   "receptor_coordinates_sha256": _digest(receptor)})
+            numbering = source["raw_metadata"].pop(FIELD, None)
+            if numbering:
+                original_receptor = run / "artifacts/input" / item["id"] / "receptor.pdb"
+                try:
+                    source["raw_metadata"][FIELD] = transfer_target_residue_numbering(numbering, original_receptor, receptor)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    source["raw_metadata"]["target_numbering_issue"] = str(exc)
+            source["raw_metadata"].update(pose_frame_receptor_sha256=item["receptor_digest"],
+                                          rosetta_refined_receptor_sha256=_digest(receptor))
+            refined.append(source)
         table.append({"candidate_id": source["candidate_id"], "name": source["raw_metadata"].get("compound_name") or source["raw_metadata"].get("name") or item["candidate_id"],
                       "compound_id": source["raw_metadata"].get("compound_id") or "", "smiles": item.get("smiles") or "",
                       "source_candidate_id": item["candidate_id"], "status": result["status"], **measured})
     pd.DataFrame(table).to_csv(output / "qc_metrics.csv", index=False)
-    normalized = write_candidates(run, tool, enhanced)
+    normalized = write_candidates(run, tool, refined if tool == "rosetta_fastrelax" else enhanced)
     counts = measurement_summary(outcomes)
     write_json(output / "qc_summary.json", {"schema": "studio.qc.v1", "tool": tool, **counts,
                "completed_count": counts["scored_count"], "failed_count": len(items) - counts["scored_count"], "settings": settings,
@@ -577,3 +617,18 @@ def run_pharmit_pose_match(source_run_dir: Path, pharmacophore_query: Path, cand
         pharmacophore_query=pharmacophore_query, cpu_cores=cpu_cores, candidate_ids=candidate_ids,
         source_job_reference=source_job_reference, source_workstation_id=source_workstation_id,
         source_workstation=source_workstation)
+
+
+def run_rosetta_fastrelax(source_run_dir: Path, candidates_jsonl: Path | None = None,
+                         relax_repeats: int = 1, pocket_radius: float = 0.0, cpu_cores: int = 4,
+                         candidate_ids: list[str] | None = None, source_job_reference: str | None = None,
+                         source_workstation_id: str | None = None, source_workstation: str | None = None) -> Path:
+    """Refine saved ligand poses in parallel with a fixed receptor backbone."""
+    if type(relax_repeats) is not int or not 1 <= relax_repeats <= 5:
+        raise ValueError("Choose between 1 and 5 FastRelax repeats.")
+    if not 0 <= pocket_radius <= 12:
+        raise ValueError("Choose a pocket radius between 0 and 12 Å. Use 0 for a fixed receptor.")
+    return run_quality(source_run_dir, candidates_jsonl, tool="rosetta_fastrelax",
+                       settings={"relax_repeats": relax_repeats, "pocket_radius": pocket_radius},
+                       cpu_cores=cpu_cores, candidate_ids=candidate_ids, source_job_reference=source_job_reference,
+                       source_workstation_id=source_workstation_id, source_workstation=source_workstation)

@@ -15,6 +15,12 @@ TOOLS = {
         "name": "Native Ligand Interactions", "image": "mn-md:cu128", "kind": "ligand",
         "metrics": ["native_ligand_contact_residues"],
     },
+    "rosetta_fastrelax": {
+        "name": "Rosetta FastRelax · ligand pose", "image": "mn-openvs:local", "kind": "ligand",
+        "python": "/opt/conda/envs/openvs/bin/python",
+        "metrics": ["rosetta_fastrelax_total_reu", "rosetta_ligand_interface_reu",
+                    "rosetta_fastrelax_ligand_rmsd_angstrom", "rosetta_fastrelax_backbone_max_shift_angstrom"],
+    },
     "plip": {"name": "PLIP", "image": "mn-plip:latest", "kind": "ligand", "metrics": ["plip_interaction_count"]},
     "pandamap": {"name": "PandaMap", "image": "mn-pandamap:0007347", "kind": "ligand", "metrics": ["pandamap_interaction_count"]},
     "posebusters": {"name": "PoseBusters", "image": "mn-posebusters:1a5f26a", "kind": "ligand", "metrics": ["posebusters_passed_all"]},

@@ -1,0 +1,15 @@
+tool: rosetta_fastrelax
+group: analysis
+image: mn-openvs:local
+gpu: false
+entrypoint: /opt/conda/envs/openvs/bin/python
+description: Refine stored protein–ligand poses in place with CPU Rosetta FastRelax.
+inputs:
+  candidates_jsonl: {type: candidate_set, required: false}
+params:
+  relax_repeats: {type: int, default: 1}
+  pocket_radius: {type: float, default: 0.0}
+  cpu_cores: {type: int, default: 4}
+outputs:
+  candidates: {path: artifacts/normalized_candidates/candidates.jsonl, type: candidate_set}
+  measurements: {path: artifacts/analysis/qc_metrics.csv, type: csv}

@@ -1071,6 +1071,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values.update(contexts[node["id"]])
             if kind in {"design_source","generation_source","backbone_source","project_design_source"}:
                 ready = ready and bool(values.get("selected_candidate_ids"))
+        elif kind == "docked_pose_source":
+            from mn_molecular_design_studio.docked_pose_shortlist_ui import render
+
+            values = render(values, owner_id=owner_id, project_id=project_id, key=key)
         elif kind == "pharmit_pose_match":
             from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
 

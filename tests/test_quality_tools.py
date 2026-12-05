@@ -518,6 +518,8 @@ def test_real_container_batch(tool, tmp_path, design_source_factory):
             for item in items:
                 prepare(item, candidate.copy(), work)
     manifest = {"schema": "studio.qc.v1", "tool": tool, "items": items, "settings": {"workers": 2, "ph": 7.4, "similarity_threshold": .5}, "output": "/work/output"}
+    if tool == "rosetta_fastrelax":
+        manifest["settings"].update(relax_repeats=1, pocket_radius=0.0)
     if tool == "pharmit_pose_match":
         from mn_molecular_design_studio.evaluations import file_digest
 
@@ -533,7 +535,7 @@ def test_real_container_batch(tool, tmp_path, design_source_factory):
         shutil.copyfile(module / "quality_runner.py", runtime / "quality_runner.py")
         shutil.copyfile(module.parent / "tools/ligand_interactions.py", runtime / "ligand_interactions.py")
         module = runtime
-    result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "python3", "--cpus", "2", *quality.docker_user_args(),
+    result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", TOOLS[tool].get("python", "python3"), "--cpus", "2", *quality.docker_user_args(),
         "-e", "OPENBLAS_NUM_THREADS=1", "-e", "OMP_NUM_THREADS=1", "-v", f"{work}:/work", "-v", f"{module}:/opt/studio-qc:ro", "-w", "/work",
         TOOLS[tool]["image"], "/opt/studio-qc/quality_runner.py", "--manifest", "/work/manifest.json"], capture_output=True, text=True, timeout=180)
     assert (work / "output/batch_status.json").is_file(), result.stdout + result.stderr

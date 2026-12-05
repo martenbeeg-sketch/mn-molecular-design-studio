@@ -91,7 +91,7 @@ def evaluate_pose(item, settings, output):
     query = load_reference(Path(settings["pharmacophore_query"]))
     with Path(item["receptor_file"]).open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if query["frame"]["receptor_sha256"] != digest:
+    if query["frame"]["receptor_sha256"] not in {digest, item.get("verified_pose_frame_receptor_sha256")}:
         raise ValueError("The pose receptor is in a different coordinate frame. Align the query to the saved docking receptor first.")
     destination = output / "pose_features.json"
     result = subprocess.run(["pharmit", "pharma", "-in", item["ligand_file"], "-out", str(destination)],

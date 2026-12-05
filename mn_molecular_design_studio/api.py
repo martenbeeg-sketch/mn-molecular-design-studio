@@ -1057,6 +1057,15 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
     graph = _call(clean_graph, raw_graph)
     _validate_user_path_values(graph, user, _request_directory(user, None))
     for node in graph["nodes"]:
+        if node["data"]["kind"] == "docked_pose_source":
+            from mn_molecular_design_studio.docked_pose_shortlist import prepare_sources, source_info
+
+            params = node["data"]["params"]
+            if runnable:
+                _call(prepare_sources, params, user, project_id)
+            else:
+                for rule in params.get("docking_sources", []):
+                    _call(source_info, rule["source"], user, project_id)
         if node["data"]["kind"] == "run_source":
             params = node["data"]["params"]
             reference = params.get("run_reference")
