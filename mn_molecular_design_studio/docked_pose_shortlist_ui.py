@@ -3,7 +3,7 @@
 import streamlit as st
 
 
-def render(values, *, owner_id, project_id, key):
+def render(values, *, owner_id, project_id, key, pharmacophore_query=""):
     from mn_molecular_design_studio.auth import accessible_project_ids, development_user, list_users
     from mn_molecular_design_studio.docked_pose_shortlist import dataset_targets, source_info
     from mn_molecular_design_studio.job_catalog import search_jobs
@@ -50,7 +50,7 @@ def render(values, *, owner_id, project_id, key):
                                         placeholder="Set before running", step=0.1, key=f"{key}-{reference}-cutoff")
         picked.append({"source_job": reference, "field": score_field, "direction": comparison, "threshold": cutoff})
     values["docking_sources"] = picked
-    _, targets = dataset_targets(user, project_id)
+    library, targets = dataset_targets(user, project_id)
     digests = {info[reference]["receptor_sha256"] for reference in selected}
     eligible = {target_id: entry for target_id, entry in targets.items()
                 if not digests or len(digests) == 1 and entry["digest"] in digests}
@@ -78,17 +78,132 @@ def render(values, *, owner_id, project_id, key):
     if selected and any(entry["threshold"] is None for entry in picked):
         st.caption("You can save the pipeline now and enter each score cutoff before running it.")
 
-    with st.expander("Target contact rules and batch limit"):
-        import pandas as pd
-
-        starting = pd.DataFrame(values["target_contacts"], columns=["residue", "atom", "interaction"])
-        contacts = st.data_editor(starting, num_rows="dynamic", key=key + "-contacts",
-                                  column_config={"residue": st.column_config.TextColumn("Author residue", required=True),
-                                                 "atom": st.column_config.TextColumn("Protein atom", required=True),
-                                                 "interaction": st.column_config.SelectboxColumn("Contact type",
-                                                     options=["hydrogen_bond", "water_bridge", "contact"], required=True)},
-                                  column_order=["residue", "atom", "interaction"])
-        values["target_contacts"] = [dict(row) for row in contacts.dropna().to_dict("records") if row.get("residue") and row.get("atom") and row.get("interaction")]
-        values["pose_limit_per_run"] = st.number_input("Maximum poses per input run", 1, 100000,
-                                                      int(values["pose_limit_per_run"]), key=key + "-limit")
+    with st.expander("Interaction tools and contact rules", expanded=bool(values["target_contacts"])):
+        st.caption("Native runs by default. Choose which method applies the contact rules in Rank MD shortlist.")
+        plip, pandamap = st.columns(2)
+        values["run_plip"] = plip.checkbox("Also run PLIP", value=values.get("run_plip", True), key=key + "-plip")
+        values["run_pandamap"] = pandamap.checkbox("Also run PandaMap", value=values.get("run_pandamap", True),
+                                                  key=key + "-pandamap")
+        st.caption("Use Either for a contact to either region. Add two required rules to require both regions.")
+        _render_contact_rules(values, key)
+        if st.checkbox("Choose a rule from a saved interaction view", key=key + "-contact-view"):
+            receptor = next((info[reference]["receptor"] for reference in selected), None) if len(digests) == 1 else None
+            if receptor is None and target and len(digests) <= 1:
+                try:
+                    receptor = library.structure_file(user, target)
+                except (OSError, ValueError, PermissionError):
+                    pass
+            _reference_contact_picker(values, user, receptor, pharmacophore_query, key)
+    values["pose_limit_per_run"] = st.number_input("Maximum poses per input run", 1, 100000,
+                                                  int(values["pose_limit_per_run"]), key=key + "-limit")
     return values
+
+
+def _render_contact_rules(values, key):
+    import pandas as pd
+    from mn_molecular_design_studio.docked_pose_shortlist import (
+        CONTACT_MODES, CONTACT_REGIONS, CONTACT_TYPES, normalize_contact_rules,
+    )
+
+    columns = ["residue", "region", "mode", "atom", "interaction"]
+    state = st.session_state.get(key + "-contact-base")
+    if state is None:
+        state = (0, normalize_contact_rules(values["target_contacts"]))
+    revision, base = state
+    # The editor's change record is relative to this stable base until a rule
+    # has been added from Mol*. Then seed the next revision with the edited rows.
+    base = [{**rule, "region": CONTACT_REGIONS[rule["region"]], "mode": CONTACT_MODES[rule["mode"]],
+             "interaction": CONTACT_TYPES[rule["interaction"]]} for rule in base]
+    starting = pd.DataFrame(base, columns=columns, dtype=str)
+    contacts = st.data_editor(
+        starting, num_rows="dynamic", key=f"{key}-contacts-{revision}",
+        column_config={
+            "residue": st.column_config.TextColumn("Author residue", required=True, help="For example A:277:SER."),
+            "region": st.column_config.SelectboxColumn("Protein region", options=list(CONTACT_REGIONS.values()), default="Either"),
+            "mode": st.column_config.SelectboxColumn("How to use it", options=list(CONTACT_MODES.values()), default="Prefer"),
+            "atom": st.column_config.TextColumn("Exact atom (optional)"),
+            "interaction": st.column_config.SelectboxColumn("Contact type (optional)", options=list(CONTACT_TYPES.values()),
+                                                          default=CONTACT_TYPES[""]),
+        },
+    )
+    regions = {label: code for code, label in CONTACT_REGIONS.items()}
+    modes = {label: code for code, label in CONTACT_MODES.items()}
+    interactions = {label: code for code, label in CONTACT_TYPES.items()}
+    values["target_contacts"] = [
+        {"residue": row["residue"], "region": regions.get(row["region"], "either"), "mode": modes.get(row["mode"], "prefer"),
+         "atom": row["atom"], "interaction": interactions.get(row["interaction"], "")}
+        for row in contacts.fillna("").to_dict("records") if row["residue"].strip()
+    ]
+
+
+def _reference_contact_picker(values, user, receptor, pharmacophore_query, key):
+    import json
+    from mn_molecular_design_studio.auth import accessible_project_ids
+    from mn_molecular_design_studio.docked_pose_shortlist import normalize_contact_rules
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference
+    from mn_molecular_design_studio.evaluations import file_digest
+    from mn_molecular_design_studio.job_catalog import search_jobs
+    from mn_molecular_design_studio.md_artifacts import safe_artifact_path
+    from mn_molecular_design_studio.molecular_database_results import _authorized_run
+    from mn_molecular_design_studio.quality_ui import render_ligand_pose_results
+    from mn_molecular_design_studio.runtime import runs_root
+
+    if receptor is None:
+        st.info("Select docking results for one receptor or select its Dataset structure to open the contact viewer.")
+        return
+    receptor_digest = file_digest(receptor)
+    digests = {receptor_digest}
+    query = None
+    if pharmacophore_query:
+        try:
+            path = resolve_stored_path(pharmacophore_query, must_exist=True)
+            query = load_reference(path) if path else None
+            if query and query["frame"]["receptor_sha256"] == receptor_digest:
+                if original := query["frame"].get("reference_receptor_sha256"):
+                    digests.add(original)
+            elif query:
+                st.caption("Choose a Pharmit query in the saved docking receptor frame to preview its features.")
+                query = None
+        except (OSError, ValueError) as exc:
+            st.caption(str(exc))
+    jobs = search_jobs(task_group="analysis", tools=["native_ligand_interactions", "plip", "pandamap"],
+                       statuses=["completed", "succeeded"], limit=200, include_hidden=True,
+                       access_owner_id=user["id"], accessible_project_ids=accessible_project_ids(user),
+                       access_admin=user.get("role") == "admin")
+    options = {}
+    for job in jobs["items"]:
+        run_id = job["run_id"]
+        try:
+            path, _, _, _, _ = _authorized_run(runs_root() / "analysis" / run_id, user)
+            manifest_path = safe_artifact_path(path, "artifacts/analysis/batch_manifest.json")
+            if manifest_path.stat().st_size > 16 * 1024 * 1024:
+                continue
+            manifest = json.loads(manifest_path.read_text())
+            if any(item.get("receptor_digest") in digests for item in manifest.get("items", [])):
+                options[run_id] = (path, job["tool"], job.get("campaign_name") or job.get("name") or job["tool"])
+        except (OSError, ValueError, PermissionError):
+            continue
+    if not options:
+        st.info("This receptor has no saved interaction analysis in the docking or reference pharmacophore frame.")
+        return
+    current = values.get("contact_reference_job_id")
+    known_ids = list(options)
+    run_id = st.selectbox("Reference interaction result", known_ids,
+                          index=known_ids.index(current) if current in options else 0,
+                          format_func=lambda value: f"{options[value][2]} · {value}", key=key + "-contact-reference")
+    values["contact_reference_job_id"] = run_id
+    path, method, _ = options[run_id]
+
+    def add(rule):
+        rules = normalize_contact_rules([*values["target_contacts"], rule])
+        revision, _ = st.session_state.get(key + "-contact-base", (0, []))
+        st.session_state[key + "-contact-base"] = (revision + 1, rules)
+        values["target_contacts"] = rules
+        st.success(f"Added {rule['residue']} as a preferred contact. Apply to save the rule.")
+
+    available = render_ligand_pose_results(path, method, key + "-reference-contacts", user=user,
+        receptor_digests=digests, reference_query=query, query_receptor=receptor.read_text() if query else None,
+        add_contact_rule=add)
+    if not available:
+        st.info("The selected reference analysis has no saved atom-pair geometry to preview.")

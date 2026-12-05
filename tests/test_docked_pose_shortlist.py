@@ -39,3 +39,60 @@ def test_ranking_keeps_exact_poses_and_marks_missing_contact_evidence():
     ], 1)
     assert [(row["candidate_id"], row["metrics"]["shortlist_status"], row["metrics"]["shortlist_selected"])
             for row in rows] == [("first", "eligible", True), ("second", "unresolved", False), ("third", "failed", False)]
+
+
+def test_side_chain_and_backbone_rules_keep_separate_evidence():
+    from mn_molecular_design_studio.docked_pose_shortlist import contact_metrics
+
+    labels = {"M:134:SER": "A:277:SER"}
+    rows = [
+        {"author_residue": "A:277:SER", "protein_atom": "O", "interaction": "hydrogen_bond"},
+        {"author_residue": "A:277:SER", "protein_atom": "CB", "interaction": "contact"},
+    ]
+    preferred = {"residue": "A:277:SER", "region": "side_chain", "mode": "prefer"}
+    required = {**preferred, "region": "backbone", "mode": "require", "interaction": "hydrogen_bond"}
+    outcomes = contact_metrics([preferred, required], labels, rows)
+    assert outcomes["shortlist_preferred_contacts_matched"] == 1
+    assert outcomes["shortlist_target_contacts_passed"] is True
+    assert outcomes["shortlist_target_direct_hbond_residues"] == 1
+    assert contact_metrics([{"residue": "A:277:SER", "atom": "OG", "interaction": "hydrogen_bond"}],
+                           labels, rows)["shortlist_target_contacts_passed"] is False
+    unknown = [{"author_residue": "A:277:SER", "protein_atom": "", "interaction": "hydrogen_bond"}]
+    assert "shortlist_target_contacts_passed" not in contact_metrics([required], labels, unknown)
+
+
+def test_rank_uses_only_the_chosen_method_for_contact_rules():
+    def row(**metrics):
+        return {"candidate_id": "pose", "metrics": metrics,
+                "raw_metadata": {"shortlist_pose_id": "pose", "pose_shortlist_contact_rules": [
+                    {"residue": "A:277:SER", "region": "side_chain", "mode": "require"}]}}
+
+    rows = [("rosetta_fastrelax", [row(rosetta_ligand_interface_reu=-20)]),
+            ("posebusters", [row(posebusters_passed_all=True)]),
+            ("native_ligand_interactions", [row(shortlist_target_contacts_passed=True)]),
+            ("plip", [row(shortlist_target_contacts_passed=False)])]
+    preferred = rank(rows, 1)[0]
+    alternate = rank(rows, 1, "plip")[0]
+    assert preferred["metrics"]["shortlist_selected"] is True
+    assert alternate["metrics"]["shortlist_status"] == "failed"
+    assert alternate["raw_metadata"]["shortlist_analysis"]["native_ligand_interactions"]["shortlist_target_contacts_passed"] is True
+    assert rank(rows, 1, "pandamap")[0]["metrics"]["shortlist_status"] == "unresolved"
+
+
+def test_pharmit_overlay_uses_verified_reference_coordinates():
+    import hashlib
+    from mn_molecular_design_studio.ligand_reference_overlay import feature_overlay
+
+    def receptor(offset):
+        coordinates = [(3 * (i % 5), 4 * (i // 5), 1.5 * (i % 3)) for i in range(25)]
+        return "\n".join(f"ATOM  {index:5d}  CA  ALA A{index:4d}    {x + offset:8.3f}{y:8.3f}{z:8.3f}"
+                         "  1.00  0.00           C" for index, (x, y, z) in enumerate(coordinates, 1))
+
+    docked, reference = receptor(8), receptor(0)
+    query = {"frame": {"receptor_sha256": hashlib.sha256(docked.encode()).hexdigest(),
+                       "reference_receptor_sha256": hashlib.sha256(reference.encode()).hexdigest()},
+             "points": [{"name": "Hydrophobic", "x": 10, "y": 2, "z": 1, "radius": 1.2}]}
+    assert feature_overlay(query, docked)[0][1] == (10, 2, 1)
+    assert feature_overlay(query, reference, docked)[0][1] == pytest.approx((2, 2, 1))
+    with pytest.raises(ValueError, match="different receptor frames"):
+        feature_overlay(query, receptor(1), docked)

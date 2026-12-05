@@ -1610,9 +1610,20 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                              fingerprint(node_id, {'objective_stop': current['stop_reason']}, []), 'skipped')
                     progressed = True
                     continue
-                optional_query = node["data"]["kind"] == "pharmit_pose_match" and node["data"]["params"].get("skip_without_query")
-                query_missing = optional_query and not node["data"]["params"].get("pharmacophore_query")
-                if (not query_missing and settings['mode'] == 'sharded' and settings['incremental_cpu'] and len(parents) == 1
+                kind = node["data"]["kind"]
+                skip_analysis = ""
+                if (kind == "pharmit_pose_match" and node["data"]["params"].get("skip_without_query")
+                        and not node["data"]["params"].get("pharmacophore_query")):
+                    skip_analysis = "No reference pharmacophore selected."
+                if kind in {"plip", "pandamap"}:
+                    shortlist_sources = [nodes[ancestor]["data"]["params"] for ancestor in ancestors_of(node_id)
+                                         if nodes[ancestor]["data"]["kind"] == "docked_pose_source"]
+                    filter_method = any(nodes[edge["target"]]["data"]["params"].get("contact_rule_method") == kind
+                                        for edge in plan["outgoing_edges"][node_id]
+                                        if nodes[edge["target"]]["data"]["kind"] == "docked_pose_rank")
+                    if shortlist_sources and not filter_method and not any(params.get("run_" + kind, True) for params in shortlist_sources):
+                        skip_analysis = "Optional contact analysis disabled in Docking results and target."
+                if (not skip_analysis and settings['mode'] == 'sharded' and settings['incremental_cpu'] and len(parents) == 1
                         and candidate_execution.incremental_cpu_kind(node['data']['kind'])
                         and node_states.get(parents[0], {}).get('batches')):
                     upstream_state = node_states[parents[0]]
@@ -1714,10 +1725,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         output = _local_source(parent, node_id, rows, target)
                         write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
                         complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue
-                    if query_missing:
+                    if skip_analysis:
                         output = _local_source(parent, node_id, [], source.get("target"))
                         output["disabled"] = True
-                        current["detail"] = "No reference pharmacophore selected."
+                        current["detail"] = skip_analysis
                         complete(node_id, output, fingerprint(kind, params, []), "skipped")
                         progressed = True; continue
                     if kind == "docked_pose_rank":
@@ -1725,7 +1736,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
 
                         collections = [(nodes[edge["source"]]["data"]["kind"], _absolute_candidates(item))
                                        for edge, item in zip(input_edges, upstream) if not item.get("disabled")]
-                        rows = rank(collections, params["shortlist_limit"])
+                        rows = rank(collections, params["shortlist_limit"], params["contact_rule_method"])
                         output = _local_source(parent, node_id, rows, source.get("target"))
                         complete(node_id, output, fingerprint(kind, params, [item["fingerprint"] for item in upstream]))
                         progressed = True; continue

@@ -437,13 +437,19 @@ NODE_CATALOG.update({
         output="candidates", fields=[
             field("docking_sources", "Docking runs and their score cutoffs", [], kind="json", section="basic"),
             field("target_source_structure_id", "Target from Datasets", "", kind="text", section="basic"),
-            field("target_contacts", "Required contacts in author numbering", [], kind="json"),
+            field("target_contacts", "Contacts in author numbering", [], kind="json"),
+            field("contact_reference_job_id", "Reference interaction result", "", kind="text"),
+            field("run_plip", "Also run PLIP", True, kind="boolean"),
+            field("run_pandamap", "Also run PandaMap", True, kind="boolean"),
             field("pose_limit_per_run", "Maximum poses per input run", 250, minimum=1, maximum=100000),
         ]),
     "docked_pose_rank": _spec("docked_pose_rank", "Rank MD shortlist", "Collection",
         "Join results by exact pose. Require valid geometry and configured target contacts, then rank by reference features and Rosetta interface score.",
         accepts=["prediction", "candidates"], output="candidates", fields=[
             field("shortlist_limit", "Maximum shortlisted poses", 12, minimum=1, maximum=1000, section="basic"),
+            field("contact_rule_method", "Evaluate contact rules with", "native_ligand_interactions", kind="select",
+                  options=["native_ligand_interactions", "plip", "pandamap"], section="basic",
+                  help="Enable the selected method and use its contacts for filtering. Other enabled methods keep separate evidence."),
         ]),
 })
 NODE_CATALOG["docked_pose_rank"]["inputs"][0]["multiple"] = True
@@ -960,7 +966,8 @@ def new_graph(template="foundry") -> dict[str, Any]:
     if template == "docked_pose_shortlist":
         from mn_molecular_design_studio.docked_pose_shortlist import BRANCHES, NAME
 
-        nodes = [("docked_pose_source", 40, 350, {}), ("rosetta_fastrelax", 350, 350, {})]
+        nodes = [("docked_pose_source", 40, 350, {"run_plip": False, "run_pandamap": False}),
+                 ("rosetta_fastrelax", 350, 350, {})]
         nodes += [(branch, 660, 40 + 155 * index, {"skip_without_query": True} if branch == "pharmit_pose_match" else {})
                   for index, branch in enumerate(BRANCHES)]
         nodes += [("docked_pose_rank", 990, 350, {}), ("results", 1300, 350, {})]
@@ -1758,6 +1765,10 @@ def clean_graph(graph: dict) -> dict:
             params["distributed_campaign"] = validate_campaign_config(campaign)
             if kind == "rfd4" and (params.get("task") != "protein_binder" or params.get("input_mode") not in {"guided", "guided_binder", "condition_spec"}):
                 raise ValueError("RFD4 distributed campaigns support one guided or condition-spec protein-binder input.")
+        if kind == "docked_pose_source" and "target_contacts" in params:
+            from mn_molecular_design_studio.docked_pose_shortlist import normalize_contact_rules
+
+            params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
         if kind == "docked_pose_source" and isinstance(params.get("docking_sources"), list):
             for rule in params["docking_sources"]:
                 if isinstance(rule, dict) and "source" in rule and "source_job" not in rule:
@@ -2643,13 +2654,18 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if not match or not 1 <= int(match[1]) <= int(match[2] or match[1]) <= 10000:
                 raise ValueError("Binder length must be a positive length or range, such as 74 or 60-100.")
         if kind == "docked_pose_source":
-            from mn_molecular_design_studio.docked_pose_shortlist import check_contacts, check_selection
+            from mn_molecular_design_studio.docked_pose_shortlist import check_selection, normalize_contact_rules
 
+            params = node["data"]["params"]
             try:
-                check_selection(node["data"]["params"]["docking_sources"], require_cutoffs=require_inputs)
-                check_contacts(node["data"]["params"]["target_contacts"])
+                check_selection(params["docking_sources"], require_cutoffs=require_inputs)
+                params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
             except ValueError as exc:
                 raise PipelineInputError(node_id, str(exc)) from exc
+        if require_inputs and kind == "docked_pose_rank":
+            method = node["data"]["params"]["contact_rule_method"]
+            if not any(nodes[source]["data"]["kind"] == method for source in incoming[node_id]):
+                raise PipelineInputError(node_id, "Connect the chosen interaction analysis to Rank MD shortlist.")
         if require_inputs and kind == "run_source" and not str(node["data"]["params"].get("run_reference") or "").startswith("run:"):
             raise ValueError("Select a Run output from this project.")
         if require_inputs and kind == "design_source" and not node["data"]["params"].get("source_run_dir"):

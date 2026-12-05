@@ -38,7 +38,8 @@ def protocol_revision():
                      *sorted((module / "qc_ovo").glob("*.py")), *sorted((module / "qc_ovo").glob("*.json"))]
     source_root = module.parents[2]
     runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
-                          source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py"))
+                          source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py",
+                          source_root / "docked_pose_shortlist.py"))
     digest = hashlib.sha256()
     for path in runtime_files:
         digest.update(path.name.encode())
@@ -378,20 +379,10 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
             if not all(path.is_file() for path in (ligand, receptor, complex_path)):
                 result = {"status": "failed", "error": "FastRelax did not publish the refined ligand, receptor and complex."}
         numbering = numbering_by_digest.get(item.get("target_numbering_digest"))
-        if numbering and result["status"] == "completed":
-            _save_author_contact_export(run, tool, item, numbering)
         measured = dict(result.get("metrics") or {})
-        rules = source["raw_metadata"].get("pose_shortlist_contact_rules")
-        if tool == "native_ligand_interactions" and numbering and rules and result["status"] == "completed":
-            import csv
-            classified = output / item["id"] / "author_contacts.csv"
-            if classified.is_file():
-                with classified.open(newline="") as stream:
-                    hits = {(row["author_residue"], row["protein_atom"], row["interaction"])
-                            for row in csv.DictReader(stream)}
-                if all(rule["residue"] in numbering["residues"].values() for rule in rules):
-                    measured["shortlist_target_contacts_passed"] = all(
-                        (rule["residue"], rule["atom"], rule["interaction"]) in hits for rule in rules)
+        if numbering and result["status"] == "completed":
+            measured.update(_save_author_contact_export(run, tool, item, numbering,
+                            rules=source["raw_metadata"].get("pose_shortlist_contact_rules")))
 
         outcome = measurement_outcome(measured, profile["metrics"],
             result.get("error") or ("QC item did not complete: " + str(result["status"]) if result["status"] != "completed" else ""),
@@ -440,11 +431,11 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     return run
 
 
-def _save_author_contact_export(run, tool, item, numbering):
-    from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS, author_contact_csv
+def _save_author_contact_export(run, tool, item, numbering, *, rules=None):
+    from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS, author_contact_csv, pose_atoms, pose_contacts
 
     if tool not in POSE_METHODS:
-        return
+        return {}
     identifier = item["id"]
     analysis = run / "artifacts/analysis" / identifier
     inputs = run / "artifacts/input" / identifier
@@ -452,16 +443,30 @@ def _save_author_contact_export(run, tool, item, numbering):
     reported = analysis / ("ligand_atom_pairs.csv" if native else "interactions.csv")
     viewed = inputs / "analyzed_complex.pdb" if native else analysis / "prepared" / (identifier + ".complex.pdb")
     if not reported.is_file() or not viewed.is_file():
-        return
+        return {}
     try:
         labels = transfer_target_residue_numbering(numbering, inputs / "receptor.pdb", viewed)["residues"]
-        text = author_contact_csv(tool, reported.read_text(), labels, numbering["reference_label"],
+        pair_csv = reported.read_text()
+        text = author_contact_csv(tool, pair_csv, labels, numbering["reference_label"],
                                   numbering["reference_sha256"])
         (analysis / "author_contacts.csv").write_text(text)
+        if rules:
+            from mn_molecular_design_studio.docked_pose_shortlist import contact_metrics
+
+            atoms = pose_atoms(viewed.read_text())
+            if not atoms:
+                return {}
+            contacts = pose_contacts(tool, pair_csv, atoms)
+            return contact_metrics(rules, labels, ({
+                "author_residue": labels.get(contact.residue, ""), "protein_atom": contact.protein_atom,
+                "protein_region": contact.protein_region, "interaction": contact.kind,
+            } for contact in contacts))
     except (OSError, RuntimeError, ValueError):
         # The unmodified engine result remains usable even if its output
         # receptor labels fail validation against the analyzed input.
-        return
+        return {}
+
+    return {}
 
 
 def run_sequence_qc(source_run_dir: Path, candidates_jsonl: Path, ph: float = 7.4, cpu_cores: int = 4,

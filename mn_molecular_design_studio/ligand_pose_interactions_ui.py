@@ -65,12 +65,13 @@ def _residue_selection(residue):
     return [f"{chain}:{match[1]}^{match[2] or '_'}"]
 
 
-def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, selected_residue, selected_contact, key):
+def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, selected_residue, selected_contact, key,
+               *, features=(), pick_residue=False):
     if not atoms:
         st.caption("The saved atom coordinates for this analysis are unavailable.")
         return
     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
-        StructureVisualization, molstar_custom_component,
+        ChainVisualization, StructureVisualization, molstar_custom_component,
     )
 
     ligand_ids = [atom.serial for atom in atoms.values() if atom.ligand]
@@ -94,16 +95,36 @@ def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, select
             "selected": bool(selected_contact or selected_residue),
             "dash_length": 0.34 if distance_only else 0.14,
         })
-    molstar_custom_component([StructureVisualization(
+    structures = [StructureVisualization(
         pdb=pdb, color="uniform", color_params={"value": "0x98aba3"},
         pocket_atoms=pocket_ids, focus_atoms=ligand_ids, interaction_distances=distances,
         highlighted_selections=_residue_selection(selected_residue) if selected_residue else None,
-    )], key=key, height=440, show_structure_tools=False)
+    )]
+    if features:
+        from collections import defaultdict
+        from mn_molecular_design_studio.ligand_reference_overlay import FEATURE_COLORS, feature_marker_pdb
+
+        by_kind = defaultdict(list)
+        for feature in features:
+            by_kind[feature[0]].append(feature)
+        for kind, local_features in by_kind.items():
+            color = FEATURE_COLORS.get(kind, "#536878")
+            structures.append(StructureVisualization(pdb=feature_marker_pdb(local_features),
+                representation_type=None, chains=[ChainVisualization(chain_id="Z", label=kind,
+                    representation_type="ball-and-stick", color="uniform", color_params={"value": color.replace("#", "0x")})]))
+        st.caption("Pharmacophore feature centers")
+        st.markdown(" · ".join(f":{color}[●] {kind} ({len(by_kind[kind])})" for kind, color in
+                               (("HydrogenDonor", "blue"), ("HydrogenAcceptor", "red"), ("Hydrophobic", "orange"),
+                                ("PositiveIon", "violet"), ("NegativeIon", "orange"), ("Aromatic", "green"))
+                               if kind in by_kind) or "Saved feature positions")
+    picked = molstar_custom_component(structures, key=key, height=440, show_structure_tools=False, pick_residue=pick_residue)
     if selected_contact and not selected_contact.endpoints:
         st.caption("The selected entry records a residue or group interaction. Its individual atom-pair geometry is unavailable.")
+    return picked
 
 
-def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", numbering=None, key):
+def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", numbering=None, key,
+                             features=(), add_contact_rule=None):
     atoms = pose_atoms(pdb)
     if not ligand_pdb:
         ligand_pdb = ligand_block(atoms)
@@ -174,7 +195,16 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         if selected_residue:
             visible.add(selected_residue)
         pocket = {contact.residue for contact in contacts}
-        _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer")
+        picked = _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer",
+                            features=features, pick_residue=bool(add_contact_rule))
+        event = picked.get("residuePick") if isinstance(picked, dict) else None
+        if isinstance(event, dict) and event.get("eventId") and st.session_state.get(key + "-pick") != event["eventId"]:
+            st.session_state[key + "-pick"] = event["eventId"]
+            insertion = str(event.get("insertionCode") or "").strip().strip("\x00")
+            residue = f"{event.get('chainId') or '_'}:{event.get('residueNumber')}{insertion}:{event.get('residueName')}"
+            if residue in labels and any(contact.residue == residue for contact in contacts):
+                selected_contact, selected_residue = None, residue
+                st.session_state[selection_key] = ("residue", residue)
         st.caption("Select a residue in 2D or an atom pair below to focus the pocket view. Longer blue dashes mark distance-only hydrogen bonds.")
         if selected_residue:
             st.button("Clear interaction focus", on_click=clear_focus,
@@ -187,6 +217,17 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         "Ligand atom": contact.ligand_atom or "—", "Evidence": contact.evidence,
         "Distance (Å)": contact.distance,
     } for contact in filtered], hide_index=True, height=220, on_select=pick_pair, selection_mode="single-row", key=table_key)
+    if add_contact_rule and selected_residue in labels:
+        from mn_molecular_design_studio.docked_pose_shortlist import CONTACT_REGIONS
+
+        initial_region = {"SC": "side_chain", "BB": "backbone"}.get(
+            selected_contact.protein_region if selected_contact else None, "either")
+        region_key = f"{key}-rule-{selected_residue}-{initial_region}"
+        rule_region = st.selectbox("Contact rule region", list(CONTACT_REGIONS), format_func=CONTACT_REGIONS.get,
+                                   index=list(CONTACT_REGIONS).index(initial_region), key=region_key)
+        if st.button(f"Use {labels[selected_residue]} as contact rule", key=key + "-add-rule"):
+            add_contact_rule({"residue": labels[selected_residue], "region": rule_region,
+                              "mode": "prefer", "atom": "", "interaction": ""})
     if labels:
         st.download_button("Download contacts with author numbering",
                            author_contact_csv(method, pair_csv, labels, numbering["reference_label"], numbering["reference_sha256"]),

@@ -13,6 +13,14 @@ from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_jso
 NAME = "Docked poses to MD shortlist"
 TEMPLATE = "docked_pose_shortlist"
 BRANCHES = ("posebusters", "plip", "pandamap", "native_ligand_interactions", "pharmit_pose_match")
+CONTACT_METHODS = {
+    "native_ligand_interactions": "Native Ligand Interactions", "plip": "PLIP", "pandamap": "PandaMap",
+}
+CONTACT_METRICS = {
+    "shortlist_target_contacts_passed", "shortlist_preferred_contacts_matched",
+    "shortlist_preferred_contacts_evaluated", "shortlist_target_direct_hbond_residues",
+}
+
 
 
 def check_selection(selections, *, require_cutoffs=False):
@@ -150,6 +158,7 @@ def collect(params, user, project_id):
     library = ReadOnlyLibrary()
     _, first = records[0]
     numbering = saved_target_residue_numbering(library, user, first["receptor_sha256"], output_project_id=project_id)
+    rules = normalize_contact_rules(params["target_contacts"])
     pool, summary = [], []
     for rule, record in records:
         limit = params["pose_limit_per_run"]
@@ -167,7 +176,7 @@ def collect(params, user, project_id):
             raw["shortlist_docking_score"] = candidate["metrics"][rule["field"]]
             raw["shortlist_docking_source"] = rule["source_job"]
             raw["shortlist_docking_protocol"] = {key: record[key] for key in ("engine", "mode", "units")}
-            raw["pose_shortlist_contact_rules"] = params["target_contacts"]
+            raw["pose_shortlist_contact_rules"] = rules
             if numbering:
                 raw["target_residue_numbering"] = numbering
         summary.append({"source": rule["source_job"], "selected": len(candidates), "missing_pose": unavailable,
@@ -216,16 +225,87 @@ def _archived_poses(rule, record, limit):
     return candidates, missing
 
 
-def check_contacts(rules):
+CONTACT_REGIONS = {"either": "Either", "side_chain": "Side chain", "backbone": "Backbone"}
+CONTACT_MODES = {"prefer": "Prefer", "require": "Require"}
+CONTACT_TYPES = {
+    "": "Any recorded contact", "contact": "Proximity contact", "hydrogen_bond": "Direct hydrogen bond",
+    "water_bridge": "Water bridge", "salt_bridge": "Salt bridge", "halogen_bond": "Halogen bond",
+    "hydrophobic": "Hydrophobic contact", "pi": "π interaction",
+}
+
+
+def normalize_contact_rules(rules):
+    """Keep old atom-specific rules as hard requirements."""
+    if not isinstance(rules, list):
+        raise ValueError("Target contact rules must be a list.")
+    checked = []
     for rule in rules:
-        if (not isinstance(rule, dict) or set(rule) != {"residue", "atom", "interaction"}
-                or not re.fullmatch(r"[^:\s]+:-?\d+[A-Za-z]?:[A-Za-z0-9]+", str(rule["residue"]))
-                or not re.fullmatch(r"[A-Za-z0-9]+", str(rule["atom"]))
-                or rule["interaction"] not in {"hydrogen_bond", "water_bridge", "contact"}):
-            raise ValueError("Use an author residue such as A:277:SER, a protein atom name, and a contact type.")
+        if not isinstance(rule, dict) or set(rule) - {"residue", "atom", "interaction", "region", "mode"}:
+            raise ValueError("Each contact rule describes an author residue, region and preference.")
+        legacy = "region" not in rule and "mode" not in rule and bool(rule.get("atom")) and bool(rule.get("interaction"))
+        values = {
+            "residue": str(rule.get("residue") or "").strip().upper(),
+            "region": str(rule.get("region") or "either"),
+            "mode": str(rule.get("mode") or ("require" if legacy else "prefer")),
+            "atom": str(rule.get("atom") or "").strip().upper(),
+            "interaction": str(rule.get("interaction") or ""),
+        }
+        if (not re.fullmatch(r"[^:\s]+:-?\d+[A-Za-z]?:[A-Za-z0-9]+", values["residue"])
+                or values["region"] not in CONTACT_REGIONS or values["mode"] not in CONTACT_MODES
+                or values["interaction"] not in CONTACT_TYPES
+                or values["atom"] and not re.fullmatch(r"[A-Za-z0-9]+", values["atom"])):
+            raise ValueError("Use an author residue such as A:277:SER and choose how to match it.")
+        # Chain and insertion-code identifiers are case-sensitive.
+        chain, index, residue = str(rule["residue"]).strip().split(":")
+        values["residue"] = f"{chain}:{index}:{residue.upper()}"
+        if values not in checked:
+            checked.append(values)
+    return checked
 
 
-def rank(analysis_rows, limit):
+def contact_metrics(rules, residue_labels, contact_rows):
+    """Evaluate contact requirements and preferences independently."""
+    from mn_molecular_design_studio.ligand_pose_contacts import protein_atom_region
+
+    rules = normalize_contact_rules(rules)
+    known = set(residue_labels.values())
+    contacts = defaultdict(list)
+    for row in contact_rows:
+        atom = row["protein_atom"].upper()
+        region = row.get("protein_region") or protein_atom_region(atom)
+        contacts[row["author_residue"]].append((atom, region, row["interaction"]))
+
+    def region_and_atom(rule, atom, region):
+        expected = {"side_chain": "SC", "backbone": "BB"}.get(rule["region"])
+        if (expected and region in {"SC", "BB"} and region != expected) or (rule["atom"] and atom and rule["atom"] != atom):
+            return False
+        if (expected and region not in {"SC", "BB"}) or (rule["atom"] and not atom):
+            return None
+        return True
+
+    hard_pass, prefer = [], []
+    direct = set()
+    for rule in rules:
+        residue = rule["residue"]
+        matched = None
+        if residue in known:
+            evidence = [(region_and_atom(rule, atom, region), kind) for atom, region, kind in contacts[residue]]
+            applicable = [match for match, kind in evidence if not rule["interaction"] or kind == rule["interaction"]]
+            matched = True if True in applicable else None if None in applicable else False
+            if (True, "hydrogen_bond") in evidence:
+                direct.add(residue)
+        (hard_pass if rule["mode"] == "require" else prefer).append(matched)
+    metrics = {"shortlist_preferred_contacts_matched": sum(value is True for value in prefer),
+               "shortlist_preferred_contacts_evaluated": sum(value is not None for value in prefer),
+               "shortlist_target_direct_hbond_residues": len(direct)}
+    if False in hard_pass:
+        metrics["shortlist_target_contacts_passed"] = False
+    elif None not in hard_pass:
+        metrics["shortlist_target_contacts_passed"] = True
+    return metrics
+
+
+def rank(analysis_rows, limit, contact_method="native_ligand_interactions"):
     """Join measurements by exact input pose and keep incomplete evidence visible."""
     grouped = defaultdict(dict)
     for branch, rows in analysis_rows:
@@ -242,15 +322,19 @@ def rank(analysis_rows, limit):
             continue
         measurements = {key: row.get("metrics", {}) for key, row in branch.items()}
         merged = {**anchor, "metrics": {**anchor["metrics"]}}
-        for values in measurements.values():
+        for method, values in measurements.items():
             merged["metrics"].update({key: value for key, value in values.items()
-                                      if key not in {"qc_status", "qc_error", "analysis_status"}})
+                                      if key not in {"qc_status", "qc_error", "analysis_status"}
+                                      and (key not in CONTACT_METRICS or method == contact_method)})
+        merged["metrics"]["shortlist_contact_method"] = CONTACT_METHODS[contact_method]
         metrics = merged["metrics"]
         pose_valid = metrics.get("posebusters_passed_all")
         contact = metrics.get("shortlist_target_contacts_passed")
         status = ("eligible" if pose_valid in (True, 1) and contact in (None, True, 1)
                   else "failed" if pose_valid in (False, 0) or contact in (False, 0) else "unresolved")
-        if anchor["raw_metadata"].get("pose_shortlist_contact_rules") and contact is None and status == "eligible":
+        required = any(rule.get("mode", "require") == "require"
+                       for rule in anchor["raw_metadata"].get("pose_shortlist_contact_rules", []))
+        if required and contact is None and status == "eligible":
             status = "unresolved"
         metrics["shortlist_status"] = status
         merged["raw_metadata"] = {**anchor["raw_metadata"], "shortlist_analysis": measurements}
@@ -260,6 +344,7 @@ def rank(analysis_rows, limit):
         fraction = metrics.get("pharmit_fraction_matched")
         energy = metrics.get("rosetta_ligand_interface_reu")
         return ({"eligible": 0, "unresolved": 1, "failed": 2}[metrics["shortlist_status"]],
+                -metrics.get("shortlist_preferred_contacts_matched", 0),
                 -fraction if isinstance(fraction, (int, float)) else 0,
                 energy if isinstance(energy, (int, float)) else math.inf,
                 row["candidate_id"])

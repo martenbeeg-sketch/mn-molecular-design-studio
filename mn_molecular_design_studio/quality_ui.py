@@ -96,7 +96,8 @@ def _pose_numbering(batch, item, read, pdb, user, key):
 
 
 def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, source_digest=None, artifact_loader=None,
-                               user=None):
+                               user=None, receptor_digests=(), reference_query=None, query_receptor=None,
+                               add_contact_rule=None):
     from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
     from mn_molecular_design_studio.ligand_pose_interactions_ui import render_pose_interactions
 
@@ -121,6 +122,8 @@ def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, sourc
         if candidate_id is not None and str(item.get("candidate_id")) != str(candidate_id):
             continue
         if source_digest and item.get("source_structure_digest") != source_digest:
+            continue
+        if receptor_digests and item.get("receptor_digest") not in receptor_digests:
             continue
         items[item_id] = item
     if not items:
@@ -156,8 +159,18 @@ def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, sourc
     smiles = item.get("smiles") or (item.get("ligand_identity") or {}).get("smiles") or ""
     item_key = f"{key}-{method}-{item_id}"
     numbering = _pose_numbering(batch, item, read, pdb, user, item_key)
+    features = ()
+    if reference_query:
+        from mn_molecular_design_studio.ligand_reference_overlay import feature_overlay
+
+        receptor = read(f"artifacts/input/{item_id}/receptor.pdb", "analyzed receptor", 8 * 1024 * 1024)
+        if receptor is not None:
+            try:
+                features = feature_overlay(reference_query, receptor, query_receptor)
+            except ValueError as exc:
+                st.caption(str(exc))
     render_pose_interactions(method, pdb or "", pairs, smiles=smiles, numbering=numbering,
-                             ligand_pdb=ligand_pdb or "", key=item_key)
+                             ligand_pdb=ligand_pdb or "", key=item_key, features=features, add_contact_rule=add_contact_rule)
     return True
 
 

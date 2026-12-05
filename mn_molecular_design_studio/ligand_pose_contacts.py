@@ -16,6 +16,12 @@ _BACKBONE_ATOMS = {"N", "CA", "C", "O", "OXT", "OT1", "OT2", "H", "HN", "H1", "H
                    "1H", "2H", "3H", "HA", "HA1", "HA2", "HA3", "1HA", "2HA", "3HA"}
 
 
+def protein_atom_region(name):
+    """Classify a reported protein atom using the shared contact-view convention."""
+    atom = str(name or "").strip().upper()
+    return ("BB" if atom in _BACKBONE_ATOMS else "SC") if atom else "unassigned"
+
+
 POSE_METHODS = {
     "native_ligand_interactions": "Native Ligand Interactions",
     "plip": "PLIP",
@@ -188,7 +194,7 @@ def pose_contacts(method, data, atoms):
                 endpoints = (left[0].serial, right[0].serial)
         region = "unassigned"
         if len(left) == 1:
-            region = "BB" if left[0].name.upper() in _BACKBONE_ATOMS else "SC"
+            region = protein_atom_region(left[0].name)
         elif reported_sidechain in {"true", "false"}:
             region = "SC" if reported_sidechain == "true" else "BB"
         contacts.append(PoseContact(kind, label, residue, protein, ligand, distance, evidence, endpoints, region))
