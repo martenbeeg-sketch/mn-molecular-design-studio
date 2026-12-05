@@ -6,12 +6,14 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 from functools import lru_cache
 
 import pandas as pd
 
 from mn_molecular_design_studio.quality_tools import TOOLS
+from mn_molecular_design_studio.target_residue_numbering import FIELD, author_labels, transfer_target_residue_numbering
 from mn_molecular_design_studio.measurement_status import measurement_outcome, measurement_summary
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates, write_candidates
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import finish_job, read_json, write_json
@@ -33,7 +35,9 @@ def protocol_revision():
     module = Path(__file__).parent
     runtime_files = [module / "quality.py", module / "quality_runner.py", module / "quality_ligands.py",
                      *sorted((module / "qc_ovo").glob("*.py")), *sorted((module / "qc_ovo").glob("*.json"))]
-    runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py"))
+    source_root = module.parents[2]
+    runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py",
+                          source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py"))
     digest = hashlib.sha256()
     for path in runtime_files:
         digest.update(path.name.encode())
@@ -45,6 +49,36 @@ def docker_user_args():
     """Rootless Docker's container root already maps to the invoking host user."""
     info = subprocess.run(["docker", "info", "--format", "{{json .SecurityOptions}}"], capture_output=True, text=True, check=False)
     return [] if "rootless" in info.stdout else ["--user", f"{os.getuid()}:{os.getgid()}"]
+
+
+def _target_numbering_lookup(run):
+    """Reuse only references visible to the run's submitting account."""
+    from mn_molecular_design_studio.auth import development_user, list_users
+    from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
+    from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
+
+    metadata = read_json(run / "metadata.json")
+    owner = metadata.get("studio_owner_id")
+    if not owner:
+        return None
+    developer = development_user()
+    if owner == developer["id"] and metadata.get("studio_development_mode"):
+        user = developer
+    else:
+        user = next((entry for entry in list_users() if entry["id"] == owner and not entry["disabled"]), None)
+    if user is None:
+        return None
+    database = ReadOnlyLibrary()
+    if not database.path.is_file():
+        return None
+
+    project_id = str(metadata.get("studio_project_id") or metadata.get("project_id") or "")
+
+    @lru_cache(maxsize=256)
+    def lookup(digest):
+        return saved_target_residue_numbering(database, user, digest, output_project_id=project_id)
+
+    return lookup
 
 
 def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4, gpu_device=None,
@@ -176,6 +210,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     collection_manifest = source_run_dir / "complex_analysis_collection.json"
     if collection_manifest.is_file():
         shutil.copyfile(collection_manifest, output / "complex_analysis_collection.json")
+    lookup_numbering = _target_numbering_lookup(run) if profile["kind"] in {"ligand", "interface"} else None
     items, enhanced = [], copy.deepcopy(candidates)
     for index, candidate in enumerate(enhanced):
         identifier = f"item_{index:06d}"
@@ -251,6 +286,14 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
             item["model_id"] = str(candidate_model_id)
         if profile["kind"] == "interface" and (not item["binder_chains"] or not item["target_chains"]):
             item["input_error"] = "Declare binder and target chain groups before interface analysis."
+        if profile["kind"] == "interface" and raw.get(FIELD) and path and not item.get("input_error"):
+            try:
+                author_labels(raw[FIELD], item["structure_digest"])
+            except ValueError as exc:
+                raw.pop(FIELD)
+                item["target_numbering_issue"] = str(exc)
+            else:
+                item[FIELD] = raw[FIELD]
         if profile["kind"] == "ligand" and not item.get("input_error"):
             from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import prepare
             try:
@@ -266,9 +309,28 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                     item["structure_digest"] = _digest(path)
             except (OSError, ValueError, RuntimeError, StopIteration) as exc:
                 item["input_error"] = str(exc)
+        if lookup_numbering is not None and not item.get("input_error") and FIELD not in item:
+            digest = item.get("receptor_digest") if profile["kind"] == "ligand" else item.get("structure_digest")
+            try:
+                numbering = lookup_numbering(digest)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                item["target_numbering_issue"] = str(exc)
+            else:
+                if numbering:
+                    item[FIELD] = numbering
+                    candidate.setdefault("raw_metadata", {})[FIELD] = numbering
         candidate["raw_metadata"] = {**(candidate.get("raw_metadata") or raw), "source_candidate": copy.deepcopy(candidates[index]),
                                      "analysis_tool": tool, "analysis_subject": "ligand" if profile["kind"] == "ligand" else "protein", "result_kind": "app_reanalysis"}
         items.append(item)
+    # Freeze each verified mapping once, even when thousands of poses share the receptor.
+    numbering_by_digest = {}
+    for item in items:
+        if numbering := item.pop(FIELD, None):
+            digest = numbering["model_sha256"]
+            existing = numbering_by_digest.setdefault(digest, numbering)
+            if existing["residues"] != numbering["residues"] or existing["reference_sha256"] != numbering["reference_sha256"]:
+                raise ValueError("The batch contains conflicting author mappings for the same coordinates.")
+            item["target_numbering_digest"] = digest
     selection_manifest = {"candidate_ids": [str(row.get("candidate_id") or "") for row in enhanced],
                           "structure_path": str(selected_structure) if selected_structure else "",
                           "model_id": str(selected_model_id or ""),
@@ -284,6 +346,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     if tool == "pharmit_pose_match":
         (output / "pharmacophore_query.json").write_bytes(query_content)
         manifest["settings"] = {**settings, "pharmacophore_query": "/work/artifacts/analysis/pharmacophore_query.json"}
+    if numbering_by_digest:
+        manifest["target_numbering_by_digest"] = numbering_by_digest
     write_json(output / "batch_manifest.json", manifest)
     runtime = run / "artifacts/runtime"
     runtime.mkdir(parents=True, exist_ok=True)
@@ -325,6 +389,9 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     outcomes = []
     for source, item in zip(enhanced, items):
         result = results.get(item["id"], {"status": "failed", "metrics": {}, "error": f"Container exited {return_code} without an item result; see Logs."})
+        numbering = numbering_by_digest.get(item.get("target_numbering_digest"))
+        if numbering and result["status"] == "completed":
+            _save_author_contact_export(run, tool, item, numbering)
         measured = dict(result.get("metrics") or {})
         outcome = measurement_outcome(measured, profile["metrics"],
             result.get("error") or ("QC item did not complete: " + str(result["status"]) if result["status"] != "completed" else ""),
@@ -351,6 +418,30 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         "metrics": counts,
         "downstream_artifacts": {"candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl"}})
     return run
+
+
+def _save_author_contact_export(run, tool, item, numbering):
+    from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS, author_contact_csv
+
+    if tool not in POSE_METHODS:
+        return
+    identifier = item["id"]
+    analysis = run / "artifacts/analysis" / identifier
+    inputs = run / "artifacts/input" / identifier
+    native = tool == "native_ligand_interactions"
+    reported = analysis / ("ligand_atom_pairs.csv" if native else "interactions.csv")
+    viewed = inputs / "analyzed_complex.pdb" if native else analysis / "prepared" / (identifier + ".complex.pdb")
+    if not reported.is_file() or not viewed.is_file():
+        return
+    try:
+        labels = transfer_target_residue_numbering(numbering, inputs / "receptor.pdb", viewed)["residues"]
+        text = author_contact_csv(tool, reported.read_text(), labels, numbering["reference_label"],
+                                  numbering["reference_sha256"])
+        (analysis / "author_contacts.csv").write_text(text)
+    except (OSError, RuntimeError, ValueError):
+        # The unmodified engine result remains usable even if its output
+        # receptor labels fail validation against the analyzed input.
+        return
 
 
 def run_sequence_qc(source_run_dir: Path, candidates_jsonl: Path, ph: float = 7.4, cpu_cores: int = 4,

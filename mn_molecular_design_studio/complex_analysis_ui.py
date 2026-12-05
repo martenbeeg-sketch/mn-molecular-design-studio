@@ -2209,7 +2209,7 @@ def _render_contextual_results(user: dict, evaluation: dict, *, workflow_id: str
         rendered_contacts = False
         if method in POSE_METHODS and status in {"completed", "succeeded"}:
             from mn_molecular_design_studio.quality_ui import render_ligand_pose_results
-            rendered_contacts = render_ligand_pose_results(run_dir, method, key, candidate_id=source_candidate_id)
+            rendered_contacts = render_ligand_pose_results(run_dir, method, key, candidate_id=source_candidate_id, user=user)
         if ligand_workflow and not rendered_contacts and status in {"completed", "succeeded"}:
             item = evaluation.get("selected_item") or {}
             item_dir = run_dir / "artifacts" / "analysis" / str(item.get("id") or "")

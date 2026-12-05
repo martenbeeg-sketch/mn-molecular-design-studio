@@ -408,9 +408,14 @@ def test_ligand_workflow_runs_exact_pose_through_existing_batch_and_records_prov
     for component in components:
         if component.get("type") == "small_molecule" and component.get("ccd") == "STI":
             component["smiles"] = ligand_smiles
+    from mn_molecular_design_studio.target_residue_numbering import FIELD, build_target_residue_numbering
+
+    content = structure.read_bytes()
+    mapping = build_target_residue_numbering(content, structure.name, content, structure.name,
+                                             {"A": "A"}, reference_label="1IEP")
     candidate = {
         "candidate_id": "saved-1iep", "complex_pdb": str(structure),
-        "raw_metadata": {"components": components, "ligand_smiles": ligand_smiles,
+        "raw_metadata": {"components": components, "ligand_smiles": ligand_smiles, FIELD: mapping,
                          "compound_id": "STI-571", "compound_name": "Imatinib"},
     }
     candidate_path = source / "artifacts" / "normalized_candidates" / "candidates.jsonl"
@@ -454,6 +459,12 @@ def test_ligand_workflow_runs_exact_pose_through_existing_batch_and_records_prov
     assert item["receptor_digest"] != item["ligand_pose_digest"]
     analyzed = json.loads((run / "artifacts/normalized_candidates/candidates.jsonl").read_text().splitlines()[0])
     assert analyzed["raw_metadata"]["ligand_provenance"] == item["ligand_provenance"]
+    digest = item["target_numbering_digest"]
+    assert item["receptor_digest"] == digest
+    snapshot = manifest["target_numbering_by_digest"][digest]
+    assert snapshot["residues"] == mapping["residues"]
+    assert snapshot["reference_sha256"] == file_digest(structure)
+    assert analyzed["raw_metadata"][FIELD] == snapshot
     assert analyzed["metrics"]["qc_status"] == "completed"
 
 

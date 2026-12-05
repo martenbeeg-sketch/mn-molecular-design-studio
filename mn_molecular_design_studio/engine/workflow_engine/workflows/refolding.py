@@ -1878,9 +1878,28 @@ def normalize_candidate_structure_roles(
         target_source_chains=target_source_chains,
         target_engine_chains=target_engine_chains,
     )
+    from mn_molecular_design_studio.target_residue_numbering import build_target_residue_numbering
+
+    try:
+        # Keep the engine's exact residue IDs and chain order even when the
+        # normalized display model renumbers them for downstream tools.
+        engine_numbering = build_target_residue_numbering(
+            normalized_path.read_bytes(), normalized_path.name,
+            structure_path.read_bytes(), structure_path.name,
+            dict(zip(target_engine_chains, target_source_chains, strict=True)),
+            reference_label=structure_path.name,
+        )
+        numbering_evidence = {
+            "normalized_structure_sha256": engine_numbering["model_sha256"],
+            "engine_structure_sha256": engine_numbering["reference_sha256"],
+            "target_residue_mapping_to_engine": engine_numbering["residues"],
+        }
+    except (OSError, RuntimeError, ValueError) as exc:
+        numbering_evidence = {"target_numbering_issue": str(exc)}
     write_json(
         normalized_path.with_suffix(".role_normalization.json"),
         {
+            **numbering_evidence,
             "source_structure": str(structure_path),
             "normalized_structure": str(normalized_path),
             "chain_role_schema": chain_roles.CHAIN_ROLE_SCHEMA_EXPLICIT_V2,

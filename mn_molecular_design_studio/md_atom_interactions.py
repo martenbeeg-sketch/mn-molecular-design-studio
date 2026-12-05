@@ -153,7 +153,9 @@ def _node_positions(rows, drawing):
 
 
 def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", ligand_label="Ligand",
-                              interaction="all", minimum_occupancy=0.1, residue_limit=12, scope="Selected production segment"):
+                              interaction="all", minimum_occupancy=0.1, residue_limit=12, scope="Selected production segment",
+                              residue_labels=None):
+    residue_labels = residue_labels or {}
     if interaction != "all" and interaction not in INTERACTIONS:
         raise ValueError("Unknown recorded interaction type.")
     threshold = _occupancy(minimum_occupancy)
@@ -216,7 +218,8 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
             distance_only = (row["atom_endpoints"].get(kind) or {}).get("evidence") in {"distance_only", "distance only"}
             dash = "8 6" if kind == "hydrogen_bond" and distance_only else "5 4"
             measure = "" if pose else f" {occupancy:.1%} residue occupancy"
-            title = escape(f'{row["residue"]} · {INTERACTIONS[kind][0]}{measure} · ligand atom {name}')
+            label = residue_labels.get(row["residue"], row["residue"])
+            title = escape(f'{label} · {INTERACTIONS[kind][0]}{measure} · ligand atom {name}')
             parts.append(f'<path data-ligand-atom="{escape(name)}" data-residue="{escape(row["residue"])}" '
                 f'd="M {atom[0]:.2f},{atom[1]:.2f} Q {control_x:.2f},{control_y:.2f} {end_x:.2f},{end_y:.2f}" '
                 f'stroke="{color}" stroke-width="{1.2 + 2.5 * occupancy:.2f}" stroke-dasharray="{dash}" opacity="0.72" fill="none"><title>{title}</title></path>')
@@ -231,10 +234,11 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
     for row, (node_x, node_y) in zip(selected, positions):
         values = row["occupancies"]
         dominant = max(values, key=values.get)
-        residue, separator, chain = row["residue"].partition(" · ")
+        display_label = residue_labels.get(row["residue"], row["residue"])
+        residue, separator, chain = display_label.partition(" · ")
         mapped_names = sorted({ligand_atom(row, kind) for kind in values} & set(atom_positions))
         atom_name = ", ".join(mapped_names) or "unmapped"
-        title = escape(row["residue"] + ": " + "; ".join(
+        title = escape(display_label + ": " + "; ".join(
             INTERACTIONS[kind][0] if pose else f"{INTERACTIONS[kind][0]} {value:.1%}" for kind, value in values.items()
         ))
         measure = "" if pose else f"{max(values.values()):.1%}"
@@ -254,7 +258,7 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         parts.append(f'<line x1="{legend_x}" y1="{legend_y}" x2="{legend_x + 26}" y2="{legend_y}" stroke="{color}" stroke-width="3" stroke-dasharray="5 4"/>'
             f'<text x="{legend_x + 35}" y="{legend_y + 5}" font-size="14">{escape(title)}</text>')
     parts.extend([f'<text x="450" y="759" text-anchor="middle" font-size="13" fill="#64748b">{len(selected)} of {eligible} residues · {mapped} named-atom endpoints · no guessed atom links</text>', '</g></svg>'])
-    atom_rows = tuple({"Residue": row["residue"], "Recorded representative ligand atom": row["ligand_atom"] or "not recorded",
+    atom_rows = tuple({"Residue": residue_labels.get(row["residue"], row["residue"]), "Recorded representative ligand atom": row["ligand_atom"] or "not recorded",
         "Reported protein atom (separate statistic)": row["protein_atom"] or "not recorded",
         "Atom endpoint": "mapped" if row["ligand_atom"] in atom_positions else "unavailable / ambiguous",
         **({INTERACTIONS[kind][0]: ligand_atom(row, kind) for kind in row["occupancies"]} if pose else

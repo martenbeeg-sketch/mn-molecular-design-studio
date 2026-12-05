@@ -2165,7 +2165,21 @@ def _collapse_target_chains_for_ipsae(
             changed = True
         lines.append(line)
     if changed:
+        import hashlib
+
         merged.write_text("".join(lines), encoding="utf-8")
+        source_bytes, merged_bytes = structure.read_bytes(), merged.read_bytes()
+        mapping = {
+            f"{merged_chain}:{index}{insertion.strip()}:{name.strip()}": f"{chain}:{number}{insertion.strip()}:{name.strip()}"
+            for (chain, number, insertion, name), index in residue_numbers.items()
+        }
+        write_json(merged.with_suffix(".residue_numbering.json"), {
+            "schema": "studio.scoring_residue_numbering.v1",
+            "model_sha256": hashlib.sha256(merged_bytes).hexdigest(),
+            "input_sha256": hashlib.sha256(source_bytes).hexdigest(),
+            "input_structure": structure.name,
+            "scoring_to_input": mapping,
+        })
         return merged
     return structure
 

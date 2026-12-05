@@ -7426,7 +7426,7 @@ def _render_job_details() -> None:
             from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
             if analysis_tool in POSE_METHODS:
                 from mn_molecular_design_studio.quality_ui import render_ligand_pose_results
-                render_ligand_pose_results(run_dir, analysis_tool, run_id)
+                render_ligand_pose_results(run_dir, analysis_tool, run_id, user=CURRENT_USER)
         batch_rows = result.get("outputs", {}).get("batch_items")
         if isinstance(batch_rows, list):
             st.subheader("Selected inputs")

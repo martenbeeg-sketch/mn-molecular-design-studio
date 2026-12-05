@@ -520,6 +520,22 @@ def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction
         "receptor_coordinates_sha256": receptor_digest,
         "model_id": str(item.get("model_id") or saved_selection.get("model_id") or ""),
     }
+    from mn_molecular_design_studio.target_residue_numbering import FIELD, transfer_target_residue_numbering
+
+    numbering = raw.get(FIELD)
+    raw = {key: value for key, value in raw.items() if key != FIELD}
+    if numbering:
+        origin = next((path for path in (receptor, source) if path
+                       and isinstance(numbering, dict) and _digest(path) == numbering.get("model_sha256")), None)
+        if origin is not None:
+            try:
+                numbering = transfer_target_residue_numbering(numbering, origin, receptor_file)
+            except (OSError, RuntimeError, ValueError) as exc:
+                item["target_numbering_issue"] = str(exc)
+            else:
+                item[FIELD] = raw[FIELD] = numbering
+        else:
+            item["target_numbering_issue"] = "The saved author mapping belongs to different coordinates."
     item.update(source_structure_digest=source_digest, ligand_pose_digest=ligand_pose_digest,
                 receptor_digest=receptor_digest, ligand_identity=ligand_provenance["identity"],
                 ligand_provenance=ligand_provenance)

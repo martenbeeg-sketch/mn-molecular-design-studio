@@ -75,7 +75,7 @@ def _inspect_saved_interactions(links, user, key):
             st.info("Sign in to load this evaluation from its workstation.")
             return
         loaded = render_ligand_pose_results(None, link["method"], display_key, candidate_id=link["candidate_id"],
-            source_digest=link["source_digest"], artifact_loader=remote_pose_artifact_loader(reference[8:], token))
+            source_digest=link["source_digest"], artifact_loader=remote_pose_artifact_loader(reference[8:], token), user=user)
         if not loaded:
             st.button("Refresh interaction files", key=display_key + "-refresh")
         return
@@ -89,7 +89,7 @@ def _inspect_saved_interactions(links, user, key):
         st.info("The original analysis files are unavailable to this account.")
         return
     if not render_ligand_pose_results(directory, link["method"], display_key, candidate_id=link["candidate_id"],
-                                     source_digest=link["source_digest"]):
+                                     source_digest=link["source_digest"], user=user):
         st.info("Interaction files for this saved pose are unavailable.")
 
 

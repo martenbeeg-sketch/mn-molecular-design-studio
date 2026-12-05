@@ -568,6 +568,16 @@ def _build_database_analysis_source(
         "model_id", "structure_digest", "binder_chains", "target_chains", "ligand_selection",
     )}
     identity["workflow"] = workflow_id
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from mn_molecular_design_studio.target_residue_numbering import FIELD
+    from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
+
+    numbering = saved_target_residue_numbering(
+        database or MolecularDatabase(), user, source["structure_digest"],
+        output_project_id=project_id or source["project_id"],
+    )
+    if numbering:
+        identity[FIELD] = numbering
     pae_evidence = database_pae_evidence(user, source, database=database) if workflow_id == "analysis.ipsae" else None
     if workflow_id == "analysis.ipsae":
         identity["pae_digest"] = pae_evidence["sha256"] if pae_evidence else ""
@@ -740,6 +750,8 @@ def _build_database_analysis_source(
         "complex_analysis_selection": selection_context,
         "model_index": source["model_id"],
     }
+    if numbering:
+        raw_metadata[FIELD] = numbering
     if pae_evidence:
         pae_path = Path(pae_evidence["path"])
         staged_pae = bundle_dir / ("selected_model_pae" + pae_path.suffix.lower())

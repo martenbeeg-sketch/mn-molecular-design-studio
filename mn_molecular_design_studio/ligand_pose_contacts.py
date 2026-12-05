@@ -110,6 +110,31 @@ def _plip_atom_ids(kind, fields):
         return None
 
 
+def reported_residue(method, row):
+    if method == "native_ligand_interactions":
+        return row.get("protein_residue") or ""
+    number, component = row.get("protein_residue_number"), row.get("protein_residue_name")
+    if not number or not component:
+        return ""
+    return f"{row.get('protein_chain') or '_'}:{number}:{component}"
+
+
+def author_contact_csv(method, data, labels, reference_label, reference_sha256):
+    """Retain the native engine fields and add explicit author provenance."""
+    source = csv.DictReader(io.StringIO(data))
+    output = io.StringIO()
+    columns = ["analysis_residue", "author_residue", "author_reference", "author_reference_sha256"]
+    writer = csv.DictWriter(output, fieldnames=[*(source.fieldnames or []), *columns])
+    writer.writeheader()
+    for row in source:
+        native = reported_residue(method, row)
+        author = labels.get(native, "")
+        writer.writerow({**row, "analysis_residue": native, "author_residue": author,
+                         "author_reference": reference_label if author else "",
+                         "author_reference_sha256": reference_sha256 if author else ""})
+    return output.getvalue()
+
+
 def pose_contacts(method, data, atoms):
     """Retain group contacts with unknown endpoints and verify atom pairs against the PDB."""
     native_names = defaultdict(list)
@@ -119,13 +144,13 @@ def pose_contacts(method, data, atoms):
         lookup[key].append(atom)
     contacts = []
     for row in islice(csv.DictReader(io.StringIO(data)), 20000):
+        residue = reported_residue(method, row)
         reported_sidechain = ""
         if method == "native_ligand_interactions":
             kind = row.get("interaction")
             if kind not in INTERACTIONS:
                 continue
             label = INTERACTIONS[kind][0]
-            residue = row.get("protein_residue") or ""
             protein, ligand = row.get("protein_atom") or "", row.get("ligand_atom") or ""
             evidence = (row.get("evidence") or "").replace("_", " ")
             distance = _finite_distance(row.get("minimum_distance_angstrom"))
@@ -133,10 +158,8 @@ def pose_contacts(method, data, atoms):
         else:
             label = row.get("interaction_type") or ""
             kind = _external_kind(label)
-            number, component = row.get("protein_residue_number"), row.get("protein_residue_name")
-            if not number or not component or not label:
+            if not label:
                 continue
-            residue = f"{row.get('protein_chain') or '_'}:{number}:{component}"
             try:
                 raw = json.loads(row.get("native_fields_json") or "{}")
             except ValueError:

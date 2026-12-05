@@ -38,7 +38,7 @@ def _read_pose_artifact(root, relative, label, max_bytes):
     try:
         path = safe_artifact_path(root, relative)
         if path.stat().st_size <= max_bytes:
-            return path.read_text(encoding="utf-8")
+            return path.read_bytes().decode("utf-8")
     except (OSError, ValueError):
         pass
     return None
@@ -54,7 +54,49 @@ def remote_pose_artifact_loader(job_id, token):
     return load
 
 
-def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, source_digest=None, artifact_loader=None):
+def _pose_numbering(batch, item, read, pdb, user, key):
+    import hashlib
+    import sqlite3
+
+    from mn_molecular_design_studio.database_actions_ui import read_only_workspace
+    from mn_molecular_design_studio.target_residue_numbering import rebind_target_residue_numbering
+
+    digest = item.get("receptor_digest")
+    if not digest or not pdb:
+        return None
+    frozen = (batch.get("target_numbering_by_digest") or {}).get(digest)
+    if not frozen and item.get("target_numbering_issue"):
+        st.caption(item["target_numbering_issue"])
+    try:
+        database = None
+        mapping = frozen
+        if not mapping and user:
+            from mn_molecular_design_studio.molecular_database import MolecularDatabase
+            from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
+
+            database = MolecularDatabase()
+            mapping = saved_target_residue_numbering(database, user, digest)
+        if not mapping and (not database or read_only_workspace() or
+                            not st.toggle("Link original target numbering", key=key + "-link-numbering")):
+            return None
+        receptor = read(f"artifacts/input/{item['id']}/receptor.pdb", "analyzed receptor", 8 * 1024 * 1024)
+        if receptor is None or hashlib.sha256(receptor.encode()).hexdigest() != digest:
+            st.caption("Author numbering requires the verified receptor coordinates for this analysis.")
+            return None
+        if not mapping:
+            from mn_molecular_design_studio.target_residue_numbering_ui import render_numbering_reference
+
+            mapping = render_numbering_reference(database, user, receptor.encode(), key)
+        if mapping:
+            return rebind_target_residue_numbering(mapping, receptor.encode(), "receptor.pdb",
+                                                  pdb.encode(), "analyzed_complex.pdb")
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        st.caption(str(exc))
+    return None
+
+
+def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, source_digest=None, artifact_loader=None,
+                               user=None):
     from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
     from mn_molecular_design_studio.ligand_pose_interactions_ui import render_pose_interactions
 
@@ -112,8 +154,10 @@ def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, sourc
     ligand_pdb = read(f"artifacts/input/{item_id}/selected_ligand.pdb", "selected ligand", 256 * 1024) if native and not pdb else None
     item = items[item_id]
     smiles = item.get("smiles") or (item.get("ligand_identity") or {}).get("smiles") or ""
-    render_pose_interactions(method, pdb or "", pairs, smiles=smiles,
-                             ligand_pdb=ligand_pdb or "", key=f"{key}-{method}-{item_id}")
+    item_key = f"{key}-{method}-{item_id}"
+    numbering = _pose_numbering(batch, item, read, pdb, user, item_key)
+    render_pose_interactions(method, pdb or "", pairs, smiles=smiles, numbering=numbering,
+                             ligand_pdb=ligand_pdb or "", key=item_key)
     return True
 
 
@@ -128,8 +172,16 @@ def render_contact_maps(run_dir, key):
         path = st.selectbox("Complex", paths, format_func=lambda p: labels.get(p.parent.name, p.parent.name), key=key + "-contacts")
         data = _read(path)
         rows = data.get("residue_pairs", [])
-        st.caption(f"{len(rows):,} residue pairs within {data.get('distance_angstrom')} Å; source chain and residue numbering is retained.")
+        reference = data.get("author_reference")
+        scheme = f"Target author numbering · {reference}" if reference else "Analyzed structure numbering"
+        st.caption(f"{len(rows):,} residue pairs within {data.get('distance_angstrom')} Å · {scheme}")
         if rows:
             import plotly.express as px
-            st.plotly_chart(px.scatter(pd.DataFrame(rows), x="target_residue", y="binder_residue"), key=key + "-contact-map", use_container_width=True)
+
+            frame = pd.DataFrame(rows)
+            x_column = "target_residue"
+            if reference and "target_author_residue" in frame.columns:
+                x_column = "Target residue"
+                frame[x_column] = frame["target_author_residue"].fillna(frame["target_residue"] + " (analyzed)")
+            st.plotly_chart(px.scatter(frame, x=x_column, y="binder_residue"), key=key + "-contact-map", use_container_width=True)
         st.download_button("Download contact map JSON", path.read_bytes(), file_name=labels.get(path.parent.name, path.parent.name) + "_contacts.json", key=key + "-contacts-download")

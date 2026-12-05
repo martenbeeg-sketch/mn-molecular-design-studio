@@ -2938,7 +2938,7 @@ def render_job(reference, user, token, submit):
                 from mn_molecular_design_studio.quality_ui import remote_pose_artifact_loader, render_ligand_pose_results
 
                 if not render_ligand_pose_results(None, method, f"remote-interactions-{jid}",
-                        artifact_loader=remote_pose_artifact_loader(jid, token)):
+                        artifact_loader=remote_pose_artifact_loader(jid, token), user=user):
                     st.button("Refresh interaction files", key=f"remote-interactions-{jid}-refresh")
             candidates = data.get("results", {}).get("candidates", [])
             from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes

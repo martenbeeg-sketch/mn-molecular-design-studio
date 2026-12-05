@@ -6,7 +6,7 @@ import re
 import streamlit as st
 
 from mn_molecular_design_studio.ligand_pose_contacts import (
-    POSE_METHODS, PROTEIN_REGIONS, contact_diagram_data, pose_atoms, pose_contacts,
+    POSE_METHODS, PROTEIN_REGIONS, author_contact_csv, contact_diagram_data, pose_atoms, pose_contacts,
 )
 from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, build_interaction_diagram
 
@@ -103,12 +103,17 @@ def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, select
         st.caption("The selected entry records a residue or group interaction. Its individual atom-pair geometry is unavailable.")
 
 
-def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", key):
+def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", numbering=None, key):
     atoms = pose_atoms(pdb)
     if not ligand_pdb:
         ligand_pdb = ligand_block(atoms)
     contacts = pose_contacts(method, pair_csv, atoms)
     st.markdown("**" + POSE_METHODS[method] + "**")
+    labels = numbering["residues"] if numbering else {}
+    if labels:
+        st.caption(f"Author numbering · {numbering['reference_label']}. Unmapped residues use analyzed structure labels.")
+    else:
+        st.caption("Analyzed structure numbering. An original author reference has not been verified.")
     if not contacts:
         st.caption("No contacts were recorded for this pose.")
         if pdb:
@@ -139,7 +144,8 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         st.info("No recorded contacts match these filters.")
         return
     diagram = build_interaction_diagram(contact_diagram_data(filtered), ligand_smiles=smiles,
-                                        ligand_pdb=ligand_pdb, minimum_occupancy=0, scope=POSE_METHODS[method])
+                                        ligand_pdb=ligand_pdb, minimum_occupancy=0, scope=POSE_METHODS[method],
+                                        residue_labels=labels)
     left, right = st.columns(2)
     table_key, map_key = f"{key}-{mode}-{region}-pairs", key + "-map"
 
@@ -174,10 +180,16 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
             st.button("Clear interaction focus", on_click=clear_focus,
                       key=key + "-clear")
     st.dataframe([{
-        "Interaction": contact.label, "Residue": contact.residue, "Protein region": PROTEIN_REGIONS[contact.protein_region],
+        "Interaction": contact.label,
+        **({"Author residue": labels.get(contact.residue, "—")} if labels else {}),
+        "Analyzed residue": contact.residue, "Protein region": PROTEIN_REGIONS[contact.protein_region],
         "Protein atom": contact.protein_atom or "—",
         "Ligand atom": contact.ligand_atom or "—", "Evidence": contact.evidence,
         "Distance (Å)": contact.distance,
     } for contact in filtered], hide_index=True, height=220, on_select=pick_pair, selection_mode="single-row", key=table_key)
+    if labels:
+        st.download_button("Download contacts with author numbering",
+                           author_contact_csv(method, pair_csv, labels, numbering["reference_label"], numbering["reference_sha256"]),
+                           file_name=method + "_author_contacts.csv", mime="text/csv", key=key + "-author-csv")
     st.download_button("Download recorded contacts", pair_csv, file_name=method + "_contacts.csv",
                        mime="text/csv", key=key + "-csv")

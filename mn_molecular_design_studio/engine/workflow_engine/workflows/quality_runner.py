@@ -110,8 +110,16 @@ def interface_metrics(item, settings, destination):
     positive = ((atoms.res_name == "LYS") & (atoms.atom_name == "NZ")) | ((atoms.res_name == "ARG") & np.isin(atoms.atom_name, ["NE", "NH1", "NH2"]))
     negative = ((atoms.res_name == "ASP") & np.isin(atoms.atom_name, ["OD1", "OD2"])) | ((atoms.res_name == "GLU") & np.isin(atoms.atom_name, ["OE1", "OE2"]))
     salt_pairs = {(residue(i), residue(j)) for i, j in near_pairs if (positive[i] and negative[j] or negative[i] and positive[j]) and np.linalg.norm(atoms.coord[i] - atoms.coord[j]) <= 4.0}
-    rows = [{"binder_residue": i, "target_residue": j} for i, j in sorted(residue_pairs)]
+    numbering = item.get("target_residue_numbering") or {}
+    labels = numbering.get("residues") or {}
+    author = {residue(j): label for _, j in pairs
+              if (label := labels.get(f"{residue(j)}:{atoms.res_name[j]}"))}
+    rows = [{"binder_residue": i, "target_residue": j, **({"target_author_residue": author.get(j)} if labels else {})}
+            for i, j in sorted(residue_pairs)]
+    numbering_fields = {"author_reference": numbering["reference_label"], "author_reference_sha256": numbering["reference_sha256"],
+                        "target_author_residues": sorted(set(author.values()))} if labels else {}
     write_json(destination / "contacts.json", {"schema": "studio.contacts.v1", "distance_angstrom": cutoff,
+               **numbering_fields,
                "binder_chains": binder, "target_chains": target, "residue_pairs": rows,
                "target_residues": sorted({j for _, j in residue_pairs}), "salt_bridge_pairs": sorted(salt_pairs)})
     metrics = {"qc_interface_contact_pairs": len(pairs), "qc_interface_residue_pairs": len(residue_pairs),
@@ -454,6 +462,10 @@ def main():
     if manifest.get("schema") != "studio.qc.v1":
         raise ValueError("Unsupported QC batch contract.")
     tool, items, settings = manifest["tool"], manifest["items"], manifest["settings"]
+    maps = manifest.get("target_numbering_by_digest") or {}
+    for item in items:
+        if item.get("target_numbering_digest") in maps:
+            item["target_residue_numbering"] = maps[item["target_numbering_digest"]]
     output = Path(manifest["output"])
     output.mkdir(parents=True, exist_ok=True)
     status = output / "batch_status.json"
