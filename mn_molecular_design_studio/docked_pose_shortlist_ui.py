@@ -3,7 +3,7 @@
 import streamlit as st
 
 
-def render(values, *, owner_id, project_id, key, pharmacophore_query=""):
+def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False):
     from mn_molecular_design_studio.auth import accessible_project_ids, development_user, list_users
     from mn_molecular_design_studio.docked_pose_shortlist import dataset_targets, source_info
     from mn_molecular_design_studio.job_catalog import search_jobs
@@ -79,11 +79,14 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query=""):
         st.caption("You can save the pipeline now and enter each score cutoff before running it.")
 
     with st.expander("Interaction tools and contact rules", expanded=bool(values["target_contacts"])):
-        st.caption("Native runs by default. Choose which method applies the contact rules in Rank MD shortlist.")
-        plip, pandamap = st.columns(2)
-        values["run_plip"] = plip.checkbox("Also run PLIP", value=values.get("run_plip", True), key=key + "-plip")
-        values["run_pandamap"] = pandamap.checkbox("Also run PandaMap", value=values.get("run_pandamap", True),
-                                                  key=key + "-pandamap")
+        if worker_local:
+            st.caption("Choose the interaction methods in the connected pose assessment step.")
+        else:
+            st.caption("Native runs by default. Choose which method applies the contact rules in Rank MD shortlist.")
+            plip, pandamap = st.columns(2)
+            values["run_plip"] = plip.checkbox("Also run PLIP", value=values.get("run_plip", True), key=key + "-plip")
+            values["run_pandamap"] = pandamap.checkbox("Also run PandaMap", value=values.get("run_pandamap", True),
+                                                      key=key + "-pandamap")
         st.caption("Use Either for a contact to either region. Add two required rules to require both regions.")
         _render_contact_rules(values, key)
         if st.checkbox("Choose a rule from a saved interaction view", key=key + "-contact-view"):
@@ -94,8 +97,10 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query=""):
                 except (OSError, ValueError, PermissionError):
                     pass
             _reference_contact_picker(values, user, receptor, pharmacophore_query, key)
-    values["pose_limit_per_run"] = st.number_input("Maximum poses per input run", 1, 100000,
-                                                  int(values["pose_limit_per_run"]), key=key + "-limit")
+    values["pose_limit_per_run"] = st.number_input(
+        "Maximum poses per input run", 0, 100000, int(values["pose_limit_per_run"]),
+        help="Enter 0 to use every pose that passes its cutoff.", key=key + "-limit",
+    )
     return values
 
 

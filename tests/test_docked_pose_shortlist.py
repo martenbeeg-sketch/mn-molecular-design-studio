@@ -96,3 +96,15 @@ def test_pharmit_overlay_uses_verified_reference_coordinates():
     assert feature_overlay(query, reference, docked)[0][1] == pytest.approx((2, 2, 1))
     with pytest.raises(ValueError, match="different receptor frames"):
         feature_overlay(query, receptor(1), docked)
+
+
+def test_worker_local_shortlist_uses_every_qualifying_pose_by_default():
+    graph = new_graph('docked_pose_shortlist')
+    nodes = {node['id']: node['data'] for node in graph['nodes']}
+    assert nodes['docked_pose_source']['params']['pose_limit_per_run'] == 0
+    assert graph['candidate_execution']['batch_size'] == 500
+    assert graph['candidate_execution']['max_in_flight'] == 16
+    assert set(nodes) == {'docked_pose_source', 'docked_pose_assess', 'docked_pose_rank', 'results'}
+    nodes['docked_pose_source']['params']['docking_sources'] = [
+        {'source_job': 'campaign/hybrid', 'field': 'vina_score', 'direction': 'lower', 'threshold': -14.154}]
+    validate_graph(graph, require_inputs=True)

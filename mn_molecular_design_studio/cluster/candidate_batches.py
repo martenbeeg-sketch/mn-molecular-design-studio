@@ -389,7 +389,8 @@ def poll_summary(batch, *, owner_id, project_id, allow_development=False):
 
 
 def poll(batch, *, owner_id, project_id, allow_development=False, persist_transfers=None,
-         candidate_collection="artifacts/normalized_candidates/candidates.jsonl", require_result=True):
+         candidate_collection="artifacts/normalized_candidates/candidates.jsonl", require_result=True,
+         retain_worker_artifacts=False):
     """Collect verified candidate files, or just the result receipt for an ensemble."""
     collection_path = Path(candidate_collection) if candidate_collection is not None else None
     if collection_path is not None and (collection_path.is_absolute() or ".." in collection_path.parts
@@ -530,7 +531,12 @@ def poll(batch, *, owner_id, project_id, allow_development=False, persist_transf
             # treat an execution worker's accepted-input/cache paths as local.
             return 'worker-path://' + str(job['node_id']) + value
         return value
-    rewritten = rewrite(rows)
+    if retain_worker_artifacts:
+        if any(row.get(key) for row in rows for key in ("target_pdb", "complex_pdb", "binder_pdb")):
+            raise ValueError("A worker-local assessment must publish a table without coordinate files.")
+        rewritten = rows
+    else:
+        rewritten = rewrite(rows)
     if missing:
         return 'collecting', None, job
     # Keep the verified source collection intact and publish a separately

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import csv
 import hashlib
 import os
 from pathlib import Path
@@ -57,7 +58,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                 candidate_ids=None, selected_structure_path=None, selected_model_id=None,
                 selected_model_ids=None, binder_chains=None, target_chains=None,
                 ligand_selection=None, ligand_selections=None, source_job_reference=None,
-                source_workstation_id=None, source_workstation=None, pharmacophore_query=None):
+                source_workstation_id=None, source_workstation=None, pharmacophore_query=None,
+                execution_root=None):
     if tool not in TOOLS:
         raise ValueError("Unknown QC tool.")
     for field in ("ph", "contact_distance", "similarity_threshold", "coverage"):
@@ -351,7 +353,9 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1", "-e", "NUMBA_CACHE_DIR=/tmp/studio-numba-cache",
                "-v", f"{run}:/work", "-v", f"{runtime}:/opt/studio-qc:ro",
                "-w", "/work/artifacts/analysis", profile["image"], "/opt/studio-qc/quality_runner.py", "--manifest", "/work/artifacts/analysis/batch_manifest.json"]
-    command = apply_docker_cpu_limits_to_steps(run, [{"name": tool + "-batch", "command": command}])[0]["command"]
+    if execution_root is not None:
+        command[2:2] = ["-v", f"{execution_root}:/studio-execution:ro"]
+    command = apply_docker_cpu_limits_to_steps(execution_root or run, [{"name": tool + "-batch", "command": command}])[0]["command"]
     inspected = subprocess.run(["docker", "image", "inspect", profile["image"], "--format", "{{.Id}}"], capture_output=True, text=True, check=False)
     image_digest = inspected.stdout.strip() if inspected.returncode == 0 else ""
     if image_digest:
@@ -646,3 +650,102 @@ def run_rosetta_fastrelax(source_run_dir: Path, candidates_jsonl: Path | None = 
                        settings={"relax_repeats": relax_repeats, "pocket_radius": pocket_radius},
                        cpu_cores=cpu_cores, candidate_ids=candidate_ids, source_job_reference=source_job_reference,
                        source_workstation_id=source_workstation_id, source_workstation=source_workstation)
+
+
+def run_docked_pose_assess(
+    source_run_dir: Path, candidates_jsonl: Path, cpu_cores: int = 4,
+    relax_repeats: int = 1, pocket_radius: float = 6.0,
+    run_plip: bool = True, run_pandamap: bool = True, pharmacophore_query: Path | None = None,
+    contact_rule_method: str = "native_ligand_interactions",
+) -> Path:
+    """Assess a pose batch where FastRelax runs and publish only tabular candidate records."""
+    from mn_molecular_design_studio.cluster.config import artifact_uri, identity
+    from mn_molecular_design_studio.collection_policy import collection_scope
+    from mn_molecular_design_studio.docked_pose_shortlist import CONTACT_METHODS, assessment_table, assessment_tools, rank
+    from mn_molecular_design_studio.engine.workflow_engine.core.candidates import candidates_jsonl_path
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import JobPaths, adopt_next_job_creation, update_status
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+
+    tools = assessment_tools({"run_plip": run_plip, "run_pandamap": run_pandamap,
+                              "pharmacophore_query": pharmacophore_query})
+    if contact_rule_method not in CONTACT_METHODS or contact_rule_method not in tools:
+        raise ValueError("Enable the interaction method selected for contact filtering.")
+    source = read_candidates(candidates_jsonl)
+    pose_ids = [row['raw_metadata'].get('shortlist_pose_id') for row in source]
+    if not source or not all(pose_ids) or len(set(pose_ids)) != len(source):
+        raise ValueError("Connect a nonempty collection of uniquely identified docking poses.")
+    job = _analysis_job(source_run_dir, candidates_jsonl, tool="docked_pose_assess",
+        params={"cpu_cores": cpu_cores, "relax_repeats": relax_repeats, "pocket_radius": pocket_radius,
+                "analysis_tools": tools, "contact_rule_method": contact_rule_method,
+                "pharmacophore_query": str(pharmacophore_query) if pharmacophore_query else None},
+        note="Coordinate files stay on the batch workstation.", mode="worker-local-batch")
+    run = job.run_dir
+    stage_sources = []
+    statuses = {}
+    fastrelax = None
+    with collection_scope("none"):
+        for tool in tools:
+            if fastrelax is not None and not stage_sources[0][1]:
+                statuses[tool] = {"status": "skipped", "reason": "No poses were minimized."}
+                continue
+            update_status(run, "running", current_phase=TOOLS[tool]["name"])
+            stage = run / "artifacts" / "steps" / tool
+            stage.mkdir(parents=True, exist_ok=True)
+            write_json(stage / "metadata.json", {"run_id": job.run_id, "task_group": job.task_group,
+                         "status": "running", "tool": tool})
+            with adopt_next_job_creation(JobPaths(job.task_group, job.run_id, stage)):
+                result = run_quality(fastrelax or source_run_dir,
+                    candidates_jsonl_path(fastrelax) if fastrelax else candidates_jsonl,
+                    tool=tool, settings={"relax_repeats": relax_repeats, "pocket_radius": pocket_radius}
+                    if tool == "rosetta_fastrelax" else {}, cpu_cores=cpu_cores,
+                    pharmacophore_query=pharmacophore_query if tool == "pharmit_pose_match" else None,
+                    execution_root=run)
+            if tool == "rosetta_fastrelax":
+                fastrelax = result
+            path = candidates_jsonl_path(result)
+            stage_sources.append((tool, read_candidates(path) if path.is_file() else []))
+            receipt = read_json(result / "result.json")
+            statuses[tool] = {"status": "completed" if receipt.get("success") else "failed",
+                              "metrics": receipt.get("metrics", {}), "directory": str(stage.relative_to(run))}
+
+    merged = {row['raw_metadata']['shortlist_pose_id']: row for row in rank(stage_sources, 0, contact_rule_method)}
+    failed_poses = {}
+    if fastrelax is not None:
+        table = fastrelax / "artifacts" / "analysis" / "qc_metrics.csv"
+        if table.is_file():
+            with table.open(newline="") as handle:
+                failed_poses = {row["source_candidate_id"]: row.get("qc_error")
+                                for row in csv.DictReader(handle) if row.get("qc_error")}
+
+    def scalars(values):
+        return {key: value for key, value in values.items() if isinstance(value, (str, bool, int, float))}
+
+    summary = []
+    for input_row, pose_id in zip(source, pose_ids):
+        input_meta = input_row["raw_metadata"]
+        assessed = merged.get(pose_id)
+        metrics = scalars(assessed["metrics"] if assessed else input_row["metrics"])
+        if assessed is None:
+            metrics.update(shortlist_status="unresolved", fastrelax_error=failed_poses.get(input_row["candidate_id"], "FastRelax produced no usable pose."))
+        metrics.pop("shortlist_rank", None)
+        metrics.pop("shortlist_selected", None)
+        info = {key: input_meta[key] for key in ("shortlist_pose_id", "shortlist_docking_score", "shortlist_docking_source",
+                "shortlist_docking_protocol", "docking_pose_locator", "compound_id", "compound_name", "ligand_smiles") if key in input_meta}
+        if assessed is not None:
+            evidence = assessed["raw_metadata"]
+            info["shortlist_analysis"] = {tool: scalars(values) for tool, values in evidence["shortlist_analysis"].items()}
+            artifact = resolve_stored_path(evidence.get("refined_complex_pdb"), run_dir=fastrelax, must_exist=True)
+            if artifact is not None and artifact.is_relative_to(run):
+                info["worker_structure"] = artifact_uri(identity(), job.task_group, job.run_id, str(artifact.relative_to(run)))
+        summary.append({"candidate_id": input_row["candidate_id"], "stage": "analysis", "metrics": metrics,
+                        "raw_metadata": info, "source_tool": "docked_pose_assess"})
+    write_candidates(run, "docked_pose_assess", summary)
+    pd.DataFrame(assessment_table(summary)).to_csv(run / "artifacts" / "pose_assessment.csv", index=False)
+    partial = len(summary) != len(merged) or any(entry["status"] != "completed" for entry in statuses.values())
+    finish_job(run, True, {"outputs": {"stages": statuses},
+        "scientific_status": "partial" if partial else "valid",
+        "metrics": {"candidate_count": len(summary), "minimized_count": len(merged),
+                    "unminimized_count": len(summary) - len(merged)},
+        "downstream_artifacts": {"candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl",
+                                 "pose_assessment": "artifacts/pose_assessment.csv"}})
+    return run

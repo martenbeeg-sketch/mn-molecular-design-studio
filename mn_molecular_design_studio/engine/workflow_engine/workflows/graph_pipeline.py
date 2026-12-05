@@ -588,6 +588,13 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     p = copy.deepcopy(params)
     if kind == "pharmit_pose_match":
         p.pop("skip_without_query", None)
+    if kind == "docked_pose_assess":
+        from mn_molecular_design_studio.docked_pose_shortlist import assessment_tools
+
+        p["pharmacophore_query"] = p.get("pharmacophore_query") or None
+        if p["contact_rule_method"] not in assessment_tools(p):
+            raise ValueError("Enable the interaction method selected for contact filtering.")
+        p["cpu_cores"] = 4
     if kind == "md_analysis":
         from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
         if not source.get("md_source"):
@@ -1732,12 +1739,22 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         complete(node_id, output, fingerprint(kind, params, []), "skipped")
                         progressed = True; continue
                     if kind == "docked_pose_rank":
-                        from mn_molecular_design_studio.docked_pose_shortlist import rank
+                        from mn_molecular_design_studio.docked_pose_shortlist import assessment_table, rank, rank_evidence
 
                         collections = [(nodes[edge["source"]]["data"]["kind"], _absolute_candidates(item))
                                        for edge, item in zip(input_edges, upstream) if not item.get("disabled")]
-                        rows = rank(collections, params["shortlist_limit"], params["contact_rule_method"])
+                        if collections and all(kind == "docked_pose_assess" for kind, _ in collections):
+                            rows = rank_evidence([row for _, batch in collections for row in batch], params["shortlist_limit"])
+                        elif any(kind == "docked_pose_assess" for kind, _ in collections):
+                            raise ValueError("Rank either worker-local pose assessments or separate analysis branches in one node.")
+                        else:
+                            rows = rank(collections, params["shortlist_limit"], params["contact_rule_method"])
                         output = _local_source(parent, node_id, rows, source.get("target"))
+                        if collections and collections[0][0] == "docked_pose_assess":
+                            import pandas as pd
+
+                            table = parent / "artifacts" / "docked_pose_shortlist.csv"
+                            pd.DataFrame(assessment_table(rows)).to_csv(table, index=False)
                         complete(node_id, output, fingerprint(kind, params, [item["fingerprint"] for item in upstream]))
                         progressed = True; continue
                     if kind == "run_source":

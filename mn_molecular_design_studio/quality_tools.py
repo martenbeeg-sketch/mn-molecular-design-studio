@@ -21,6 +21,8 @@ TOOLS = {
         "metrics": ["rosetta_fastrelax_total_reu", "rosetta_ligand_interface_reu",
                     "rosetta_fastrelax_ligand_rmsd_angstrom", "rosetta_fastrelax_backbone_max_shift_angstrom"],
     },
+    "docked_pose_assess": {"name": "Assess docked poses on workers", "image": "mn-openvs:local", "kind": "ligand",
+                           "metrics": ["shortlist_status", "rosetta_ligand_interface_reu"]},
     "plip": {"name": "PLIP", "image": "mn-plip:latest", "kind": "ligand", "metrics": ["plip_interaction_count"]},
     "pandamap": {"name": "PandaMap", "image": "mn-pandamap:0007347", "kind": "ligand", "metrics": ["pandamap_interaction_count"]},
     "posebusters": {"name": "PoseBusters", "image": "mn-posebusters:1a5f26a", "kind": "ligand", "metrics": ["posebusters_passed_all"]},

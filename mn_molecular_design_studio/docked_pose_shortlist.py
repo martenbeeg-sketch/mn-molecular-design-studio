@@ -12,7 +12,6 @@ from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_jso
 
 NAME = "Docked poses to MD shortlist"
 TEMPLATE = "docked_pose_shortlist"
-BRANCHES = ("posebusters", "plip", "pandamap", "native_ligand_interactions", "pharmit_pose_match")
 CONTACT_METHODS = {
     "native_ligand_interactions": "Native Ligand Interactions", "plip": "PLIP", "pandamap": "PandaMap",
 }
@@ -150,6 +149,7 @@ def prepare_sources(params, user, project_id):
 
 
 def collect(params, user, project_id):
+    from mn_molecular_design_studio.cluster.config import artifact_uri, identity
     from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import docking_candidates
     from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
     from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
@@ -160,6 +160,7 @@ def collect(params, user, project_id):
     numbering = saved_target_residue_numbering(library, user, first["receptor_sha256"], output_project_id=project_id)
     rules = normalize_contact_rules(params["target_contacts"])
     pool, summary = [], []
+    workstation = identity()
     for rule, record in records:
         limit = params["pose_limit_per_run"]
         if record["archival"]:
@@ -169,12 +170,20 @@ def collect(params, user, project_id):
                           all_available=True) if passes(score(candidate["metrics"].get(rule["field"])), rule)]
             candidates.sort(key=lambda candidate: score(candidate["metrics"][rule["field"]]),
                             reverse=rule["direction"] == "higher")
-            candidates, unavailable = candidates[:limit], 0
+            candidates, unavailable = candidates[:limit or None], 0
         for candidate in candidates:
             raw = candidate["raw_metadata"]
             raw["shortlist_pose_id"] = candidate["candidate_id"]
             raw["shortlist_docking_score"] = candidate["metrics"][rule["field"]]
             raw["shortlist_docking_source"] = rule["source_job"]
+            pose = Path(candidate["complex_pdb"]).resolve()
+            if pose.is_relative_to(record["root"]):
+                group, run_id = rule["source_job"].split("/", 1)
+                raw["docking_pose_locator"] = {
+                    "workstation_id": workstation, "job_reference": rule["source_job"],
+                    "artifact": artifact_uri(workstation, group, run_id, str(pose.relative_to(record["root"]))),
+                    "sha256": raw.get("source_structure_digest") or file_digest(pose),
+                }
             raw["shortlist_docking_protocol"] = {key: record[key] for key in ("engine", "mode", "units")}
             raw["pose_shortlist_contact_rules"] = rules
             if numbering:
@@ -202,7 +211,7 @@ def _archived_poses(rule, record, limit):
         for row in batch.to_pylist():
             if not passes(score(row["score"]), rule):
                 continue
-            if len(candidates) >= limit:
+            if limit and len(candidates) >= limit:
                 return candidates, missing
             if not row["pose_path"]:
                 missing += 1
@@ -339,6 +348,11 @@ def rank(analysis_rows, limit, contact_method="native_ligand_interactions"):
         metrics["shortlist_status"] = status
         merged["raw_metadata"] = {**anchor["raw_metadata"], "shortlist_analysis": measurements}
         ranking.append(merged)
+    return rank_evidence(ranking, limit)
+
+
+def rank_evidence(ranking, limit):
+    """Rank merged evidence across every batch without loading structures."""
     def key(row):
         metrics = row["metrics"]
         fraction = metrics.get("pharmit_fraction_matched")
@@ -353,3 +367,23 @@ def rank(analysis_rows, limit, contact_method="native_ligand_interactions"):
         row["metrics"]["shortlist_rank"] = index
         row["metrics"]["shortlist_selected"] = row["metrics"]["shortlist_status"] == "eligible" and index <= limit
     return ranking
+
+
+def assessment_tools(settings):
+    tools = ["rosetta_fastrelax", "posebusters", "native_ligand_interactions"]
+    if settings.get("run_plip", True):
+        tools.append("plip")
+    if settings.get("run_pandamap", True):
+        tools.append("pandamap")
+    if settings.get("pharmacophore_query"):
+        tools.append("pharmit_pose_match")
+    return tools
+
+
+def assessment_table(rows):
+    for row in rows:
+        raw = row["raw_metadata"]
+        yield {"candidate_id": row["candidate_id"], "compound_id": raw.get("compound_id"),
+               "worker_structure": raw.get("worker_structure"),
+               **{f"docking_{key}": value for key, value in raw.get("docking_pose_locator", {}).items()},
+               **row["metrics"]}

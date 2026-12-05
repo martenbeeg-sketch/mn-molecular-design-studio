@@ -1074,28 +1074,41 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "docked_pose_rank":
             from mn_molecular_design_studio.docked_pose_shortlist import CONTACT_METHODS
 
-            choice = values.get("contact_rule_method", "native_ligand_interactions")
-            values["contact_rule_method"] = st.selectbox("Evaluate contact rules with", list(CONTACT_METHODS),
-                index=list(CONTACT_METHODS).index(choice), format_func=CONTACT_METHODS.get,
-                key=key + "-contact-filter-method",
-                help="This method applies the contact rules. Other enabled analyses still report their own evidence.")
             connected = {entry["data"]["kind"] for entry in graph["nodes"] for link in graph["edges"]
                          if entry["id"] == link["source"] and link["target"] == node["id"]}
-            if values["contact_rule_method"] not in connected:
-                st.warning("Connect the chosen interaction analysis to Rank MD shortlist.")
-                ready = False
+            if connected == {"docked_pose_assess"}:
+                st.caption("Contact rules are evaluated in the connected pose assessment step.")
+            else:
+                choice = values.get("contact_rule_method", "native_ligand_interactions")
+                values["contact_rule_method"] = st.selectbox("Evaluate contact rules with", list(CONTACT_METHODS),
+                    index=list(CONTACT_METHODS).index(choice), format_func=CONTACT_METHODS.get,
+                    key=key + "-contact-filter-method",
+                    help="This method applies the contact rules. Other enabled analyses still report their own evidence.")
+                if values["contact_rule_method"] not in connected:
+                    st.warning("Connect the chosen interaction analysis to Rank MD shortlist.")
+                    ready = False
             field = next(field for field in spec["fields"] if field["name"] == "shortlist_limit")
             values["shortlist_limit"] = _render_field(field, values, key)
         elif kind == "docked_pose_source":
             from mn_molecular_design_studio.docked_pose_shortlist_ui import render
 
             query = next((entry["data"]["params"].get("pharmacophore_query", "") for entry in graph["nodes"]
-                          if entry["data"]["kind"] == "pharmit_pose_match"
+                          if entry["data"]["kind"] in {"pharmit_pose_match", "docked_pose_assess"}
                           and entry["data"]["params"].get("pharmacophore_query")), "")
-            values = render(values, owner_id=owner_id, project_id=project_id, key=key, pharmacophore_query=query)
-        elif kind == "pharmit_pose_match":
+            worker_local = any(entry["data"]["kind"] == "docked_pose_assess" for entry in graph["nodes"]
+                               if any(link["source"] == node["id"] and link["target"] == entry["id"] for link in graph["edges"]))
+            values = render(values, owner_id=owner_id, project_id=project_id, key=key,
+                            pharmacophore_query=query, worker_local=worker_local)
+        elif kind in {"pharmit_pose_match", "docked_pose_assess"}:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
 
+            if kind == "docked_pose_assess":
+                for field in spec["fields"]:
+                    if field["name"] != "pharmacophore_query":
+                        values[field["name"]] = _render_field(field, values, key)
+                if values.get("contact_rule_method") in {"plip", "pandamap"} and not values.get(f"run_{values['contact_rule_method']}"):
+                    st.warning("Enable the interaction method selected for contact filtering.")
+                    ready = False
             st.caption("Compare enabled feature positions while keeping the ligand in its saved pose.")
             query = st.file_uploader("Pharmit query", type=["json"], key=key + "-pharmit-query",
                                      help="Use a query saved in the coordinate frame of the selected receptor.")

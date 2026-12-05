@@ -437,3 +437,34 @@ def test_poll_collects_the_exact_structure_from_the_authorized_source_job(tmp_pa
     replay.write_text(json.dumps(normalized) + '\n')
     assert read_candidates(replay)[0]['raw_metadata']['candidate_execution'] == normalized['raw_metadata']['candidate_execution']
     assert batch['output_transfer_bytes'] == 2 * len(b'data_exact_source\n')
+
+
+def test_worker_local_assessment_never_downloads_coordinate_artifacts(tmp_path, monkeypatch):
+    collection = 'artifacts/normalized_candidates/candidates.jsonl'
+    structure = 'artifacts/steps/rosetta_fastrelax/refined_complex.pdb'
+    row = {'candidate_id': 'pose', 'metrics': {'shortlist_status': 'eligible'}, 'raw_metadata': {
+        'worker_structure': 'cluster://worker/analysis/assessment/' + structure,
+        'docking_pose_locator': {'artifact': 'cluster://organizer/campaign/docking/artifacts/pose.pdbqt'},
+    }}
+    expected = {'metadata.json': {'status': 'completed'}, 'input.json': {},
+                'result.json': {'success': True}, collection: row}
+    requested = []
+
+    def artifact(batch, job, name, user, destination, **kwargs):
+        requested.append(name)
+        contents = expected[name]
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(contents) + '\n')
+        return path
+
+    job = {'status': 'completed', 'node_id': 'worker',
+           'artifacts': [{'relative_path': name} for name in (*expected, structure)]}
+    monkeypatch.setattr(cb, 'Store', lambda: SimpleNamespace(job=lambda *_: job))
+    monkeypatch.setattr(cb, 'actor', lambda *args, **kwargs: {})
+    monkeypatch.setattr(cb, '_artifact', artifact)
+    batch = {'cluster_job_id': 'assessment', 'manifest': str(tmp_path / 'batch.json')}
+    status, output, _ = cb.poll(batch, owner_id='owner', project_id='project', retain_worker_artifacts=True)
+    assert status == 'completed'
+    assert json.loads(Path(output['candidates_jsonl']).read_text()) == row
+    assert set(requested) == set(expected)

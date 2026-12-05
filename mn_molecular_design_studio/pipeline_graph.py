@@ -424,10 +424,21 @@ for _key, _profile in QUALITY_TOOLS.items():
     if _key == "pharmit_pose_match":
         _fields.append(field("pharmacophore_query", "Pharmit query", "", kind="text", section="basic"))
         _fields.append(field("skip_without_query", "Skip if no reference query is selected", False, kind="boolean"))
-    if _key == "rosetta_fastrelax":
+    if _key in {"rosetta_fastrelax", "docked_pose_assess"}:
         _fields.extend([field("relax_repeats", "Relax repeats", 1, minimum=1, maximum=5, section="basic"),
                         field("pocket_radius", "Flexible side-chain radius (Å)", 6.0, minimum=0., maximum=12., section="basic")])
-    NODE_CATALOG[_key] = _spec(_key, _profile["name"], "Analysis", "Analyze one collection as a batch; retain all candidates and their per-item outcomes.",
+    if _key == "docked_pose_assess":
+        _fields.extend([
+            field("run_plip", "Run PLIP", True, kind="boolean"),
+            field("run_pandamap", "Run PandaMap", True, kind="boolean"),
+            field("pharmacophore_query", "Pharmit query", "", kind="text", section="basic"),
+            field("contact_rule_method", "Evaluate contact rules with", "native_ligand_interactions", kind="select",
+                  options=["native_ligand_interactions", "plip", "pandamap"]),
+        ])
+    _description = ("Run FastRelax, PoseBusters and the selected interaction analyses on each batch’s workstation. "
+                    "Return ranking measurements and references to worker-local artifacts." if _key == "docked_pose_assess"
+                    else "Analyze one collection as a batch; retain all candidates and their per-item outcomes.")
+    NODE_CATALOG[_key] = _spec(_key, _profile["name"], "Analysis", _description,
         accepts=["sequence", "prediction", "candidates"], output="prediction", workflow="analysis." + _key, fields=_fields, color="#9a7854")
 
 
@@ -441,7 +452,7 @@ NODE_CATALOG.update({
             field("contact_reference_job_id", "Reference interaction result", "", kind="text"),
             field("run_plip", "Also run PLIP", True, kind="boolean"),
             field("run_pandamap", "Also run PandaMap", True, kind="boolean"),
-            field("pose_limit_per_run", "Maximum poses per input run", 250, minimum=1, maximum=100000),
+            field("pose_limit_per_run", "Maximum poses per input run", 250, minimum=0, maximum=100000),
         ]),
     "docked_pose_rank": _spec("docked_pose_rank", "Rank MD shortlist", "Collection",
         "Join results by exact pose. Require valid geometry and configured target contacts, then rank by reference features and Rosetta interface score.",
@@ -964,25 +975,21 @@ ACTIVE_LEARNING_LAYOUT = {
 
 def new_graph(template="foundry") -> dict[str, Any]:
     if template == "docked_pose_shortlist":
-        from mn_molecular_design_studio.docked_pose_shortlist import BRANCHES, NAME
+        from mn_molecular_design_studio.docked_pose_shortlist import NAME
 
-        nodes = [("docked_pose_source", 40, 350, {"run_plip": False, "run_pandamap": False}),
-                 ("rosetta_fastrelax", 350, 350, {})]
-        nodes += [(branch, 660, 40 + 155 * index, {"skip_without_query": True} if branch == "pharmit_pose_match" else {})
-                  for index, branch in enumerate(BRANCHES)]
-        nodes += [("docked_pose_rank", 990, 350, {}), ("results", 1300, 350, {})]
-        links = [("docked_pose_source", "rosetta_fastrelax"), ("rosetta_fastrelax", "docked_pose_rank"),
+        nodes = [("docked_pose_source", 40, 200, {"pose_limit_per_run": 0}),
+                 ("docked_pose_assess", 360, 200, {}), ("docked_pose_rank", 680, 200, {}),
+                 ("results", 1000, 200, {})]
+        links = [("docked_pose_source", "docked_pose_assess"), ("docked_pose_assess", "docked_pose_rank"),
                  ("docked_pose_rank", "results")]
-        links += [(source, target) for branch in BRANCHES
-                  for source, target in (("rosetta_fastrelax", branch), (branch, "docked_pose_rank"))]
         return clean_graph({"schema_version": SCHEMA, "id": uuid.uuid4().hex, "name": NAME, "template_id": template,
             "nodes": [{"id": kind, "type": "studio", "position": {"x": x, "y": y},
                        "data": {"kind": kind, "label": NODE_CATALOG[kind]["label"], "params": params}}
                       for kind, x, y, params in nodes],
             "edges": [{"id": f"{source}-to-{target}", "source": source, "target": target,
                        "sourceHandle": "out", "targetHandle": "in"} for source, target in links],
-            "candidate_execution": {"mode": "sharded", "placement": "auto", "batch_size": 24, "cpu_cores": 8,
-                                    "max_in_flight": 6, "failure_policy": "partial", "incremental_cpu": True},
+            "candidate_execution": {"mode": "sharded", "placement": "auto", "batch_size": 500, "cpu_cores": 6,
+                                    "max_in_flight": 16, "failure_policy": "partial"},
             "viewport": {"x": 0, "y": 0, "zoom": .72}})
     if template in {"md_analysis", "md_simulation"}:
         kinds = (["md_source", "md_analysis", "results"] if template == "md_analysis" else
@@ -2662,9 +2669,18 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
             except ValueError as exc:
                 raise PipelineInputError(node_id, str(exc)) from exc
+        if require_inputs and kind == "docked_pose_assess":
+            from mn_molecular_design_studio.docked_pose_shortlist import assessment_tools
+
+            params = node["data"]["params"]
+            if params["contact_rule_method"] not in assessment_tools(params):
+                raise PipelineInputError(node_id, "Enable the interaction method selected for contact filtering.")
         if require_inputs and kind == "docked_pose_rank":
+            sources = {nodes[source]["data"]["kind"] for source in incoming[node_id]}
             method = node["data"]["params"]["contact_rule_method"]
-            if not any(nodes[source]["data"]["kind"] == method for source in incoming[node_id]):
+            if "docked_pose_assess" in sources and len(sources) > 1:
+                raise PipelineInputError(node_id, "Rank either worker-local pose assessments or separate analysis branches in one node.")
+            if sources != {"docked_pose_assess"} and method not in sources:
                 raise PipelineInputError(node_id, "Connect the chosen interaction analysis to Rank MD shortlist.")
         if require_inputs and kind == "run_source" and not str(node["data"]["params"].get("run_reference") or "").startswith("run:"):
             raise ValueError("Select a Run output from this project.")

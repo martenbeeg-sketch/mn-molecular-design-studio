@@ -234,6 +234,12 @@ def requirements(payload, *, references=(), installed_images=None):
                 needed_images.add(IPSAE_IMAGE)
             elif "rosetta" in workflow:
                 needed_images.add(PYROSETTA_IMAGE)
+            elif workflow == "analysis.docked_pose_assess":
+                from mn_molecular_design_studio.docked_pose_shortlist import assessment_tools
+                from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
+
+                needed_images.add(PYROSETTA_IMAGE)
+                needed_images.update(quality_tools[name]["image"] for name in assessment_tools(p))
             elif workflow in quality_workflows:
                 needed_images.add(quality_workflows[workflow]["image"])
                 needed_refs.update(quality_workflows[workflow].get("references", []))

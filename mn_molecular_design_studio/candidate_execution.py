@@ -484,6 +484,8 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
         if batch.get('cluster_job_id'):
             from mn_molecular_design_studio.cluster import candidate_batches
             collection_options = {"candidate_collection": None} if collects_ensembles else {}
+            if node['data']['kind'] == 'docked_pose_assess':
+                collection_options['retain_worker_artifacts'] = True
             status, output, remote_job = candidate_batches.poll(batch, owner_id=owner_id, project_id=project_id,
                                                               allow_development=allow_development, **collection_options)
             batch['status'] = status
