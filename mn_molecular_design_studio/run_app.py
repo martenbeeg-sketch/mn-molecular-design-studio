@@ -748,6 +748,9 @@ def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
     label = _parameter_label(parameter) + (" *" if required else "")
     help_text = f"Input name: `{name}` · Type: `{parameter['type']}`"
     widget_key = f"setup-{workflow_id}-{group}-{name}"
+    if workflow_id == "analysis.pharmit_pose_match" and name == "pharmacophore_query":
+        return st.file_uploader("Pharmit query", type=["json"], key=widget_key,
+                                help="Use a positional pharmacophore saved in the selected poses’ receptor coordinates.")
 
     choices = parameter.get("choices")
     if isinstance(choices, list) and choices:
@@ -3980,7 +3983,15 @@ def _render_workflow_setup() -> None:
             values = {
                 parameter["name"]: _parameter_value(raw_values.get(parameter["name"]), parameter)
                 for parameter in parameters
+                if workflow_id != "analysis.pharmit_pose_match" or parameter["name"] != "pharmacophore_query"
             }
+            if workflow_id == "analysis.pharmit_pose_match":
+                from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import stage_reference
+
+                query = raw_values.get("pharmacophore_query")
+                if query is None:
+                    raise ValueError("Select a Pharmit query in the pose receptor’s coordinate frame.")
+                values["pharmacophore_query"] = str(stage_reference(CURRENT_USER["id"], query.getvalue()))
             if options:
                 values["options"] = {
                     parameter["name"]: _parameter_value(raw_options.get(parameter["name"]), parameter)

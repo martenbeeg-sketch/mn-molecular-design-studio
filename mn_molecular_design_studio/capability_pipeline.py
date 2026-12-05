@@ -5,7 +5,7 @@ from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, connection_c
 
 
 MD_ENGINES = ("tile_md_openmm", "tile_md_gromacs")
-POSE_ANALYSES = ("native_ligand_interactions", "plip", "pandamap", "posebusters")
+POSE_ANALYSES = ("native_ligand_interactions", "plip", "pandamap", "posebusters", "pharmit_pose_match")
 DOCKING = tuple(kind for kind in NODE_CATALOG if kind.startswith("tile_docking_"))
 SAVED_DESIGN_REFOLDERS = {"af2", "boltz2", "rf3", "prediction_openfold3_ob0"}
 DATABASE_SEQUENCE_TOOLS = {"sequence_qc", "sequence_clustering", "proteinsol", "esm1v_score"}

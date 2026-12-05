@@ -216,6 +216,12 @@ def run_item(item, tool, settings, output):
             metrics = pep_patch(item, settings, destination)
         elif tool == "native_ligand_interactions":
             metrics = native_ligand_interactions(item, destination)
+        elif tool == "pharmit_pose_match":
+            if __package__:
+                from .pharmit_pose import evaluate_pose
+            else:
+                from pharmit_pose import evaluate_pose
+            metrics = evaluate_pose(item, settings, destination)
         elif tool in {"plip", "pandamap", "posebusters"}:
             metrics = ligand_analysis(item, tool, destination)
         else:

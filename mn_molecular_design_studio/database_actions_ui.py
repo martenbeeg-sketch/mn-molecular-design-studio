@@ -161,7 +161,17 @@ def _selection_dialog(database, user, projects, entries, project_id):
             open_datasets(st.session_state)
         st.rerun(scope="app")
     if not read_only:
-        render_use_selection(database, user, projects, ids, project_id)
+        structures = {}
+        for entry in entries:
+            result = entry["result"]
+            options = result.get("structure_ids") or []
+            if structure_id := entry.get("structure_id") or (options[0] if len(options) == 1 else None):
+                molecule_id = result["molecule_id"]
+                if molecule_id in structures and structures[molecule_id] != structure_id:
+                    structures[molecule_id] = ""
+                else:
+                    structures[molecule_id] = structure_id
+        render_use_selection(database, user, projects, ids, project_id, structures=structures)
     export_format = st.selectbox("Molecule export format", ["CSV", "FASTA", "SMILES", "SDF", "Structures ZIP"],
         key="data-browser-molecule-export-format")
     if st.button("Prepare molecule download", key="data-browser-molecule-export-prepare"):

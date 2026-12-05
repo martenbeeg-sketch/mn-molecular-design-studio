@@ -1574,8 +1574,11 @@ def render_database(user, projects):
         render_column_dialog(user, group_id)
 
 
-def render_use_selection(database, user, projects, ids, project_id=""):
+def render_use_selection(database, user, projects, ids, project_id="", *, structures=None):
     from mn_molecular_design_studio.database_selections import open_in_tool
+    from mn_molecular_design_studio.bound_docking import is_bound_pose
+    from mn_molecular_design_studio.quality_tools import WORKFLOWS
+
     records = database.molecules_by_ids(user, ids)
     compounds = all(len(row["components"]) == 1 and row["components"][0].get("smiles") for row in records)
     options = {}
@@ -1583,13 +1586,20 @@ def render_use_selection(database, user, projects, ids, project_id=""):
         options.update({name: workflow for name, workflow in [("AutoDock Vina", "ligand.docking.vina"), ("GNINA", "ligand.docking.gnina"), ("Uni-Dock Pro", "ligand.docking.unidock_pro"), ("RosettaLigand", "ligand.docking.rosetta_ligand"), ("Nesso-1", "ligand.affinity.nesso")]})
     if all(any(component["type"] == "protein" for component in row["components"]) for row in records):
         options["Pipeline canvas"] = "pipeline"
-        from mn_molecular_design_studio.quality_tools import WORKFLOWS
-        options.update({profile["name"]: workflow for workflow, profile in WORKFLOWS.items()})
+        options.update({profile["name"]: workflow for workflow, profile in WORKFLOWS.items() if profile["kind"] != "ligand"})
+    if records and all(any(c["type"] == "small_molecule" and c.get("smiles") for c in row["components"])
+                       for row in records):
+        source = getattr(database, "database", database)
+        poses = source.list_molecules(user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
+        if len(poses) == len(ids) and all(
+                any(is_bound_pose(item) for item in row["structures"])
+                or (row["structures"] and any(c["type"] == "protein" for c in row["components"])) for row in poses):
+            options["Pipeline Builder · saved ligand poses"] = "ligand-pose-pipeline"
+            options.update({profile["name"]: workflow for workflow, profile in WORKFLOWS.items() if profile["kind"] == "ligand"})
     if records:
         options["Boltz-2"] = "boltz2"
     if len(records) == 1:
         detail = database.list_molecules(user, molecule_ids=ids, collection="all")["items"][0]
-        from mn_molecular_design_studio.bound_docking import is_bound_pose
         if any(is_bound_pose(structure) for structure in detail["structures"]):
             options.update({"OpenMM · bound pose": "ligand.md.openmm", "GROMACS · bound pose": "ligand.md.gromacs"})
         if any(row["type"] == "protein" for row in records[0]["components"]) and detail["structures"]:
@@ -1601,8 +1611,12 @@ def render_use_selection(database, user, projects, ids, project_id=""):
         tool = st.selectbox("Tool", list(options), key="database-use-tool")
         selected_project = _projects(projects, "database-use-project", default=project_id, optional=True)
         if st.button("Open inputs", type="primary", disabled=not selected_project, key="database-open-tool"):
-            open_in_tool(database, user, ids, options[tool], selected_project)
-            st.rerun()
+            try:
+                open_in_tool(database, user, ids, options[tool], selected_project, structures=structures)
+            except (OSError, PermissionError, ValueError) as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
 
 
 def render_molecule_picker(user, *, key, allowed_types=None, multiple=False, lazy=False):

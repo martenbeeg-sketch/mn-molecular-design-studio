@@ -1071,6 +1071,21 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values.update(contexts[node["id"]])
             if kind in {"design_source","generation_source","backbone_source","project_design_source"}:
                 ready = ready and bool(values.get("selected_candidate_ids"))
+        elif kind == "pharmit_pose_match":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
+
+            st.caption("Compare enabled feature positions while keeping the ligand in its saved pose.")
+            query = st.file_uploader("Pharmit query", type=["json"], key=key + "-pharmit-query",
+                                     help="Use a query saved in the coordinate frame of the selected receptor.")
+            try:
+                if query is not None:
+                    values["pharmacophore_query"] = str(stage_reference(owner_id, query.getvalue()))
+                if values.get("pharmacophore_query"):
+                    load_reference(Path(values["pharmacophore_query"]))
+                    st.caption(Path(values["pharmacophore_query"]).name)
+            except (OSError, ValueError) as exc:
+                st.error(str(exc))
+                ready = False
         elif kind == "cofold_input":
             from mn_molecular_design_studio.target_editor import render_saved_target_sequence
 

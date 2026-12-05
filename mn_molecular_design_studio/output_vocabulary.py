@@ -468,6 +468,8 @@ MEASURES.extend([
     Measure("ligand.posebusters.passed", "All PoseBusters checks passed", "0/1", "selected ligand pose and receptor", "PoseBusters 1a5f26a", ("posebusters_passed_all",), "higher", maximum=1, transform="bool_to_indicator"),
     Measure("ligand.plip.interactions", "PLIP interaction count", "interactions", "selected ligand pose and receptor", "PLIP", ("plip_interaction_count",)),
     Measure("ligand.pandamap.interactions", "PandaMap interaction count", "interactions", "selected ligand pose and receptor", "PandaMap 0007347", ("pandamap_interaction_count",)),
+    Measure("ligand.pharmit.feature_fraction", "Pharmit feature fraction matched", "fraction", "fixed ligand pose and exact receptor frame",
+        "Pharmit v1.0 features with one-to-one positional matching", ("pharmit_fraction_matched",), "higher", maximum=1),
 ])
 DEFINITIONS = {measure.key: measure for measure in reversed(MEASURES)}
 

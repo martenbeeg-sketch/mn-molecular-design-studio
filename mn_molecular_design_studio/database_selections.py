@@ -51,19 +51,105 @@ def freeze_protein_selection(database, user, ids, project_id, *, name="Database 
     return job.run_dir
 
 
-def open_in_pipeline(database, user, ids, project_id):
+def freeze_ligand_selection(database, user, ids, project_id, *, structures=None):
+    """Stage selected poses with their verified receptors as one Results source."""
+    from pathlib import Path
+    import shutil
+
+    from rdkit import Chem
+
+    from mn_molecular_design_studio.auth import require_project_access
+    from mn_molecular_design_studio.bound_docking import is_bound_pose, pose_molecule
+    from mn_molecular_design_studio.data_browser import saved_receptor_file
+    from mn_molecular_design_studio.engine.workflow_engine.core.candidates import write_candidates
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, write_json
+    from mn_molecular_design_studio.evaluations import file_digest
+    from mn_molecular_design_studio.workspace import mark_studio_job
+
+    database = getattr(database, "database", database)
+    require_project_access(user, project_id)
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError("Select one or more distinct molecules.")
+    rows = database.list_molecules(user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
+    if {row["id"] for row in rows} != set(ids):
+        raise PermissionError("Some selected molecules are inaccessible.")
+    sources = []
+    for row in rows:
+        selected = (structures or {}).get(row["id"])
+        if selected == "":
+            raise ValueError(f"Select one saved pose for {row['name']} before opening the analysis.")
+        choices = [item for item in row["structures"] if (not selected or item["id"] == selected)
+                   and (is_bound_pose(item) or item["format"] in {"pdb", "ent", "cif", "mmcif"})]
+        ligands = [item for item in row["components"] if item.get("type") == "small_molecule" and item.get("smiles")]
+        proteins = [item for item in row["components"] if item.get("type") == "protein"]
+        if len(choices) != 1 or len(ligands) != 1:
+            raise ValueError(f"{row['name']} needs one exact saved pose and one ligand with a recorded chemical graph.")
+        structure, ligand = choices[0], ligands[0]
+        path = database.structure_file(user, structure["id"], materialize=True)
+        receptor = saved_receptor_file(database, user, structure) if not proteins and is_bound_pose(structure) else None
+        if receptor is None and not proteins:
+            raise ValueError(f"{row['name']} needs saved receptor coordinates.")
+        pose_smiles = ligand["smiles"]
+        if receptor and path.suffix.casefold() == ".pdbqt":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import prepared_pdbqt_smiles
+
+            pose_smiles = prepared_pdbqt_smiles(path, pose_smiles)
+        pose = pose_molecule(path, structure["context"], pose_smiles) if receptor else None
+        sources.append((row, structure, ligand, path, receptor, pose, pose_smiles))
+    job = create_job("molecule-selections", "molecule_selection", "database_selection", {},
+                     {"job_name": "Saved ligand poses", "molecule_ids": ids, "selection_type": "ligand_poses/v1"})
+    staged = job.run_dir / "artifacts/structures"
+    staged.mkdir(parents=True)
+    receptors = {}
+    candidates = []
+    for row, structure, ligand, path, receptor, pose, pose_smiles in sources:
+        identifier = row["id"]
+        target = None
+        if receptor:
+            receptor_digest = file_digest(receptor)
+            if receptor_digest not in receptors:
+                target = staged / (receptor_digest + ".pdb")
+                shutil.copyfile(receptor, target)
+                receptors[receptor_digest] = target
+            target = receptors[receptor_digest]
+            local = staged / (identifier + ".sdf")
+            with Chem.SDWriter(str(local)) as writer:
+                writer.write(pose)
+        else:
+            local = staged / (identifier + Path(path).suffix)
+            shutil.copyfile(path, local)
+        candidates.append({"candidate_id": identifier, "source_tool": "database_selection", "stage": "analysis",
+            "complex_pdb": str(local), "target_pdb": str(target) if target else None,
+            "raw_metadata": {"studio_molecule_id": identifier, "compound_id": identifier,
+                "compound_name": row["name"], "ligand_smiles": pose_smiles,
+                "source_ligand_smiles": ligand["smiles"],
+                "components": [{**item, "smiles": pose_smiles} if item is ligand else item for item in row["components"]],
+                "saved_pose": {"group_id": structure["group_id"], "structure_id": structure["id"],
+                               "structure_sha256": file_digest(path)}}})
+    write_json(job.run_dir / "selection_snapshot.json", {"schema_version": 1, "owner_id": user["id"],
+        "project_id": project_id, "molecule_ids": ids, "selection_type": "ligand_poses/v1"})
+    write_candidates(job.run_dir, "database_selection", candidates)
+    finish_job(job.run_dir, True, {"outputs": {"selection": "selection_snapshot.json"},
+                                 "metrics": {"molecule_count": len(ids)}})
+    mark_studio_job({"run_dir": str(job.run_dir)}, project_id=project_id, owner_id=user["id"])
+    return job.run_dir
+
+
+def open_in_pipeline(database, user, ids, project_id, *, ligand_poses=False, structures=None):
     import streamlit as st
     from mn_molecular_design_studio import pipeline_graph
-    source = freeze_protein_selection(database, user, ids, project_id)
-    graph = {"schema_version": pipeline_graph.SCHEMA, "id": uuid.uuid4().hex, "name": "Database selection", "nodes": [
-        {"id": "database-input", "type": "studio", "position": {"x": 100, "y": 100}, "data": {"kind": "molecule_source", "label": "Database selection", "params": {"source_run_dir": str(source)}}},
+    source = (freeze_ligand_selection(database, user, ids, project_id, structures=structures) if ligand_poses
+              else freeze_protein_selection(database, user, ids, project_id))
+    title = "Saved ligand poses" if ligand_poses else "Database selection"
+    graph = {"schema_version": pipeline_graph.SCHEMA, "id": uuid.uuid4().hex, "name": title, "nodes": [
+        {"id": "database-input", "type": "studio", "position": {"x": 100, "y": 100}, "data": {"kind": "molecule_source", "label": title, "params": {"source_run_dir": str(source)}}},
         {"id": "database-results", "type": "studio", "position": {"x": 600, "y": 100}, "data": {"kind": "results", "label": "Results", "params": {}}}],
         "edges": [{"id": "database-edge", "source": "database-input", "sourceHandle": "out", "target": "database-results", "targetHandle": "in"}],
         "viewport": {"x": 0, "y": 0, "zoom": 1}}
     prefix = f"visual-pipeline-{project_id}"
     st.session_state[prefix + "-graph"] = pipeline_graph.clean_graph(graph)
     st.session_state[prefix + "-reset"] = uuid.uuid4().hex
-    st.session_state[prefix + "-name"] = "Database selection"
+    st.session_state[prefix + "-name"] = title
     st.session_state[prefix + "-view"] = "editor"
     st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
     st.session_state["pipeline-workspace-view"] = "Node canvas"
@@ -122,7 +208,7 @@ def _analysis_candidate_map(database, user, ids):
     }
 
 
-def open_in_tool(database, user, ids, workflow, project_id):
+def open_in_tool(database, user, ids, workflow, project_id, *, structures=None):
     import streamlit as st
     from mn_molecular_design_studio.auth import require_project_access
     require_project_access(user, project_id)
@@ -134,6 +220,9 @@ def open_in_tool(database, user, ids, workflow, project_id):
     rows = database.molecules_by_ids(user, ids)
     if workflow == "pipeline":
         open_in_pipeline(database, user, ids, project_id)
+        return
+    if workflow == "ligand-pose-pipeline":
+        open_in_pipeline(database, user, ids, project_id, ligand_poses=True, structures=structures)
         return
     from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows
     if workflow in quality_workflows:
@@ -152,7 +241,11 @@ def open_in_tool(database, user, ids, workflow, project_id):
             st.session_state["selected_workflow"] = workflow
             st.session_state["page"] = "Workflow setup"
             return
-        source = freeze_protein_selection(database, user, ids, project_id)
+        source = (
+            freeze_ligand_selection(database, user, ids, project_id, structures=structures)
+            if quality_workflows[workflow]["kind"] == "ligand"
+            else freeze_protein_selection(database, user, ids, project_id)
+        )
         reference = source.parent.name + "/" + source.name
         st.session_state["quality-source-selection-" + workflow] = {"reference": reference, "label": f"Database selection · {len(ids)} molecules", "row": {"run_dir": str(source)}}
         st.session_state[f"analysis-source-job-{workflow}-{project_id}"] = reference

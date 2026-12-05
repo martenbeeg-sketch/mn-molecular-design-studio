@@ -66,6 +66,7 @@ _ANALYSIS_TASKS = {
         "plip": "Identify protein–ligand contacts",
         "pandamap": "Map contacts between a ligand and binding-site residues",
         "posebusters": "Check ligand geometry and clashes in a pose",
+        "pharmit_pose_match": "Match 3D pharmacophore positions in the saved receptor frame",
     },
     "Binding-site detection": {
         "surface_analysis": "Compare surface and interface predictions across methods",

@@ -251,6 +251,27 @@ def test_input_ligand_preview_excludes_docked_poses(database, monkeypatch):
     assert structure.value == reference and structure.options == ["Imported ligand"]
 
 
+def test_pose_analysis_accepts_saved_result_dataset_members(database, monkeypatch):
+    from mn_molecular_design_studio import auth
+    from mn_molecular_design_studio.database_selections import freeze_ligand_selection
+    from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
+    from test_molecular_database_policy import _pdb_acd_with_generic_ligand
+
+    record, = molecule_imports.parse_structure(_pdb_acd_with_generic_ligand().encode(), "saved-complex.pdb")
+    next(c for c in record["components"] if c["type"] == "small_molecule")["smiles"] = "CC"
+    original = database.import_records(USER, [record], name="Run results")
+    group = datasets.create_dataset(database, USER, "Saved result selection",
+                                    molecule_ids=original["molecule_ids"], from_results=True)
+    view = datasets.DatasetView(database, group["id"])
+    monkeypatch.setattr(auth, "require_project_access", lambda user, project: None)
+    project = workspace.create_project("Ligand pose analysis", owner_id=USER["id"])
+    source = freeze_ligand_selection(view, USER, original["molecule_ids"], project["id"])
+    candidate, = read_candidates(source)
+    assert candidate["raw_metadata"]["ligand_smiles"] == "CC"
+    assert candidate["raw_metadata"]["saved_pose"]["group_id"] == original["group_id"]
+    assert candidate["complex_pdb"]
+
+
 def test_protein_import_is_registered_and_automatic_reference_groups_are_hidden(database, monkeypatch):
     from test_molecular_database_policy import _pdb_acd
 

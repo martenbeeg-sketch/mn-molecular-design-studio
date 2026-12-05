@@ -18,6 +18,10 @@ TOOLS = {
     "plip": {"name": "PLIP", "image": "mn-plip:latest", "kind": "ligand", "metrics": ["plip_interaction_count"]},
     "pandamap": {"name": "PandaMap", "image": "mn-pandamap:0007347", "kind": "ligand", "metrics": ["pandamap_interaction_count"]},
     "posebusters": {"name": "PoseBusters", "image": "mn-posebusters:1a5f26a", "kind": "ligand", "metrics": ["posebusters_passed_all"]},
+    "pharmit_pose_match": {
+        "name": "Pharmit pose match", "image": "mn-pharmit:1.0-cpu", "kind": "ligand",
+        "metrics": ["pharmit_fraction_matched", "pharmit_all_features_matched"],
+    },
 }
 
 WORKFLOWS = {"analysis." + key: value for key, value in TOOLS.items()}

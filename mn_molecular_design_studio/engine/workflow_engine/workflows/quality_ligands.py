@@ -366,6 +366,28 @@ def _load_preparation_records(source):
     return {}
 
 
+def prepared_pdbqt_smiles(path, source_smiles):
+    """Keep the saved Meeko pose chemistry after checking the library parent."""
+    from rdkit import Chem
+    from rdkit.Chem.MolStandardize import rdMolStandardize
+
+    block = Path(path).read_text().split("ENDMDL", 1)[0]
+    prepared = next((line.removeprefix("REMARK SMILES ") for line in block.splitlines()
+                     if line.startswith("REMARK SMILES ") and not line.startswith("REMARK SMILES IDX ")), "")
+    uncharger = rdMolStandardize.Uncharger()
+    tautomers = rdMolStandardize.TautomerEnumerator()
+    parents = []
+    for smiles in (source_smiles, prepared):
+        molecule = Chem.MolFromSmiles(smiles) if smiles else None
+        if molecule is None or not molecule.GetNumAtoms():
+            raise ValueError("The saved PDBQT needs valid library and Meeko chemical identities.")
+        parent = tautomers.Canonicalize(uncharger.uncharge(molecule))
+        parents.append(Chem.MolToSmiles(parent, isomericSmiles=False))
+    if parents[0] != parents[1]:
+        raise ValueError("The prepared PDBQT ligand and the library compound have different parent connectivity.")
+    return prepared
+
+
 def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction_context=False):
     """Select exactly one ligand, then match its graph to the declared SMILES.
 

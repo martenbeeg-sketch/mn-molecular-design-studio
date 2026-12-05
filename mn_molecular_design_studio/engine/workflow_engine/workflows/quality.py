@@ -33,7 +33,7 @@ def protocol_revision():
     module = Path(__file__).parent
     runtime_files = [module / "quality.py", module / "quality_runner.py", module / "quality_ligands.py",
                      *sorted((module / "qc_ovo").glob("*.py")), *sorted((module / "qc_ovo").glob("*.json"))]
-    runtime_files.append(_INTERACTION_SCRIPT)
+    runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py"))
     digest = hashlib.sha256()
     for path in runtime_files:
         digest.update(path.name.encode())
@@ -51,7 +51,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                 candidate_ids=None, selected_structure_path=None, selected_model_id=None,
                 selected_model_ids=None, binder_chains=None, target_chains=None,
                 ligand_selection=None, ligand_selections=None, source_job_reference=None,
-                source_workstation_id=None, source_workstation=None):
+                source_workstation_id=None, source_workstation=None, pharmacophore_query=None):
     if tool not in TOOLS:
         raise ValueError("Unknown QC tool.")
     for field in ("ph", "contact_distance", "similarity_threshold", "coverage"):
@@ -157,6 +157,16 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
             references.append(path)
         settings["checkpoint_sha256"] = {path.name: file_digest(path) for path in references}
     settings["protocol_revision"] = protocol_revision()
+    if tool == "pharmit_pose_match":
+        from .pharmit_pose import parse_reference
+
+        query_path = Path(pharmacophore_query)
+        if query_path.stat().st_size > 2_000_000:
+            raise ValueError("The Pharmit query exceeds 2 MB.")
+        query_content = query_path.read_bytes()
+        parse_reference(query_content)
+        settings.update(pharmacophore_sha256=hashlib.sha256(query_content).hexdigest(),
+                        pharmacophore_mode="positions_only")
     module = Path(__file__).parent
     job = _analysis_job(source_run_dir, Path(candidates_jsonl), tool=tool, params={**settings, "cpu_cores": workers},
                         note="One collection, one batch job; per-item progress is in artifacts/analysis/batch_status.json.", mode="docker-batch")
@@ -244,10 +254,16 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         if profile["kind"] == "ligand" and not item.get("input_error"):
             from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import prepare
             try:
-                preparation_options = {"keep_interaction_context": True} if tool == "native_ligand_interactions" else {}
+                preparation_options = {"keep_interaction_context": True} if tool in {"native_ligand_interactions", "pharmit_pose_match"} else {}
+                source_coordinates = {key: candidate.get(key) for key in ("complex_pdb", "binder_pdb", "target_pdb")}
                 prepare(item, candidate, run, ligand_selection=candidate_ligand_selection, **preparation_options)
                 item["structure_digest"] = _digest(candidate["complex_pdb"])
                 item["target_key"] = _digest(candidate["target_pdb"])
+                if tool == "pharmit_pose_match":
+                    candidate.update(source_coordinates)
+                    candidate["binder_chains"] = item["binder_chains"]
+                    candidate["target_chains"] = item["target_chains"]
+                    item["structure_digest"] = _digest(path)
             except (OSError, ValueError, RuntimeError, StopIteration) as exc:
                 item["input_error"] = str(exc)
         candidate["raw_metadata"] = {**(candidate.get("raw_metadata") or raw), "source_candidate": copy.deepcopy(candidates[index]),
@@ -265,6 +281,9 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         selection_manifest["ligand_selections"] = dict(ligand_selections)
     manifest = {"schema": "studio.qc.v1", "tool": tool, "items": items, "settings": settings,
                 "selection": selection_manifest, "output": "/work/artifacts/analysis"}
+    if tool == "pharmit_pose_match":
+        (output / "pharmacophore_query.json").write_bytes(query_content)
+        manifest["settings"] = {**settings, "pharmacophore_query": "/work/artifacts/analysis/pharmacophore_query.json"}
     write_json(output / "batch_manifest.json", manifest)
     runtime = run / "artifacts/runtime"
     runtime.mkdir(parents=True, exist_ok=True)
@@ -272,6 +291,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     shutil.copyfile(module / "quality_ligands.py", runtime / "quality_ligands.py")
     if tool == "native_ligand_interactions":
         shutil.copyfile(_INTERACTION_SCRIPT, runtime / _INTERACTION_SCRIPT.name)
+    if tool == "pharmit_pose_match":
+        shutil.copyfile(module / "pharmit_pose.py", runtime / "pharmit_pose.py")
     shutil.copyfile(Path(__file__), runtime / "quality.py")
     shutil.copytree(module / "qc_ovo", runtime / "qc_ovo", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     gpu_args = []
@@ -307,7 +328,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         measured = dict(result.get("metrics") or {})
         outcome = measurement_outcome(measured, profile["metrics"],
             result.get("error") or ("QC item did not complete: " + str(result["status"]) if result["status"] != "completed" else ""),
-            boolean_fields=("posebusters_passed_all",))
+            boolean_fields=("posebusters_passed_all", "pharmit_all_features_matched"))
         outcomes.append(outcome)
         measured.update(qc_status=result["status"], qc_error=outcome["error"], analysis_status=outcome["status"])
         source.update(candidate_id=item["candidate_id"] + "_" + tool, source_tool=tool, tool=tool, stage="analysis", metrics=measured,
@@ -483,3 +504,14 @@ def run_posebusters(source_run_dir: Path, candidates_jsonl: Path | None = None, 
         selected_model_id=selected_model_id, ligand_selection=ligand_selection,
         source_job_reference=source_job_reference, source_workstation_id=source_workstation_id,
         source_workstation=source_workstation, **ligand_parameters)
+
+
+def run_pharmit_pose_match(source_run_dir: Path, pharmacophore_query: Path, candidates_jsonl: Path | None = None,
+                           cpu_cores: int = 4, candidate_ids: list[str] | None = None,
+                           source_job_reference: str | None = None, source_workstation_id: str | None = None,
+                           source_workstation: str | None = None, job_name: str = "Pharmit pose match") -> Path:
+    """Score positions of enabled Pharmit features without moving docked poses."""
+    return run_quality(source_run_dir, candidates_jsonl, tool="pharmit_pose_match", settings={"job_name": job_name},
+        pharmacophore_query=pharmacophore_query, cpu_cores=cpu_cores, candidate_ids=candidate_ids,
+        source_job_reference=source_job_reference, source_workstation_id=source_workstation_id,
+        source_workstation=source_workstation)

@@ -724,6 +724,13 @@ def _validate_generic_parameters(
 
             raw = normalize_msa_source(raw)
         normalized[name] = _convert(raw, annotation, request_file=request_file, field_name=name)
+    if spec.workflow_id == "analysis.pharmit_pose_match" and "pharmacophore_query" in normalized:
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference
+
+        try:
+            load_reference(normalized["pharmacophore_query"])
+        except (OSError, ValueError) as exc:
+            raise AutomationError(str(exc)) from exc
     if spec.workflow_id in {"design.rfd4_proteina", "refolding.rfd4_proteina"}:
         from mn_molecular_design_studio.rfd4_proteina_input import validate_run_counts
 

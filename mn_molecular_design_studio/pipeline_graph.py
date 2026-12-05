@@ -421,8 +421,10 @@ for _key, _profile in QUALITY_TOOLS.items():
         _fields.append(field("similarity_threshold", "Similarity threshold", .8 if _key == "sequence_clustering" else .5, minimum=.01, maximum=1.))
     if _key == "foldseek":
         _fields.append(field("coverage", "Alignment coverage", .8, minimum=.01, maximum=1.))
+    if _key == "pharmit_pose_match":
+        _fields.append(field("pharmacophore_query", "Pharmit query", "", kind="text", section="basic"))
     NODE_CATALOG[_key] = _spec(_key, _profile["name"], "Analysis", "Analyze one collection as a batch; retain all candidates and their per-item outcomes.",
-        accepts=["prediction", "candidates"] if _key == "native_ligand_interactions" else ["sequence", "prediction", "candidates"], output="prediction", workflow="analysis." + _key, fields=_fields, color="#9a7854")
+        accepts=["sequence", "prediction", "candidates"], output="prediction", workflow="analysis." + _key, fields=_fields, color="#9a7854")
 
 
 # These are the same public workflow parameters used by the standalone input

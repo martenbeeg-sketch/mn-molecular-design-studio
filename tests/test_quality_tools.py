@@ -45,7 +45,13 @@ def test_analysis_tools_have_batch_api_schemas_and_pipeline_adapters(tool, tmp_p
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
     source, _ = design_source_factory()
     spec = NODE_CATALOG[tool]
-    request = node_request(tool, {f["name"]: f["default"] for f in spec["fields"]},
+    parameters = {f["name"]: f["default"] for f in spec["fields"]}
+    if tool == "pharmit_pose_match":
+        query = tmp_path / "query.json"
+        query.write_text(json.dumps({"frame": {"receptor_sha256": "0" * 64},
+            "points": [{"name": "Hydrophobic", "x": 0, "y": 0, "z": 0, "radius": 1}]}))
+        parameters["pharmacophore_query"] = str(query)
+    request = node_request(tool, parameters,
         {"run_dir": str(source), "candidates_jsonl": str(source / "artifacts/normalized_candidates/candidates.jsonl")}, "QC")
     function = _get_function(WORKFLOWS[request["workflow"]])
     inspect.signature(function).bind(**request["parameters"])
@@ -501,6 +507,13 @@ def test_real_container_batch(tool, tmp_path, design_source_factory):
             for item in items:
                 prepare(item, candidate.copy(), work)
     manifest = {"schema": "studio.qc.v1", "tool": tool, "items": items, "settings": {"workers": 2, "ph": 7.4, "similarity_threshold": .5}, "output": "/work/output"}
+    if tool == "pharmit_pose_match":
+        from mn_molecular_design_studio.evaluations import file_digest
+
+        receptor = work / items[0]["receptor_file"].removeprefix("/work/")
+        (work / "query.json").write_text(json.dumps({"frame": {"receptor_sha256": file_digest(receptor)},
+            "points": [{"name": "Hydrophobic", "x": 0, "y": 0, "z": 0, "radius": 1}]}))
+        manifest["settings"]["pharmacophore_query"] = "/work/query.json"
     (work / "manifest.json").write_text(json.dumps(manifest))
     module = Path(quality_runner.__file__).parent
     if tool == "native_ligand_interactions":
