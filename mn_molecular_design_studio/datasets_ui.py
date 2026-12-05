@@ -117,6 +117,39 @@ def coordinate_tree(groups, entries, surface):
     return [*buckets.values(), *other_nodes], choices
 
 
+def _render_bound_ligand_actions(database, user, group_id, molecule_id, structure_id, *, read_only):
+    from mn_molecular_design_studio.cluster import config
+    from mn_molecular_design_studio.cluster.ui import _navigate_to_job_details
+    from mn_molecular_design_studio.complex_analysis_ui import open_database_complex
+
+    with database.connection() as connection:
+        rows = connection.execute(
+            "SELECT id,group_id,run_id,context FROM molecule_observations "
+            "WHERE molecule_id=? AND namespace='native_ligand_interactions' "
+            "AND json_extract(context,'$.source_group_id')=? "
+            "AND json_extract(context,'$.representation_id')=? "
+            "AND json_extract(context,'$.task_group')='analysis' "
+            "ORDER BY created_at DESC,id",
+            (molecule_id, group_id, structure_id),
+        ).fetchall()
+    for row in rows:
+        try:
+            database.group(row["group_id"], user)
+            context = json.loads(row["context"])
+            reference = f"analysis/{row['run_id']}"
+            if node := context.get("_replica_node"):
+                reference = "cluster:" + config.job_id(node, reference)
+        except (PermissionError, ValueError):
+            continue
+        if st.button("View ligand interactions", key="dataset-ligand-results-" + row["id"],
+                     disabled=read_only, help="Open the latest analysis of these saved coordinates."):
+            _navigate_to_job_details(reference)
+        break
+    if st.button("Analyze bound ligand", key="dataset-ligand-analysis-" + structure_id,
+                 icon=":material/biotech:", disabled=read_only):
+        open_database_complex(molecule_id, structure_id=structure_id, exact_model=True)
+
+
 def render_datasets(user, projects, *, database=None, submit=None):
     if database is None:
         configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
@@ -446,7 +479,14 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         select_structure=not input_version, preparation_first=True,
                     )
                     render_surface_results_links(links)
-                    selected_context = next((item["context"] for item in record["structures"] if item["id"] == chosen_structure), {})
+                    selected_file = next((item for item in record["structures"] if item["id"] == chosen_structure), {})
+                    component_types = {component["type"] for component in record["components"]}
+                    if (selected_file.get("format") in COORDINATE_FORMATS
+                            and {"protein", "small_molecule"} <= component_types):
+                        _render_bound_ligand_actions(
+                            database, user, selected, record["id"], chosen_structure, read_only=read_only,
+                        )
+                    selected_context = selected_file.get("context") or {}
                     provenance = selected_context.get("run_input") or {}
                     pdb_provenance = selected_context.get("pdb_provenance") or {}
                     if provenance or pdb_provenance:

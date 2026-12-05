@@ -1456,7 +1456,9 @@ def test_database_analysis_ingestion_attaches_evaluation_to_exact_existing_repre
     assert len(after["representations"]) == 1
 
 
-def test_database_ligand_analysis_ingestion_keeps_original_digest_after_evaluator_preparation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("renumber_ligand", [False, True])
+def test_database_ligand_analysis_ingestion_keeps_original_digest_after_evaluator_preparation(
+        tmp_path, monkeypatch, renumber_ligand):
     database = _isolated_database(tmp_path, monkeypatch)
     from mn_molecular_design_studio.complex_analysis_sources import build_database_analysis_source
     assets = Path(__file__).resolve().parents[1] / "mn_molecular_design_studio/assets/vina"
@@ -1496,6 +1498,15 @@ def test_database_ligand_analysis_ingestion_keeps_original_digest_after_evaluato
             "structure_digest": hashlib.sha256(prepared_output.read_bytes()).hexdigest(),
         },
     })
+    if renumber_ligand:
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import prepare
+
+        candidate["complex_pdb"] = str(selected_structure)
+        prepare({"id": "test-item", "candidate_id": candidate["candidate_id"],
+                 "source_structure_digest": source_digest}, candidate, tmp_path,
+                ligand_selection=ligand_selection, keep_interaction_context=True)
+        prepared_output = Path(candidate["complex_pdb"])
+        candidate["raw_metadata"]["structure_digest"] = hashlib.sha256(prepared_output.read_bytes()).hexdigest()
     run = tmp_path / "workspace" / "runs" / "analysis" / "database-plip-evaluation"
     candidate_path = run / "artifacts/normalized_candidates/candidates.jsonl"
     candidate_path.parent.mkdir(parents=True)
@@ -1558,6 +1569,25 @@ def test_database_ligand_analysis_ingestion_keeps_original_digest_after_evaluato
     after_bad = database.list_molecules(USER, molecule_ids=[record["id"]])["items"][0]
     assert len([item for item in after_bad["observations"] if item.get("namespace") == "plip"]) == 1
     assert len(after_bad["representations"]) == 1
+
+    if renumber_ligand:
+        shifted_output = tmp_path / "shifted-ligand.pdb"
+        shifted_output.write_text("\n".join(
+            (line[:30] + f"{float(line[30:38]) + 0.25:8.3f}" + line[38:])
+            if line.startswith("HETATM") and line[17:20] == "LIG" else line
+            for line in prepared_output.read_text().splitlines()
+        ) + "\n")
+        shifted_run = tmp_path / "workspace" / "runs" / "analysis" / "database-plip-shifted-pose"
+        shifted_candidate = {**candidate, "complex_pdb": str(shifted_output)}
+        shifted_candidate["raw_metadata"] = {
+            **candidate["raw_metadata"], "structure_digest": hashlib.sha256(shifted_output.read_bytes()).hexdigest(),
+        }
+        shifted_path = shifted_run / "artifacts/normalized_candidates/candidates.jsonl"
+        shifted_path.parent.mkdir(parents=True)
+        shifted_path.write_text(json.dumps(shifted_candidate) + "\n")
+        for name in ("molecular_design_studio.json", "metadata.json", "input.json", "result.json"):
+            (shifted_run / name).write_bytes((run / name).read_bytes())
+        assert ingest_run(shifted_run, database=database, force=True) == 0
 
 
 @pytest.mark.parametrize(("calculated_target", "expected_ingestions"), [("EFG", 1), ("KLM", 0)])

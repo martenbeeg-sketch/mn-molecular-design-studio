@@ -919,8 +919,8 @@ def _mapped_protein_compositions_match(source_map, calculation_map, chain_map):
     return bool(all(mapped) and len(mapped) == len(set(mapped)) and mapped == calculation_map)
 
 
-def _ligand_geometry(path, residue_key):
-    """Return heavy-atom composition and intramolecular distances for one mapped residue."""
+def _ligand_geometry(path, residue_key, *, preserve_frame=False):
+    """Return heavy-atom composition and geometry for one mapped residue."""
     from Bio.PDB import PDBParser, MMCIFParser
     try:
         path = Path(path)
@@ -956,6 +956,8 @@ def _ligand_geometry(path, residue_key):
             atoms.append((element, xyz))
         if not atoms:
             return None
+        if preserve_frame:
+            return atoms
         distances = []
         for index, (_, left) in enumerate(atoms):
             for _, right in atoms[index + 1:]:
@@ -1011,20 +1013,44 @@ def _analysis_calculation_matches_source(source, candidate, record):
         calculation_ligand_chain + ":" + residue_position
         if calculation_ligand_chain else residue_key
     )
+    requested_ccd = str(ligand_selection.get("ccd") or "").casefold()
+    calculation_ccd = requested_ccd
+    provenance = raw.get("ligand_provenance")
+    provenance = provenance if isinstance(provenance, dict) else {}
+    ligand_identity = provenance.get("identity")
+    ligand_identity = ligand_identity if isinstance(ligand_identity, dict) else {}
+    binder_chains = candidate.get("binder_chains") or []
+    # Ligand quality tools export the selected ligand as LIG 1 on a
+    # separate chain. Verify the original selection before accepting that
+    # mapping, then check the heavy atoms in the original coordinate frame.
+    prepared_ligand = (
+        len(binder_chains) == 1
+        and binder_chains[0] not in calculation_protein_map
+        and source.get("structure_digest")
+        and provenance.get("source_structure_digest") == source.get("structure_digest")
+        and ligand_identity.get("residue_key") == residue_key
+        and str(ligand_identity.get("ccd") or "").casefold() == requested_ccd
+        and ligand_identity.get("smiles")
+    )
+    if prepared_ligand:
+        calculation_residue_key = f"{binder_chains[0]}:1"
+        calculation_ccd = "lig"
     source_ligands = [item for item in source_components if item.get("type") == "small_molecule"
                       and str(item.get("residue_key") or "") == residue_key]
     calculation_ligands = [item for item in calculation_components if item.get("type") == "small_molecule"
                             and str(item.get("residue_key") or "") == calculation_residue_key]
-    requested_ccd = str(ligand_selection.get("ccd") or "").casefold()
     if requested_ccd:
         source_ligands = [item for item in source_ligands
                           if str(item.get("ccd") or "").casefold() == requested_ccd]
+    if calculation_ccd:
         calculation_ligands = [item for item in calculation_ligands
-                                if str(item.get("ccd") or "").casefold() == requested_ccd]
+                                if str(item.get("ccd") or "").casefold() == calculation_ccd]
     if len(source_ligands) != 1 or len(calculation_ligands) != 1:
         return False
     ligand_smiles = str(ligand_selection.get("smiles") or source_ligands[0].get("smiles") or "")
     if not ligand_smiles:
+        return False
+    if prepared_ligand and _canonical_smiles(ligand_identity["smiles"]) != _canonical_smiles(ligand_smiles):
         return False
     calculation_smiles = str(calculation_ligands[0].get("smiles") or "")
     if calculation_smiles and _canonical_smiles(calculation_smiles) != _canonical_smiles(ligand_smiles):
@@ -1042,6 +1068,23 @@ def _analysis_calculation_matches_source(source, candidate, record):
                              if item.get("source_file_field") == selected_calculation_field and item.get("path")), None)
     if not calculation_path:
         calculation_path = next((item.get("path") for item in (record.get("files") or []) if item.get("path")), None)
+    if prepared_ligand:
+        source_atoms = _ligand_geometry(source_path, residue_key, preserve_frame=True) if source_path else None
+        calculation_atoms = _ligand_geometry(
+            calculation_path, calculation_residue_key, preserve_frame=True,
+        ) if calculation_path else None
+        if (not source_atoms or not calculation_atoms
+                or tuple(sorted(element for element, _ in source_atoms)) != expected_elements
+                or len(source_atoms) != len(calculation_atoms)):
+            return False
+        # Allow rounding when the evaluator rewrites coordinates as PDB.
+        for element, position in source_atoms:
+            match = next((atom for atom in calculation_atoms
+                          if atom[0] == element and math.dist(atom[1], position) <= 0.002), None)
+            if match is None:
+                return False
+            calculation_atoms.remove(match)
+        return True
     source_geometry = _ligand_geometry(source_path, residue_key) if source_path else None
     calculation_geometry = _ligand_geometry(calculation_path, calculation_residue_key) if calculation_path else None
     return bool(source_geometry and calculation_geometry

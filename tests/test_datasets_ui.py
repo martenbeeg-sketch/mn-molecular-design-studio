@@ -201,6 +201,32 @@ def test_saved_reference_structure_is_rendered_as_cartoon_without_result_scores(
     assert not any("Original result scores" in item.value for item in app.markdown)
 
 
+def test_dataset_ligand_analysis_actions_open_the_exact_structure_and_run(database, monkeypatch):
+    from test_molecular_database_policy import _pdb_acd_with_generic_ligand
+
+    record, = molecule_imports.parse_structure(_pdb_acd_with_generic_ligand().encode(), "bound.pdb")
+    imported = database.import_records(USER, [record], name="Bound reference", origin=datasets.input_origin(USER))
+    group_id = imported["group_id"]
+    molecule_id = imported["molecule_ids"][0]
+    structure_id = database.list_molecules(USER, molecule_ids=[molecule_id])["items"][0]["structures"][0]["id"]
+    other_analysis = database.add_observation(group_id, molecule_id, "native_ligand_interactions", "other-run", {},
+        context={"source_group_id": group_id, "representation_id": "other-structure", "task_group": "analysis"})
+    analysis = database.add_observation(group_id, molecule_id, "native_ligand_interactions", "saved-run", {},
+        context={"source_group_id": group_id, "representation_id": structure_id, "task_group": "analysis"})
+
+    app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": group_id})
+    assert not app.exception
+    assert all(button.key != "dataset-ligand-results-" + other_analysis for button in app.button)
+    app.button(key="dataset-ligand-results-" + analysis).click().run()
+    assert app.session_state["selected-job-reference"] == "analysis/saved-run"
+    app.button(key="dataset-ligand-analysis-" + structure_id).click().run()
+    assert not app.exception
+    assert app.session_state["complex-analysis-open"] == {
+        "kind": "database", "molecule_id": molecule_id, "evaluation_id": "",
+        "structure_id": structure_id, "exact_model": True,
+    }
+
+
 def test_input_ligand_preview_excludes_docked_poses(database, monkeypatch):
     from rdkit import Chem
     from rdkit.Chem import AllChem
