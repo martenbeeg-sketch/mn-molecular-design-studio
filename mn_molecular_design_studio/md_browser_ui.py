@@ -240,7 +240,10 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     st.warning("The production payload records failure; successful analysis is not asserted.")
                 else:
                     analytics = _section(payload, "analytics")
-                    structural = _section(analytics, "structural_dynamics")
+                    from mn_molecular_design_studio.md_target_numbering import display_md_labels
+
+                    structural = display_md_labels(_section(analytics, "structural_dynamics"),
+                        production["context"].get("target_provenance"), user=user, database=database)
                     rmsd = _section(analytics, "rmsd")
                     local = _section(rmsd, "per_phase_local").get("production")
                     if isinstance(local, dict) and category == "Dynamics":

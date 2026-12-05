@@ -114,7 +114,7 @@ def render_surface_results_links(links):
                 _navigate_to_job_details(pipeline_reference(link))
 
 
-def render_surface_overlay(user, record, structure_id, path, height, links, projects):
+def render_surface_overlay(user, record, structure_id, path, height, links, projects, *, database=None):
     latest = {}
     for link in links:
         if link["tool"] == "pesto" and link.get("mode") in _PESTO_MODES:
@@ -147,6 +147,20 @@ def render_surface_overlay(user, record, structure_id, path, height, links, proj
         st.button("Refresh prediction scores", key=f"dataset-surface-refresh-{structure_id}")
     if not tables:
         return False
+
+    from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
+    from mn_molecular_design_studio.target_residue_numbering import coordinate_to_author_ids
+    from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
+
+    try:
+        library = database or ReadOnlyLibrary()
+        numbering = saved_target_residue_numbering(library, user, digest) if library.path.is_file() else None
+    except (OSError, ValueError) as exc:
+        st.caption(str(exc))
+        numbering = None
+    author_ids = coordinate_to_author_ids(numbering) if numbering else {}
+    if numbering:
+        st.caption(f"Author numbering · {numbering['reference_label']}")
 
     key = f"dataset-surface-{structure_id}-{digest[:12]}"
     viewer = key + "-viewer"
@@ -190,7 +204,8 @@ def render_surface_overlay(user, record, structure_id, path, height, links, proj
         if label := selectable.get(identity):
             st.session_state[key + "-pending-selection"] = sorted(set(selected) ^ {label})
             st.rerun()
-    chosen = st.multiselect("Selected hotspots", allowed, key=select_key,
+    author_options = {native: author_ids.get(residue, native) for residue, native in selectable.items()}
+    chosen = st.multiselect("Selected hotspots", allowed, key=select_key, format_func=author_options.get,
                             placeholder="Click residues above or choose by residue ID")
     if len(selectable) < len(scored_ids):
         st.caption("Hotspot transfer supports unambiguous chain and residue numbers without insertion codes.")
@@ -198,6 +213,9 @@ def render_surface_overlay(user, record, structure_id, path, height, links, proj
         comparison = pd.concat(
             [frame.set_index("Residue ID")["Score"].rename(label) for label, frame in tables.items()], axis=1,
         )
+        if author_ids:
+            author_by_native = {chain + residue: author for (chain, residue), author in author_ids.items()}
+            comparison.insert(0, "Author residue", [author_by_native.get(label, "") for label in comparison.index])
         st.dataframe(comparison.sort_values(list(tables), ascending=False),
                      column_config={label: st.column_config.NumberColumn(format="%.3f") for label in tables},
                      width="stretch")

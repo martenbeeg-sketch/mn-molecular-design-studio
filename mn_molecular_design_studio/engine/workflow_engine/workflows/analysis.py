@@ -2361,6 +2361,27 @@ def _run_ipsae(
             target_chains=target_chains,
         )
         staged_structures[safe_id] = staged_structure
+        from mn_molecular_design_studio.target_residue_numbering import (
+            FIELD, SCHEMA, compose_numbering, transfer_target_residue_numbering,
+        )
+        numbering = candidate["raw_metadata"].get(FIELD)
+        if numbering:
+            try:
+                scoring_map = transfer_target_residue_numbering(numbering, structure_path, staged_measurement_structure)
+                if staged_structure != staged_measurement_structure:
+                    conversion = read_json(staged_structure.with_suffix(".residue_numbering.json"))
+                    scoring_map = compose_numbering({
+                        "schema": SCHEMA, "model_sha256": conversion["model_sha256"],
+                        "reference_sha256": conversion["input_sha256"],
+                        "reference_label": staged_measurement_structure.name,
+                        "residues": conversion["scoring_to_input"],
+                    }, scoring_map)
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                candidate["raw_metadata"]["ipsae_target_numbering_issue"] = str(exc)
+            else:
+                author_path = staged_structure.with_suffix(".author_numbering.json")
+                write_json(author_path, scoring_map)
+                candidate["raw_metadata"]["ipsae_author_numbering_path"] = str(author_path)
         design_structure, design_binder_chains = _candidate_design_reference(source_run_dir, candidate)
         design_complex, design_complex_binder_chains, design_complex_target_chains = _candidate_design_complex(source_run_dir, candidate)
         staged_design_structure = None

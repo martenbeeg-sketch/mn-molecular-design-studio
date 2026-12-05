@@ -615,7 +615,7 @@ def _render_followup_button(st, job, *, key, remote=False, study=None, productio
 
 
 def _render_study(st, run_root: Path, study: dict[str, Any], *, json_loader=None, text_loader=None,
-                  key_prefix="md-results", remote=False, followup_job=None) -> None:
+                  key_prefix="md-results", remote=False, followup_job=None, user=None) -> None:
     st.markdown("**Study identity and selection**")
     st.dataframe(_field_rows(study), use_container_width=True, hide_index=True)
 
@@ -723,6 +723,9 @@ def _render_study(st, run_root: Path, study: dict[str, Any], *, json_loader=None
                     analytics = md_result.get("analytics") if isinstance(md_result.get("analytics"), dict) else {}
                     rmsd = analytics.get("rmsd") if isinstance(analytics.get("rmsd"), dict) else {}
                     structural = analytics.get("structural_dynamics") if isinstance(analytics.get("structural_dynamics"), dict) else {}
+                    from mn_molecular_design_studio.md_target_numbering import display_md_labels
+
+                    structural = display_md_labels(structural, study.get("target_provenance"), user=user)
                     if structural or rmsd:
                         if structural.get("contacts") or structural.get("interaction_network"):
                             from mn_molecular_design_studio.md_atom_interactions import render_interaction_diagram
@@ -796,6 +799,7 @@ def render_md_results(
     key_prefix: str | None = None,
     remote: bool = False,
     followup_job: dict[str, Any] | None = None,
+    user=None,
 ) -> None:
     """Render one selected MD study or the direct legacy MD result payload."""
     try:
@@ -832,4 +836,4 @@ def render_md_results(
     prefix = key_prefix or f"md-results-{root.name}"
     selected = st.selectbox("MD study", labels, key=f"{prefix}-study")
     _render_study(st, root, studies[labels.index(selected)], json_loader=json_loader, text_loader=text_loader,
-                  key_prefix=prefix, remote=remote, followup_job=followup_job)
+                  key_prefix=prefix, remote=remote, followup_job=followup_job, user=user)

@@ -14,6 +14,7 @@ import pandas as pd
 
 from mn_molecular_design_studio.quality_tools import TOOLS
 from mn_molecular_design_studio.target_residue_numbering import FIELD, author_labels, transfer_target_residue_numbering
+from mn_molecular_design_studio.target_residue_numbering_database import numbering_lookup_for_job
 from mn_molecular_design_studio.measurement_status import measurement_outcome, measurement_summary
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates, write_candidates
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import finish_job, read_json, write_json
@@ -49,36 +50,6 @@ def docker_user_args():
     """Rootless Docker's container root already maps to the invoking host user."""
     info = subprocess.run(["docker", "info", "--format", "{{json .SecurityOptions}}"], capture_output=True, text=True, check=False)
     return [] if "rootless" in info.stdout else ["--user", f"{os.getuid()}:{os.getgid()}"]
-
-
-def _target_numbering_lookup(run):
-    """Reuse only references visible to the run's submitting account."""
-    from mn_molecular_design_studio.auth import development_user, list_users
-    from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
-    from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
-
-    metadata = read_json(run / "metadata.json")
-    owner = metadata.get("studio_owner_id")
-    if not owner:
-        return None
-    developer = development_user()
-    if owner == developer["id"] and metadata.get("studio_development_mode"):
-        user = developer
-    else:
-        user = next((entry for entry in list_users() if entry["id"] == owner and not entry["disabled"]), None)
-    if user is None:
-        return None
-    database = ReadOnlyLibrary()
-    if not database.path.is_file():
-        return None
-
-    project_id = str(metadata.get("studio_project_id") or metadata.get("project_id") or "")
-
-    @lru_cache(maxsize=256)
-    def lookup(digest):
-        return saved_target_residue_numbering(database, user, digest, output_project_id=project_id)
-
-    return lookup
 
 
 def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4, gpu_device=None,
@@ -210,7 +181,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     collection_manifest = source_run_dir / "complex_analysis_collection.json"
     if collection_manifest.is_file():
         shutil.copyfile(collection_manifest, output / "complex_analysis_collection.json")
-    lookup_numbering = _target_numbering_lookup(run) if profile["kind"] in {"ligand", "interface"} else None
+    lookup_numbering = numbering_lookup_for_job(run) if profile["kind"] in {"ligand", "interface"} else None
     items, enhanced = [], copy.deepcopy(candidates)
     for index, candidate in enumerate(enhanced):
         identifier = f"item_{index:06d}"

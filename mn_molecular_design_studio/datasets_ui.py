@@ -442,7 +442,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                             return False
                         links[:] = links_for_structure(database, user, selected, structure_id)
                         return render_surface_overlay(
-                            user, record, structure_id, path, height, links, projects,
+                            user, record, structure_id, path, height, links, projects, database=database,
                         )
 
                     representation_counts = surface_members.get(record["id"], {})

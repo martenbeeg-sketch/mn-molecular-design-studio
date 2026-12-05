@@ -393,6 +393,40 @@ def _normalized_score_table(raw: pd.DataFrame, tool: str, target_pdb: Path | Non
     return table.drop(columns=["Residue Number"])
 
 
+def _surface_author_numbering(run_dir: Path, target: Path | None, user):
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
+    from mn_molecular_design_studio.evaluations import file_digest
+    from mn_molecular_design_studio.target_residue_numbering import FIELD, author_labels
+
+    if target is None:
+        return None
+    digest = file_digest(target)
+    record = read_json(run_dir / "metadata.json").get(FIELD)
+    if not record or record.get("model_sha256") != digest:
+        if not user:
+            return None
+        from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
+        from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
+
+        database = ReadOnlyLibrary()
+        record = saved_target_residue_numbering(database, user, digest) if database.path.is_file() else None
+    if record:
+        author_labels(record, digest)
+    return record
+
+
+def _surface_author_columns(table, numbering):
+    if table is None or not numbering:
+        return table
+    from mn_molecular_design_studio.target_residue_numbering import coordinate_to_author_ids
+
+    labels = coordinate_to_author_ids(numbering)
+    return table.assign(**{
+        "Author residue": [labels.get((str(chain), str(residue)), "") for chain, residue in zip(table["Chain"], table["Residue"], strict=True)],
+        "Author reference": numbering["reference_label"],
+    })
+
+
 def _combined_surface_consensus(tables: list[pd.DataFrame]) -> pd.DataFrame:
     if not tables:
         return pd.DataFrame()
@@ -526,6 +560,8 @@ def render_results(
     run_dir: Path,
     artifacts: list[tuple[dict, Path]],
     input_payload: dict,
+    *,
+    user=None,
 ) -> None:
     """Render tool output tables, predicted residues, structures, and surface downloads."""
     params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
@@ -543,6 +579,12 @@ def render_results(
         mode = str(params.get("mode") or "interface")
         st.caption(f"ScanNet prediction mode · {mode.replace('_', ' ').title()}")
     target = _target_structure(tool, run_dir, input_payload)
+    try:
+        numbering = _surface_author_numbering(run_dir, target, user)
+    except (OSError, RuntimeError, ValueError):
+        numbering = None
+    if numbering:
+        st.caption(f"Author numbering · {numbering['reference_label']}")
     csv_artifacts = _artifact_paths(artifacts, {".csv"})
     pdb_artifacts = _artifact_paths(artifacts, {".pdb", ".ent"})
     surface_artifacts = _artifact_paths(artifacts, {".ply"})
@@ -561,12 +603,13 @@ def render_results(
         selected_item, selected_csv_path = csv_artifacts[selected_index]
         try:
             raw_table = pd.read_csv(selected_csv_path, low_memory=False, nrows=50_000)
-            score_table = _normalized_score_table(raw_table, tool, target, source_path=selected_csv_path)
+            score_table = _surface_author_columns(
+                _normalized_score_table(raw_table, tool, target, source_path=selected_csv_path), numbering)
             st.caption(f"Output table: `{selected_item.get('relative_path') or selected_csv_path.name}`")
             if score_table is not None:
                 summary_cols = st.columns(3)
                 summary_cols[0].metric("Residues scored", f"{len(score_table):,}")
-                summary_cols[1].metric("Top residue", str(score_table.iloc[0]["Residue ID"]))
+                summary_cols[1].metric("Top residue", str(score_table.iloc[0].get("Author residue") or score_table.iloc[0]["Residue ID"]))
                 summary_cols[2].metric("Top score", f"{float(score_table.iloc[0]['Score']):.3f}")
                 _render_score_profile(score_table)
                 with st.expander("Top predicted residues", expanded=True):
@@ -583,11 +626,11 @@ def render_results(
             st.warning(f"Could not read this prediction table: {exc}")
 
     if tool == "masif_seed" and score_table is None:
-        score_table = _masif_score_table(run_dir, target)
+        score_table = _surface_author_columns(_masif_score_table(run_dir, target), numbering)
         if score_table is not None:
             summary_cols = st.columns(3)
             summary_cols[0].metric("Residues with surface scores", f"{len(score_table):,}")
-            summary_cols[1].metric("Top residue", str(score_table.iloc[0]["Residue ID"]))
+            summary_cols[1].metric("Top residue", str(score_table.iloc[0].get("Author residue") or score_table.iloc[0]["Residue ID"]))
             summary_cols[2].metric("Top score", f"{float(score_table.iloc[0]['Score']):.3f}")
             _render_score_profile(score_table)
 
@@ -735,6 +778,8 @@ def render_surface_analysis_results(
     run_dir: Path,
     artifacts: list[tuple[dict, Path]],
     input_payload: dict,
+    *,
+    user=None,
 ) -> None:
     """Show cross-method residue evidence followed by each standalone renderer."""
     try:
@@ -788,9 +833,13 @@ def render_surface_analysis_results(
         st.warning("Some methods did not complete cleanly; any outputs they produced are still shown below. " + " ".join(errors))
 
     if normalized_tables:
-        consensus = _combined_surface_consensus(normalized_tables)
+        try:
+            numbering = _surface_author_numbering(run_dir, target, user)
+        except (OSError, RuntimeError, ValueError):
+            numbering = None
+        consensus = _surface_author_columns(_combined_surface_consensus(normalized_tables), numbering)
         shared_count = int((consensus["Methods"] > 1).sum())
-        top = str(consensus.iloc[0]["Residue ID"]) if not consensus.empty else "—"
+        top = str(consensus.iloc[0].get("Author residue") or consensus.iloc[0]["Residue ID"]) if not consensus.empty else "—"
         overview = st.columns(3)
         overview[0].metric("Residues compared", f"{len(consensus):,}")
         overview[1].metric("Residues scored by multiple methods", f"{shared_count:,}")
@@ -819,4 +868,4 @@ def render_surface_analysis_results(
                 raw_params
             )
             method_payload = {**input_payload, "params": method_params}
-            render_results(tool, f"{run_id}-{tool}", run_dir, by_tool[tool], method_payload)
+            render_results(tool, f"{run_id}-{tool}", run_dir, by_tool[tool], method_payload, user=user)

@@ -304,6 +304,12 @@ class MolecularDatabase:
                 INSERT INTO complex_review_versions(id,revision) VALUES (OLD.id,1)
                 ON CONFLICT(id) DO UPDATE SET revision=revision+1;
             END;
+            CREATE INDEX IF NOT EXISTS target_residue_numbering_by_digest ON molecule_structures (
+                coalesce(json_extract(context,'$.portable_sha256'), json_extract(context,'$.sha256'),
+                         json_extract(context,'$.content_sha256'))
+            ) WHERE json_type(context, '$.target_residue_numbering') = 'object';
+            CREATE INDEX IF NOT EXISTS target_numbering_author_records ON molecule_structures(id)
+                WHERE json_type(context, '$.target_numbering_maps') = 'object';
             CREATE TABLE IF NOT EXISTS complex_reference_contexts (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -1045,7 +1051,8 @@ class MolecularDatabase:
                     connection.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (created_at or _now(), group_id))
                     return str(existing["id"])
             structure_context["content_sha256"] = content_digest
-            identity_context = {key: value for key, value in structure_context.items() if key != "preparation_history"}
+            identity_context = {key: value for key, value in structure_context.items()
+                                if key not in {"preparation_history", "target_residue_numbering", "target_numbering_maps"}}
             structure_id = _id("structure-", _json([molecule_id, group_id, str(path), content_digest, identity_context]))
             stamp = created_at or _now()
             connection.execute("INSERT OR IGNORE INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (

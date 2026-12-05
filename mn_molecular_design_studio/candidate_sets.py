@@ -52,7 +52,9 @@ def metadata(row):
 def iter_candidates(source, *, review=False):
     """Strict streaming reader: corruption is an operational error, never rejection."""
     from mn_molecular_design_studio.cofolding_results import enrich_candidate, uses_refold_evidence
+    from mn_molecular_design_studio.target_residue_numbering import map_candidate_target
 
+    target = source.get("target") or {}
     path = Path(source.get("review_candidates_jsonl") if review and source.get("review_candidates_jsonl") else source["candidates_jsonl"])
     base = Path(source["run_dir"])
     with path.open() as handle:
@@ -76,7 +78,7 @@ def iter_candidates(source, *, review=False):
                         row[key] = str(resolved)
             if uses_refold_evidence(row):
                 row = enrich_candidate(base, row, include_interface_pae=False)
-            yield row
+            yield map_candidate_target(row, target)
 
 
 @contextmanager

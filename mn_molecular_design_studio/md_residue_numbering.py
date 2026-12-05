@@ -15,6 +15,7 @@ _VARIANTS = {
     "HID": "HIS", "HIE": "HIS", "HIP": "HIS", "HSD": "HIS", "HSE": "HIS", "HSP": "HIS",
 }
 _LEGACY_LABEL = re.compile(r"([A-Z0-9]+?)(-?\d+)[A-Za-z]? · chain (\S+)")
+_PROVENANCE_FIELDS = ("source_label", "source_run_id", "artifact", "source_coordinate_sha256", "target_reference_sha256")
 _ROW_FIELDS = (
     "structure_index", "structure_chain", "structure_residue_number",
     "structure_insertion_code", "structure_residue_name", "native_chain",
@@ -31,6 +32,9 @@ def validate_residue_mapping(mapping):
     """Require complete, unique author IDs in the recorded protein order."""
     if not isinstance(mapping, dict):
         raise ValueError("The saved MD residue map is missing its residue rows.")
+    for field in ("source_coordinate_sha256", "target_reference_sha256"):
+        if field in mapping and (not isinstance(mapping[field], str) or not re.fullmatch(r"[a-f0-9]{64}", mapping[field])):
+            raise ValueError(f"The MD residue map has an invalid {field}.")
     rows = mapping.get("residues")
     if rows is None and isinstance(mapping.get("rows"), list):
         if any(not isinstance(row, list) or len(row) != len(_ROW_FIELDS) for row in mapping["rows"]):
@@ -61,7 +65,7 @@ def validate_residue_mapping(mapping):
     if indices != list(range(1, len(rows) + 1)) or len(author_ids) != len(rows):
         raise ValueError("The saved MD residue map has ambiguous residue order or author IDs.")
     return {
-        **{key: mapping[key] for key in ("schema_version", "source_label", "source_run_id", "artifact") if key in mapping},
+        **{key: mapping[key] for key in ("schema_version", *_PROVENANCE_FIELDS) if key in mapping},
         "residues": [{key: row[key] for key in _ROW_FIELDS if key in row} for row in rows],
     }
 
@@ -121,7 +125,7 @@ def numbering_metadata(scheme, mapping=None, **extra):
     mapping = mapping or {}
     return {
         "scheme": scheme,
-        **{key: mapping[key] for key in ("source_label", "source_run_id", "artifact") if key in mapping},
+        **{key: mapping[key] for key in _PROVENANCE_FIELDS if key in mapping},
         **extra,
     }
 

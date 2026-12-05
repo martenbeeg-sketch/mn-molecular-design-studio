@@ -42,6 +42,7 @@ def _path(value, run_dir=None) -> Path:
 def _absolute_candidates(source: dict) -> list[dict]:
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
     from mn_molecular_design_studio.cofolding_results import enrich_candidate, uses_refold_evidence
+    from mn_molecular_design_studio.target_residue_numbering import map_candidate_target
     run_dir = _path(source["run_dir"])
     rows = copy.deepcopy(read_candidates(_path(source["candidates_jsonl"], run_dir)))
     for row in rows:
@@ -50,8 +51,10 @@ def _absolute_candidates(source: dict) -> list[dict]:
                 resolved = resolve_stored_path(row[key], run_dir=run_dir)
                 if resolved:
                     row[key] = str(resolved)
-    return [enrich_candidate(run_dir, row, include_interface_pae=False) if uses_refold_evidence(row) else row
-            for row in rows]
+    target = source.get("target") or {}
+    return [map_candidate_target(
+        enrich_candidate(run_dir, row, include_interface_pae=False) if uses_refold_evidence(row) else row, target)
+        for row in rows]
 
 
 def _selected_source_rows(kind: str, selected: list[dict], all_rows: list[dict]) -> list[dict]:
@@ -932,7 +935,8 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     return {"schema_version": 1, "workflow": workflow, "parameters": p}
 
 
-def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_id: str, gpu_device: str) -> Path:
+def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_id: str, gpu_device: str,
+            numbering=None) -> Path:
     from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import submit_workflow_request
     from mn_molecular_design_studio.workspace import mark_studio_job
     request = copy.deepcopy(request)
@@ -1014,7 +1018,8 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
                          studio_development_mode=bool(parent_metadata.get("studio_development_mode")),
                          parent_run_id=parent.name, pipeline_parent_node_id=cluster_config.identity(),
                          pipeline_parent_run_dir=str(parent),
-                         campaign_id=parent.name, campaign_name=pipeline_name, graph_node_id=node["id"]):
+                         campaign_id=parent.name, campaign_name=pipeline_name, graph_node_id=node["id"],
+                         **({"target_residue_numbering": numbering} if numbering else {})):
         result = submit_workflow_request(path, defer_dispatch=True) if shared_campaign_child else submit_workflow_request(path)
     mark_studio_job(result, owner_id=owner_id, project_id=project_id)
     child = _path(result["job"]["run_dir"])
@@ -1836,6 +1841,20 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if kind == "target" or kind == 'cofold_input' and params.get('target_pdb') or kind=='complexa_generator' and params.get('target_pdb'):
                         target_path = _path(params["target_pdb"])
                         key_params["structure_digest"] = file_digest(target_path)
+                    target_numbering = None
+                    target_numbering_issue = ""
+                    if kind == "target" and params.get("target_source_structure_id") and params.get("target_input") != "idr":
+                        from mn_molecular_design_studio.target_residue_numbering_database import numbering_for_graph_target
+
+                        try:
+                            target_numbering = numbering_for_graph_target(
+                                owner_id, params["target_source_structure_id"], target_path,
+                                re.split(r"[\s,;]+", params["target_chains"].strip()),
+                            )
+                        except (OSError, RuntimeError, ValueError) as exc:
+                            target_numbering_issue = str(exc)
+                        if target_numbering:
+                            key_params["target_numbering"] = candidate_sets.identity(target_numbering)
                     if kind == "ligand_sdf_input":
                         ligand_path = _path(params["ligand_sdf"])
                         key_params["ligand_digest"] = file_digest(ligand_path)
@@ -2064,6 +2083,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                 target_source_structure_id=params["target_source_structure_id"],
                                 target_source_molecule_id=params.get("target_source_molecule_id", ""),
                             )
+                        if target_numbering:
+                            output["target"]["target_residue_numbering"] = target_numbering
+                        if target_numbering_issue:
+                            output["target"]["target_numbering_issue"] = target_numbering_issue
                         target_label = node["data"]["label"]
                         if target_label != NODE_CATALOG["target"]["label"]:
                             output["target"]["target_name"] = target_label
@@ -2341,6 +2364,13 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         continue
                     if source.get("candidates_jsonl") and not source.get("candidate_count"):
                         complete(node_id, _local_source(parent, node_id, [], source.get("target")), key, "skipped");progressed=True;continue
+                    numbering = source.get("target", {}).get("target_residue_numbering")
+                    if numbering and source.get("candidates_jsonl") and NODE_CATALOG[kind]["category"] == "Analysis":
+                        # Analysts consume the saved collection path directly.
+                        # Materialize the verified candidate maps before staging the child.
+                        numbered = _local_source(parent, node_id + "_numbered_input",
+                                                 _absolute_candidates(source), source["target"])
+                        source = {**source, **numbered}
                     request = node_request(kind, params, source, f"{pipeline_name} · {node['data']['label']}")
                     if NODE_CATALOG[kind]["category"] == "Analysis" and source.get("candidate_set_manifest"):
                         request["database_collection_policy"] = "none"
@@ -2387,7 +2417,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             current.update(status='pending', shared_campaign_wait='Shared native-generation concurrency is full.')
                             persist();continue
                         current['shared_job_id'] = shared_job_id
-                    child = _submit(request, parent, node, owner_id=owner_id, project_id=project_id, gpu_device=settings.get('gpu_device', gpu_device))
+                    child = _submit(request, parent, node, owner_id=owner_id, project_id=project_id,
+                                    gpu_device=settings.get('gpu_device', gpu_device),
+                                    **({"numbering": numbering} if numbering else {}))
                     metadata = read_json(child / "metadata.json")
                     current.update(status="queued", job_run_dir=str(child), job_code=metadata.get("job_code"), fingerprint=key, started_at=utc_now())
                     persist();progressed=True

@@ -3223,6 +3223,22 @@ def _stage_amber_archive(files, output_dir):
         (output_dir / name).write_bytes(data)
 
 
+def _freeze_md_numbering(job, staged_complex, explicit=None):
+    from mn_molecular_design_studio.md_target_numbering import mapped_md_input
+
+    mapping = explicit
+    if mapping is None:
+        try:
+            mapping = mapped_md_input(job.run_dir, staged_complex)
+        except (OSError, RuntimeError, ValueError) as exc:
+            metadata = read_json(job.run_dir / "metadata.json")
+            metadata["target_numbering_issue"] = str(exc)
+            write_json(job.run_dir / "metadata.json", metadata)
+    if mapping:
+        write_json(job.run_dir / "source_residue_mapping.json", mapping)
+    return mapping
+
+
 def run_ligand_gromacs_md(
     complex_pdb: Path,
     ligand_sdf: Path,
@@ -3294,13 +3310,15 @@ def run_ligand_gromacs_md(
     staged_ligand = input_root / "ligand.sdf"
     shutil.copy2(complex_pdb, staged_complex)
     shutil.copy2(ligand_sdf, staged_ligand)
+    residue_mapping = _freeze_md_numbering(job, staged_complex)
     md_root = artifacts / "md"
     md_root.mkdir(parents=True, exist_ok=True)
     if amber_files:
         _stage_amber_archive(amber_files, md_root / "preparation/ambertools_topology")
     production_steps = max(1, int(round(float(production_ns) * 1_000_000.0 / float(timestep_fs))))
     config = {
-        "pdb_id": "STUDIO",
+        "pdb_id": (residue_mapping or {}).get("source_label") or "STUDIO",
+        "residue_mapping": residue_mapping,
         "system_id": f"studio_{job.run_id[-8:]}",
         "job_id": job.run_id,
         "ligand_key": str(ligand_key),
@@ -3507,8 +3525,7 @@ def run_ligand_openmm_md(
     staged_ligand = input_root / "ligand.sdf"
     shutil.copy2(complex_pdb, staged_complex)
     shutil.copy2(ligand_sdf, staged_ligand)
-    if residue_mapping is not None:
-        write_json(job.run_dir / "source_residue_mapping.json", residue_mapping)
+    residue_mapping = _freeze_md_numbering(job, staged_complex, residue_mapping)
     md_root = artifacts / "md"
     md_root.mkdir(parents=True, exist_ok=True)
     if amber_files:

@@ -17,7 +17,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.hotspot_metrics impo
     calculate_hotspot_ca_contact_metrics,
     calculate_reference_aligned_hotspot_atom_contact_metrics,
 )
-from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
+from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json, write_json
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import (
     is_portable_path,
     portable_path,
@@ -813,6 +813,44 @@ def _with_hotspot_ca_contact_metrics(run_dir: Path, candidate: dict[str, Any]) -
     return {**candidate, "metrics": metrics}
 
 
+def _record_target_numbering(run_dir: Path, candidates: list[dict[str, Any]]) -> None:
+    """Resolve the selected target once per coordinate input in a prediction run."""
+    from mn_molecular_design_studio.evaluations import file_digest
+    from mn_molecular_design_studio.target_residue_numbering import FIELD, map_candidate_target
+    from mn_molecular_design_studio.target_residue_numbering_database import numbering_lookup_for_job
+
+    eligible = [row for row in candidates if row.get("target_pdb") and row.get("target_chains")
+                and row.get("complex_pdb") and Path(row["complex_pdb"]).suffix.lower() not in {".sdf", ".mol", ".pdbqt"}]
+    if not eligible:
+        return
+    metadata = read_json(run_dir / "metadata.json")
+    frozen = metadata.get(FIELD)
+    lookup = None if frozen else numbering_lookup_for_job(run_dir)
+    if not frozen and not lookup:
+        return
+    targets = {}
+    for row in eligible:
+        if row["target_pdb"] not in targets:
+            path = _resolve_candidate_path(run_dir, row["target_pdb"], row)
+            if path is None:
+                targets[row["target_pdb"]] = None
+                continue
+            digest = file_digest(path)
+            try:
+                numbering = frozen if frozen and frozen.get("model_sha256") == digest else lookup(digest) if lookup else None
+            except (OSError, RuntimeError, ValueError) as exc:
+                row.setdefault("raw_metadata", {})["target_numbering_issue"] = str(exc)
+                numbering = None
+            targets[row["target_pdb"]] = {"target_pdb": str(path), FIELD: numbering} if numbering else None
+        target = targets[row["target_pdb"]]
+        if target:
+            model = _resolve_candidate_path(run_dir, row["complex_pdb"], row)
+            if model:
+                mapped = map_candidate_target({**row, "complex_pdb": str(model)}, target)
+                if mapped.get("raw_metadata"):
+                    row["raw_metadata"] = mapped["raw_metadata"]
+
+
 def write_candidates(run_dir: Path, source_tool: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from mn_molecular_design_studio.design_creation import preserve_creation_times
     candidates = preserve_creation_times(run_dir, candidates)
@@ -821,6 +859,7 @@ def write_candidates(run_dir: Path, source_tool: str, candidates: list[dict[str,
     # the scientific candidates into Results; keep the original path in
     # raw_metadata for exact execution provenance.
     candidates = [materialize_candidate_paths(run_dir, candidate) for candidate in candidates]
+    _record_target_numbering(run_dir, candidates)
     normalized = [
         normalize_candidate(
             _with_binder_secondary_structure_metrics(

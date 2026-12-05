@@ -805,6 +805,36 @@ def render_target_editor(
             args=(revision_key,),
             help="Enter chain and residue numbers separated by commas, or select them in the structure viewer.",
         ).strip()
+    if source.structure_id and target.valid_residues:
+        from mn_molecular_design_studio.target_residue_numbering import coordinate_to_author_ids
+        from mn_molecular_design_studio.target_residue_numbering_database import numbering_for_graph_target
+
+        try:
+            # Only add a second selector when the reference numbering genuinely
+            # differs. The standard hotspot text remains the exact engine input.
+            numbering = numbering_for_graph_target(source.owner_id, source.structure_id, source.path, target.chains)
+        except (OSError, RuntimeError, ValueError):
+            numbering = None
+        if numbering:
+            labels = coordinate_to_author_ids(numbering)
+            changed = {(chain, number): labels[(chain, str(number))]
+                       for chain, number in target.valid_residues if (chain, str(number)) in labels
+                       and labels[(chain, str(number))].split(":")[:2] != [chain, str(number)]}
+            if changed:
+                options = {(chain, number): labels[(chain, str(number))]
+                           for chain, number in target.valid_residues if (chain, str(number)) in labels}
+                with st.expander("Select by original target residue"):
+                    st.caption(f"Author numbering · {numbering['reference_label']}")
+                    current = _hotspot_pairs(target.hotspots)
+                    selected = st.multiselect("Author residue IDs", sorted(options),
+                        default=sorted(current & options.keys()), format_func=options.get,
+                        key=f"{hotspot_key}-author-select-{st.session_state[revision_key]}")
+                    if st.button("Apply author residue selection", key=hotspot_key + "-author-apply"):
+                        st.session_state[hotspot_key + "-pending-viewer-selection"] = _hotspot_text(
+                            set(selected) | (current - options.keys()))
+                        _increment_session_counter(revision_key)
+                        _rerun(rerun_scope)
+
     valid_ranges = [
         f"{chain}{residues[0][0]}–{chain}{residues[-1][0]}"
         for chain in target.chains

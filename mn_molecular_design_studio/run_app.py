@@ -7418,11 +7418,11 @@ def _render_job_details() -> None:
         if (run_dir / "artifacts/md/study.json").is_file() or job.get("task_group") == "ligand-md" or job.get("tool") == "md_analysis":
             from mn_molecular_design_studio.md_results_ui import render_md_results
             md_job = {**job, "project_id": project_id}
-            render_md_results(st, run_dir, result, followup_job=md_job)
+            render_md_results(st, run_dir, result, followup_job=md_job, user=CURRENT_USER)
         if "analysis." + analysis_tool in QUALITY_WORKFLOWS:
             from mn_molecular_design_studio.quality_ui import render_progress, render_contact_maps
             render_progress(run_dir, str(job.get("status") or ""), run_id)
-            render_contact_maps(run_dir, run_id)
+            render_contact_maps(run_dir, run_id, user=CURRENT_USER)
             from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
             if analysis_tool in POSE_METHODS:
                 from mn_molecular_design_studio.quality_ui import render_ligand_pose_results
@@ -7458,18 +7458,18 @@ def _render_job_details() -> None:
                             args = (f"{run_id}-{node_id}", Path(child_details["job"]["run_dir"]).resolve(),
                                     _job_artifact_paths(child_details), child_details.get("input") or {})
                             if child_tool in surface_tool_names - {"surface_analysis"}:
-                                surface_ui.render_results(child_tool, *args)
+                                surface_ui.render_results(child_tool, *args, user=CURRENT_USER)
                             else:
-                                surface_ui.render_surface_analysis_results(*args)
+                                surface_ui.render_surface_analysis_results(*args, user=CURRENT_USER)
                         except (AutomationError, OSError, ValueError) as exc:
                             st.warning(f"Could not load the completed analysis step: {exc}")
         if surface_tool is not None:
             from mn_molecular_design_studio import surface_ui
             importlib.reload(surface_ui)
             if surface_tool == "surface_analysis":
-                surface_ui.render_surface_analysis_results(run_id, run_dir, artifact_paths, input_payload)
+                surface_ui.render_surface_analysis_results(run_id, run_dir, artifact_paths, input_payload, user=CURRENT_USER)
             else:
-                surface_ui.render_results(surface_tool, run_id, run_dir, artifact_paths, input_payload)
+                surface_ui.render_results(surface_tool, run_id, run_dir, artifact_paths, input_payload, user=CURRENT_USER)
         elif is_rfantibody:
             from mn_molecular_design_studio import rfantibody_ui
             rfantibody_ui.render_results(run_id, run_dir, result_candidates, input_params, result)

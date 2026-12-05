@@ -161,18 +161,47 @@ def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, sourc
     return True
 
 
-def render_contact_maps(run_dir, key):
+def _historical_contact_numbering(run_dir, item, user):
+    from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
+    from mn_molecular_design_studio.evaluations import file_digest
+    from mn_molecular_design_studio.md_artifacts import safe_artifact_path
+    from mn_molecular_design_studio.target_residue_numbering_database import saved_target_residue_numbering
+
+    digest = item.get("structure_digest")
+    location = str(item.get("structure") or "")
+    if not user or not digest or not location.startswith("/work/"):
+        return None
+    try:
+        path = safe_artifact_path(Path(run_dir), location.removeprefix("/work/"))
+        if file_digest(path) != digest:
+            return None
+        database = ReadOnlyLibrary()
+        return saved_target_residue_numbering(database, user, digest) if database.path.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def render_contact_maps(run_dir, key, *, user=None):
     import pandas as pd
     paths = sorted((Path(run_dir) / "artifacts/analysis").glob("item_*/contacts.json"))
     if not paths:
         return
     with st.expander("Interface residue maps"):
         manifest = _read(Path(run_dir) / "artifacts/analysis/batch_manifest.json")
-        labels = {row["id"]: row["candidate_id"] for row in manifest.get("items", [])}
+        items = {row["id"]: row for row in manifest.get("items", [])}
+        labels = {key: row["candidate_id"] for key, row in items.items()}
         path = st.selectbox("Complex", paths, format_func=lambda p: labels.get(p.parent.name, p.parent.name), key=key + "-contacts")
         data = _read(path)
         rows = data.get("residue_pairs", [])
         reference = data.get("author_reference")
+        if rows and not reference:
+            numbering = _historical_contact_numbering(run_dir, items.get(path.parent.name, {}), user)
+            if numbering:
+                from mn_molecular_design_studio.target_residue_numbering import coordinate_to_author_ids
+
+                labels_by_residue = {":".join(key): value for key, value in coordinate_to_author_ids(numbering).items()}
+                reference = numbering["reference_label"]
+                rows = [{**row, "target_author_residue": labels_by_residue.get(row["target_residue"])} for row in rows]
         scheme = f"Target author numbering · {reference}" if reference else "Analyzed structure numbering"
         st.caption(f"{len(rows):,} residue pairs within {data.get('distance_angstrom')} Å · {scheme}")
         if rows:
@@ -184,4 +213,7 @@ def render_contact_maps(run_dir, key):
                 x_column = "Target residue"
                 frame[x_column] = frame["target_author_residue"].fillna(frame["target_residue"] + " (analyzed)")
             st.plotly_chart(px.scatter(frame, x=x_column, y="binder_residue"), key=key + "-contact-map", use_container_width=True)
+            if reference:
+                st.download_button("Download contacts with author numbering", frame.to_csv(index=False),
+                    file_name=path.parent.name + "_author_contacts.csv", mime="text/csv", key=key + "-author-contact-map")
         st.download_button("Download contact map JSON", path.read_bytes(), file_name=labels.get(path.parent.name, path.parent.name) + "_contacts.json", key=key + "-contacts-download")

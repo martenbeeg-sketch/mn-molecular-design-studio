@@ -246,6 +246,16 @@ def _record(candidate, run_dir):
                           "source_file_field": key, "representation_type": representation_type,
                           "model_id": parsed.get("model_id"),
                           "validated_content_sha256": hashlib.sha256(structure_bytes).hexdigest()})
+    from mn_molecular_design_studio.target_residue_numbering import FIELD, author_labels
+
+    numbering = raw_metadata.get(FIELD)
+    if numbering:
+        for item in files:
+            try:
+                author_labels(numbering, item["validated_content_sha256"])
+            except ValueError:
+                continue
+            item[FIELD] = numbering
     raw_components = (candidate.get("raw_metadata") or {}).get("components")
     validation_path = _path((candidate.get("raw_metadata") or {}).get("validation_complex_pdb"), run_dir)
     if validation_path and validation_path.is_file() and all(row.get("path") != str(validation_path) for row in files):

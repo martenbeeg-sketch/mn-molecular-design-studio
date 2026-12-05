@@ -214,6 +214,17 @@ def run_md_analysis(
         "trajectory_path": str(trajectory),
     }
     job = create_job("md-analysis", "md_analysis", "md_analysis", inputs, params)
+    from mn_molecular_design_studio.md_target_numbering import mapped_md_source
+    from mn_molecular_design_studio.target_residue_numbering_database import numbering_lookup_for_job
+
+    lookup = numbering_lookup_for_job(job.run_dir, restrict_project=False)
+    if lookup:
+        try:
+            residue_mapping = mapped_md_source(source, trajectory, topology, residue_mapping, lookup=lookup)
+        except (OSError, RuntimeError, ValueError):
+            # The saved production mapping remains valid for the topology even
+            # when its deposited correspondence cannot be verified.
+            pass
     artifact_root = job.artifacts_dir / "md_analysis"
     artifact_root.mkdir(parents=True, exist_ok=True)
     input_root = job.artifacts_dir / "input"
