@@ -210,8 +210,9 @@ def _render_step_execution(node, graph, key):
                     value=policy["batch_size"], key=key + "-execution-batch-size",
                 ))
                 policy["max_in_flight"] = int(right.number_input(
-                    "Concurrent batches", min_value=1, max_value=32,
+                    "Batches in flight", min_value=1, max_value=32,
                     value=policy["max_in_flight"], key=key + "-execution-in-flight",
+                    help="Includes queued and running batches. Workstations enforce their own worker and resource limits.",
                 ))
                 from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
                 st.caption("Optional dispatch limits apply to this step from its start time. Active batches finish when a limit stops new work.")

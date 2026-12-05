@@ -1010,7 +1010,8 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
                 "Candidates per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
             ))
             settings["max_in_flight"] = int(columns[1].number_input(
-                "Concurrent batches", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
+                "Batches in flight", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
+                help="The limit includes queued and running batches. Each workstation’s scheduler enforces its own worker and resource limits.",
             ))
             settings["ram_gb"] = float(columns[2].number_input(
                 "RAM per job (GiB)", min_value=0., value=float(settings["ram_gb"]), key=resource_key + "-resources-ram",
@@ -1025,7 +1026,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
                     default=saved_pool or list(saved_batches),
                     format_func=lambda node_id: choices.get(node_id, node_id),
                     key=resource_key + "-resources-pool",
-                    help="Leave empty to use any compatible workstation. Later batches are assigned as GPUs become available.",
+                    help="Leave empty to use any compatible workstation. Later batches are assigned when a workstation has capacity for the step.",
                 )
                 if selected_pool:
                     settings["workstation_pool"] = selected_pool

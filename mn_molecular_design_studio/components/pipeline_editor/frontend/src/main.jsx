@@ -80,7 +80,7 @@ function PipelineSettingsNode({settings, onOpen}) {
     (allowed ? `${allowed} allowed workstations` : 'Automatic placement') :
     settings.placement === 'local' ? 'This workstation' : 'Selected workstation';
   const batching = settings.mode === 'sharded' ?
-    `${settings.batch_size.toLocaleString()} per batch · ${settings.max_in_flight} concurrent` : 'Tool-native execution';
+    `${settings.batch_size.toLocaleString()} per batch · ${settings.max_in_flight} in flight` : 'Tool-native execution';
 
   return <Panel position="top-right" className="pipeline-settings-panel">
     <button className="studio-node pipeline-settings-node nodrag nopan" type="button"
