@@ -1606,6 +1606,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     st.title("Run setup")
     st.caption(graph["name"])
     screen = is_screening_graph(graph)
+    saved_docking_input = any(node["data"]["kind"] == "docked_pose_source"
+                                 and node["data"].get("enabled", True) for node in graph["nodes"])
     inputs = list(_screen_run_requirements(graph)) if screen else []
     blocked = any(row[3] for row in inputs)
     graph_problem = ""
@@ -1665,6 +1667,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             st.session_state[prefix + "-reuse"] = reuse
             st.button("Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
                       args=({prefix + "-resources-open": True},))
+            if saved_docking_input:
+                st.caption("The controller reads the saved docking poses on this workstation. "
+                           "Choose where assessment batches run in Pipeline settings.")
         if not project_id:
             st.info("Choose a project to submit this run.")
         if not execution_available:
@@ -1672,6 +1677,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
 
     with execution_column:
         request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "all"}
+        if saved_docking_input:
+            request["execution"] = {"placement": "local"}
         check_key = prefix + "-run-check"
         signature = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         saved_check = st.session_state.get(check_key) or {}

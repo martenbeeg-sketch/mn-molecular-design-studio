@@ -218,3 +218,17 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .palette-group, .node-socket-text strong, .canvas-footer button { color: var(--studio-ink); }
 .palette-group:hover, button.palette-card-content:hover, button.palette-card-content:focus-visible,
 .palette-card-ports b { background: var(--studio-hover); }
+
+.pipeline-settings-panel { max-width: calc(100% - 24px); }
+.pipeline-settings-node {
+  --node-color: var(--studio-accent);
+  display: grid;
+  gap: 3px;
+  width: max-content;
+  max-width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.pipeline-settings-node .node-title { font-size: 13px; margin: 0 0 1px; }
+.pipeline-settings-node .node-summary { min-height: 0; }

@@ -108,3 +108,34 @@ def test_worker_local_shortlist_uses_every_qualifying_pose_by_default():
     nodes['docked_pose_source']['params']['docking_sources'] = [
         {'source_job': 'campaign/hybrid', 'field': 'vina_score', 'direction': 'lower', 'threshold': -14.154}]
     validate_graph(graph, require_inputs=True)
+
+
+def test_manual_docking_shortlist_keeps_controller_at_source_workstation():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string('''
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+
+if "test-graph" not in st.session_state:
+    graph = new_graph("docked_pose_shortlist")
+    graph["nodes"][0]["data"]["params"]["docking_sources"] = [
+        {"source_job": "campaign/hybrid", "field": "vina_score", "direction": "lower", "threshold": -14.154}]
+    st.session_state["test-graph"] = graph
+
+def submit_api(path, request):
+    st.session_state[path] = request
+    if path.endswith("/validate"):
+        return {"valid": True, "ready_to_run": True}
+    return {"job": {"job_code": "TEST"}}
+
+_render_pipeline_run_setup("test", "project", st.session_state["test-graph"], submit_api, True)
+''').run()
+    app.button(key="test-preflight").click().run()
+    validated = app.session_state["/api/v1/pipelines/validate"]
+    assert validated["execution"] == {"placement": "local"}
+    assert validated["graph"]["candidate_execution"]["placement"] == "auto"
+    app.button(key="test-submit-run").click().run()
+    assert not app.exception
+    assert app.session_state["/api/v1/pipelines/run"] == validated

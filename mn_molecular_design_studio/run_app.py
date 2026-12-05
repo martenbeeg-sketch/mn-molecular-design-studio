@@ -2603,7 +2603,10 @@ def _post_local_api(path: str, payload: dict) -> dict:
         fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
         pending_key = "cluster-submission-" + fingerprint
         key = st.session_state.setdefault(pending_key, secrets.token_urlsafe(24))
-        payload.setdefault("execution", {"placement": st.session_state.get("cluster-placement", cluster_config.load()["default_placement"]), "idempotency_key": key})
+        execution = dict(payload.get("execution") or {})
+        execution.setdefault("placement", st.session_state.get("cluster-placement", cluster_config.load()["default_placement"]))
+        execution.setdefault("idempotency_key", key)
+        payload["execution"] = execution
     request = Request(
         f"{API_BASE_URL}{path}",
         data=json.dumps(payload, default=str).encode("utf-8"),

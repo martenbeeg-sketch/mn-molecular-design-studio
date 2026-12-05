@@ -1,6 +1,6 @@
 import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Handle, Position, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
+import {ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Panel, Handle, Position, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
 import {ConnectionPanel} from './connectionPanel.jsx';
 import {ToolPalette, artifactLabel, compatibleInlets, portsFor} from './toolPalette.jsx';
@@ -73,6 +73,24 @@ const StudioNode=memo(({id,data,selected})=>{
   </div>;
 });
 const nodeTypes={studio:StudioNode, collapsedGroup:CollapsedGroup, frame:Frame};
+
+function PipelineSettingsNode({settings, onOpen}) {
+  const allowed = settings.workstation_pool?.length || 0;
+  const destination = settings.placement === 'auto' ?
+    (allowed ? `${allowed} allowed workstations` : 'Automatic placement') :
+    settings.placement === 'local' ? 'This workstation' : 'Selected workstation';
+  const batching = settings.mode === 'sharded' ?
+    `${settings.batch_size.toLocaleString()} per batch · ${settings.max_in_flight} concurrent` : 'Tool-native execution';
+
+  return <Panel position="top-right" className="pipeline-settings-panel">
+    <button className="studio-node pipeline-settings-node nodrag nopan" type="button"
+      aria-label="Open pipeline settings" aria-haspopup="dialog" onClick={onOpen}>
+      <span className="node-title">Pipeline settings</span>
+      <span className="node-summary">{batching}</span>
+      <span className="node-summary">{destination} · {settings.cpu_cores} CPU {settings.cpu_cores === 1 ? 'core' : 'cores'} per job</span>
+    </button>
+  </Panel>;
+}
 const matrixEmpty={wires:{},handoffs:{}};
 
 function Editor({args}){
@@ -489,6 +507,8 @@ function Editor({args}){
           onPaneClick={()=>{setSelection(null);if(panel==='group'||panel==='connections')setPanel('');}}
           onEdgeDoubleClick={readOnly?undefined:(_,edge)=>{pushHistory();setEdges(es=>es.filter(e=>e.id!==edge.id));}}
           onMoveEnd={(_,v)=>{viewport.current=v;if(!readOnly)emit();}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28} defaultEdgeOptions={{type:'default',pathOptions:{curvature:.12},style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
+          {!args.shared_template && !readOnly && !canvasOnly && initial.candidate_execution &&
+            <PipelineSettingsNode settings={initial.candidate_execution} onOpen={()=>emit('resources')}/>}
           <Background gap={24} size={1.2} color="var(--studio-border)"/><Controls showInteractive={false} fitViewOptions={{padding:fitPadding,maxZoom:1}}/>{showMap&&<MiniMap style={{pointerEvents:'none'}} nodeColor={n=>catalog[n.data.kind]?.color||'#799687'} maskColor="color-mix(in srgb, var(--studio-surface) 72%, transparent)"/>}
         </ReactFlow>
         {!nodes.length&&<div className="canvas-empty"><h2>Your pipeline starts here</h2>
