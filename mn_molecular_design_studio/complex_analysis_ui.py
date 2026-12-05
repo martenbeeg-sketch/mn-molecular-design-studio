@@ -2204,10 +2204,13 @@ def _render_contextual_results(user: dict, evaluation: dict, *, workflow_id: str
                     continue
                 with st.expander(f"Residue patch output · {path.name}"):
                     st.dataframe(frame, hide_index=False, use_container_width=True)
-        if workflow_id == "analysis.native_ligand_interactions" and status in {"completed", "succeeded"}:
-            from mn_molecular_design_studio.quality_ui import render_native_ligand_poses
-            render_native_ligand_poses(run_dir, key, candidate_id=source_candidate_id)
-        elif ligand_workflow and status in {"completed", "succeeded"}:
+        from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
+        method = workflow_id.removeprefix("analysis.")
+        rendered_contacts = False
+        if method in POSE_METHODS and status in {"completed", "succeeded"}:
+            from mn_molecular_design_studio.quality_ui import render_ligand_pose_results
+            rendered_contacts = render_ligand_pose_results(run_dir, method, key, candidate_id=source_candidate_id)
+        if ligand_workflow and not rendered_contacts and status in {"completed", "succeeded"}:
             item = evaluation.get("selected_item") or {}
             item_dir = run_dir / "artifacts" / "analysis" / str(item.get("id") or "")
             csv_name = "full_checks.csv" if workflow_id == "analysis.posebusters" else "interactions.csv"

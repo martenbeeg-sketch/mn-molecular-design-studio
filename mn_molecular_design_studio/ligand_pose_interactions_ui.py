@@ -1,0 +1,166 @@
+"""Shared inspector for a single saved protein–ligand interaction analysis."""
+
+import base64
+import re
+
+import streamlit as st
+
+from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS, contact_diagram_data, pose_atoms, pose_contacts
+from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, build_interaction_diagram
+
+
+_contact_map = st.components.v2.component(
+    "studio_ligand_contact_map",
+    html='<div class="map" role="group" aria-label="Select a contacting residue from the 2D diagram"></div>',
+    css="""
+        .map { position: relative; width: 100%; }
+        .map img { display: block; width: 100%; }
+        .map button {
+            position: absolute; transform: translate(-50%, -50%);
+            background: transparent; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+        }
+        .map button:hover, .map button:focus-visible, .map button[aria-pressed=true] {
+            outline: 2px solid #16695a; background: #16695a12;
+        }
+    """,
+    js="""
+        export default function({data, parentElement, setTriggerValue}) {
+            const map = parentElement.querySelector('.map');
+            const image = document.createElement('img');
+            image.src = data.image;
+            image.alt = 'Ligand and its recorded contacting residues';
+            const buttons = data.nodes.map(([residue, x, y, radius]) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.setAttribute('aria-label', 'Inspect residue ' + residue);
+                button.setAttribute('aria-pressed', String(data.active === residue));
+                button.style.left = (100 * x / 900) + '%';
+                button.style.top = (100 * y / 790) + '%';
+                button.style.width = (200 * radius / 900) + '%';
+                button.style.height = (200 * radius / 790) + '%';
+                button.onclick = () => setTriggerValue('residue', residue);
+                return button;
+            });
+            map.replaceChildren(image, ...buttons);
+        }
+    """,
+)
+
+_POLAR = {"hydrogen_bond", "salt_bridge", "water_bridge", "halogen_bond"}
+
+
+def ligand_block(atoms):
+    rows = [atom.pdb_line for atom in atoms.values() if atom.ligand]
+    return "\n".join(rows + ["END", ""]) if rows else ""
+
+
+def _residue_selection(residue):
+    chain, _, rest = residue.partition(":")
+    author_number, _, _ = rest.partition(":")
+    match = re.fullmatch(r"(-?\d+)([A-Za-z]?)", author_number)
+    if not match:
+        return []
+    return [f"{chain}:{match[1]}^{match[2] or '_'}"]
+
+
+def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, selected_residue, selected_contact, key):
+    if not atoms:
+        st.caption("The saved atom coordinates for this analysis are unavailable.")
+        return
+    from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
+        StructureVisualization, molstar_custom_component,
+    )
+
+    ligand_ids = [atom.serial for atom in atoms.values() if atom.ligand]
+    pocket_ids = [atom.serial for atom in atoms.values()
+                  if (atom.ligand or atom.residue in pocket_residues) and atom.pdb_line[76:78].strip() not in {"H", "D"}]
+    distances = []
+    used = set()
+    for contact in contacts:
+        if (not contact.endpoints or contact.residue not in displayed_residues
+                or (selected_residue and contact.residue != selected_residue)
+                or (selected_contact and contact != selected_contact)):
+            continue
+        signature = (contact.kind, contact.endpoints)
+        if signature in used or len(distances) >= 24:
+            continue
+        used.add(signature)
+        distance_only = contact.evidence == "distance only"
+        distances.append({
+            "atoms": contact.endpoints, "color": INTERACTIONS[contact.kind][2],
+            "label": f"{contact.distance:.2f} Å" + (" · distance only" if distance_only else ""),
+            "selected": bool(selected_contact or selected_residue),
+            "dash_length": 0.34 if distance_only else 0.14,
+        })
+    molstar_custom_component([StructureVisualization(
+        pdb=pdb, color="uniform", color_params={"value": "0x98aba3"},
+        pocket_atoms=pocket_ids, focus_atoms=ligand_ids, interaction_distances=distances,
+        highlighted_selections=_residue_selection(selected_residue) if selected_residue else None,
+    )], key=key, height=440, show_structure_tools=False)
+    if selected_contact and not selected_contact.endpoints:
+        st.caption("The selected entry records a residue or group interaction. Its individual atom-pair geometry is unavailable.")
+
+
+def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", key):
+    atoms = pose_atoms(pdb)
+    if not ligand_pdb:
+        ligand_pdb = ligand_block(atoms)
+    contacts = pose_contacts(method, pair_csv, atoms)
+    st.markdown("**" + POSE_METHODS[method] + "**")
+    if not contacts:
+        st.caption("No contacts were recorded for this pose.")
+        if pdb:
+            _pose_view(atoms, pdb, [], set(), set(), "", None, key + "-viewer")
+        return
+    kinds = {contact.kind for contact in contacts}
+    options = {"all": "All recorded contacts", **{kind: info[0] for kind, info in INTERACTIONS.items() if kind in kinds}}
+    if kinds & _POLAR:
+        options = {"polar": "Polar contacts", **options}
+    selection_key = key + "-focus"
+    mode = st.selectbox("Show interactions", list(options), format_func=options.get, key=key + "-filter",
+                        on_change=lambda: st.session_state.pop(selection_key, None),
+                        help="Polar contacts include hydrogen bonds, salt bridges, water bridges and halogen bonds.")
+    filtered = [contact for contact in contacts if mode == "all" or contact.kind == mode or
+                (mode == "polar" and contact.kind in _POLAR)]
+    diagram = build_interaction_diagram(contact_diagram_data(filtered), ligand_smiles=smiles,
+                                        ligand_pdb=ligand_pdb, minimum_occupancy=0, scope=POSE_METHODS[method])
+    left, right = st.columns(2)
+    table_key, map_key = f"{key}-{mode}-pairs", key + "-map"
+
+    def pick_map():
+        residue = st.session_state[map_key].get("residue")
+        if residue in {node[0] for node in diagram.nodes}:
+            st.session_state[selection_key] = ("residue", residue)
+
+    def pick_pair():
+        selection = st.session_state[table_key]["selection"]["rows"]
+        if selection and 0 <= selection[0] < len(filtered):
+            st.session_state[selection_key] = ("pair", selection[0])
+
+    selected_kind, value = st.session_state.get(selection_key, ("", None))
+    selected_contact = filtered[value] if selected_kind == "pair" and isinstance(value, int) and 0 <= value < len(filtered) else None
+    selected_residue = selected_contact.residue if selected_contact else value if selected_kind == "residue" else ""
+    with left:
+        _contact_map(data={
+            "image": "data:image/svg+xml;base64," + base64.b64encode(diagram.svg.encode()).decode(),
+            "nodes": diagram.nodes, "active": selected_residue,
+        }, key=map_key, on_residue_change=pick_map)
+        st.download_button("Download 2D interaction diagram", diagram.svg, file_name=method + "_interactions.svg",
+                           mime="image/svg+xml", key=key + "-svg")
+    with right:
+        visible = {node[0] for node in diagram.nodes}
+        if selected_residue:
+            visible.add(selected_residue)
+        pocket = {contact.residue for contact in contacts}
+        _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer")
+        st.caption("Select a residue in 2D or an atom pair below to focus the pocket view. Longer blue dashes mark distance-only hydrogen bonds.")
+        if selected_residue:
+            st.button("Clear interaction focus", on_click=lambda: st.session_state.pop(selection_key, None),
+                      key=key + "-clear")
+    st.dataframe([{
+        "Interaction": contact.label, "Residue": contact.residue, "Protein atom": contact.protein_atom or "—",
+        "Ligand atom": contact.ligand_atom or "—", "Evidence": contact.evidence,
+        "Distance (Å)": contact.distance,
+    } for contact in filtered], hide_index=True, height=220, on_select=pick_pair, selection_mode="single-row", key=table_key)
+    st.download_button("Download recorded contacts", pair_csv, file_name=method + "_contacts.csv",
+                       mime="text/csv", key=key + "-csv")

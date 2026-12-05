@@ -118,33 +118,10 @@ def coordinate_tree(groups, entries, surface):
 
 
 def _render_bound_ligand_actions(database, user, group_id, molecule_id, structure_id, *, read_only):
-    from mn_molecular_design_studio.cluster import config
-    from mn_molecular_design_studio.cluster.ui import _navigate_to_job_details
     from mn_molecular_design_studio.complex_analysis_ui import open_database_complex
+    from mn_molecular_design_studio.saved_ligand_interactions_ui import render_saved_interactions
 
-    with database.connection() as connection:
-        rows = connection.execute(
-            "SELECT id,group_id,run_id,context FROM molecule_observations "
-            "WHERE molecule_id=? AND namespace='native_ligand_interactions' "
-            "AND json_extract(context,'$.source_group_id')=? "
-            "AND json_extract(context,'$.representation_id')=? "
-            "AND json_extract(context,'$.task_group')='analysis' "
-            "ORDER BY created_at DESC,id",
-            (molecule_id, group_id, structure_id),
-        ).fetchall()
-    for row in rows:
-        try:
-            database.group(row["group_id"], user)
-            context = json.loads(row["context"])
-            reference = f"analysis/{row['run_id']}"
-            if node := context.get("_replica_node"):
-                reference = "cluster:" + config.job_id(node, reference)
-        except (PermissionError, ValueError):
-            continue
-        if st.button("View ligand interactions", key="dataset-ligand-results-" + row["id"],
-                     disabled=read_only, help="Open the latest analysis of these saved coordinates."):
-            _navigate_to_job_details(reference)
-        break
+    render_saved_interactions(database, user, group_id, molecule_id, structure_id, key="dataset", read_only=read_only)
     if st.button("Analyze bound ligand", key="dataset-ligand-analysis-" + structure_id,
                  icon=":material/biotech:", disabled=read_only):
         open_database_complex(molecule_id, structure_id=structure_id, exact_model=True)

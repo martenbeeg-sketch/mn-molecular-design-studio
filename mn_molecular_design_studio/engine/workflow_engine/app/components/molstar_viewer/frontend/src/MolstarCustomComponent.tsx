@@ -60,6 +60,8 @@ const innerProps: InnerProps = { plugin: null, structures: [], representations: 
 const DOCKING_BOX_PROVIDER_REF = "mnpd-vina-docking-box-provider";
 
 function MolstarCustomComponent(props: Props) {
+  const interactionRefs = React.useRef<string[][]>([]);
+
   const applySequenceHighlights = () => {
     const wrapper = document.getElementById(props.divName);
     if (!wrapper) return;
@@ -344,6 +346,8 @@ function MolstarCustomComponent(props: Props) {
         if ("chains" in structures[i]) {
           await addSpecialChainVisualizations(structures[i].chains, i);
         }
+        await addInteractionPocket(structToLoad, i);
+        await setInteractionDistances(structToLoad.interaction_distances, i);
       }
     } finally {
       innerProps.loadingPdb = false;
@@ -747,6 +751,54 @@ function MolstarCustomComponent(props: Props) {
     return Script.getStructureSelection(query, plugin.managers.structure.hierarchy.current.structures[structureIdx].cell.obj!.data);
   };
 
+  const addInteractionPocket = async (structure: StructureVisualization, index: number) => {
+    const plugin = innerProps.plugin;
+    if (!plugin || !structure.pocket_atoms?.length) return;
+    const selection = await plugin.builders.structure.tryCreateComponentFromExpression(
+      innerProps.structures[index],
+      MS.struct.generator.atomGroups({
+        'atom-test': MS.core.set.has([MS.set(...structure.pocket_atoms), MS.struct.atomProperty.macromolecular.id()]),
+      }),
+      'interaction-pocket',
+      { label: 'Binding pocket' },
+    );
+    if (selection) await plugin.builders.structure.representation.addRepresentation(selection, {
+      type: 'ball-and-stick',
+      color: 'element-symbol',
+    });
+    if (structure.focus_atoms?.length) {
+      const focus = StructureSelection.toLociWithSourceUnits(getAtomSelection(plugin, structure.focus_atoms, undefined, index));
+      plugin.managers.camera.focusLoci(focus, { minRadius: 9, extraRadius: 4, durationMs: 0 });
+    }
+  };
+
+  const setInteractionDistances = async (distances: StructureVisualization['interaction_distances'], index: number) => {
+    const plugin = innerProps.plugin;
+    if (!plugin) return;
+    const prior = (interactionRefs.current[index] || []).filter(ref => plugin.state.data.cells.has(ref));
+    if (prior.length) {
+      const update = plugin.build();
+      prior.forEach(ref => update.delete(ref));
+      await update.commit();
+    }
+    interactionRefs.current[index] = [];
+    for (const distance of distances || []) {
+      const loci = distance.atoms.map(serial =>
+        StructureSelection.toLociWithSourceUnits(getAtomSelection(plugin, [serial], undefined, index)));
+      if (loci.some(locus => StructureElement.Loci.size(locus) !== 1)) continue;
+      const added = await plugin.managers.structure.measurement.addDistance(loci[0], loci[1], {
+        customText: distance.selected ? distance.label : ' ',
+        visualParams: {
+          linesColor: Color.fromHexStyle(distance.color),
+          dashLength: distance.dash_length,
+          sizeFactor: distance.selected ? 1.8 : 1,
+          scaleByRadius: false,
+        },
+      });
+      if (added) interactionRefs.current[index].push(added.selection.ref);
+    }
+  };
+
   const addSpecialChainVisualizations = async (chainVisualizations: ChainVisualization[] | null, structureIdx: number) => {
     if (!innerProps.plugin || !chainVisualizations) return;
 
@@ -821,7 +873,7 @@ function MolstarCustomComponent(props: Props) {
     const plugin = innerProps.plugin;
     if (!plugin || innerProps.loadingPdb) return;
     const stripSelections = (structures: StructureVisualization[]) =>
-      structures.map(({ highlighted_selections, docking_box, ...rest }) => rest as Partial<StructureVisualization>);
+      structures.map(({ highlighted_selections, docking_box, interaction_distances, ...rest }) => rest as Partial<StructureVisualization>);
 
     const prevStripped = JSON.stringify(stripSelections(prevStructuresRef.current as StructureVisualization[]));
     const currStripped = JSON.stringify(stripSelections(props.structures));
@@ -846,6 +898,12 @@ function MolstarCustomComponent(props: Props) {
         if (JSON.stringify(previous.map(s => s.highlighted_selections)) !== JSON.stringify(props.structures.map(s => s.highlighted_selections))) {
           plugin.managers.interactivity.lociSelects.deselectAll();
           props.structures.forEach((s, idx) => addSelections(s.highlighted_selections, idx));
+        }
+        for (let index = 0; index < props.structures.length; index++) {
+          const distances = props.structures[index].interaction_distances;
+          if (JSON.stringify(previous[index]?.interaction_distances) !== JSON.stringify(distances)) {
+            await setInteractionDistances(distances, index);
+          }
         }
       }
       prevStructuresRef.current = props.structures;

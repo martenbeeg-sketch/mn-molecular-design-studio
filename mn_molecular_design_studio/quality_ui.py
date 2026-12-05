@@ -32,37 +32,89 @@ def render_progress(run_dir, status, key):
     progress()
 
 
-def render_native_ligand_poses(run_dir, key, *, candidate_id=None):
-    from mn_molecular_design_studio.md_results_ui import render_classified_interactions
+def _read_pose_artifact(root, relative, label, max_bytes):
+    from mn_molecular_design_studio.md_artifacts import safe_artifact_path
 
-    root = Path(run_dir)
-    batch = _read(root / "artifacts/analysis/batch_manifest.json")
-    paths = {}
+    try:
+        path = safe_artifact_path(root, relative)
+        if path.stat().st_size <= max_bytes:
+            return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def remote_pose_artifact_loader(job_id, token):
+    from mn_molecular_design_studio.cluster.ui import _fetch_remote_artifact_bytes
+
+    def load(relative, label, max_bytes):
+        content = _fetch_remote_artifact_bytes(job_id, relative, token,
+            f"ligand-analysis-artifact-{job_id}-{relative}", label, max_bytes=max_bytes)
+        return content.decode("utf-8", errors="replace") if content is not None else None
+    return load
+
+
+def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, source_digest=None, artifact_loader=None):
+    from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
+    from mn_molecular_design_studio.ligand_pose_interactions_ui import render_pose_interactions
+
+    if method not in POSE_METHODS:
+        return False
+    root = Path(run_dir).resolve() if run_dir else None
+    read = artifact_loader or (lambda path, label, limit: _read_pose_artifact(root, path, label, limit))
+    payload = read("artifacts/analysis/batch_manifest.json", "interaction analysis manifest", 16 * 1024 * 1024)
+    if payload is None:
+        return False
+    try:
+        batch = json.loads(payload)
+    except ValueError:
+        return False
+    if not isinstance(batch, dict) or (batch.get("tool") or "native_ligand_interactions") != method:
+        return False
+    items = {}
     for item in batch.get("items", []):
         item_id = str(item.get("id") or "")
         if not item_id.startswith("item_") or not item_id[5:].isdigit():
             continue
         if candidate_id is not None and str(item.get("candidate_id")) != str(candidate_id):
             continue
-        path = root / "artifacts/analysis" / item_id / "ligand_interactions.json"
-        if path.is_file():
-            paths[item_id] = (str(item.get("candidate_id") or item_id), path)
-    if not paths:
-        return
-    item_id = next(iter(paths)) if len(paths) == 1 else st.selectbox(
-        "Analyzed pose", list(paths), format_func=lambda value: paths[value][0], key=key + "-native-ligand-pose")
-    _label, path = paths[item_id]
-    report = _read(path)
-    if report:
-        pair_path = path.with_name("ligand_atom_pairs.csv")
-        ligand_path = root / "artifacts/input" / item_id / "selected_ligand.pdb"
-        try:
-            pairs = pair_path.read_text(encoding="utf-8") if pair_path.is_file() else ""
-            ligand = ligand_path.read_text(encoding="utf-8") if ligand_path.is_file() else ""
-        except (OSError, UnicodeError):
-            pairs, ligand = "", ""
-        render_classified_interactions(st, report, pairs_csv=pairs, ligand_pdb=ligand,
-                                       key_prefix=f"{key}-native-ligand-{item_id}")
+        if source_digest and item.get("source_structure_digest") != source_digest:
+            continue
+        items[item_id] = item
+    if not items:
+        return False
+    item_id = next(iter(items)) if len(items) == 1 else st.selectbox(
+        "Analyzed pose", list(items), format_func=lambda value: str(items[value].get("candidate_id") or value),
+        key=key + "-ligand-pose")
+    directory = "artifacts/analysis/" + item_id
+    native = method == "native_ligand_interactions"
+    pair_path = directory + ("/ligand_atom_pairs.csv" if native else "/interactions.csv")
+    pdb_path = (f"artifacts/input/{item_id}/analyzed_complex.pdb" if native
+                else f"{directory}/prepared/{item_id}.complex.pdb")
+    pairs = read(pair_path, "reported ligand contacts", 8 * 1024 * 1024)
+    pdb = read(pdb_path, "analyzed complex coordinates", 8 * 1024 * 1024)
+    if native and (pairs is None or pdb is None):
+        legacy_report = read(directory + "/ligand_interactions.json", "historical ligand analysis", 8 * 1024 * 1024)
+        if legacy_report:
+            from mn_molecular_design_studio.md_results_ui import render_classified_interactions
+
+            try:
+                report = json.loads(legacy_report)
+            except ValueError:
+                return False
+            if isinstance(report, dict) and report:
+                ligand_pdb = read(f"artifacts/input/{item_id}/selected_ligand.pdb", "selected ligand", 256 * 1024)
+                render_classified_interactions(st, report, pairs_csv=pairs or "", ligand_pdb=ligand_pdb or "",
+                                               key_prefix=f"{key}-native-ligand-{item_id}")
+                return True
+    if pairs is None or (pdb is None and artifact_loader):
+        return False
+    ligand_pdb = read(f"artifacts/input/{item_id}/selected_ligand.pdb", "selected ligand", 256 * 1024) if native and not pdb else None
+    item = items[item_id]
+    smiles = item.get("smiles") or (item.get("ligand_identity") or {}).get("smiles") or ""
+    render_pose_interactions(method, pdb or "", pairs, smiles=smiles,
+                             ligand_pdb=ligand_pdb or "", key=f"{key}-{method}-{item_id}")
+    return True
 
 
 def render_contact_maps(run_dir, key):

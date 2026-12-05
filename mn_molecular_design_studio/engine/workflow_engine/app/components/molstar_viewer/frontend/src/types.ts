@@ -50,6 +50,15 @@ export type StructureVisualization = {
     trajectory?: { coordinates_base64: string; format: "xtc" } | null;
     /** User-supplied moving-to-reference rigid transform; never estimated by the viewer. */
     transform_matrix?: number[][] | null;
+    pocket_atoms?: number[] | null;
+    focus_atoms?: number[] | null;
+    interaction_distances?: {
+        atoms: [number, number];
+        color: string;
+        label: string;
+        selected: boolean;
+        dash_length: number;
+    }[] | null;
 };
 
 export type ColorParameters = {

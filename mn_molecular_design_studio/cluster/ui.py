@@ -2931,6 +2931,15 @@ def render_job(reference, user, token, submit):
                                           [], run_dir=Path(directory) if directory else None, user_id=user["id"])
             from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
             render_campaign_context(st, data.get("distributed_campaign_context"))
+            from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
+
+            method = str(row.get("tool") or (data.get("metadata") or {}).get("tool") or "")
+            if method in POSE_METHODS and row.get("status") in {"completed", "succeeded"}:
+                from mn_molecular_design_studio.quality_ui import remote_pose_artifact_loader, render_ligand_pose_results
+
+                if not render_ligand_pose_results(None, method, f"remote-interactions-{jid}",
+                        artifact_loader=remote_pose_artifact_loader(jid, token)):
+                    st.button("Refresh interaction files", key=f"remote-interactions-{jid}-refresh")
             candidates = data.get("results", {}).get("candidates", [])
             from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes
             job_identity = {**(data.get("job") or {}), **row}

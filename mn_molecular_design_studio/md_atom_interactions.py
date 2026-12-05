@@ -14,6 +14,9 @@ INTERACTIONS = {
     "hydrophobic": ("Hydrophobic", "hydrophobic_occupancy", "#b8791c"),
     "water_bridge": ("Water bridge", "water_bridge_occupancy", "#0891b2"),
     "salt_bridge": ("Salt bridge", "salt_bridge_occupancy", "#a855b5"),
+    "halogen_bond": ("Halogen bond", "halogen_bond_occupancy", "#0f766e"),
+    "pi": ("π interaction", "pi_occupancy", "#be185d"),
+    "other": ("Other recorded interaction", "other_occupancy", "#475569"),
 }
 
 
@@ -135,6 +138,7 @@ class InteractionDiagram:
     mapped_residues: int
     atom_mapping_note: str
     atom_rows: tuple[dict, ...]
+    nodes: tuple[tuple[str, float, float, int], ...]
 
 
 def _node_positions(rows, drawing):
@@ -208,11 +212,13 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
             control_x = (atom[0] + end_x) / 2 - direction_y / distance * bend
             control_y = (atom[1] + end_y) / 2 + direction_x / distance * bend
             color = INTERACTIONS[kind][2]
+            distance_only = (row["atom_endpoints"].get(kind) or {}).get("evidence") in {"distance_only", "distance only"}
+            dash = "8 6" if kind == "hydrogen_bond" and distance_only else "5 4"
             measure = "" if pose else f" {occupancy:.1%} residue occupancy"
             title = escape(f'{row["residue"]} · {INTERACTIONS[kind][0]}{measure} · ligand atom {name}')
             parts.append(f'<path data-ligand-atom="{escape(name)}" data-residue="{escape(row["residue"])}" '
                 f'd="M {atom[0]:.2f},{atom[1]:.2f} Q {control_x:.2f},{control_y:.2f} {end_x:.2f},{end_y:.2f}" '
-                f'stroke="{color}" stroke-width="{1.2 + 2.5 * occupancy:.2f}" stroke-dasharray="5 4" opacity="0.72" fill="none"><title>{title}</title></path>')
+                f'stroke="{color}" stroke-width="{1.2 + 2.5 * occupancy:.2f}" stroke-dasharray="{dash}" opacity="0.72" fill="none"><title>{title}</title></path>')
     if drawing:
         parts.append(drawing.svg)
     else:
@@ -252,7 +258,8 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         **({INTERACTIONS[kind][0]: ligand_atom(row, kind) for kind in row["occupancies"]} if pose else
            {INTERACTIONS[kind][0] + " residue occupancy (%)": 100 * value for kind, value in row["occupancies"].items()})}
         for row in selected)
-    return InteractionDiagram("".join(parts), len(selected), eligible, drawing is not None, mapped, note, atom_rows)
+    nodes = tuple((row["residue"], float(x), float(y), radius) for row, (x, y) in zip(selected, positions))
+    return InteractionDiagram("".join(parts), len(selected), eligible, drawing is not None, mapped, note, atom_rows, nodes)
 
 
 def render_interaction_diagram(st, structural, *, ligand_smiles="", ligand_pdb="", atom_source_note="", ligand_label="Ligand", key_prefix="md", scope="Selected production segment"):

@@ -143,6 +143,9 @@ class StructureVisualization:
     docking_box: dict | None = None
     trajectory: dict | None = None
     transform_matrix: list[list[float]] | None = None
+    pocket_atoms: list[int] | None = None
+    focus_atoms: list[int] | None = None
+    interaction_distances: list[dict] | None = None
 
     def __post_init__(self):
         if self.transform_matrix is not None:

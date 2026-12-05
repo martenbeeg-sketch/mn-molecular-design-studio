@@ -320,7 +320,13 @@ def _render_details(database, user, cache, index, entry):
         st.caption("Refolded validation model · generated coordinates remain attached for comparison. Scores belong to their recorded model.")
     elif expects_refolded_model(record):
         st.warning("Only the generated model is saved for this result. Refolding scores exist, but the refolded coordinates have not been recovered; this model is not a substitute.")
-    _render_structure(database, user, record, entry["structure_id"])
+    chosen = _render_structure(database, user, record, entry["structure_id"])
+    structure = next((item for item in record["structures"] if item["id"] == chosen), None)
+    if structure:
+        from mn_molecular_design_studio.saved_ligand_interactions_ui import render_saved_interactions
+
+        render_saved_interactions(database, user, structure["group_id"], record["id"], chosen,
+                                  key="data-browser", read_only=read_only_workspace())
     cohort = design_subject(index, result)
     if cohort:
         cohort_results = cache.get_results(database, index, cohort, include_metrics=True)

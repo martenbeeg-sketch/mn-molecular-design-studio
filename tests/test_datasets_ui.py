@@ -218,7 +218,12 @@ def test_dataset_ligand_analysis_actions_open_the_exact_structure_and_run(databa
     assert not app.exception
     assert all(button.key != "dataset-ligand-results-" + other_analysis for button in app.button)
     app.button(key="dataset-ligand-results-" + analysis).click().run()
-    assert app.session_state["selected-job-reference"] == "analysis/saved-run"
+    assert not app.exception
+    assert app.button(key=f"dataset-{analysis}-run").label == "Open analysis run"
+    from mn_molecular_design_studio.saved_ligand_interactions_ui import saved_interaction_links
+
+    links = saved_interaction_links(database, USER, group_id, molecule_id, structure_id)
+    assert [link["reference"] for link in links] == ["analysis/saved-run"]
     app.button(key="dataset-ligand-analysis-" + structure_id).click().run()
     assert not app.exception
     assert app.session_state["complex-analysis-open"] == {
