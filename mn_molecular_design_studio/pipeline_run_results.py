@@ -15,6 +15,20 @@ PREVIEW_BYTES = 8 * 1024 * 1024
 INLINE_CANDIDATE_BYTES = 4 * 1024 * 1024
 
 
+def docked_pose_shortlist_path(run_dir):
+    """Find a ranked output as soon as the pipeline writes it."""
+    from mn_molecular_design_studio.docked_pose_shortlist import SHORTLIST_CSV
+
+    root = Path(run_dir).resolve()
+    try:
+        path = (root / SHORTLIST_CSV).resolve(strict=True)
+        if path.is_relative_to(root) and path.is_file() and path.stat().st_size:
+            return path
+    except OSError:
+        pass
+    return None
+
+
 def has_large_candidate_collection(run_dir):
     try:
         return candidates_jsonl_path(run_dir).stat().st_size >= INLINE_CANDIDATE_BYTES

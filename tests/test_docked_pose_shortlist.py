@@ -4,6 +4,53 @@ from mn_molecular_design_studio.docked_pose_shortlist import check_selection, pa
 from mn_molecular_design_studio.pipeline_graph import new_graph, validate_graph
 
 
+def test_ranked_csv_is_available_before_pipeline_completion(tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    from mn_molecular_design_studio.docked_pose_shortlist import SHORTLIST_CSV, write_shortlist_csv
+    from mn_molecular_design_studio.pipeline_run_results import docked_pose_shortlist_path
+
+    assert docked_pose_shortlist_path(tmp_path) is None
+    (tmp_path / SHORTLIST_CSV).parent.mkdir()
+    write_shortlist_csv(tmp_path, [{
+        "candidate_id": "pose-1", "raw_metadata": {"compound_id": "compound-1"},
+        "metrics": {"shortlist_rank": 1, "shortlist_selected": True},
+    }])
+    path = docked_pose_shortlist_path(tmp_path)
+    assert path == tmp_path / SHORTLIST_CSV
+    app = AppTest.from_string(f"""
+from pathlib import Path
+from mn_molecular_design_studio.pipeline_run_results_ui import render_docked_pose_shortlist
+render_docked_pose_shortlist(Path({str(path)!r}), 'shortlist-test')
+""").run()
+    assert not app.exception
+    assert app.dataframe[0].value["Compound"].tolist() == ["compound-1"]
+    assert app.get("download_button")[0].label == "Download all ranked poses (CSV)"
+
+
+def test_rank_verification_checks_shared_references_once_per_pass(tmp_path, monkeypatch):
+    from mn_molecular_design_studio import cache_provenance
+
+    complex_path = tmp_path / "pose.pdb"
+    complex_path.write_text("original")
+    manifest = tmp_path / "batch.jsonl"
+    manifest.write_text('{"complex_pdb":"pose.pdb"}\n')
+    digested = []
+    digest_file = cache_provenance.file_digest
+
+    def record_hash(path):
+        digested.append(path)
+        return digest_file(path)
+
+    monkeypatch.setattr(cache_provenance, "file_digest", record_hash)
+    records = ({"manifest": str(manifest)} for _ in range(500))
+    result = cache_provenance.referenced_files({"manifest": str(manifest)}, records=records)
+    assert digested == [manifest, complex_path]
+    complex_path.write_text("changed")
+    changed = cache_provenance.referenced_files({"manifest": str(manifest)})
+    assert result[str(complex_path)] != changed[str(complex_path)]
+
+
 def test_template_saves_inputs_before_cutoffs_are_known():
     graph = new_graph("docked_pose_shortlist")
     node = next(node for node in graph["nodes"] if node["id"] == "docked_pose_source")

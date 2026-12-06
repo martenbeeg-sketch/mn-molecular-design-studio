@@ -1528,12 +1528,14 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
             node_states.setdefault(node_id, {})['partial'] = True
         from mn_molecular_design_studio.cache_provenance import referenced_files
         from mn_molecular_design_studio.candidate_execution import data_hashes
-        hash_files = (lambda value, **_: data_hashes(value)) if output.get("candidate_set_manifest") else referenced_files
-        output["content_manifest"] = {**output.get("content_manifest", {}), **hash_files({k: output.get(k) for k in
-            ("candidates_jsonl", "review_candidates_jsonl", "candidate_set_manifest", "target", "molecule_task", "analysis_runs", "analysis_run", "port_outputs")}, base=output.get("run_dir"))}
-        if output.get("candidates_jsonl"):
-            for candidate in candidate_sets.iter_candidates(output):
-                output["content_manifest"].update(hash_files(candidate, base=output.get("run_dir")))
+        references = {k: output.get(k) for k in (
+            "candidates_jsonl", "review_candidates_jsonl", "candidate_set_manifest", "target",
+            "molecule_task", "analysis_runs", "analysis_run", "port_outputs",
+        )}
+        records = candidate_sets.iter_candidates(output) if output.get("candidates_jsonl") else ()
+        checksums = (data_hashes(references, records=records) if output.get("candidate_set_manifest")
+                     else referenced_files(references, base=output.get("run_dir"), records=records))
+        output["content_manifest"] = {**output.get("content_manifest", {}), **checksums}
         if output.get("review_candidates_jsonl"):
             output["review_digest"] = file_digest(Path(output["review_candidates_jsonl"]))
         output["fingerprint"] = fingerprint(key, {"candidate_digest": file_digest(Path(output["candidates_jsonl"])),
@@ -1739,7 +1741,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         complete(node_id, output, fingerprint(kind, params, []), "skipped")
                         progressed = True; continue
                     if kind == "docked_pose_rank":
-                        from mn_molecular_design_studio.docked_pose_shortlist import assessment_table, rank, rank_evidence
+                        from mn_molecular_design_studio.docked_pose_shortlist import rank, rank_evidence, write_shortlist_csv
 
                         collections = [(nodes[edge["source"]]["data"]["kind"], _absolute_candidates(item))
                                        for edge, item in zip(input_edges, upstream) if not item.get("disabled")]
@@ -1751,10 +1753,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             rows = rank(collections, params["shortlist_limit"], params["contact_rule_method"])
                         output = _local_source(parent, node_id, rows, source.get("target"))
                         if collections and collections[0][0] == "docked_pose_assess":
-                            import pandas as pd
-
-                            table = parent / "artifacts" / "docked_pose_shortlist.csv"
-                            pd.DataFrame(assessment_table(rows)).to_csv(table, index=False)
+                            write_shortlist_csv(parent, rows)
                         complete(node_id, output, fingerprint(kind, params, [item["fingerprint"] for item in upstream]))
                         progressed = True; continue
                     if kind == "run_source":

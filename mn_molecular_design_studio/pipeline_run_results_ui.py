@@ -12,6 +12,32 @@ def _status(value):
     return str(value or "unknown").replace("_", " ").capitalize()
 
 
+def render_docked_pose_shortlist(path, key):
+    columns = {
+        "shortlist_rank": "Rank",
+        "compound_id": "Compound",
+        "shortlist_status": "Status",
+        "shortlist_selected": "Selected for MD",
+        "vina_score": "Vina score (kcal/mol)",
+        "rosetta_ligand_interface_reu": "Rosetta interface energy (REU)",
+        "posebusters_passed_all": "PoseBusters passed",
+        "shortlist_preferred_contacts_matched": "Preferred contacts matched",
+        "pharmit_fraction_matched": "Pharmit feature fraction",
+    }
+    st.subheader("Docked pose shortlist")
+    try:
+        preview = pd.read_csv(path, usecols=lambda name: name in columns, nrows=pipeline_run_results.PREVIEW_LIMIT)
+    except (OSError, ValueError, UnicodeError) as exc:
+        st.warning(f"Could not read the shortlist preview. {exc}")
+    else:
+        visible = preview[[name for name in columns if name in preview]].rename(columns=columns)
+        st.dataframe(visible, hide_index=True, width="stretch")
+        if len(preview) == pipeline_run_results.PREVIEW_LIMIT:
+            st.caption(f"Showing the first {len(preview)} ranked poses. The CSV includes all poses and structure references.")
+    st.download_button("Download all ranked poses (CSV)", data=path.read_bytes, file_name=path.name,
+                       mime="text/csv", key=key)
+
+
 def _select_step(click_key, state_key, order):
     index = (st.session_state.get(click_key) or {}).get("row")
     if isinstance(index, int) and 0 <= index < len(order):

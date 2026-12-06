@@ -6,12 +6,14 @@ import hashlib
 import math
 from pathlib import Path
 import re
+import tempfile
 
 from mn_molecular_design_studio.evaluations import file_digest
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 
 NAME = "Docked poses to MD shortlist"
 TEMPLATE = "docked_pose_shortlist"
+SHORTLIST_CSV = Path("artifacts/docked_pose_shortlist.csv")
 CONTACT_METHODS = {
     "native_ligand_interactions": "Native Ligand Interactions", "plip": "PLIP", "pandamap": "PandaMap",
 }
@@ -387,3 +389,14 @@ def assessment_table(rows):
                "worker_structure": raw.get("worker_structure"),
                **{f"docking_{key}": value for key, value in raw.get("docking_pose_locator", {}).items()},
                **row["metrics"]}
+
+
+def write_shortlist_csv(run_dir, rows):
+    """Publish the complete ranked table before graph finalization begins."""
+    import pandas as pd
+
+    path = Path(run_dir) / SHORTLIST_CSV
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".shortlist-") as directory:
+        temporary = Path(directory) / path.name
+        pd.DataFrame(assessment_table(rows)).to_csv(temporary, index=False)
+        temporary.replace(path)

@@ -161,7 +161,7 @@ def runs_with_submission_key(root, submission_key):
     return matches
 
 
-def data_hashes(value):
+def data_hashes(value, *, records=()):
     """Hash data artifacts without repeatedly streaming model/reference stores.
 
     Installed model identity belongs to the resolved execution specification and
@@ -204,6 +204,8 @@ def data_hashes(value):
             except (ValueError, UnicodeError):
                 pass
     visit(value)
+    for record in records:
+        visit(record)
     return result
 
 

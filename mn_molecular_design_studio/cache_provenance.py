@@ -14,11 +14,12 @@ def file_digest(path):
     return digest.hexdigest()
 
 
-def referenced_files(value, *, base=None):
+def referenced_files(value, *, base=None, records=()):
     """Hash actual files, including relative references in JSON/YAML conditions.
 
     CSV/FASTA/structures/checkpoints are streamed, never loaded as text tables.
     Directories are not silently treated as immutable checkpoint identities.
+    Streamed records share the same file identities as the initial value.
     """
     result, seen = {}, set()
 
@@ -60,7 +61,10 @@ def referenced_files(value, *, base=None):
                     # A malformed input's bytes still invalidate previous results;
                     # scientific validation remains the adapter's responsibility.
                     pass
-    visit(value, Path(base) if base else None)
+    directory = Path(base) if base else None
+    visit(value, directory)
+    for record in records:
+        visit(record, directory)
     return result
 
 

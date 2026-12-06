@@ -4751,6 +4751,12 @@ def _job_artifact_paths(details: dict) -> list[tuple[dict, Path]]:
                 artifacts.append((item, path))
         except (KeyError, OSError, ValueError):
             continue
+    if details["job"].get("tool") == "visual_pipeline":
+        from mn_molecular_design_studio.pipeline_run_results import docked_pose_shortlist_path
+
+        shortlist = docked_pose_shortlist_path(run_dir)
+        if shortlist is not None and shortlist.is_relative_to(root) and not any(path == shortlist for _, path in artifacts):
+            artifacts.append(({"relative_path": shortlist.relative_to(root).as_posix()}, shortlist))
     return artifacts
 
 
@@ -7349,6 +7355,14 @@ def _render_job_details() -> None:
 
     if results_tab.open is False:
         return
+    from mn_molecular_design_studio.pipeline_run_results import docked_pose_shortlist_path
+
+    shortlist_csv = docked_pose_shortlist_path(run_dir) if is_pipeline else None
+    if shortlist_csv is not None:
+        from mn_molecular_design_studio.pipeline_run_results_ui import render_docked_pose_shortlist
+
+        with results_tab:
+            render_docked_pose_shortlist(shortlist_csv, f"docked-pose-shortlist-{run_id}")
     if foldseek_summary:
         from mn_molecular_design_studio.foldseek_results_ui import render_clustering_results
 
@@ -7620,6 +7634,7 @@ def _render_job_details() -> None:
             []
             if has_dedicated_prediction_results or has_dedicated_surface_results
             else [(item, path) for item, path in artifact_paths if path.suffix.casefold() == ".csv"
+                  and path != shortlist_csv
                   and not (no_final_candidates and path == candidates_path.with_name("final_evidence.csv"))]
         )
         preferred_csv_names = (
@@ -7827,7 +7842,7 @@ def _render_job_details() -> None:
                 if metadata_panel.open:
                     with metadata_panel:
                         render_result_details(st, candidate["raw_metadata"])
-        elif not candidates and not csv_loaded and not has_dedicated_prediction_results and not has_dedicated_surface_results:
+        elif not candidates and not csv_loaded and shortlist_csv is None and not has_dedicated_prediction_results and not has_dedicated_surface_results:
             if ensemble_count:
                 st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
             elif no_final_candidates:
