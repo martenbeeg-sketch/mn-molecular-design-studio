@@ -1337,7 +1337,8 @@ def _cache_valid(output: dict) -> bool:
         path = _path(output["candidates_jsonl"])
         if output.get("review_candidates_jsonl"):
             review_path = _path(output["review_candidates_jsonl"])
-            if output.get("review_digest") != file_digest(review_path):
+            verified_digest = manifest.get(str(review_path.resolve())) or file_digest(review_path)
+            if output.get("review_digest") != verified_digest:
                 return False
         root = _path(output["run_dir"])
         if read_json(root / "metadata.json").get("status") != "completed" or read_json(root / "result.json").get("success") is not True:
@@ -1537,10 +1538,17 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                      else referenced_files(references, base=output.get("run_dir"), records=records))
         output["content_manifest"] = {**output.get("content_manifest", {}), **checksums}
         if output.get("review_candidates_jsonl"):
-            output["review_digest"] = file_digest(Path(output["review_candidates_jsonl"]))
-        output["fingerprint"] = fingerprint(key, {"candidate_digest": file_digest(Path(output["candidates_jsonl"])),
-            "review_digest": output.get("review_digest"), "artifact_digests": sorted(output["content_manifest"].values()),
-            **({'partial_pool': output['partial_pool']} if output.get('partial_pool') else {})}, []) if output.get("candidates_jsonl") else key
+            review_path = _path(output["review_candidates_jsonl"], output.get("run_dir"))
+            output["review_digest"] = checksums.get(str(review_path.resolve())) or file_digest(review_path)
+        output["fingerprint"] = key
+        if output.get("candidates_jsonl"):
+            candidates_path = _path(output["candidates_jsonl"], output.get("run_dir"))
+            candidate_digest = checksums.get(str(candidates_path.resolve())) or file_digest(candidates_path)
+            output["fingerprint"] = fingerprint(key, {
+                "candidate_digest": candidate_digest, "review_digest": output.get("review_digest"),
+                "artifact_digests": sorted(output["content_manifest"].values()),
+                **({'partial_pool': output['partial_pool']} if output.get('partial_pool') else {}),
+            }, [])
         outputs[node_id] = output
         node_states.setdefault(node_id, {}).update(status=status, output=output, fingerprint=key, candidate_count=output.get("candidate_count", 0), completed_at=utc_now())
         if (shared_ledger and shared_campaign.get('objective_type') == 'generated'

@@ -31,8 +31,16 @@ def test_shards_preserve_order_lineage_and_immutable_inputs(tmp_path):
         ce.read_manifest(shards[0])
 
 
-def test_collect_and_aggregate_ignore_completion_order_and_retain_provenance(tmp_path):
+def test_collect_and_aggregate_ignore_completion_order_and_retain_provenance(tmp_path, monkeypatch):
     shards = batches(tmp_path)
+    digest_calls = []
+    digest_file = ce.file_digest
+
+    def count_digest(path):
+        digest_calls.append(Path(path))
+        return digest_file(path)
+
+    monkeypatch.setattr(ce, 'file_digest', count_digest)
     for batch in reversed(shards):
         manifest = ce.read_manifest(batch)
         structure = tmp_path / (batch['batch_id'] + '.pdb'); structure.write_text('structure')
@@ -40,6 +48,8 @@ def test_collect_and_aggregate_ignore_completion_order_and_retain_provenance(tmp
         batch['attempts'] = [dict(worker='worker-1', allocation={'gpu_device': '1'}, software={'image': 'digest'})]
         output = gp._local_source(tmp_path, 'out-' + batch['batch_id'], rows)
         result = ce.collect(batch, output, read_rows=gp._absolute_candidates)
+        assert digest_calls.count(structure) == 1
+        assert all(row['raw_metadata']['candidate_execution']['output_hashes'] == batch['output_hashes'] for row in result)
         path = tmp_path / (batch['batch_id'] + '.json'); path.write_text(json.dumps(result))
         batch['rows_path'] = str(path)
         batch['output_hashes'][str(path)] = ce.file_digest(path)

@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+from functools import cache
 from itertools import islice
 from pathlib import Path
 
@@ -161,7 +162,7 @@ def runs_with_submission_key(root, submission_key):
     return matches
 
 
-def data_hashes(value, *, records=()):
+def data_hashes(value, *, records=(), digest_file=None):
     """Hash data artifacts without repeatedly streaming model/reference stores.
 
     Installed model identity belongs to the resolved execution specification and
@@ -170,6 +171,7 @@ def data_hashes(value, *, records=()):
     """
     from mn_molecular_design_studio.runtime import reference_root
     from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import ARTIFACT_PROVENANCE_KEYS, resolve_stored_path
+    digest_file = digest_file or file_digest
     root = reference_root().resolve()
     seen, result = set(), {}
     scientific = {'.pdb', '.cif', '.mmcif', '.a3m', '.fasta', '.fa', '.sdf', '.mol2', '.pdbqt'}
@@ -192,7 +194,7 @@ def data_hashes(value, *, records=()):
             except (OSError, ValueError):
                 return
             seen.add(path)
-            result[str(path)] = file_digest(path)
+            result[str(path)] = digest_file(path)
             try:
                 if path.suffix == '.json':
                     visit(json.loads(path.read_text()), path.parent)
@@ -337,12 +339,18 @@ def collect(batch, output, *, read_rows):
             manifest['node'], manifest['scientific_key'], sorted(row.get('parents') or []),
             native_id.removeprefix(Path(output['run_dir']).name)]) for row, native_id in zip(rows, native_ids)}
     attempt = batch['attempts'][-1]
+    # Worker outputs are complete. Keep row-level receipts and derive the
+    # batch receipt from them without reading shared files again.
+    digest_file = cache(file_digest)
+    output_hashes = {}
     for row, native_id in zip(rows, native_ids):
         native_parents = list(row.get('parents') or [])
         row['candidate_id'] = mapping[native_id]
         row['parents'] = [mapping.get(v, v) for v in row.get('parents') or []]
         if inputs and native_id not in inputs and not (set(row['parents']) & inputs):
             raise ValueError('Worker result lost its input candidate lineage.')
+        row_hashes = data_hashes(row, digest_file=digest_file)
+        output_hashes.update(row_hashes)
         row.setdefault('raw_metadata', {})['candidate_execution'] = dict(
             batch_id=batch['batch_id'], native_candidate_id=native_id, native_parents=native_parents,
             unit_kind=manifest.get('unit_kind', 'candidate_collection'),
@@ -350,10 +358,10 @@ def collect(batch, output, *, read_rows):
             pipeline=manifest['pipeline'], node=manifest['node'],
             effective_request=manifest['request'], attempts=copy.deepcopy(batch['attempts']),
             worker=attempt.get('worker'), allocation=attempt.get('allocation'),
-            software=attempt.get('software'), hardware=attempt.get('hardware'), output_hashes=data_hashes(row))
+            software=attempt.get('software'), hardware=attempt.get('hardware'), output_hashes=row_hashes)
     batch['source_provenance'] = output.get('source_provenance', {})
     batch['source_run_id'] = output.get('source_run_id')
-    batch['output_hashes'] = data_hashes(rows)
+    batch['output_hashes'] = output_hashes
     accounted = {p for row in rows for p in row.get('parents', [])} | {row['candidate_id'] for row in rows}
     batch['missing_candidate_ids'] = sorted(inputs - accounted)
     expected = manifest.get('expected_outputs_per_input')
