@@ -24,11 +24,13 @@ def _merge_repaired_protein_with_source_heterogens(
     protein_lines = [line for line in repaired_protein.splitlines() if line.startswith("ATOM  ")]
     if not protein_lines:
         raise ValueError("Complex repair returned no protein ATOM records")
+    protein_sites = {line[21:27] for line in protein_lines}
     heterogen_lines = [
         line
         for line in source_complex.splitlines()
         if line.startswith("HETATM")
         and line[17:20].strip().upper() not in {"HOH", "WAT", "DOD", "H2O"}
+        and line[21:27] not in protein_sites
     ]
     headers = [
         line
@@ -90,9 +92,9 @@ def describe_gaps(source: str) -> list[dict]:
 
 
 
-def rebuild_confirmed_gaps(source: str, gaps: list[dict], work_dir: Path):
-    from mn_ligand.workflows.protein_preparation import coordinate_gap_candidates, model_internal_gaps_with_modeller
-    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, observed_chains
+def _confirmed_gap_definitions(source: str, gaps: list[dict]) -> list[dict]:
+    from mn_ligand.workflows.protein_preparation import coordinate_gap_candidates
+    from mn_molecular_design_studio.protein_modelling import observed_chains
 
     observed_chains(source)
     fields = ("chain", "left_resseq", "right_resseq")
@@ -105,6 +107,14 @@ def rebuild_confirmed_gaps(source: str, gaps: list[dict], work_dir: Path):
             raise ValueError("A confirmed gap must match distinct observed flanks in the source PDB.")
         definitions.append({**candidate, "sequence": gap["sequence"],
                             "confirmed": True, "evidence": "User-confirmed missing sequence and coordinate flanks"})
+    return definitions
+
+
+def rebuild_confirmed_gaps(source: str, gaps: list[dict], work_dir: Path):
+    from mn_ligand.workflows.protein_preparation import model_internal_gaps_with_modeller
+    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP
+
+    definitions = _confirmed_gap_definitions(source, gaps)
     modeled, report = model_internal_gaps_with_modeller(
         source, work_dir=work_dir, max_internal_gap=MAX_MODELED_GAP,
         user_gap_definitions=definitions, confirmed_only=True,
@@ -170,6 +180,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     )
     from mn_ligand.workflows.protein_preparation import (
         create_protein_import_job,
+        detect_noncanonical_residues,
         imported_target,
         model_residue_replacements,
         prepared_target,
@@ -179,7 +190,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     from mn_ligand.workflows.terminal_repair import create_terminal_repair_job
 
     from mn_molecular_design_studio.preparation_history import parse_history_text
-    from mn_molecular_design_studio.protein_modelling import observed_chains, parse_options, substitution_sites
+    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, observed_chains, parse_options, substitution_sites
 
     params = json.loads(params_path.read_text(encoding="utf-8"))
     modelling = parse_options(params.get("modelling_options"))
@@ -196,17 +207,35 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     source_ref = imported_target(import_job)
     repair_job = None
     repair_report: dict[str, Any] = {"enabled": False, "reason": "Repair was disabled"}
+    confirmed_gaps = modelling.get("gaps", [])
     if bool(params.get("repair", True)):
+        gap_definitions = None
+        replacements = None
+        map_modified = bool(params.get("map_modified_residues", True))
+        max_internal_gap = int(params.get("max_internal_gap", 15))
+        if confirmed_gaps:
+            gap_definitions = _confirmed_gap_definitions(source_data, confirmed_gaps)
+            max_internal_gap = max(max_internal_gap, MAX_MODELED_GAP)
+            if map_modified:
+                # MODELLER needs canonical template residues before it can fill gaps.
+                replacements = [
+                    {"key": site["key"], "target": site["suggested_target"]}
+                    for site in detect_noncanonical_residues(source_data)
+                    if site["suggested_target"]
+                ]
         repair_job, native_payload = run_protein_cleaning_job(
             import_job.run_id,
             image="mn-md:cu128",
             use_gpu=False,
-            map_modified_residues=bool(params.get("map_modified_residues", True)),
+            map_modified_residues=map_modified,
             skip_terminal_missing_residues=bool(params.get("skip_terminal_missing_residues", True)),
-            max_internal_gap=int(params.get("max_internal_gap", 15)),
+            max_internal_gap=max_internal_gap,
             refine_rebuilt_positions=bool(params.get("refine_rebuilt_positions", True)),
             preserve_original_backbone=bool(params.get("preserve_original_backbone", False)),
             preserve_nonwater_heterogens=False,
+            noncanonical_replacements=replacements,
+            internal_gap_definitions=gap_definitions,
+            confirmed_gaps_only=bool(gap_definitions),
         )
         if repair_job.status != "completed" or not native_payload.get("success"):
             raise RuntimeError(
@@ -302,9 +331,9 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
         extension_report = dict(extension_job.result)
 
     gap_report = {"enabled": False}
-    if modelling.get("gaps"):
+    if confirmed_gaps and repair_job is None:
         complex_data, gap_report = rebuild_confirmed_gaps(
-            complex_data, modelling["gaps"], output_dir / "confirmed_gaps",
+            complex_data, confirmed_gaps, output_dir / "confirmed_gaps",
         )
     loop_report = {"enabled": False}
     if "loop" in modelling:

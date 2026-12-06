@@ -1605,6 +1605,7 @@ def run_protein_cleaning_job(
     preserve_nonwater_heterogens: bool = False,
     noncanonical_replacements: list[dict[str, str]] | None = None,
     internal_gap_definitions: list[dict[str, Any]] | None = None,
+    confirmed_gaps_only: bool = False,
 ) -> tuple[JobRecord, dict[str, Any]]:
     source_job = load_protein_import_job(import_run_id)
     source_ref = imported_target(source_job)
@@ -1668,6 +1669,7 @@ def run_protein_cleaning_job(
             max_internal_gap=int(max_internal_gap),
             model_count=10,
             user_gap_definitions=internal_gap_definitions,
+            confirmed_only=confirmed_gaps_only,
         )
     else:
         gap_report["reason"] = (
@@ -1675,6 +1677,9 @@ def run_protein_cleaning_job(
             "resolved explicitly first"
         )
         gap_report["unresolved_noncanonical"] = unresolved_noncanonical
+    if confirmed_gaps_only and len(gap_report["modeled_gaps"]) != len(internal_gap_definitions or []):
+        error = "MODELLER did not rebuild every confirmed gap before protein cleanup."
+        return _fail_cleaning_job(run_dir, metadata, error, returncode=None), {"success": False, "error": error}
     cleaning_source_path = run_dir / "artifacts" / "modeller" / "repaired_source.pdb"
     cleaning_source_path.parent.mkdir(parents=True, exist_ok=True)
     cleaning_source_path.write_text(working_data)
@@ -1834,7 +1839,7 @@ def run_protein_cleaning_job(
                 cleaning_source_path,
                 "modeller_repaired_complex",
                 role="intermediate",
-                metadata={"noncanonical_replacements": list(noncanonical_replacements)},
+                metadata={"noncanonical_replacements": list(noncanonical_replacements or [])},
             )
         )
     write_artifact_manifest(
