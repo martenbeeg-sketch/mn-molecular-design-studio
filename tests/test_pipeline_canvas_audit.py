@@ -132,7 +132,10 @@ render_capabilities('cap', lambda _: None)
     assert 'data-engine="tile_binderscope"' in app.text[0].value
     assert 'data-engine="plip"' not in app.text[0].value
     app.selectbox(key="cap-analysis-task").set_value("Protein–ligand pose analysis").run()
-    assert set(re.findall(r'data-engine="([^"]+)"', app.text[0].value)) == {"native_ligand_interactions", "plip", "pandamap", "posebusters"}
+    assert set(re.findall(r'data-engine="([^"]+)"', app.text[0].value)) == {
+        "native_ligand_interactions", "plip", "pandamap", "posebusters",
+        "pharmit_pose_match", "ligand_pose_assessment",
+    }
     app.selectbox(key="cap-analysis-task").set_value("MD trajectory analysis").run()
     assert 'data-engine="md_analysis"' in app.text[0].value
     assert "radius of gyration" in app.text[0].value
