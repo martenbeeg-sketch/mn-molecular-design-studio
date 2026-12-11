@@ -1,5 +1,6 @@
 """Campaign-wide results, independent of the underlying docking batch jobs."""
 import math
+from pathlib import Path
 
 import streamlit as st
 
@@ -161,6 +162,42 @@ def render_summary(payload, metrics, *, name, status, preview=True):
             st.caption(f"{name}: {path}")
 
 
+def render_shortlist_preview(run_dir, user):
+    from mn_molecular_design_studio.screening_queries import retained_pose_shortlist
+    path = Path(run_dir)
+    key = "screening-shortlist:" + str(path)
+    with st.expander("Preview chemical clusters"):
+        with st.form(key):
+            left, right = st.columns(2)
+            with left:
+                pool = st.number_input("Ranked compounds to consider", min_value=1, max_value=200000, value=10000)
+                members = st.number_input("Candidates per cluster", min_value=1, max_value=10, value=3)
+            with right:
+                count = st.number_input("Clusters to show", min_value=1, max_value=100, value=25)
+                similarity = st.number_input("Tanimoto similarity", min_value=0.01, max_value=1.0, value=0.60, step=0.05)
+            score = st.text_input("Maximum native score (optional)")
+            submit = st.form_submit_button("Preview shortlist")
+        if submit:
+            st.session_state.pop(key, None)
+            try:
+                st.session_state[key] = retained_pose_shortlist(path, user, pool_limit=pool, cluster_limit=count,
+                    members_per_cluster=members, similarity=similarity, score_max=float(score) if score.strip() else None)
+            except (ValueError, OSError, PermissionError) as error:
+                st.error(str(error))
+        preview = st.session_state.get(key)
+        if preview:
+            if not preview["clusters"]:
+                st.info("No retained compounds matched these settings.")
+                return
+            st.caption(f'{preview["pool_count"]:,} unique compounds considered.')
+            st.dataframe([{"Cluster": cluster["cluster"], "Members in pool": cluster["size_in_pool"],
+                           "Compound": member["compound_id"], "Run rank": member["rank"],
+                           "Native score": member["score"], "Similarity to leader": member["similarity_to_leader"],
+                           "Retained pose": "Available" if member["pose_available"] else "Missing"}
+                          for cluster in preview["clusters"] for member in cluster["members"]],
+                         hide_index=True, width="stretch")
+
+
 def render_local_results(run_dir, user, result, *, name, status):
     from mn_molecular_design_studio.bulk_screening_results import external_results
     from mn_molecular_design_studio.molecular_database_results_ui import _render_external_screening_results
@@ -168,3 +205,5 @@ def render_local_results(run_dir, user, result, *, name, status):
     render_summary(payload, result.get("metrics") or {}, name=name, status=status, preview=False)
     if payload:
         _render_external_screening_results(run_dir, user)
+        if status == "completed":
+            render_shortlist_preview(run_dir, user)

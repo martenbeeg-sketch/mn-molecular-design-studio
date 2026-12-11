@@ -42,6 +42,15 @@ class ScreeningQuery(Contract):
     compound_ids: list[str] = Field(default_factory=list, max_length=1000)
 
 
+class ScreeningShortlist(Contract):
+    pool_limit: int = Field(default=10000, ge=1, le=200000, strict=True)
+    cluster_limit: int = Field(default=25, ge=1, le=100, strict=True)
+    members_per_cluster: int = Field(default=3, ge=1, le=10, strict=True)
+    similarity: float = Field(default=0.6, gt=0, le=1, allow_inf_nan=False)
+    score_min: float | None = Field(default=None, allow_inf_nan=False)
+    score_max: float | None = Field(default=None, allow_inf_nan=False)
+
+
 class FinalImport(Contract):
     # An empty body is an explicit Results-only no-op. A positive ranked limit
     # or a nonempty exact-ID list is a curation action supplied by the caller.
@@ -249,6 +258,11 @@ def install(app, current_user, admin_user, *, validate_paths):
     def screening_search(task_group: str, run_id: str, payload: ScreeningQuery, user=Depends(current_user)):
         from mn_molecular_design_studio.screening_queries import query_results
         return call(query_results, run(task_group, run_id, user), user, **payload.model_dump())
+
+    @router.post("/screening/{task_group}/{run_id}/shortlist-preview")
+    def screening_shortlist(task_group: str, run_id: str, payload: ScreeningShortlist, user=Depends(current_user)):
+        from mn_molecular_design_studio.screening_queries import retained_pose_shortlist
+        return call(retained_pose_shortlist, run(task_group, run_id, user), user, **payload.model_dump())
 
     @router.get("/screening/{task_group}/{run_id}/files/{kind}")
     def screening_file(task_group: str, run_id: str, kind: str, user=Depends(current_user)):

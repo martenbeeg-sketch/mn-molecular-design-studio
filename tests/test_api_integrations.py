@@ -432,6 +432,56 @@ def screening_run(data, count=11):
     return run
 
 
+def test_screening_shortlist_preview_is_bounded_and_preserves_the_run(api_data):
+    run = screening_run(api_data)
+    folder = run / "artifacts/active_learning"
+    retained = folder / "retained_poses"
+    retained.mkdir()
+    pose = retained / "top.pdbqt"
+    pose.write_text("pose")
+    scores = folder / "docking_scores.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"compound_id": "first", "smiles": "CCC", "score": -15.0,
+         "pose_path": pose.relative_to(run).as_posix()},
+        {"compound_id": "second", "smiles": "CCC", "score": -14.0,
+         "pose_path": pose.relative_to(run).as_posix()},
+    ]), scores)
+    previous = scores.read_bytes()
+    path = "/api/v1/screening/campaign/api-screening/shortlist-preview"
+    response = api_data["client"].post(path, json={"cluster_limit": 3})
+    assert response.status_code == 200, response.text
+    assert response.json()["pool_count"] == 1
+    assert response.json()["clusters"][0]["members"][0]["compound_id"] == "first"
+    assert api_data["client"].post(path, json={"cluster_limit": 101}).status_code == 422
+    assert scores.read_bytes() == previous
+
+
+def test_mcp_shortlist_preview_obeys_screening_run_permissions(api_data):
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    from mn_molecular_design_studio.api_client import StudioClient
+    from mn_molecular_design_studio.mcp_server import create_server
+
+    run = screening_run(api_data)
+    scores = run / "artifacts/active_learning/docking_scores.parquet"
+    table = pq.read_table(scores)
+    pq.write_table(table.append_column("pose_path", pa.array([""] * table.num_rows)), scores)
+    request = {"task_group": "campaign", "run_id": run.name, "pool_limit": 10}
+
+    async def check():
+        for actor, permitted in (("admin", True), ("other", False)):
+            studio = StudioClient("http://studio.test", token=api_data[f"{actor}_token"],
+                                  transport=httpx.ASGITransport(app=api_data["app"]))
+            async with Client(create_server(studio)) as client:
+                response = await client.call_tool("preview_screening_shortlist", request)
+                assert response.is_error == (not permitted), response.content
+                if permitted:
+                    assert response.structured_content["clusters"] == []
+
+    asyncio.run(check())
+
+
 def test_private_upload_retains_extension_and_never_imports_compounds(api_data):
     from mn_molecular_design_studio import api_files
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
@@ -1216,6 +1266,7 @@ def test_tool_connection_map_through_rest_and_mcp(api_data):
             handoffs = response.structured_content["items"]
             assert {row["target"] for row in handoffs if row["source"] == "ligand.docking.vina"} == {
                 "analysis.native_ligand_interactions", "analysis.plip", "analysis.pandamap", "analysis.posebusters",
+                "analysis.ligand_pose_assessment",
             }
             assert any(row["source"] == "ligand.generation.lddm" and row["target"] == "ligand.docking.vina"
                        for row in handoffs)

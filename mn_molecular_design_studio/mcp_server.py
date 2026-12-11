@@ -268,6 +268,17 @@ def create_server(client=None):
         """Get completed rounds, pose retention counts and cutoffs, and convergence criteria."""
         return await call(ctx, "GET", f"/api/v1/screening/{segment(task_group)}/{segment(run_id)}")
 
+    @server.tool(annotations=read)
+    async def preview_screening_shortlist(task_group: str, run_id: str, ctx: Context, pool_limit: int = 10000,
+                                          cluster_limit: int = 25, members_per_cluster: int = 3,
+                                          similarity: float = 0.6, score_min: float | None = None,
+                                          score_max: float | None = None) -> dict[str, Any]:
+        """Preview ranked compounds per chemical cluster in a screening run. Does not analyze poses or import compounds."""
+        return await call(ctx, "POST", f"/api/v1/screening/{segment(task_group)}/{segment(run_id)}/shortlist-preview",
+                          body={"pool_limit": pool_limit, "cluster_limit": cluster_limit,
+                                "members_per_cluster": members_per_cluster, "similarity": similarity,
+                                "score_min": score_min, "score_max": score_max})
+
     @server.tool(annotations=write)
     async def import_final_shortlist(task_group: str, run_id: str, ctx: Context, limit: int = 0,
                                      selected_compound_ids: list[str] | None = None) -> dict[str, Any]:

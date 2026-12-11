@@ -87,3 +87,89 @@ def _page(rows, offset, limit, total, filtered, columns):
             "next_offset": offset + limit if has_more else None,
             "total": None if filtered else total, "source_total": total,
             "ranking": "cumulative docking score order", "columns": ["rank", *columns]}
+
+
+def retained_pose_shortlist(run_dir, user, *, pool_limit=10000, cluster_limit=25,
+                            members_per_cluster=3, similarity=0.6, score_min=None, score_max=None):
+    """Preview score-ordered Tanimoto clusters while keeping exact pose references."""
+    import pyarrow.parquet as pq
+    from rdkit import Chem, DataStructs
+    from rdkit.Chem import rdFingerprintGenerator
+
+    for name, value, maximum in (("Ranked pool", pool_limit, 200000),
+                                 ("Cluster count", cluster_limit, 100),
+                                 ("Members per cluster", members_per_cluster, 10)):
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError(f"{name} must be between 1 and {maximum}.")
+    if not math.isfinite(similarity) or not 0 < similarity <= 1:
+        raise ValueError("Tanimoto similarity must be greater than zero and at most one.")
+    if any(value is not None and not math.isfinite(value) for value in (score_min, score_max)):
+        raise ValueError("Score cutoffs must be finite.")
+    if score_min is not None and score_max is not None and score_min > score_max:
+        raise ValueError("Minimum score cannot exceed maximum score.")
+
+    path = result_file(run_dir, user, "scores")
+    source = Path(run_dir).resolve()
+    if not path.resolve().is_relative_to(source):
+        raise FileNotFoundError("The screening score table is outside this run.")
+    parquet = pq.ParquetFile(path)
+    score_key = "score" if "score" in parquet.schema.names else "best_score"
+    fields = ["compound_id", "canonical_isomeric_smiles", "smiles", "pose_path", score_key, "score_units", "score_field"]
+    columns = [name for name in fields if name in parquet.schema.names]
+    if not {"compound_id", "pose_path", score_key}.issubset(columns):
+        raise ValueError("The saved screening table does not identify retained poses and scores.")
+    generator = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=1024, includeChirality=True,
+        atomInvariantsGenerator=rdFingerprintGenerator.GetMorganFeatureAtomInvGen())
+    rows, fingerprints, seen = [], [], set()
+    excluded_identity = 0
+    rank = 0
+    for batch in parquet.iter_batches(batch_size=2048, columns=columns):
+        for row in batch.to_pylist():
+            rank += 1
+            if not row.get("pose_path"):
+                continue
+            score = row.get(score_key)
+            if not isinstance(score, (int, float)) or not math.isfinite(score):
+                continue
+            if (score_min is not None and score < score_min) or (score_max is not None and score > score_max):
+                continue
+            molecule = Chem.MolFromSmiles(row.get("canonical_isomeric_smiles") or row.get("smiles") or "")
+            if molecule is None or not molecule.GetNumHeavyAtoms() or not row.get("compound_id"):
+                excluded_identity += 1
+                continue
+            identity = Chem.MolToSmiles(molecule, isomericSmiles=True)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            rows.append({**row, "rank": rank, "canonical_isomeric_smiles": identity, "score": float(score)})
+            fingerprints.append(generator.GetFingerprint(molecule))
+            if len(rows) == pool_limit:
+                break
+        if len(rows) == pool_limit:
+            break
+
+    remaining = list(range(len(rows)))
+    clusters = []
+    retained_root = (path.parent / "retained_poses").resolve()
+    while remaining and len(clusters) < cluster_limit:
+        indices = remaining
+        leader = indices[0]
+        matches = DataStructs.BulkTanimotoSimilarity(fingerprints[leader], [fingerprints[i] for i in indices])
+        members, remaining = [], []
+        # A compound belongs to the first compatible leader in docking order.
+        for index, coefficient in zip(indices, matches, strict=True):
+            if coefficient >= similarity:
+                members.append((index, coefficient))
+            else:
+                remaining.append(index)
+        preview = []
+        for index, coefficient in members[:members_per_cluster]:
+            row = rows[index]
+            pose = (source / row["pose_path"]).resolve()
+            available = retained_root.is_relative_to(source) and pose.is_relative_to(retained_root) and pose.is_file()
+            preview.append({**row, "pose_path": pose.relative_to(source).as_posix() if available else "",
+                            "pose_available": available, "similarity_to_leader": coefficient})
+        clusters.append({"cluster": len(clusters) + 1, "size_in_pool": len(members), "members": preview})
+    return {"pool_count": len(rows), "unassigned_count": len(remaining), "excluded_unresolved_identity": excluded_identity,
+            "similarity": similarity, "fingerprint": "Morgan feature, radius 2, 1024 bits, chirality",
+            "ranking": "recorded order within one screening run", "clusters": clusters}
