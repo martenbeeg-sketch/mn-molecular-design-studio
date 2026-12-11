@@ -435,11 +435,18 @@ for _key, _profile in QUALITY_TOOLS.items():
             field("contact_rule_method", "Evaluate contact rules with", "native_ligand_interactions", kind="select",
                   options=["native_ligand_interactions", "plip", "pandamap"]),
         ])
+    if _key == "ligand_pose_assessment":
+        _fields.extend((
+            field("buried_polar_atoms", "Buried unsatisfied polar atoms", True, kind="boolean"),
+            field("torsions", "Torsion preferences (RDKit)", False, kind="boolean",
+                  help="Report per-bond penalties from RDKit's experimental torsion profiles and list unmeasured bonds."),
+        ))
     _description = ("Run FastRelax, PoseBusters and the selected interaction analyses on each batch’s workstation. "
                     "Return ranking measurements and references to worker-local artifacts." if _key == "docked_pose_assess"
-                    else "Analyze one collection as a batch; retain all candidates and their per-item outcomes.")
+                    else _profile.get("description", "Analyze one collection as a batch; retain all candidates and their per-item outcomes."))
     NODE_CATALOG[_key] = _spec(_key, _profile["name"], "Analysis", _description,
-        accepts=["sequence", "prediction", "candidates"], output="prediction", workflow="analysis." + _key, fields=_fields, color="#9a7854")
+        accepts=["prediction", "candidates"] if _key == "ligand_pose_assessment" else ["sequence", "prediction", "candidates"],
+        output="prediction", workflow="analysis." + _key, fields=_fields, color="#9a7854")
 
 
 NODE_CATALOG.update({
@@ -2454,6 +2461,9 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         from mn_molecular_design_studio.candidate_sets import KINDS, validate_settings
         if kind in KINDS:
             validate_settings(kind, nodes[node_id]["data"]["params"])
+        if kind == "ligand_pose_assessment":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_pose_assessment import validate_options
+            validate_options(nodes[node_id]["data"]["params"])
         if kind == "filter":
             from mn_molecular_design_studio.candidate_selection import selection_policy
             selection_policy(nodes[node_id]["data"]["params"])

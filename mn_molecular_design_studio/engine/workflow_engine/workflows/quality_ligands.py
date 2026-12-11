@@ -392,7 +392,7 @@ def prepared_pdbqt_smiles(path, source_smiles):
     return prepared
 
 
-def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction_context=False):
+def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction_context=False, verify_ligand_identity=False):
     """Select exactly one ligand, then match its graph to the declared SMILES.
 
     Ambiguous complexes and failed topology assignment are explicit failures;
@@ -426,7 +426,7 @@ def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction
     explicit_ligand_pose = source.suffix.lower() in {".sdf", ".mol"}
     if not isinstance(smiles, str):
         smiles = ""
-    if not smiles and not (keep_interaction_context and explicit_ligand_pose):
+    if not smiles and (verify_ligand_identity or not (keep_interaction_context and explicit_ligand_pose)):
         raise ValueError("Declare one ligand SMILES in the source prediction; multiple ligands require an explicit ligand selection.")
     template = Chem.MolFromSmiles(smiles) if smiles else None
     if smiles and template is None:
@@ -456,6 +456,10 @@ def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction
         molecule = poses[0]
         if molecule is None:
             raise ValueError("The docked SDF pose could not be read.")
+        protein_text = receptor.read_text() if receptor else ""
+    elif verify_ligand_identity and source.suffix.lower() == ".pdbqt":
+        from mn_molecular_design_studio.bound_docking import pose_molecule
+        molecule = pose_molecule(source, {}, smiles)
         protein_text = receptor.read_text() if receptor else ""
     else:
         if source.suffix.lower() == ".pdbqt":
@@ -498,16 +502,29 @@ def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction
         molecule = Chem.MolFromPDBBlock(block, removeHs=False, sanitize=False)
     if molecule is None or not protein_text:
         raise ValueError("A coordinate-bearing ligand and receptor are both required.")
-    use_pose_graph = keep_interaction_context and explicit_ligand_pose and (
+    use_pose_graph = (keep_interaction_context and explicit_ligand_pose and (
         template is None or Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True)
         == Chem.MolToSmiles(template, isomericSmiles=True)
-    )
+    )) or (verify_ligand_identity and (explicit_ligand_pose or source.suffix.lower() == ".pdbqt"))
+    if verify_ligand_identity and use_pose_graph:
+        if Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True) != Chem.MolToSmiles(template, isomericSmiles=True):
+            raise ValueError("The typed ligand pose does not match the recorded isomeric SMILES or charge.")
     if use_pose_graph:
         smiles = Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True)
     else:
         molecule = AllChem.AssignBondOrdersFromTemplate(Chem.RemoveHs(template), Chem.RemoveHs(molecule, sanitize=False))
     if molecule.GetNumConformers() != 1:
         raise ValueError("Ligand coordinates are missing.")
+    if verify_ligand_identity:
+        coordinates = molecule.GetConformer().GetPositions()
+        if not all(math.isfinite(value) for point in coordinates for value in point):
+            raise ValueError("The selected ligand contains non-finite coordinates.")
+        from_geometry = Chem.RemoveHs(Chem.Mol(molecule))
+        Chem.AssignStereochemistryFrom3D(from_geometry)
+        if Chem.MolToSmiles(from_geometry, isomericSmiles=True) != Chem.MolToSmiles(template, isomericSmiles=True):
+            raise ValueError("The ligand's 3D stereochemistry does not match the recorded isomeric SMILES.")
+        item["ligand_identity_basis"] = ("typed pose and 3D stereochemistry" if use_pose_graph else
+                                          "recorded template and 3D stereochemistry")
     if keep_interaction_context:
         ligand_atom_lines = [line for line in Chem.MolToPDBBlock(molecule).splitlines()
                              if line.startswith(("ATOM  ", "HETATM"))]
@@ -524,6 +541,7 @@ def prepare(item, candidate, run_dir, *, ligand_selection=None, keep_interaction
     receptor_digest = file_digest(receptor_file)
     canonical_smiles = Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True)
     ligand_provenance = {
+        **({"identity_basis": item["ligand_identity_basis"]} if verify_ligand_identity else {}),
         "identity": {"ccd": str(requested_ccd or (selected_component or {}).get("ccd") or ""),
                      "smiles": canonical_smiles, "residue_key": str(requested_residue or (selected_component or {}).get("residue_key") or ""),
                      "chain": str(requested_chain or "")},

@@ -24,6 +24,8 @@ from mn_molecular_design_studio.engine.workflow_engine.workflows.analysis import
 
 
 _INTERACTION_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "ligand_interactions.py"
+_POSE_ASSESSMENT_SCRIPTS = tuple(Path(__file__).with_name(name)
+                                 for name in ("ligand_pose_assessment.py", "ligand_torsions.py"))
 
 
 def _digest(path):
@@ -38,7 +40,7 @@ def protocol_revision():
     runtime_files = [module / "quality.py", module / "quality_runner.py", module / "quality_ligands.py",
                      *sorted((module / "qc_ovo").glob("*.py")), *sorted((module / "qc_ovo").glob("*.json"))]
     source_root = module.parents[2]
-    runtime_files.extend((_INTERACTION_SCRIPT, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
+    runtime_files.extend((_INTERACTION_SCRIPT, *_POSE_ASSESSMENT_SCRIPTS, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
                           source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py",
                           source_root / "docked_pose_shortlist.py"))
     digest = hashlib.sha256()
@@ -273,6 +275,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
             try:
                 preparation_options = {"keep_interaction_context": True} if tool in {"native_ligand_interactions", "pharmit_pose_match", "rosetta_fastrelax"} else {}
                 source_coordinates = {key: candidate.get(key) for key in ("complex_pdb", "binder_pdb", "target_pdb")}
+                if tool == "ligand_pose_assessment":
+                    preparation_options["verify_ligand_identity"] = True
                 prepare(item, candidate, run, ligand_selection=candidate_ligand_selection, **preparation_options)
                 item["structure_digest"] = _digest(candidate["complex_pdb"])
                 item["target_key"] = _digest(candidate["target_pdb"])
@@ -340,6 +344,9 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
         shutil.copyfile(module / "pharmit_pose.py", runtime / "pharmit_pose.py")
     if tool == "rosetta_fastrelax":
         shutil.copyfile(module / "rosetta_fastrelax.py", runtime / "rosetta_fastrelax.py")
+    if tool == "ligand_pose_assessment":
+        for script in _POSE_ASSESSMENT_SCRIPTS:
+            shutil.copyfile(script, runtime / script.name)
     shutil.copyfile(Path(__file__), runtime / "quality.py")
     shutil.copytree(module / "qc_ovo", runtime / "qc_ovo", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     gpu_args = []
@@ -353,6 +360,15 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1", "-e", "NUMBA_CACHE_DIR=/tmp/studio-numba-cache",
                "-v", f"{run}:/work", "-v", f"{runtime}:/opt/studio-qc:ro",
                "-w", "/work/artifacts/analysis", profile["image"], "/opt/studio-qc/quality_runner.py", "--manifest", "/work/artifacts/analysis/batch_manifest.json"]
+    required_metrics = profile["metrics"]
+    if tool == "ligand_pose_assessment":
+        from .ligand_pose_assessment import ROSETTA_METRIC
+        from .ligand_torsions import MAX_PENALTY
+        required_metrics = [metric for enabled, metric in (
+            (settings["buried_polar_atoms"], ROSETTA_METRIC), (settings["torsions"], MAX_PENALTY)
+        ) if enabled]
+        command[command.index("python3")] = "/opt/conda/envs/openvs/bin/python"
+        command.insert(2, "--pull=never")
     if execution_root is not None:
         command[2:2] = ["-v", f"{execution_root}:/studio-execution:ro"]
     command = apply_docker_cpu_limits_to_steps(execution_root or run, [{"name": tool + "-batch", "command": command}])[0]["command"]
@@ -388,7 +404,12 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
             measured.update(_save_author_contact_export(run, tool, item, numbering,
                             rules=source["raw_metadata"].get("pose_shortlist_contact_rules")))
 
-        outcome = measurement_outcome(measured, profile["metrics"],
+        requested = required_metrics
+        if tool == "ligand_pose_assessment":
+            measured = {**dict.fromkeys(required_metrics), **measured}
+            if measured.get("torsions_status") == "not_applicable":
+                requested = [metric for metric in required_metrics if metric != MAX_PENALTY]
+        outcome = measurement_outcome(measured, requested,
             result.get("error") or ("QC item did not complete: " + str(result["status"]) if result["status"] != "completed" else ""),
             boolean_fields=("posebusters_passed_all", "pharmit_all_features_matched"))
         outcomes.append(outcome)
@@ -424,11 +445,19 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     pd.DataFrame(table).to_csv(output / "qc_metrics.csv", index=False)
     normalized = write_candidates(run, tool, refined if tool == "rosetta_fastrelax" else enhanced)
     counts = measurement_summary(outcomes)
+    completed = counts["scored_count"]
+    if tool == "ligand_pose_assessment":
+        counts["measurement_counts"] = {key: sum(row.get(key) is not None for row in table) for key in required_metrics}
+        completed = sum(outcome["status"] == "measured" or any(row.get(key) is not None for key in required_metrics)
+                        for row, outcome in zip(table, outcomes, strict=True))
+        counts["partial_count"] = completed - counts["scored_count"]
+        if completed and counts["scored_count"] < len(items):
+            counts["scientific_status"] = "partial"
     write_json(output / "qc_summary.json", {"schema": "studio.qc.v1", "tool": tool, **counts,
-               "completed_count": counts["scored_count"], "failed_count": len(items) - counts["scored_count"], "settings": settings,
+               "completed_count": completed, "failed_count": len(items) - completed, "settings": settings,
                "image_digest": image_digest, "representative_policy": "first source item in each cluster; native ranks are unchanged"})
     artifacts = [{"name": path.name, "path": str(path.relative_to(run)), "type": "analysis"} for path in output.rglob("*") if path.is_file()]
-    finish_job(run, counts["scored_count"] > 0, {"outputs": {"artifacts": artifacts, "candidates": normalized},
+    finish_job(run, completed > 0, {"outputs": {"artifacts": artifacts, "candidates": normalized},
         "execution_status": "completed" if return_code == 0 else "failed", "scientific_status": counts["scientific_status"],
         "metrics": counts,
         "downstream_artifacts": {"candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl"}})
@@ -762,3 +791,26 @@ def run_docked_pose_assess(
         "downstream_artifacts": {"candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl",
                                  "pose_assessment": "artifacts/pose_assessment.csv"}})
     return run
+
+
+def run_ligand_pose_assessment(
+    source_run_dir: Path, candidates_jsonl: Path | None = None, cpu_cores: int = 4,
+    buried_polar_atoms: bool = True, torsions: bool = False,
+    candidate_ids: list[str] | None = None, selected_structure_path: Path | None = None,
+    selected_model_id: str | None = None, selected_model_ids: dict[str, str] | None = None,
+    ligand_selection: dict | None = None, ligand_selections: dict[str, dict] | None = None,
+    source_job_reference: str | None = None, source_workstation_id: str | None = None,
+    source_workstation: str | None = None,
+) -> Path:
+    """Report buried unsatisfied polar atoms and optional RDKit torsion penalties."""
+    from .ligand_pose_assessment import validate_options
+    settings = {"buried_polar_atoms": buried_polar_atoms, "torsions": torsions}
+    validate_options(settings)
+    return run_quality(
+        source_run_dir, candidates_jsonl, tool="ligand_pose_assessment", settings=settings, cpu_cores=cpu_cores,
+        candidate_ids=candidate_ids, selected_structure_path=selected_structure_path,
+        selected_model_id=selected_model_id, selected_model_ids=selected_model_ids,
+        ligand_selection=ligand_selection, ligand_selections=ligand_selections,
+        source_job_reference=source_job_reference, source_workstation_id=source_workstation_id,
+        source_workstation=source_workstation,
+    )

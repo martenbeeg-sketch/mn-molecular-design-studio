@@ -150,9 +150,14 @@ def run_tmol(
             metadata = {"name": item["name"], "input_sha256": item["input_sha256"],
                         "tmol_mode": mode, "tmol_version": summary.get("tmol_version"),
                         "source_candidate_id": source_candidate.get("candidate_id")}
-            protein_chains = source_candidate.get("raw_metadata", {}).get("protein_chains")
-            if isinstance(protein_chains, list):
-                metadata["protein_chains"] = protein_chains
+            source_metadata = source_candidate.get("raw_metadata") or {}
+            for key in ("protein_chains", "components", "ligand_smiles", "smiles", "ligand_identity",
+                        "ligand_chain", "ligand_residue_key", "ligand_ccd", "compound_id", "compound_name",
+                        "source_compound_id"):
+                if source_metadata.get(key) is not None:
+                    metadata[key] = source_metadata[key]
+            if not metadata.get("ligand_smiles") and isinstance(metadata.get("ligand_identity"), dict):
+                metadata["ligand_smiles"] = metadata["ligand_identity"].get("smiles")
             rows.append({
                 "candidate_id": item["id"], "source_tool": "tmol", "stage": "structure_refinement",
                 "complex_pdb": relative, "parents": [source_candidate["candidate_id"]] if source_candidate else [],

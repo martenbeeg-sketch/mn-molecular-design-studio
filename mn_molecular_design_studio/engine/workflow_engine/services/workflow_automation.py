@@ -879,6 +879,12 @@ def _validate_workflow_inputs(spec: WorkflowSpec, parameters: dict[str, Any]) ->
             validate_inputs(parameters)
         except ValueError as exc:
             raise AutomationError(str(exc)) from exc
+    if spec.workflow_id == "analysis.ligand_pose_assessment":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_pose_assessment import validate_options
+        try:
+            validate_options(parameters)
+        except ValueError as exc:
+            raise AutomationError(str(exc)) from exc
     if spec.workflow_id == "analysis.binderscope":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.binderscope import validate_request
         try:

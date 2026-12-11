@@ -236,6 +236,12 @@ def run_item(item, tool, settings, output):
             else:
                 from pharmit_pose import evaluate_pose
             metrics = evaluate_pose(item, settings, destination)
+        elif tool == "ligand_pose_assessment":
+            if __package__:
+                from .ligand_pose_assessment import assess_pose
+            else:
+                from ligand_pose_assessment import assess_pose
+            metrics = assess_pose(item, settings, destination)
         elif tool in {"plip", "pandamap", "posebusters"}:
             metrics = ligand_analysis(item, tool, destination)
         else:

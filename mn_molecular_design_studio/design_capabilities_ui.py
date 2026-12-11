@@ -9,7 +9,7 @@ from mn_molecular_design_studio.binder_pipeline import (
     RFD4_MODULAR_ROUTES, RFD4_REFOLD_ENGINES, SEPARATE_REFOLD_ROUTES, compatible_routes, new_binder_pipeline, supported_interface_constraints,
 )
 from mn_molecular_design_studio.capability_pipeline import (
-    DOCKING, MD_ENGINES, POSE_ANALYSES, SAVED_DESIGN_REFOLDERS, SAVED_SOURCES,
+    DOCKING, MD_ENGINES, POSE_CONTACT_ANALYSES, SAVED_DESIGN_REFOLDERS, SAVED_SOURCES,
     add_followup, build_capability_graph, followup_choices, source_choices,
 )
 from mn_molecular_design_studio.design_capabilities import (
@@ -67,6 +67,7 @@ _ANALYSIS_TASKS = {
         "pandamap": "Map contacts between a ligand and binding-site residues",
         "posebusters": "Check ligand geometry and clashes in a pose",
         "pharmit_pose_match": "Match 3D pharmacophore positions in the saved receptor frame",
+        "ligand_pose_assessment": "Measure buried unsatisfied polar atoms and optional RDKit torsion penalties",
     },
     "Binding-site detection": {
         "surface_analysis": "Compare surface and interface predictions across methods",
@@ -502,7 +503,8 @@ def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affi
             added.append(optional)
     if mode == "protein_ligand":
         for task, methods in (("Check pose geometry", ("posebusters",)),
-                              ("Map ligand contacts", POSE_ANALYSES[:-1])):
+                              ("Map ligand contacts", POSE_CONTACT_ANALYSES),
+                              ("Assess buried polar atoms or torsion preferences", ("ligand_pose_assessment",))):
             optional = _choose_step(graph, task, methods, key + "-" + methods[0])
             if optional:
                 graph = add_followup(graph, optional)

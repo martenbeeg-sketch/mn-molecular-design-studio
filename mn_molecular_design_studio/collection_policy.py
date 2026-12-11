@@ -56,6 +56,8 @@ def validate_policy(mode):
 def default_policy_for_workflow(workflow_id):
     """Declare ingestion only for known workflow purposes; unknown stays Results-only."""
     workflow = str(workflow_id or "").strip().casefold()
+    if workflow == "analysis.ligand_pose_assessment":
+        return "manual"
     if workflow.startswith(("design.", "sequence.", "ligand.generation.")):
         return "automatic"
     if workflow.startswith(("analysis.", "refolding.", "ligand.docking.", "ligand.affinity.",
@@ -69,7 +71,7 @@ def default_policy_for_job(metadata):
     group = str(metadata.get("task_group") or "").strip().casefold()
     job_type = str(metadata.get("job_type") or "").strip().casefold()
     if group == "analysis" and job_type == "analysis":
-        return "automatic"
+        return "manual" if metadata.get("tool") == "ligand_pose_assessment" else "automatic"
     if group == "design" and job_type in {"design_generation", "design_campaign", "sequence_design"}:
         return "automatic"
     if group == "refolding-validation" and job_type in {"complex_refolding", "monomer_refolding"}:

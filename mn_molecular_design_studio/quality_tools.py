@@ -30,6 +30,11 @@ TOOLS = {
         "name": "Pharmit pose match", "image": "mn-pharmit:1.0-cpu", "kind": "ligand",
         "metrics": ["pharmit_fraction_matched", "pharmit_all_features_matched"],
     },
+    "ligand_pose_assessment": {
+        "name": "Ligand Pose Assessment", "image": "mn-ligand-pose-assessment:openvs2", "kind": "ligand",
+        "metrics": ["rosetta_buried_unsatisfied_polar_atoms", "rdkit_etkdg_max_torsion_penalty"],
+        "description": "Report buried unsatisfied polar atoms and optional RDKit torsion penalties for selected poses.",
+    },
 }
 
 WORKFLOWS = {"analysis." + key: value for key, value in TOOLS.items()}
