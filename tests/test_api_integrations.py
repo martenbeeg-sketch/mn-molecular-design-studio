@@ -1238,7 +1238,10 @@ def test_tool_connection_map_through_rest_and_mcp(api_data):
         return response.json()
 
     tiles = get(view="tiles", limit=100)
-    by_id = {tile["id"]: tile for tile in tiles["items"]}
+    tile_items = list(tiles["items"])
+    for offset in range(100, tiles["total"], 100):
+        tile_items.extend(get(view="tiles", offset=offset, limit=100)["items"])
+    by_id = {tile["id"]: tile for tile in tile_items}
     assert set(by_id["optimized-image-boltz2"]["pipeline_operations"]) == {"boltz2"}
     assert set(by_id["group-boltzgen_fold"]["pipeline_operations"]) == {"boltzgen_fold_batch", "prediction_boltzgen_fold"}
     assert by_id["refolding.af2_initial_guess"]["modes"][0]["workflow"] == "refolding.af2_initial_guess_input"
