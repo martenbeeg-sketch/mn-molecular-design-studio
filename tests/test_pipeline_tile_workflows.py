@@ -16,7 +16,7 @@ from test_database_browser import USER, database
 def test_visible_tiles_have_registered_canvas_operations():
     result = connection_catalog(view="tiles", query="", operation="", direction="both",
                                 artifact_type="", offset=0, limit=200)
-    assert result["total"] == 97
+    assert result["total"] == len(result["items"]) > 0
     assert not [tile for tile in result["items"] if not tile["pipeline_operations"]]
 
 

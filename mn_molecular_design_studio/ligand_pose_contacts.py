@@ -141,7 +141,7 @@ def author_contact_csv(method, data, labels, reference_label, reference_sha256):
     return output.getvalue()
 
 
-def pose_contacts(method, data, atoms):
+def pose_contacts(method, data, atoms, *, limit=20000):
     """Retain group contacts with unknown endpoints and verify atom pairs against the PDB."""
     native_names = defaultdict(list)
     ligand_names = defaultdict(list)
@@ -149,7 +149,7 @@ def pose_contacts(method, data, atoms):
         lookup, key = (ligand_names, atom.name) if atom.ligand else (native_names, (atom.residue, atom.name))
         lookup[key].append(atom)
     contacts = []
-    for row in islice(csv.DictReader(io.StringIO(data)), 20000):
+    for row in islice(csv.DictReader(io.StringIO(data)), limit):
         residue = reported_residue(method, row)
         reported_sidechain = ""
         if method == "native_ligand_interactions":

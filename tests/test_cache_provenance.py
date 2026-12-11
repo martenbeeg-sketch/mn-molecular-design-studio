@@ -1,12 +1,52 @@
 """F9 cache regressions through the production graph scheduler."""
 import copy
 import json
+from collections import Counter
 
 import pytest
 from mn_molecular_design_studio import pipeline_graph as graph
 
 from test_pipeline_graph import execution_harness
 from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline as runner
+
+
+@pytest.mark.parametrize("module_name, function_name", [
+    ("cache_provenance", "referenced_files"),
+    ("candidate_execution", "data_hashes"),
+])
+def test_candidate_publication_hashes_a_shared_batch_manifest_once(
+    tmp_path, monkeypatch, module_name, function_name,
+):
+    from importlib import import_module
+
+    module = import_module(f"mn_molecular_design_studio.{module_name}")
+    pose = tmp_path / "pose.sdf"
+    pose.write_text("original pose")
+    manifest = tmp_path / "batch.json"
+    manifest.write_text(json.dumps({"pose": pose.name}))
+    row = {"batch_manifest": str(manifest)}
+    collection = tmp_path / "candidates.jsonl"
+    collection.write_text((json.dumps(row) + "\n") * 50)
+    extra = tmp_path / "additional.sdf"
+    extra.write_text("additional pose")
+    digests = Counter()
+    file_digest = module.file_digest
+
+    def count_digest(path):
+        digests[path] += 1
+        return file_digest(path)
+
+    monkeypatch.setattr(module, "file_digest", count_digest)
+    hash_files = getattr(module, function_name)
+
+    def publish():
+        records = (dict(row, additional_pose=str(extra)) for _ in range(50))
+        return hash_files({"candidates_jsonl": str(collection)}, records=records)
+
+    first = publish()
+    assert digests == Counter({collection: 1, manifest: 1, pose: 1, extra: 1})
+    pose.write_text("updated pose")
+    assert publish()[str(pose)] != first[str(pose)]
 
 
 def test_cached_output_mutation_is_detected(execution_harness):

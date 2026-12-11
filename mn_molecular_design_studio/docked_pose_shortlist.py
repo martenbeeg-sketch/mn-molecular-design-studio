@@ -17,9 +17,17 @@ SHORTLIST_CSV = Path("artifacts/docked_pose_shortlist.csv")
 CONTACT_METHODS = {
     "native_ligand_interactions": "Native Ligand Interactions", "plip": "PLIP", "pandamap": "PandaMap",
 }
+CONTACT_SITE_REGIONS = {"residue": "either", "side_chain": "side_chain", "backbone": "backbone"}
+CONTACT_SITE_TYPES = {
+    "contact": "proximity_contact",
+    "hydrogen_bond": "hydrogen_bond",
+    "angle_supported_hydrogen_bond": "angle_supported_hydrogen_bond",
+}
 CONTACT_METRICS = {
     "shortlist_target_contacts_passed", "shortlist_preferred_contacts_matched",
     "shortlist_preferred_contacts_evaluated", "shortlist_target_direct_hbond_residues",
+    "target_contact_residue", "target_contact_atom", "target_hydrogen_bond_regions",
+    *(f"target_{region}_{kind}" for region in CONTACT_SITE_REGIONS for kind in CONTACT_SITE_TYPES.values()),
 }
 
 
@@ -237,9 +245,12 @@ def _archived_poses(rule, record, limit):
 
 
 CONTACT_REGIONS = {"either": "Either", "side_chain": "Side chain", "backbone": "Backbone"}
-CONTACT_MODES = {"prefer": "Prefer", "require": "Require"}
+CONTACT_MODES = {"prefer": "Prefer", "require": "Require", "avoid": "Avoid"}
 CONTACT_TYPES = {
-    "": "Any recorded contact", "contact": "Proximity contact", "hydrogen_bond": "Direct hydrogen bond",
+    "": "Any reported interaction",
+    "contact": "Heavy-atom proximity (≤4.5 Å, Native)",
+    "hydrogen_bond": "Reported direct hydrogen bond",
+    "angle_supported_hydrogen_bond": "Angle-supported hydrogen bond (Native)",
     "water_bridge": "Water bridge", "salt_bridge": "Salt bridge", "halogen_bond": "Halogen bond",
     "hydrophobic": "Hydrophobic contact", "pi": "π interaction",
 }
@@ -274,8 +285,8 @@ def normalize_contact_rules(rules):
     return checked
 
 
-def contact_metrics(rules, residue_labels, contact_rows):
-    """Evaluate contact requirements and preferences independently."""
+def contact_metrics(rules, residue_labels, contact_rows, *, method="native_ligand_interactions"):
+    """Evaluate contact rules and retain the evidence for the selected site."""
     from mn_molecular_design_studio.ligand_pose_contacts import protein_atom_region
 
     rules = normalize_contact_rules(rules)
@@ -284,7 +295,8 @@ def contact_metrics(rules, residue_labels, contact_rows):
     for row in contact_rows:
         atom = row["protein_atom"].upper()
         region = row.get("protein_region") or protein_atom_region(atom)
-        contacts[row["author_residue"]].append((atom, region, row["interaction"]))
+        evidence = str(row.get("evidence") or "").lower().replace("_", " ")
+        contacts[row["author_residue"]].append((atom, region, row["interaction"], evidence))
 
     def region_and_atom(rule, atom, region):
         expected = {"side_chain": "SC", "backbone": "BB"}.get(rule["region"])
@@ -294,31 +306,62 @@ def contact_metrics(rules, residue_labels, contact_rows):
             return None
         return True
 
+    def matches(rule, interaction):
+        if rule["residue"] not in known:
+            return None
+        if method != "native_ligand_interactions" and interaction in {"contact", "angle_supported_hydrogen_bond"}:
+            # PLIP and PandaMap report selected interaction classes. A
+            # missing report from them cannot certify 4.5 Å clearance or
+            # establish whether the Native angle criterion was satisfied.
+            return None
+        outcomes = []
+        for residue in (rule["residue"], ""):
+            for atom, region, kind, evidence in contacts[residue]:
+                if interaction == "angle_supported_hydrogen_bond":
+                    if kind != "hydrogen_bond":
+                        continue
+                    if evidence and evidence != "bonded hydrogen":
+                        continue
+                elif interaction and kind != interaction:
+                    continue
+                outcome = region_and_atom(rule, atom, region)
+                if outcome is True and (not residue or interaction == "angle_supported_hydrogen_bond" and not evidence):
+                    outcome = None
+                outcomes.append(outcome)
+        if True in outcomes:
+            return True
+        return None if None in outcomes else False
+
     hard_pass, prefer = [], []
     direct = set()
     for rule in rules:
-        residue = rule["residue"]
-        matched = None
-        if residue in known:
-            evidence = [(region_and_atom(rule, atom, region), kind) for atom, region, kind in contacts[residue]]
-            applicable = [match for match, kind in evidence if not rule["interaction"] or kind == rule["interaction"]]
-            matched = True if True in applicable else None if None in applicable else False
-            if (True, "hydrogen_bond") in evidence:
-                direct.add(residue)
-        (hard_pass if rule["mode"] == "require" else prefer).append(matched)
+        matched = matches(rule, rule["interaction"])
+        if matches(rule, "hydrogen_bond") is True:
+            direct.add(rule["residue"])
+        if rule["mode"] == "prefer":
+            prefer.append(matched)
+        elif rule["mode"] == "avoid":
+            hard_pass.append(None if matched is None else not matched)
+        else:
+            hard_pass.append(matched)
     metrics = {"shortlist_preferred_contacts_matched": sum(value is True for value in prefer),
                "shortlist_preferred_contacts_evaluated": sum(value is not None for value in prefer),
                "shortlist_target_direct_hbond_residues": len(direct)}
     evaluated_sites = {(rule["residue"], rule["atom"]) for rule in rules}
     if len(evaluated_sites) == 1:
         residue, selected_atom = evaluated_sites.pop()
-        if residue in known:
-            hydrogen_bonds = {region for atom, region, kind in contacts[residue]
-                              if kind == "hydrogen_bond" and (not selected_atom or atom == selected_atom)}
-            metrics.update(target_residue_hydrogen_bond=bool(hydrogen_bonds),
-                           target_side_chain_hydrogen_bond="SC" in hydrogen_bonds,
-                           target_backbone_hydrogen_bond="BB" in hydrogen_bonds,
-                           target_hydrogen_bond_regions=len(hydrogen_bonds))
+        metrics["target_contact_residue"] = residue
+        if selected_atom:
+            metrics["target_contact_atom"] = selected_atom
+        for region_name, region in CONTACT_SITE_REGIONS.items():
+            site = {"residue": residue, "atom": selected_atom, "region": region}
+            for interaction, metric in CONTACT_SITE_TYPES.items():
+                state = matches(site, interaction)
+                if state is not None:
+                    metrics[f"target_{region_name}_{metric}"] = state
+        hb_regions = [metrics.get(f"target_{region}_hydrogen_bond") for region in ("side_chain", "backbone")]
+        if None not in hb_regions:
+            metrics["target_hydrogen_bond_regions"] = sum(hb_regions)
     if False in hard_pass:
         metrics["shortlist_target_contacts_passed"] = False
     elif None not in hard_pass:
@@ -342,7 +385,8 @@ def rank(analysis_rows, limit, contact_method="native_ligand_interactions"):
         if not anchor:
             continue
         measurements = {key: row.get("metrics", {}) for key, row in branch.items()}
-        merged = {**anchor, "metrics": {**anchor["metrics"]}}
+        merged = {**anchor, "metrics": {key: value for key, value in anchor["metrics"].items()
+                                       if key not in CONTACT_METRICS}}
         for method, values in measurements.items():
             merged["metrics"].update({key: value for key, value in values.items()
                                       if key not in {"qc_status", "qc_error", "analysis_status"}
@@ -353,7 +397,7 @@ def rank(analysis_rows, limit, contact_method="native_ligand_interactions"):
         contact = metrics.get("shortlist_target_contacts_passed")
         status = ("eligible" if pose_valid in (True, 1) and contact in (None, True, 1)
                   else "failed" if pose_valid in (False, 0) or contact in (False, 0) else "unresolved")
-        required = any(rule.get("mode", "require") == "require"
+        required = any(rule.get("mode", "require") in {"require", "avoid"}
                        for rule in anchor["raw_metadata"].get("pose_shortlist_contact_rules", []))
         if required and contact is None and status == "eligible":
             status = "unresolved"
@@ -396,10 +440,17 @@ def assessment_table(rows):
     for row in rows:
         raw = row["raw_metadata"]
         paired = {key: raw[key] for key in ("representative_engine", "counter_representative_engine", "counter_worker_structure") if key in raw}
+        method_evidence = {
+            f"{method}_{key}": value
+            for method, metrics in raw.get("shortlist_analysis", {}).items()
+            if method in CONTACT_METHODS
+            for key, value in metrics.items()
+            if key in CONTACT_METRICS
+        }
         yield {"candidate_id": row["candidate_id"], "compound_id": raw.get("compound_id"),
                "worker_structure": raw.get("worker_structure"), **paired,
                **{f"docking_{key}": value for key, value in raw.get("docking_pose_locator", {}).items()},
-               **row["metrics"]}
+               **row["metrics"], **method_evidence}
 
 
 def write_shortlist_csv(run_dir, rows):

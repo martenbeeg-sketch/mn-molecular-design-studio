@@ -436,6 +436,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
 
 
 def _save_author_contact_export(run, tool, item, numbering, *, rules=None):
+    from io import StringIO
+
     from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS, author_contact_csv, pose_atoms, pose_contacts
 
     if tool not in POSE_METHODS:
@@ -451,6 +453,11 @@ def _save_author_contact_export(run, tool, item, numbering, *, rules=None):
     try:
         labels = transfer_target_residue_numbering(numbering, inputs / "receptor.pdb", viewed)["residues"]
         pair_csv = reported.read_text()
+        header = set(csv.DictReader(StringIO(pair_csv)).fieldnames or [])
+        required = ({"interaction", "protein_residue", "protein_atom"} if native
+                    else {"interaction_type", "protein_residue_number", "protein_residue_name"})
+        if not required <= header:
+            return {}
         text = author_contact_csv(tool, pair_csv, labels, numbering["reference_label"],
                                   numbering["reference_sha256"])
         (analysis / "author_contacts.csv").write_text(text)
@@ -460,11 +467,12 @@ def _save_author_contact_export(run, tool, item, numbering, *, rules=None):
             atoms = pose_atoms(viewed.read_text())
             if not atoms:
                 return {}
-            contacts = pose_contacts(tool, pair_csv, atoms)
+            contacts = pose_contacts(tool, pair_csv, atoms, limit=None)
             return contact_metrics(rules, labels, ({
                 "author_residue": labels.get(contact.residue, ""), "protein_atom": contact.protein_atom,
                 "protein_region": contact.protein_region, "interaction": contact.kind,
-            } for contact in contacts))
+                "evidence": contact.evidence,
+            } for contact in contacts), method=tool)
     except (OSError, RuntimeError, ValueError):
         # The unmodified engine result remains usable even if its output
         # receptor labels fail validation against the analyzed input.

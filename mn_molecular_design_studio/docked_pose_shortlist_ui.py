@@ -136,10 +136,13 @@ def _render_contact_rules(values, key):
         column_config={
             "residue": st.column_config.TextColumn("Author residue", required=True, help="For example A:277:SER."),
             "region": st.column_config.SelectboxColumn("Protein region", options=list(CONTACT_REGIONS.values()), default="Either"),
-            "mode": st.column_config.SelectboxColumn("How to use it", options=list(CONTACT_MODES.values()), default="Prefer"),
+            "mode": st.column_config.SelectboxColumn(
+                "Rule", options=list(CONTACT_MODES.values()), default="Prefer",
+                help="Prefer affects rank. Require needs positive evidence. Avoid needs measured absence."),
             "atom": st.column_config.TextColumn("Exact atom (optional)"),
-            "interaction": st.column_config.SelectboxColumn("Contact type (optional)", options=list(CONTACT_TYPES.values()),
-                                                          default=CONTACT_TYPES[""]),
+            "interaction": st.column_config.SelectboxColumn(
+                "Evidence type", options=list(CONTACT_TYPES.values()), default=CONTACT_TYPES[""],
+                help="Proximity measures distance to any heavy atom. Reported hydrogen bonds use the selected tool's rules."),
         },
     )
     regions = {label: code for code, label in CONTACT_REGIONS.items()}
