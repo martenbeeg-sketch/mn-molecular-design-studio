@@ -3,7 +3,7 @@
 import streamlit as st
 
 
-def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False):
+def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False, screen_connected=False):
     from mn_molecular_design_studio.auth import accessible_project_ids, development_user, list_users
     from mn_molecular_design_studio.docked_pose_shortlist import dataset_targets, source_info
     from mn_molecular_design_studio.job_catalog import search_jobs
@@ -15,7 +15,7 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
         st.info("Select the project that contains the docking results.")
         return values
     info, labels = {}, {}
-    for task in ("campaign", "ligand-docking"):
+    for task in (() if screen_connected else ("campaign", "ligand-docking")):
         jobs = search_jobs(project_id=project_id, access_owner_id=user["id"],
                            accessible_project_ids=accessible_project_ids(user), access_admin=user.get("role") == "admin",
                            statuses=["completed", "succeeded"], task_group=task, limit=200, include_hidden=True)
@@ -29,8 +29,19 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
             title = job.get("campaign_name") or job.get("job_name") or job.get("tool") or "Docking"
             labels[reference] = " · ".join(dict.fromkeys([title, profile["mode"] or profile["engine"], job["run_id"]]))
     old = {entry["source_job"]: entry for entry in values["docking_sources"]}
-    selected = st.multiselect("Completed docking runs", list(info), default=[ref for ref in old if ref in info],
-                              format_func=labels.get, key=key + "-sources")
+    if screen_connected:
+        st.caption("Use the completed run from the connected active-learning screen.")
+        field, direction, threshold = st.columns(3)
+        values["connected_score_field"] = field.text_input("Score field", values["connected_score_field"], key=key + "-screen-score")
+        values["connected_score_direction"] = direction.selectbox("Keep scores", ["lower", "higher"],
+            index=int(values["connected_score_direction"] == "higher"), key=key + "-screen-direction",
+            format_func=lambda value: "At or below" if value == "lower" else "At or above")
+        values["connected_score_threshold"] = threshold.number_input(
+            "Cutoff", value=float(values["connected_score_threshold"]), step=.1, key=key + "-screen-cutoff")
+        selected = []
+    else:
+        selected = st.multiselect("Completed docking runs", list(info), default=[ref for ref in old if ref in info],
+                                  format_func=labels.get, key=key + "-sources")
     picked = []
     for reference in selected:
         profile = info[reference]

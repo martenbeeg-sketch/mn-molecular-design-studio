@@ -20,11 +20,32 @@ def render_docked_pose_shortlist(path, key):
         "shortlist_selected": "Selected for MD",
         "vina_score": "Vina score (kcal/mol)",
         "rosetta_ligand_interface_reu": "Rosetta interface energy (REU)",
+        "rosetta_interface_delta_vs_reference_reu": "Interface energy vs. control (REU)",
         "posebusters_passed_all": "PoseBusters passed",
         "shortlist_preferred_contacts_matched": "Preferred contacts matched",
         "pharmit_fraction_matched": "Pharmit feature fraction",
     }
     st.subheader("Docked pose shortlist")
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
+
+    for receipt_path in sorted((path.parent / "pose_controls").glob("*/control.json")):
+        receipt = read_json(receipt_path)
+        energy = (receipt.get("metrics") or {}).get("rosetta_ligand_interface_reu")
+        if isinstance(energy, (int, float)):
+            ligand = receipt.get("source", {}).get("ligand_residue") or ""
+            identity = " ".join(filter(None, [receipt.get("source", {}).get("pdb_id"), ligand]))
+            preparation = "reused from Datasets" if receipt.get("status") == "reused" else "prepared for this run"
+            assessments = receipt.get("assessments") or {}
+            contacts = (assessments.get("native_ligand_interactions", {}).get("metrics") or {}).get(
+                "native_ligand_contact_residues")
+            posebusters = assessments.get("posebusters", {}).get("metrics") or {}
+            values = [f"Native control {identity}", f"Rosetta interface energy {energy:.2f} REU"]
+            if isinstance(contacts, int):
+                values.append(f"{contacts} contacting residues")
+            passed, failed = (posebusters.get(f"posebusters_{outcome}_test_count") for outcome in ("passed", "failed"))
+            if isinstance(passed, (int, float)) and isinstance(failed, (int, float)):
+                values.append(f"PoseBusters {passed:.0f}/{passed + failed:.0f} checks passed")
+            st.caption(" · ".join([*values, preparation]))
     try:
         preview = pd.read_csv(path, usecols=lambda name: name in columns, nrows=pipeline_run_results.PREVIEW_LIMIT)
     except (OSError, ValueError, UnicodeError) as exc:

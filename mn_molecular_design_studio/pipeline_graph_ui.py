@@ -1593,6 +1593,10 @@ def _screen_run_requirements(graph):
             yield label, None, "Restore the " + label.lower() + " step.", True
             continue
         params = node["data"]["params"]
+        port = {"active_library": "features", "active_seed": "centroids"}.get(kind)
+        if port and any(edge["target"] == node["id"] and edge.get("targetHandle") == port for edge in graph["edges"]):
+            yield label, node["id"], "From the connected preparation step", False
+            continue
         if not all(params.get(field) for field in required):
             yield label, node["id"], missing, True
             continue
@@ -1613,7 +1617,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
               on_click=st.session_state.update, args=({view_key: "editor"},))
     st.title("Run setup")
     st.caption(graph["name"])
-    screen = is_screening_graph(graph)
+    from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
+    screen = is_screening_graph(graph) and all(node["data"]["kind"] in SCREENING_STAGES for node in graph["nodes"])
     saved_docking_input = any(node["data"]["kind"] == "docked_pose_source"
                                  and node["data"].get("enabled", True) for node in graph["nodes"])
     inputs = list(_screen_run_requirements(graph)) if screen else []

@@ -225,6 +225,25 @@ def preflight(graph, plan, project_id):
     """Check the common target and generator handoffs before creating any jobs."""
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+    from mn_molecular_design_studio.candidate_execution import HYBRID_ASSESSMENT, node_policy
+
+    for node in graph["nodes"]:
+        data = node["data"]
+        if data["kind"] != HYBRID_ASSESSMENT or data.get("enabled") is False:
+            continue
+        execution = node_policy(graph, data)
+        if execution["placement"] == "local":
+            continue
+        from mn_molecular_design_studio.cluster import capabilities, config
+        from mn_molecular_design_studio.cluster.store import Store
+
+        if not config.enabled():
+            raise ValueError("Enroll the workstations or select Local placement for Hybrid docking.")
+        pool = execution.get("workstation_pool") or [execution["placement"]]
+        revision = capabilities.code_revision()
+        if not any((pool == ["auto"] or worker["id"] in pool) and worker["availability"] == "online"
+                   and worker["snapshot"].get("code_revision") == revision for worker in Store().nodes()):
+            raise ValueError("The selected workstations need the Studio release with Hybrid docking and pose assessment.")
     if not any(n["data"]["kind"] in cs.KINDS for n in graph["nodes"]):
         return
     nodes = {n["id"]: n for n in graph["nodes"]}

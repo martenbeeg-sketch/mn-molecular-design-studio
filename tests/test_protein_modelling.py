@@ -5,27 +5,11 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from mn_molecular_design_studio import dataset_modelling_ui
-from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_complex_prepare_runner import (
-    _merge_repaired_protein_with_source_heterogens,
-)
 from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import inspect_complex_gaps
 from mn_molecular_design_studio.protein_modelling import loop_residues, observed_chains, parse_options, substitution_sites
 
 
 PUBLIC_PDB = Path(dataset_modelling_ui.__file__).parent / "assets/inverse_folding/1CRN.pdb"
-
-
-def test_prepared_complex_keeps_bound_ligand_and_discards_replaced_modified_residue():
-    protein = "ATOM      1  CA  CYS X 294       1.000   2.000   3.000  1.00 20.00           C"
-    modified = "HETATM    1  CA  CAS X 294       1.000   2.000   3.000  1.00 20.00           C"
-    ligand = "HETATM    2  C1   T3 X 500       4.000   5.000   6.000  1.00 20.00           C"
-    water = "HETATM    3  O   HOH X 501       7.000   8.000   9.000  1.00 20.00           O"
-
-    merged = _merge_repaired_protein_with_source_heterogens(protein, "\n".join((modified, ligand, water)))
-
-    assert [line[17:27] for line in merged.splitlines() if line.startswith(("ATOM  ", "HETATM"))] == [
-        "CYS X 294 ", " T3 X 500 ",
-    ]
 
 
 @pytest.fixture

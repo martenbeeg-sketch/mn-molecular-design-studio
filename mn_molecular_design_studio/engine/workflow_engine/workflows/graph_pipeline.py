@@ -1435,7 +1435,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
     from mn_molecular_design_studio.candidate_pipeline import preflight
+    from mn_molecular_design_studio import connected_ligand_screen
     preflight(graph, plan, project_id)
+    screening = connected_ligand_screen.screen_execution_plan(plan)
     job = create_job("campaign", "visual_pipeline", "visual_pipeline", {}, {"pipeline_name": pipeline_name, "graph": graph, "reuse_completed": reuse_completed, "gpu_device": "none"})
     parent = job.run_dir
     from mn_molecular_design_studio.workspace import mark_studio_job
@@ -1598,7 +1600,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         persist()
     try:
         update_status(parent, "running", campaign_name=pipeline_name, current_phase="Scheduling pipeline steps")
-        while len(outputs) < len(nodes):
+        while len(outputs) < len(plan["order"]):
             if cancelled[0] or read_json(parent / "metadata.json").get("status") == "cancelled":
                 cancel_graph_children(parent)
                 if shared_ledger and shared_campaign.get('objective_type') == 'generated':
@@ -1688,6 +1690,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         persist(); progressed = True; continue
                 try:
                     kind, params = node["data"]["kind"], node["data"]["params"]
+                    if kind == "tile_pose_redocking" and any(
+                            edge.get("sourceHandle") == "pose_evidence" for edge in plan["outgoing_edges"][node_id]):
+                        params = {**params, "workflow_parameters": {**params["workflow_parameters"],
+                                                                    "export_pose_geometry": True}}
                     if kind == "shared_filter":
                         from mn_molecular_design_studio.pipeline_graph import (
                             pipeline_filter_source_tools, resolve_pipeline_binder_format,
@@ -1732,16 +1738,64 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         output = cached if cached and _cache_valid(cached) else candidate_pipeline.replay(parent, node, source, retained, key)
                         complete(node_id, output, key, "cached" if output is cached else "completed")
                         progressed = True; continue
+                    if screening and node_id == screening[0]:
+                        current["status"] = "running"
+                        persist()
+                        output, child_state = connected_ligand_screen.run_screen(
+                            parent, current, graph, input_edges, upstream, owner_id, project_id, persist)
+                        for internal in screening[1]:
+                            child = child_state.get("nodes", {}).get(internal, {})
+                            node_states[internal] = {**child, "status": child.get("status", "skipped")}
+                        key = fingerprint(kind, {"screening_run": output["screening_run"]},
+                                          [item["fingerprint"] for item in upstream])
+                        complete(node_id, output, key); progressed = True; continue
                     if kind == "docked_pose_source":
                         from mn_molecular_design_studio.cluster.candidate_batches import actor
                         from mn_molecular_design_studio.docked_pose_shortlist import collect
 
                         user = actor(owner_id, project_id, allow_development=bool(
                             read_json(parent / "metadata.json").get("studio_development_mode")))
+                        if "screening_run" in source:
+                            params = {**params, "docking_sources": [{
+                                "source_job": source["screening_run"], "field": params["connected_score_field"],
+                                "direction": params["connected_score_direction"], "threshold": params["connected_score_threshold"],
+                            }]}
                         rows, target, summary = collect(params, user, project_id)
                         output = _local_source(parent, node_id, rows, target)
                         write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
                         complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue
+                    if kind == "compound_set_export":
+                        path = parent / "artifacts" / "pipeline_inputs" / node_id / "selected-compounds.json"
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        artifact = connected_ligand_screen.export_compounds(path, _absolute_candidates(source),
+                            owner_id=owner_id, project_id=project_id)
+                        complete(node_id, {"tile_artifact": artifact}, fingerprint(kind, artifact, []))
+                        progressed = True
+                        continue
+                    if kind == "ligand_pose_collection":
+                        rows = []
+                        reference_frames = set()
+                        for edge, item in zip(input_edges, upstream, strict=True):
+                            for row in _absolute_candidates(item):
+                                if frame := row["raw_metadata"].get("pose_reference_sha256"):
+                                    reference_frames.add(frame)
+                                rows.append({**row, "candidate_id": edge["source"] + ":" + row["candidate_id"]})
+                        if len(reference_frames) > 1:
+                            raise ValueError("Collect ligand poses aligned to one receptor frame.")
+                        output = _local_source(parent, node_id, rows)
+                        complete(node_id, output, fingerprint(kind, params, [o["fingerprint"] for o in upstream]))
+                        progressed = True
+                        continue
+                    if kind == "ligand_pose_consensus":
+                        by_port = {edge["targetHandle"]: item for edge, item in zip(input_edges, upstream, strict=True)}
+                        if set(by_port) != {"alpha", "beta"}:
+                            raise ValueError("Both receptor collections are required for comparison.")
+                        rows = list(connected_ligand_screen.compare_poses(
+                            _absolute_candidates(by_port["alpha"]), _absolute_candidates(by_port["beta"]), params))
+                        output = _local_source(parent, node_id, rows)
+                        complete(node_id, output, fingerprint(kind, params, [o["fingerprint"] for o in upstream]))
+                        progressed = True
+                        continue
                     if skip_analysis:
                         output = _local_source(parent, node_id, [], source.get("target"))
                         output["disabled"] = True
@@ -1751,10 +1805,17 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if kind == "docked_pose_rank":
                         from mn_molecular_design_studio.docked_pose_shortlist import rank, rank_evidence, write_shortlist_csv
 
+                        active_edges = [(edge, item) for edge, item in zip(input_edges, upstream) if not item.get("disabled")]
                         collections = [(nodes[edge["source"]]["data"]["kind"], _absolute_candidates(item))
-                                       for edge, item in zip(input_edges, upstream) if not item.get("disabled")]
+                                       for edge, item in active_edges]
                         if collections and all(kind == "docked_pose_assess" for kind, _ in collections):
                             rows = rank_evidence([row for _, batch in collections for row in batch], params["shortlist_limit"])
+                            if len(collections) == 1:
+                                from mn_molecular_design_studio.pose_comparison_reference import compare_interface_energy
+
+                                assessment_id = active_edges[0][0]["source"]
+                                control = read_json(parent / "artifacts" / "pose_controls" / assessment_id / "control.json")
+                                compare_interface_energy(rows, control)
                         elif any(kind == "docked_pose_assess" for kind, _ in collections):
                             raise ValueError("Rank either worker-local pose assessments or separate analysis branches in one node.")
                         else:
@@ -1874,7 +1935,24 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                 candidate["raw_metadata"] = raw
                                 merged_rows.append(candidate)
                         source = _local_source(parent, f"{node_id}_fan_in", merged_rows, merged_target)
+                    reference_query = params.get("pharmacophore_query")
+                    comparison_target = source.get("target") or {}
+                    if kind == "docked_pose_assess" and reference_query and comparison_target.get("receptor_sha256"):
+                        from mn_molecular_design_studio.cluster.candidate_batches import actor
+                        from mn_molecular_design_studio.pose_comparison_reference import prepare_reference
+
+                        user = actor(owner_id, project_id, allow_development=bool(
+                            read_json(parent / "metadata.json").get("studio_development_mode")))
+                        reference = prepare_reference(parent / "artifacts" / "pose_controls" / node_id,
+                                                      _path(reference_query), comparison_target, params, user,
+                                                      project_id=project_id)
+                        if reference:
+                            query_path, control = reference
+                            params = {**params, "pharmacophore_query": str(query_path)}
+                            current["comparison_reference_sha256"] = control["effective_query_sha256"]
                     key_params = copy.deepcopy(params)
+                    if current.get("comparison_reference_sha256"):
+                        key_params["comparison_reference_sha256"] = current["comparison_reference_sha256"]
                     chaperone_handoff_enabled = False
                     if (source.get("candidates_jsonl") and NODE_CATALOG[kind].get("workflow")
                             and NODE_CATALOG[kind]["category"] in {"Sequence design", "Structure prediction", "Analysis"}):
@@ -1919,6 +1997,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             target_numbering_issue = str(exc)
                         if target_numbering:
                             key_params["target_numbering"] = candidate_sets.identity(target_numbering)
+                    if kind == "compound_set_input":
+                        key_params["compound_set_digest"] = file_digest(_path(params["compound_set_file"]))
                     if kind == "ligand_sdf_input":
                         ligand_path = _path(params["ligand_sdf"])
                         key_params["ligand_digest"] = file_digest(ligand_path)
@@ -2162,6 +2242,15 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         if any(n["data"]["kind"] in candidate_sets.KINDS for n in nodes.values()):
                             output["target"]["identity"] = candidate_sets.target_identity(output["target"])
                         complete(node_id, output, key);progressed=True;continue
+                    if kind == "compound_set_input":
+                        compound_path = _path(params["compound_set_file"])
+                        staged = parent / "artifacts" / "pipeline_inputs" / node_id / f"{key_params['compound_set_digest']}.json"
+                        staged.parent.mkdir(parents=True, exist_ok=True)
+                        if not staged.exists():
+                            shutil.copy2(compound_path, staged)
+                        complete(node_id, {"tile_artifact": {"path": str(staged)}}, key)
+                        progressed = True
+                        continue
                     if kind == "ligand_sdf_input":
                         from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import validate_ligand_sdf
 
@@ -2551,6 +2640,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         from mn_molecular_design_studio.output_vocabulary import evidence_rows
         import pandas as pd
         pd.DataFrame(evidence_rows(candidates)).to_csv(parent / "artifacts/normalized_candidates/final_evidence.csv", index=False)
+        if any(row.get("source_tool") in {candidate_execution.HYBRID_ASSESSMENT_TOOL, "pose_redocking", "ligand_pose_consensus"}
+               for row in candidates):
+            from mn_molecular_design_studio.docked_pose_shortlist import assessment_table
+
+            pd.DataFrame(assessment_table(candidates)).to_csv(parent / "artifacts/paired_pose_assessment.csv", index=False)
         failures = [v for v in node_states.values() if v.get("status") in {"failed", "blocked"}]
         # Only new, explicitly configured comparisons permit partial success.
         # Legacy graphs retain their original failure semantics. Each comparison

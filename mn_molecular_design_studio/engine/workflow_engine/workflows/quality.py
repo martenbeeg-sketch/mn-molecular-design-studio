@@ -59,7 +59,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                 selected_model_ids=None, binder_chains=None, target_chains=None,
                 ligand_selection=None, ligand_selections=None, source_job_reference=None,
                 source_workstation_id=None, source_workstation=None, pharmacophore_query=None,
-                execution_root=None):
+                execution_root=None, _aligned_reference_sha256=None):
     if tool not in TOOLS:
         raise ValueError("Unknown QC tool.")
     for field in ("ph", "contact_distance", "similarity_threshold", "coverage"):
@@ -282,7 +282,7 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                     anchor = _resolve_path(source_run_dir, raw["shortlist_frame_receptor_pdb"])
                     actual = run / "artifacts/input" / item["id"] / "receptor.pdb"
                     if anchor and anchor.is_file() and same_backbone_frame(anchor, actual):
-                        item["verified_pose_frame_receptor_sha256"] = _digest(anchor)
+                        item["verified_pose_frame_receptor_sha256"] = _aligned_reference_sha256 or _digest(anchor)
                 if tool == "pharmit_pose_match":
                     candidate.update(source_coordinates)
                     candidate["binder_chains"] = item["binder_chains"]
@@ -656,9 +656,13 @@ def run_docked_pose_assess(
     source_run_dir: Path, candidates_jsonl: Path, cpu_cores: int = 4,
     relax_repeats: int = 1, pocket_radius: float = 6.0,
     run_plip: bool = True, run_pandamap: bool = True, pharmacophore_query: Path | None = None,
-    contact_rule_method: str = "native_ligand_interactions",
+    contact_rule_method: str = "native_ligand_interactions", *, _aligned_reference_sha256: str | None = None,
 ) -> Path:
-    """Assess a pose batch where FastRelax runs and publish only tabular candidate records."""
+    """Assess a pose batch where FastRelax runs and publish only tabular candidate records.
+
+    An internal caller can provide the query frame after verifying its incoming pose alignment.
+    The Pharmit stage additionally verifies that FastRelax preserved each pose's receptor backbone.
+    """
     from mn_molecular_design_studio.cluster.config import artifact_uri, identity
     from mn_molecular_design_studio.collection_policy import collection_scope
     from mn_molecular_design_studio.docked_pose_shortlist import CONTACT_METHODS, assessment_table, assessment_tools, rank
@@ -699,7 +703,8 @@ def run_docked_pose_assess(
                     tool=tool, settings={"relax_repeats": relax_repeats, "pocket_radius": pocket_radius}
                     if tool == "rosetta_fastrelax" else {}, cpu_cores=cpu_cores,
                     pharmacophore_query=pharmacophore_query if tool == "pharmit_pose_match" else None,
-                    execution_root=run)
+                    execution_root=run,
+                    _aligned_reference_sha256=_aligned_reference_sha256 if tool == "pharmit_pose_match" else None)
             if tool == "rosetta_fastrelax":
                 fastrelax = result
             path = candidates_jsonl_path(result)

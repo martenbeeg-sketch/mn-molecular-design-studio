@@ -250,17 +250,17 @@ def is_screening_graph(graph):
 
 def screening_graph_issues(graph):
     """Check that a drawn graph matches the workflow the round controller executes."""
-    stages = {node["id"]: node["data"]["kind"] for node in graph["nodes"]}
+    stages = {node["id"]: node["data"]["kind"] for node in graph["nodes"]
+              if node["data"]["kind"] in SCREENING_STAGES}
     kinds = set(stages.values())
     issues = []
-    if kinds - SCREENING_STAGES:
-        issues.append("The screening loop needs its own canvas. Use registered outputs from library preparation as inputs.")
     if len(stages) != len(kinds):
         issues.append("Keep one of each screening stage.")
     missing = SCREENING_STAGES - kinds
     if missing:
         issues.append("Add " + ", ".join(sorted(NODE_CATALOG[kind]["label"] for kind in missing)) + ".")
-    wired = [_screening_wire(edge, stages) for edge in graph["edges"]]
+    wired = [_screening_wire(edge, stages) for edge in graph["edges"]
+             if edge["source"] in stages and edge["target"] in stages]
     if len(set(wired)) != len(wired) or set(wired) - set(SCREENING_WIRES):
         issues.append("Remove duplicate or unsupported screening connections.")
     for wire in SCREENING_WIRES:
@@ -444,9 +444,12 @@ for _key, _profile in QUALITY_TOOLS.items():
 
 NODE_CATALOG.update({
     "docked_pose_source": _spec("docked_pose_source", "Docking results and target", "Input",
-        "Select saved docking runs and a score cutoff for each. Reuse the saved docking receptor or confirm its exact Dataset entry.",
+        "Filter a connected screening run or select saved docking runs. Use the receptor recorded by the docking engine.",
         output="candidates", fields=[
             field("docking_sources", "Docking runs and their score cutoffs", [], kind="json", section="basic"),
+            field("connected_score_field", "Connected screen score", "vina_score", kind="text", section="basic"),
+            field("connected_score_direction", "Connected screen ranking", "lower", kind="select", options=["lower","higher"], section="basic"),
+            field("connected_score_threshold", "Connected screen cutoff", -14.154, section="basic"),
             field("target_source_structure_id", "Target from Datasets", "", kind="text", section="basic"),
             field("target_contacts", "Contacts in author numbering", [], kind="json"),
             field("contact_reference_job_id", "Reference interaction result", "", kind="text"),
@@ -1507,6 +1510,23 @@ def new_graph(template="foundry") -> dict[str, Any]:
 
 def migrate_template_graph(graph: dict[str, Any]) -> dict[str, Any]:
     """Migrate supported starter drafts while retaining explicit user settings."""
+    kinds = {node.get("id"): node.get("data", {}).get("kind") for node in graph.get("nodes", [])}
+    edges = graph.get("edges", [])
+    old_collections = {
+        source for source, kind in kinds.items() if kind == "candidate_merge"
+        and (consumers := [edge for edge in edges if edge.get("source") == source])
+        and all(kinds.get(edge.get("target")) == "ligand_pose_consensus" for edge in consumers)
+        and (producers := [edge for edge in edges if edge.get("target") == source])
+        and all(kinds.get(edge.get("source")) == "tile_pose_redocking" for edge in producers)
+    }
+    if old_collections:
+        graph = copy.deepcopy(graph)
+        for node in graph["nodes"]:
+            if node["id"] in old_collections:
+                node["data"].update(kind="ligand_pose_collection", params={})
+        for edge in graph["edges"]:
+            if edge.get("target") in old_collections:
+                edge["sourceHandle"] = "pose_evidence"
     if graph.get("template_id") == "all_generators_boltz2" and graph.get("template_version") == 3:
         stages = [n for n in graph.get("nodes", []) if n.get("data", {}).get("kind") == "ligandmpnn"]
         defaults = {f["name"]: f["default"] for f in NODE_CATALOG["ligandmpnn"]["fields"]}
@@ -2390,7 +2410,11 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
     if not allow_incomplete and is_screening_graph(graph):
         if issues := screening_graph_issues(graph):
             raise ValueError("Restore the screening recipe connections. " + " ".join(issues))
-        graph.update(template_id="unidock_active_learning", template_version=ACTIVE_LEARNING_TEMPLATE_VERSION)
+        if all(node["data"]["kind"] in SCREENING_STAGES for node in nodes.values()):
+            graph.update(template_id="unidock_active_learning", template_version=ACTIVE_LEARNING_TEMPLATE_VERSION)
+        else:
+            graph.pop("template_id", None)
+            graph.pop("template_version", None)
     queue = sorted(n for n in nodes if not incoming[n])
     order, degrees = [], {n: len(incoming[n]) for n in nodes}
     while queue:
@@ -2508,6 +2532,16 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                     raise PipelineInputError(node_id, "Enter the IDR sequence in the Target step.")
             elif require_inputs and not params.get("target_pdb"):
                 raise PipelineInputError(node_id, "Load a target structure before running the pipeline.")
+        if require_inputs and kind == "compound_set_input":
+            from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+            from mn_molecular_design_studio.ligand_compounds import load_compound_set
+
+            value = node["data"]["params"]["compound_set_file"]
+            path = resolve_stored_path(value, must_exist=True) if value and require_files else None
+            if not value or require_files and (path is None or not path.is_file()):
+                raise PipelineInputError(node_id, "Choose an available compound set.")
+            if path:
+                load_compound_set(path)
         if require_inputs and kind == "ligand_sdf_input":
             from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
             ligand = node["data"]["params"].get("ligand_sdf")
@@ -2566,7 +2600,12 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if seed is not None:
                 check_library = validate_active_library_sources if require_files else _validate_active_library_selection
                 try:
-                    check_library(node["data"]["params"], seed["data"]["params"])
+                    if not incoming[node_id] and not incoming[seed["id"]]:
+                        check_library(node["data"]["params"], seed["data"]["params"])
+                    elif not incoming[node_id] and not all(node["data"]["params"].get(key) for key in ("library_id", "feature_manifest")):
+                        raise ValueError("Choose a registered fingerprint library or connect the fingerprint manifest.")
+                    elif not incoming[seed["id"]] and not all(seed["data"]["params"].get(key) for key in ("library_id", "centroid_manifest")):
+                        raise ValueError("Choose a registered centroid library or connect the centroid manifest.")
                 except ValueError as exc:
                     seed_params = seed["data"]["params"]
                     seed_missing = not seed_params.get("library_id") or not seed_params.get("centroid_manifest")
@@ -2665,10 +2704,15 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
 
             params = node["data"]["params"]
             try:
-                check_selection(params["docking_sources"], require_cutoffs=require_inputs)
+                check_selection(params["docking_sources"], require_cutoffs=require_inputs and not incoming[node_id])
                 params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
             except ValueError as exc:
                 raise PipelineInputError(node_id, str(exc)) from exc
+        if require_inputs and kind == "tile_hybrid_pose_assessment":
+            from mn_molecular_design_studio.candidate_execution import node_policy
+
+            if node_policy(graph, node["data"])["mode"] != "sharded":
+                raise PipelineInputError(node_id, "Enable batches for worker-local Hybrid docking and assessment.")
         if require_inputs and kind == "docked_pose_assess":
             from mn_molecular_design_studio.docked_pose_shortlist import assessment_tools
 
@@ -3237,6 +3281,44 @@ SUPPORTED_TEMPLATE_IDS = (set(LEGACY_STARTER_TEMPLATES.values()) | set(STARTER_T
 
 from mn_molecular_design_studio import pipeline_tile_workflows as tile_workflows
 
+# These ports are available to both the manual editor and the executable graph.
+NODE_CATALOG["active_library"]["inputs"] = [
+    {"id": "features", "label": "Prepared fingerprints", "accepts": ["fingerprint_manifest"], "optional": True}]
+NODE_CATALOG["active_seed"]["inputs"] = [
+    {"id": "centroids", "label": "Prepared centroids", "accepts": ["centroid_manifest"], "optional": True}]
+NODE_CATALOG["active_results"]["outputs"] = [
+    {"id": "out", "label": "Completed screening run", "type": "screening_run"}]
+NODE_CATALOG["docked_pose_source"]["inputs"] = [
+    {"id": "screen", "label": "Completed screening run", "accepts": ["screening_run"], "optional": True}]
+
+NODE_CATALOG["compound_set_export"] = _spec(
+    "compound_set_export", "Build compound set from passing poses", "Collection",
+    "Take the connected passing poses, retain their compound IDs and chemistry, and share the new set across docking engines.",
+    accepts=["candidates", "prediction"], output="compound_set", formats=(), fields=[])
+NODE_CATALOG["compound_set_export"]["outputs"][0]["label"] = "Compound set"
+
+NODE_CATALOG["ligand_pose_collection"] = _spec(
+    "ligand_pose_collection", "Collect ligand-pose evidence", "Collection",
+    "Collect ligand poses from multiple engines in the same receptor frame. Preserve each engine's evidence.",
+    accepts=["ligand_pose_evidence"], output="ligand_pose_evidence", formats=(), fields=[])
+NODE_CATALOG["ligand_pose_collection"]["inputs"][0].update(label="Ligand-pose evidence", multiple=True)
+NODE_CATALOG["ligand_pose_collection"]["outputs"][0]["label"] = "Ligand-pose collection"
+
+NODE_CATALOG["ligand_pose_consensus"] = _spec(
+    "ligand_pose_consensus", "Compare ligand poses across engines", "Analysis",
+    "Compare symmetry-aware heavy-atom RMSD for the same ligand in one receptor frame. Report separate alpha and beta evidence.",
+    output="candidates", formats=(), fields=[
+       field("rmsd_cutoff", "Pose agreement RMSD (Å)", 2., minimum=.01, maximum=20., section="basic"),
+       field("minimum_agreeing_engines", "Minimum agreeing engines on the primary receptor", 2, minimum=2, maximum=10, section="basic")])
+NODE_CATALOG["ligand_pose_consensus"]["inputs"] = [
+    {"id": "alpha", "label": "Primary receptor poses", "accepts": ["ligand_pose_evidence"]},
+    {"id": "beta", "label": "Counter-target poses", "accepts": ["ligand_pose_evidence"]}]
+
+NODE_CATALOG["compound_set_input"] = _spec(
+    "compound_set_input", "Compound set", "Input", "Use one saved compound selection across docking and cofolding branches.",
+    output="compound_set", fields=[field("compound_set_file", "Compound set", "", kind="text", section="basic")],
+)
+NODE_CATALOG["compound_set_input"]["outputs"][0]["label"] = "Compound set"
 NODE_CATALOG["ligand_sdf_input"] = _spec(
     "ligand_sdf_input", "Ligand SDF", "Input", "Use an uploaded ligand structure as a separate workflow input.",
     output="ligand_sdf", formats=("sdf",),
@@ -3277,6 +3359,11 @@ for _kind, _tile in tile_workflows.TILES.items():
         _node["inputs"][0]["label"] = "Structures to score or refine"
         _node["outputs"][0]["label"] = "TMol structures"
     NODE_CATALOG[_kind] = _node
+# Keep the general result socket available to older saved pipelines. The
+# additional typed socket requests the geometry needed for pose comparison.
+NODE_CATALOG["tile_pose_redocking"]["outputs"].append(
+    {"id": "pose_evidence", "label": "Pose evidence", "type": "ligand_pose_evidence"})
+
 NODE_CATALOG["results"]["inputs"][0]["accepts"].extend(
     sorted(set(tile.output for tile in tile_workflows.TILES.values()) -
            set(NODE_CATALOG["results"]["inputs"][0]["accepts"]))
@@ -3291,9 +3378,23 @@ def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
         return copy.deepcopy(list(explicit))
     try:
         from mn_molecular_design_studio.output_vocabulary import measure_capabilities
-        return measure_capabilities(kind)
+        metrics = list(measure_capabilities(kind))
     except (ImportError, KeyError, TypeError, ValueError):
-        return []
+        metrics = []
+    if kind in {"tile_hybrid_pose_assessment", "tile_pose_redocking", "docked_pose_assess"}:
+        metrics.append({"field": "target_hydrogen_bond_regions", "label": "Residue regions with a direct hydrogen bond",
+                        "unit": "count", "method": "Native ligand interactions"})
+    if kind == "ligand_pose_consensus":
+        metrics.extend({"field": field, "label": label, "unit": unit, "method": "Cross-engine pose comparison"}
+                       for field, label, unit in (
+            ("primary_pose_consensus_pass", "Primary pose agreement", "0 or 1"),
+            ("primary_side_chain_hbond", "Primary side-chain hydrogen bond", "0 or 1"),
+            ("primary_posebusters_pass", "Primary PoseBusters pass", "0 or 1"),
+            ("counter_any_residue_hbond", "Counter-receptor hydrogen bond", "0 or 1"),
+            ("primary_consensus_engine_count", "Agreeing primary engines", "count"),
+            ("primary_t3_pharmit_fraction", "Primary Pharmit match", "fraction"),
+            ("counter_t3_pharmit_fraction", "Counter-receptor Pharmit match", "fraction")))
+    return metrics
 
 
 def capability_contract(kind: str, spec: dict | None = None) -> dict:

@@ -105,6 +105,7 @@ def requirements(payload, *, references=(), installed_images=None):
     from mn_molecular_design_studio.runtime import reference_root
     import yaml
     needed_images, needed_refs = set(), set(references)
+    images_by_workstation = {}
     workflows = []
     if payload.get("graph"):
         from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
@@ -123,6 +124,35 @@ def requirements(payload, *, references=(), installed_images=None):
             raise ValueError(f"Unknown workflow: {workflow}")
         spec = WORKFLOWS[workflow]
         manifest_tools = SURFACE_METHODS if workflow == "detection.surface_analysis" else (spec.tool,)
+        if workflow == "ligand.docking.redock_assess":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.pose_redocking import ENGINE_WORKFLOWS
+            from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
+
+            engine = p["engine"]
+            native = requirements({"workflow": ENGINE_WORKFLOWS[engine], "parameters": {
+                "engine": engine, "gpu_device": p.get("gpu_device", "auto"),
+            }}, installed_images=installed_images)
+            needed_images.update(native["images"])
+            needed_images.update(quality_tools[name]["image"] for name in
+                                 ("rosetta_fastrelax", "posebusters", "native_ligand_interactions", "pharmit_pose_match"))
+            needed_refs.update(native["references"])
+            cpu_only = cpu_only and engine == "rosetta_ligand"
+            continue
+        if workflow == "ligand.docking.unidock_pro_assessment":
+            from mn_molecular_design_studio.engine.workflow_engine.core.manifests import load_manifest
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.docking_assessment import verified_image_pins
+            from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
+
+            pins = verified_image_pins(p.get("docking_image_pins"))
+            if pins:
+                tag = load_manifest("unidock_pro")["image"]
+                variant_images = {node: {tag: value} for node, value in pins.items()}
+                if images_by_workstation and images_by_workstation != variant_images:
+                    raise ValueError("Combined Hybrid docking steps must use the same workstation image pins.")
+                images_by_workstation = variant_images
+            manifest_tools = ("unidock_pro",)
+            needed_images.update(quality_tools[name]["image"] for name in
+                                 ("rosetta_fastrelax", "posebusters", "native_ligand_interactions", "pharmit_pose_match"))
         if workflow in {"design.rfd4_proteina", "refolding.rfd4_proteina"}:
             # RFD4 chooses its image by task below.
             manifest_tools = ()
@@ -340,7 +370,9 @@ def requirements(payload, *, references=(), installed_images=None):
     if gpu_ids and len(gpu_ids) < minimum_gpus:
         raise ValueError(f"This engine mode requires at least {minimum_gpus} GPU devices.")
     gpu_count = len(gpu_ids) or (0 if cpu_only or device in {"cpu", "none"} else max(1, minimum_gpus))
-    return {"images": {image: installed.get(image, "") for image in sorted(needed_images)}, "references": sorted(needed_refs),
+    return {"images": {image: installed.get(image, "") for image in sorted(needed_images)},
+            **({"images_by_workstation": images_by_workstation} if images_by_workstation else {}),
+            "references": sorted(needed_refs),
             "code_revision": code_revision(), "reference_hashes": reference_fingerprints(needed_refs), "gpu_count": gpu_count, "gpu_ids": gpu_ids,
             "all_gpus": not cpu_only and device == "all",
             "min_vram_gb": max(8, float(requested.get("min_vram_gb", 0))) if gpu_count else 0, "cpu_threads": requested.get("cpu_cores") or max((item.get("cpu_cores") or item.get("cpu_threads") or 4 for _, item in workflows), default=4),

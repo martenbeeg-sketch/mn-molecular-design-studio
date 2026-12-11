@@ -7,7 +7,8 @@ const artifactNames = {
   fingerprint_manifest: 'Fingerprints', centroid_manifest: 'Centroids',
   prepared_complex: 'Prepared complex', md_trajectory: 'Trajectory + topology',
   md_analysis: 'MD measurements', analysis: 'Analysis results', tool_result: 'Saved results',
-  active_learning_state: 'Screening state',
+  active_learning_state: 'Screening state', screening_run: 'Completed screening run',
+  ligand_pose_evidence: 'Ligand-pose evidence',
 };
 export const artifactLabel = type => artifactNames[type] || type.replaceAll('_', ' ');
 export const portsFor = (spec, side) => spec?.capabilities?.[side] || [];

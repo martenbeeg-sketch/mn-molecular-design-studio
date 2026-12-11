@@ -92,6 +92,13 @@ def compatible(gpu, profiles):
 
 def request_images(request):
     workflow = request.get('workflow', '')
+    if workflow == 'ligand.docking.redock_assess':
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.pose_redocking import ENGINE_WORKFLOWS
+
+        engine = request['parameters']['engine']
+        workflow = ENGINE_WORKFLOWS[engine]
+    if workflow == 'ligand.docking.unidock_pro_assessment':
+        workflow = 'ligand.docking.unidock_pro'
     if workflow == 'refolding.optimized_prediction':
         from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
         return [ENGINE_PROFILES[request['parameters']['engine']]['image']]

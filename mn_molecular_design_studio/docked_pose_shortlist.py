@@ -309,6 +309,16 @@ def contact_metrics(rules, residue_labels, contact_rows):
     metrics = {"shortlist_preferred_contacts_matched": sum(value is True for value in prefer),
                "shortlist_preferred_contacts_evaluated": sum(value is not None for value in prefer),
                "shortlist_target_direct_hbond_residues": len(direct)}
+    evaluated_sites = {(rule["residue"], rule["atom"]) for rule in rules}
+    if len(evaluated_sites) == 1:
+        residue, selected_atom = evaluated_sites.pop()
+        if residue in known:
+            hydrogen_bonds = {region for atom, region, kind in contacts[residue]
+                              if kind == "hydrogen_bond" and (not selected_atom or atom == selected_atom)}
+            metrics.update(target_residue_hydrogen_bond=bool(hydrogen_bonds),
+                           target_side_chain_hydrogen_bond="SC" in hydrogen_bonds,
+                           target_backbone_hydrogen_bond="BB" in hydrogen_bonds,
+                           target_hydrogen_bond_regions=len(hydrogen_bonds))
     if False in hard_pass:
         metrics["shortlist_target_contacts_passed"] = False
     elif None not in hard_pass:
@@ -385,8 +395,9 @@ def assessment_tools(settings):
 def assessment_table(rows):
     for row in rows:
         raw = row["raw_metadata"]
+        paired = {key: raw[key] for key in ("representative_engine", "counter_representative_engine", "counter_worker_structure") if key in raw}
         yield {"candidate_id": row["candidate_id"], "compound_id": raw.get("compound_id"),
-               "worker_structure": raw.get("worker_structure"),
+               "worker_structure": raw.get("worker_structure"), **paired,
                **{f"docking_{key}": value for key, value in raw.get("docking_pose_locator", {}).items()},
                **row["metrics"]}
 

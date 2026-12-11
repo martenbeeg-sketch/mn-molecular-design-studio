@@ -866,6 +866,16 @@ def validate_ligand_tool_request(workflow_id: str, parameters: dict[str, Any], *
     if workflow_id.startswith("ligand.generation."):
         _validate_generator_tile_request(workflow_id, parameters, require_files=require_files)
         return
+    if workflow_id == "ligand.docking.redock_assess":
+        from .pose_redocking import validate_request
+
+        validate_request(parameters, require_files=require_files)
+        return
+    if workflow_id == "ligand.docking.unidock_pro_assessment":
+        from .docking_assessment import validate_request
+
+        validate_request(parameters, require_files=require_files)
+        return
     compound_limit = parameters.get("compound_limit", 0)
     if type(compound_limit) is not int or not 0 <= compound_limit <= _MAX_COMPOUNDS_PER_LAUNCH:
         raise ValueError(f"compound_limit must be between 0 (all selected) and {_MAX_COMPOUNDS_PER_LAUNCH}.")

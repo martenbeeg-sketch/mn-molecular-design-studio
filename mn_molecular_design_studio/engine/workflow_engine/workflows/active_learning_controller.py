@@ -273,6 +273,8 @@ def _dispatch_docking_shard(*, request: dict, worker: dict, campaign: Path,
                         active_learning_worker_node=worker["node_id"], active_learning_worker_name=worker["node_name"])
         write_json(run_dir / "metadata.json", metadata)
         result = _wait_local_job(run_dir, cancel_check=cancel_check)
+        if request.get("publish_pose_receptor") and result.get("status") == "completed":
+            result["receptor_path"] = str(run_dir / "artifacts/input/receptor.pdb")
         result.update(node_id=worker["node_id"], node_name=worker["node_name"], host="", worker_run_dir=str(run_dir),
                       cpu_cores=int(worker["cpu_cores"]), gpu_device=str(worker["gpu_device"]),
                       batch_share=int(worker.get("batch_share") or 1))
@@ -351,6 +353,12 @@ def _dispatch_docking_shard(*, request: dict, worker: dict, campaign: Path,
         remote_scores = remote_run + "/artifacts/docking_scores.csv"
         subprocess.run(["scp", "-q", f"{destination}:{shlex.quote(remote_scores)}", str(local_scores)],
                        check=True, capture_output=True, text=True, timeout=None)
+        if request.get("publish_pose_receptor"):
+            prepared = local_dir / "docking-receptor.pdb"
+            remote_receptor = remote_run + "/artifacts/input/receptor.pdb"
+            subprocess.run(["scp", "-q", f"{destination}:{shlex.quote(remote_receptor)}", str(prepared)],
+                           check=True, capture_output=True, text=True, timeout=60)
+            result["receptor_path"] = str(prepared)
         result.update(node_id=worker["node_id"], node_name=worker["node_name"], host=host,
                       worker_run_dir=remote_run, score_path=str(local_scores), remote_staging_dir=remote_dir,
                       cpu_cores=int(worker["cpu_cores"]), gpu_device=str(worker["gpu_device"]),
@@ -771,7 +779,8 @@ def _queue_model_step(*, campaign: Path, feature_manifest: Path, database: Path,
 
 
 def run_active_learning_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str,
-                                 reuse_completed: bool = True, gpu_device: str = "all") -> Path:
+                                 reuse_completed: bool = True, gpu_device: str = "all",
+                                 publish_pose_receptor: bool = False) -> Path:
     """Run an active-learning graph as a resumable campaign on the organizer."""
     graph = validate_graph(graph, require_inputs=True)["graph"]
     if graph.get("template_id") != "unidock_active_learning":
@@ -795,7 +804,7 @@ def run_active_learning_pipeline(graph: dict, pipeline_name: str, owner_id: str,
     params = {kind: node["data"]["params"] for kind, node in nodes.items()}
     screening_node, seed_node, target_node = (params["active_library"], params["active_seed"], params["active_target"])
     features = _library_sources(screening_node, seed_node)
-    docking = dict(params["active_docking"])
+    docking = {**params["active_docking"], "publish_pose_receptor": publish_pose_receptor}
     if str(docking.get("engine") or "UniDock Pro") != "UniDock Pro":
         raise ValueError("The active-learning round controller currently uses the selected UniDock Pro engine.")
     target_path = Path(str(target_node.get("target_pdb") or "")).expanduser().resolve(strict=True)
@@ -1251,7 +1260,8 @@ def _dock_round(*, campaign: Path, round_number: int, rows: list[dict], workers:
                 parameters["retained_pose_count"] = min(len(batch_rows), cap + len(batch_rows) - len(identities))
             request = {"schema_version": _DOCKING_WORKER_SCHEMA, "round_number": round_number,
                        "local_work_dir": str(node_directory), "parameters": parameters,
-                       "owner_id": owner_id, "project_id": project_id}
+                       "owner_id": owner_id, "project_id": project_id,
+                       "publish_pose_receptor": docking.get("publish_pose_receptor", False)}
             batches.append((mapping, request))
         request_info.append((worker, batches, len(selected)))
 
@@ -1306,6 +1316,18 @@ def _dock_round(*, campaign: Path, round_number: int, rows: list[dict], workers:
                 campaign=campaign, ssh_user=ssh_user, cancel_check=cancel_check)
             if job_result.get("status") != "completed":
                 raise RuntimeError(f"Docking batch {batch_index}/{len(batches)} finished as {job_result.get('status')}.")
+            if request["publish_pose_receptor"]:
+                source_receptor = Path(job_result["receptor_path"]).read_bytes()
+                if not source_receptor:
+                    raise ValueError("A docking worker returned an empty prepared receptor.")
+                receptor_path = campaign / "artifacts" / "active_learning" / "receptor.pdb"
+                with progress_lock:
+                    if receptor_path.exists() and receptor_path.read_bytes() != source_receptor:
+                        raise ValueError("The docking batches produced different receptor frames.")
+                    if not receptor_path.exists():
+                        path = receptor_path.with_suffix(".pending")
+                        path.write_bytes(source_receptor)
+                        path.replace(receptor_path)
             score_rows, failed_rows = _read_worker_scores(job_result, mapping)
             worker_rows.extend(score_rows)
             worker_failures.extend(failed_rows)

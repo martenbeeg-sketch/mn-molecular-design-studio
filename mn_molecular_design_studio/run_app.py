@@ -7640,7 +7640,7 @@ def _render_job_details() -> None:
         preferred_csv_names = (
             ("ipsae_metrics.csv",) if is_ipsae
             else ("qc_metrics.csv",) if "analysis." + analysis_tool in QUALITY_WORKFLOWS
-            else ("!_ranked.csv", "!_refolded.csv", "!_trajectories.csv")
+            else ("paired_pose_assessment.csv", "!_ranked.csv", "!_refolded.csv", "!_trajectories.csv")
         )
         csv_artifacts.sort(
             key=lambda pair: (

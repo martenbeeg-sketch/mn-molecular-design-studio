@@ -24,6 +24,10 @@ COLLECTION_KINDS = {
     'ligandmpnn', 'foundry_mpnn', 'abmpnn', 'af2', 'af3', 'rf3', 'boltz2',
     'protenix', 'ipsae', 'rosetta_metrics',
 }
+HYBRID_ASSESSMENT = "tile_hybrid_pose_assessment"
+HYBRID_ASSESSMENT_TOOL = "unidock_pro_assessment"
+COMPOUND_ASSESSMENT_KINDS = {HYBRID_ASSESSMENT, "tile_pose_redocking"}
+WORKER_LOCAL_TABLE_KINDS = {"docked_pose_assess", *COMPOUND_ASSESSMENT_KINDS}
 TERMINAL = {'completed', 'partial', 'failed', 'cancelled', 'lost'}
 
 
@@ -118,6 +122,8 @@ def workstation_batch_plan(settings, count):
 
 
 def supports(kind, source):
+    if kind in COMPOUND_ASSESSMENT_KINDS:
+        return True
     if source.get("run_sources"):
         return True  # The workflow contract is validated by source_request.
     from mn_molecular_design_studio.pipeline_graph import OPTIMIZED_PREDICTION_NODE_ENGINES
@@ -216,6 +222,8 @@ def initialize(parent, node, source, params, key, settings, *, make_source, make
     if source.get("run_sources"):
         from mn_molecular_design_studio.run_graph import initialize_batches
         return initialize_batches(parent, node, source, params, key, settings)
+    if node["data"]["kind"] in COMPOUND_ASSESSMENT_KINDS:
+        return _initialize_compound_batches(parent, node, source, params, key, settings, make_request)
     collection = bool(source.get('candidates_jsonl'))
     native_invocation = node.get('native_invocation', False)
     from mn_molecular_design_studio.workflow_modes import capability
@@ -295,6 +303,46 @@ def initialize(parent, node, source, params, key, settings, *, make_source, make
                             manifest_sha256=manifest['sha256'], status='pending', attempts=[]))
     if collection and next(iterator, None) is not None:
         raise ValueError('Candidate collection contains more records than its declared count.')
+    return batches
+
+
+def _initialize_compound_batches(parent, node, source, params, key, settings, make_request):
+    from mn_molecular_design_studio.ligand_compounds import load_compound_set, write_compound_set
+
+    request = make_request(node["data"]["kind"], params, source, node["data"]["label"])
+    payload = load_compound_set(Path(request["parameters"]["compound_set_file"]))
+    compounds = payload["compounds"]
+    directory = Path(parent) / "candidate_batches" / node["id"] / key
+    directory.mkdir(parents=True, exist_ok=True)
+    placements = iter(workstation_batch_plan(settings, len(compounds)))
+    batches = []
+    for offset in range(0, len(compounds), settings["batch_size"]):
+        selected = compounds[offset:offset + settings["batch_size"]]
+        batch_id = f"b{offset:06d}"
+        path = directory / f"{batch_id}.json"
+        compound_file = directory / f"{batch_id}.compounds.json"
+        if not compound_file.exists():
+            write_compound_set(compound_file, name=f"{payload['name']} · {batch_id}", compounds=selected,
+                               owner_id=payload.get("owner_id", ""), project_id=payload.get("project_id", ""),
+                               created_at=payload.get("created_at", ""))
+        if load_compound_set(compound_file)["compounds"] != selected:
+            raise ValueError("The frozen compound batch differs from the pipeline input.")
+        effective = {**request, "parameters": {**request["parameters"], "compound_set_file": str(compound_file),
+                     "cpu_cores": settings["cpu_cores"], "job_name": f"{node['data']['label']} · {batch_id}"}}
+        manifest = dict(schema_version=1, pipeline=str(parent), node=node["id"], batch_id=batch_id,
+                        scientific_key=key, offset=offset, input_candidate_ids=[r["compound_id"] for r in selected],
+                        unit_count=len(selected), request=effective, input_hashes=data_hashes(effective), policy=settings,
+                        unit_kind="compound_batch")
+        if workstation := next(placements, None):
+            manifest["workstation"] = workstation
+        manifest["sha256"] = digest(manifest)
+        if path.exists():
+            if json.loads(path.read_text()) != manifest:
+                raise ValueError("Immutable compound batch inputs changed. Submit a new pipeline.")
+        else:
+            atomic_json(path, manifest)
+        batches.append(dict(batch_id=batch_id, offset=offset, unit_count=len(selected), manifest=str(path),
+                            manifest_sha256=manifest["sha256"], status="pending", attempts=[]))
     return batches
 
 
@@ -502,7 +550,7 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
         if batch.get('cluster_job_id'):
             from mn_molecular_design_studio.cluster import candidate_batches
             collection_options = {"candidate_collection": None} if collects_ensembles else {}
-            if node['data']['kind'] == 'docked_pose_assess':
+            if node['data']['kind'] in WORKER_LOCAL_TABLE_KINDS:
                 collection_options['retain_worker_artifacts'] = True
             status, output, remote_job = candidate_batches.poll(batch, owner_id=owner_id, project_id=project_id,
                                                               allow_development=allow_development, **collection_options)
@@ -578,6 +626,8 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
                     attempt['software'] = current.get('execution_specification', {}).get('runtime_identity') or read_json(child / 'input.json').get('params', {})
                     output = graph._child_output(child, source.get('target', {}))
                     rows = collect(batch, output, read_rows=graph._absolute_candidates)
+                    if node['data']['kind'] in WORKER_LOCAL_TABLE_KINDS and result.get('scientific_status') == 'partial':
+                        batch['status'] = 'partial'
                     path = Path(batch['manifest']).with_suffix('.results.json')
                     atomic_json(path, rows)
                     batch['rows_path'] = str(path)
@@ -701,7 +751,9 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             request['resources'] = dict(cpu_cores=settings['cpu_cores'], min_vram_gb=settings['min_vram_gb'], ram_gb=settings['ram_gb'])
             selected_gpu = settings.get('gpu_device', gpu_device)
             from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows
-            if request['workflow'].startswith('analysis.') and not quality_workflows.get(request['workflow'], {}).get('gpu', False):
+            cpu_redock = (request["workflow"] == "ligand.docking.redock_assess"
+                          and request["parameters"]["engine"] == "rosetta_ligand")
+            if cpu_redock or (request['workflow'].startswith('analysis.') and not quality_workflows.get(request['workflow'], {}).get('gpu', False)):
                 selected_gpu = 'none'
                 request['resources']['min_vram_gb'] = 0
             if str(selected_gpu) == 'all':

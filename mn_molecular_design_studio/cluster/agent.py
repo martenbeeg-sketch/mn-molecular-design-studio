@@ -923,7 +923,7 @@ class Agent:
             # their submitting workstation. Validate against the current local
             # code while retaining strict image and checkpoint checks.
             needs = dict(needs, _allow_code_revision_refresh=True)
-        if not Store.compatible({"availability": "online", "snapshot": snapshot}, needs):
+        if not Store.compatible({"id": self.node_id, "availability": "online", "snapshot": snapshot}, needs):
             raise ValueError("The workstation's engine images, code, or checkpoints no longer match this submission.")
         staging = config.home() / "accepted-inputs" / command["id"]
         staging.mkdir(parents=True, exist_ok=True, mode=0o700)

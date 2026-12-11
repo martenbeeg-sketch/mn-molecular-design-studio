@@ -1061,9 +1061,11 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
             from mn_molecular_design_studio.docked_pose_shortlist import prepare_sources, source_info
 
             params = node["data"]["params"]
-            if runnable:
+            connected = any(e["target"] == node["id"] and e.get("targetHandle") == "screen"
+                            for e in graph["edges"])
+            if runnable and not connected:
                 _call(prepare_sources, params, user, project_id)
-            else:
+            elif not connected:
                 for rule in params.get("docking_sources", []):
                     _call(source_info, rule["source_job"], user, project_id)
         if node["data"]["kind"] == "run_source":

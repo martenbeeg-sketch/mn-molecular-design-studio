@@ -553,6 +553,7 @@ def poll(batch, *, owner_id, project_id, allow_development=False, persist_transf
     rebased.write_text(''.join(json.dumps(r) + '\n' for r in rewritten))
     transfers = [batch.get('transfers', {}), batch.get('source_artifacts', {}).get('transfers', {})]
     batch['output_transfer_bytes'] = sum(t.get('bytes', 0) for artifact_set in transfers for t in artifact_set.values())
+    partial = partial or (retain_worker_artifacts and result.get('scientific_status') == 'partial')
     return ('partial' if partial else 'completed'), {'run_dir': str(directory), 'candidates_jsonl': str(rebased),
                          'candidate_count': len(rows), 'source_run_id': metadata.get('run_id') or job.get('local_ref'),
                          'source_provenance': dict(metadata=metadata, input=json.loads(paths['input.json'].read_text()),

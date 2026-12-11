@@ -441,7 +441,14 @@ class Store:
         if group is not None and (not isinstance(group, str) or not re.fullmatch(r"[a-f0-9]{64}", group)):
             raise ValueError("Invalid pipeline batch step identifier.")
         pool = requirements.get("allowed_workstations")
-        registered = {n["id"] for n in self.nodes()} if pool is not None or placement not in {"auto", "local"} else set()
+        variants = requirements.get("images_by_workstation")
+        registered = {n["id"] for n in self.nodes()} if pool is not None or variants is not None or placement not in {"auto", "local"} else set()
+        if variants is not None and (not isinstance(variants, dict) or not variants or any(
+                node not in registered or not isinstance(images, dict) or not images or any(
+                    tag not in requirements.get("images", {}) or not isinstance(digest, str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) for tag, digest in images.items())
+                for node, images in variants.items())):
+            raise ValueError("Workstation-specific image pins must identify enrolled computers and required images.")
         if placement not in {"auto", "local"} and placement not in registered:
             raise ValueError("Select a registered workstation.")
         if placement == "local":
@@ -513,6 +520,10 @@ class Store:
         return {"job": self.job(jid, user)}
 
     @staticmethod
+    def required_images(node, needs):
+        return {**needs.get("images", {}), **needs.get("images_by_workstation", {}).get(node.get("id"), {})}
+
+    @staticmethod
     def compatible(node, needs):
         snapshot = node["snapshot"]
         if node["availability"] != "online" or not snapshot.get("accept_jobs") or not snapshot.get("scheduler_online"):
@@ -520,7 +531,10 @@ class Store:
         if (needs.get("code_revision") and snapshot.get("code_revision") != needs["code_revision"]
                 and not needs.get("_allow_code_revision_refresh")):
             return False
-        for tag, digest in needs.get("images", {}).items():
+        images_by_workstation = needs.get("images_by_workstation")
+        if images_by_workstation and node.get("id") not in images_by_workstation:
+            return False
+        for tag, digest in Store.required_images(node, needs).items():
             present = snapshot.get("images", {}).get(tag)
             if not present or digest and present != digest:
                 return False
@@ -735,7 +749,7 @@ class Store:
                     if not self.compatible(node, compatible_needs):
                         snapshot = node["snapshot"]
                         missing_images = [
-                            tag for tag, digest in needs.get("images", {}).items()
+                            tag for tag, digest in self.required_images(node, needs).items()
                             if not snapshot.get("images", {}).get(tag)
                             or digest and snapshot["images"].get(tag) != digest
                         ]

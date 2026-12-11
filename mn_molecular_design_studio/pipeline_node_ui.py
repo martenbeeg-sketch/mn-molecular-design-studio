@@ -942,22 +942,23 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 ready = node["id"] in contexts
                 if ready:
                     values.update(contexts[node["id"]])
-        elif kind == "active_library":
+        elif kind in {"active_library", "active_seed"}:
+            port = "features" if kind == "active_library" else "centroids"
+            inherited = any(edge["target"] == node["id"] and edge.get("targetHandle") == port
+                            for edge in graph["edges"])
             with st.container(border=True):
-                contexts = render_input()
-                ready = node["id"] in contexts
-                if ready:
-                    values.update(contexts[node["id"]])
-        elif kind == "active_seed":
-            with st.container(border=True):
-                contexts = render_input()
-                ready = node["id"] in contexts
-                if ready:
-                    values.update(contexts[node["id"]])
+                if inherited:
+                    st.caption("Use the manifest from the connected preparation step.")
+                    ready = True
+                else:
+                    contexts = render_input()
+                    ready = node["id"] in contexts
+                    if ready:
+                        values.update(contexts[node["id"]])
             for field_spec in spec["fields"]:
                 if field_spec["name"] in {"sample_size", "sampling_seed"}:
                     if field_spec["name"] == "sample_size":
-                        centroid_count = _centroid_manifest_row_count(values.get("centroid_manifest"))
+                        centroid_count = None if inherited else _centroid_manifest_row_count(values.get("centroid_manifest"))
                         if centroid_count is not None:
                             if centroid_count < 1:
                                 st.error("The selected centroid dataset contains no compounds.")
@@ -1108,8 +1109,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                           and entry["data"]["params"].get("pharmacophore_query")), "")
             worker_local = any(entry["data"]["kind"] == "docked_pose_assess" for entry in graph["nodes"]
                                if any(link["source"] == node["id"] and link["target"] == entry["id"] for link in graph["edges"]))
+            screen_connected = any(link["target"] == node["id"] and link.get("targetHandle") == "screen"
+                                   for link in graph["edges"])
             values = render(values, owner_id=owner_id, project_id=project_id, key=key,
-                            pharmacophore_query=query, worker_local=worker_local)
+                            pharmacophore_query=query, worker_local=worker_local, screen_connected=screen_connected)
         elif kind in {"pharmit_pose_match", "docked_pose_assess"}:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
 
@@ -1127,8 +1130,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 if query is not None:
                     values["pharmacophore_query"] = str(stage_reference(owner_id, query.getvalue()))
                 if values.get("pharmacophore_query"):
-                    load_reference(Path(values["pharmacophore_query"]))
+                    reference = load_reference(Path(values["pharmacophore_query"]))
                     st.caption(Path(values["pharmacophore_query"]).name)
+                    reference_source = reference.get("source")
+                    if (kind == "docked_pose_assess" and isinstance(reference_source, dict)
+                            and {"dataset_id", "structure_id", "contact_analysis_run_id"} <= reference_source.keys()):
+                        st.caption("Use a matching FastRelax control from Datasets or prepare it once with this step’s settings.")
             except (OSError, ValueError) as exc:
                 st.error(str(exc))
                 ready = False
