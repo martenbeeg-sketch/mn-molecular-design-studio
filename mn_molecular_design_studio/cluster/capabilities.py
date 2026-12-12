@@ -108,12 +108,24 @@ def requirements(payload, *, references=(), installed_images=None):
     images_by_workstation = {}
     workflows = []
     if payload.get("graph"):
-        from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+        from mn_molecular_design_studio.pipeline_graph import (
+            NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES,
+        )
         for node in payload["graph"]["nodes"]:
-            spec = NODE_CATALOG[node["data"]["kind"]]
+            kind = node["data"]["kind"]
+            spec = NODE_CATALOG[kind]
             if spec.get("workflow"):
                 parameters = node["data"].get("params", {})
-                workflows.append((spec["workflow"], parameters.get("workflow_parameters", parameters)))
+                parameters = parameters.get("workflow_parameters", parameters)
+                engine = OPTIMIZED_PREDICTION_NODE_ENGINES.get(kind)
+                profile = ENGINE_PROFILES.get(engine, {})
+                if profile.get("native_cuda_model"):
+                    parameters = {**parameters, "engine": engine}
+                    if profile.get("supports_msa"):
+                        parameters["engine_options"] = {
+                            "use_msa": parameters.get("target_use_msa", parameters.get("use_target_msa", True)),
+                        }
+                workflows.append((spec["workflow"], parameters))
     else:
         from mn_molecular_design_studio.batching import parameter_items
         workflows.extend((payload["workflow"], item) for item in parameter_items(payload.get("parameters", {})))
@@ -184,6 +196,9 @@ def requirements(payload, *, references=(), installed_images=None):
             engine = p.get("engine", "boltz2")
             profile = ENGINE_PROFILES[engine]
             needed_images.add(profile["image"])
+            if cuda_model := profile.get("native_cuda_model"):
+                from mn_molecular_design_studio.native_cuda_prediction import required_references
+                needed_refs.update(required_references(cuda_model))
             options = prediction_engine_options(
                 engine, p.get("engine_options"), validation_sources=p.get("validation_sources"),
                 validation_mode=p.get("validation_mode"), target_use_msa=p.get("target_use_msa", True),

@@ -101,7 +101,9 @@ NODE_CATALOG = {
         field("hotspots", "Hotspot override", "", kind="text", help="Leave empty to inherit the connected Target Structure hotspots."),
         field("coldspots", "Coldspot override", "", kind="text", help="Leave empty to inherit the connected Target Structure coldspots."),
         field("clear_unselected", "Clear inherited annotations when overrides are empty", False, kind="boolean", help="Enable this to explicitly pass no hotspots or coldspots when the corresponding override is blank.")]),
-    "molecule_source": _spec("molecule_source", "Database selection", "Input", "An immutable selection of Database molecules, prepared through Use in pipeline.", output="sequence", color="#758f84", formats=("pdb", "cif"), fields=[field("source_run_dir", "Selection snapshot", "", kind="text")]),
+    "molecule_source": _spec("molecule_source", "Database selection", "Input", "Use a saved selection or choose matching targets and designs from Datasets.", output="sequence", color="#758f84", formats=("pdb", "cif"), fields=[
+        field("source_run_dir", "Selection snapshot", "", kind="text"),
+        field("grouped_inputs", "Grouped Dataset inputs", {}, kind="object")]),
     "run_source": _spec("run_source", "Run results", "Input", "Choose a saved Run output or explicitly select completed docking poses for protein–ligand analysis.", output="candidates", color="#758f84", fields=[field("run_reference", "Run output", "", kind="text"), field("selected_docking_poses", "Explicit docking pose selections", None, kind="json", section="basic")]),
     "design_source": _spec("design_source", "Successful project designs", "Input", "Selected filter-passing designs from a successful job in this project.", output="sequence", color="#758f84", fields=[field("source_run_dir", "Source run", "", kind="text")]),
     "generation_source": _spec("generation_source", "Generated project designs", "Input", "Select generated structures and sequences from a completed generator job in this project.", output="sequence", color="#758f84", formats=("pdb", "cif"), fields=[field("source_run_dir", "Generator run", "", kind="text")]),
@@ -211,7 +213,8 @@ NODE_CATALOG = {
         field("chunk_size", "Frames per chunk", 100, minimum=1, maximum=10000),
         field("cpu_cores", "CPU threads", 8, minimum=1, maximum=256)]),
     "results": _spec("results", "Results & comparison", "Results", "Collect candidate structures, measurements and linked runs from connected branches.", accepts=["backbone", "sequence", "prediction", "candidates", "analysis", "md_analysis", "md_trajectory"], output=None, color="#5d7b6c", fields=[
-        field("attach_surface_predictions", "Attach surface predictions to the Dataset structure", False, kind="boolean")]),
+        field("attach_surface_predictions", "Attach surface predictions to the Dataset structure", False, kind="boolean"),
+        field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean")]),
     "ipsae": _spec("ipsae", "ipSAE & Structure Analysis", "Analysis", "Analyze saved candidate structures and any saved PAE matrices, then pass measured evidence forward with candidate identity and provenance intact. Pairwise PAE enables ipSAE, directional i_pAE, and i_pDAE. Separate design and cofold complexes enable both binder-fitted shape RMSD and target-aligned binder-pose RMSD. RFD4 native target-aligned refold RMSD remains separately attributed to RFD4. No prediction is launched.", accepts=["backbone", "sequence", "prediction", "candidates"], output="candidates", workflow="analysis.ipsae", color="#9a7854", fields=[field("pae_cutoff", "ipSAE PAE cutoff (Å)", 10., minimum=0., maximum=100., help="Used only for candidates with a saved pairwise PAE matrix."), field("dist_cutoff", "Directional i_pAE contact distance (Å)", 10., minimum=0., maximum=100., help="Cα contact distance for PAE-derived i_pAE measurements."), field("ipdae_contact_cutoff", "i_pDAE contact cutoff (Å)", 8., minimum=0., maximum=100., help="Cα contact cutoff used by the BindCraft2-definition i_pDAE recalculation."), field("structure_contact_cutoff", "Interface contact distance (Å)", 4., minimum=0., maximum=100., help="Heavy-atom distance for structure contacts and designed-interface preservation."), field("hotspot_contact_cutoff", "Hotspot contact distance (Å)", 5., minimum=0., maximum=100., help="Heavy-atom distance used only when target hotspot residues are annotated." )]),
     "rosetta_metrics": _spec("rosetta_metrics", "Rosetta Interface Analysis", "Analysis", "Calculate PyRosetta interface, packing, SASA, hydrogen-bond, and binder surface metrics.", accepts=["prediction"], output="prediction", workflow="analysis.rosetta", color="#9a7854", fields=[]),
 }
@@ -726,15 +729,17 @@ _existing_profile_nodes = {
 
 
 def _prediction_profile_fields(engine: str, profile: dict[str, Any]) -> list[dict[str, Any]]:
-    fields = [
-        field('optimization_mode', 'Optimization mode', 'off', kind='select',
-              options=list(profile['modes']), section='basic'),
+    fields = []
+    if not profile.get('native_cuda_model'):
+        fields.append(field('optimization_mode', 'Optimization mode', 'off', kind='select',
+                            options=list(profile['modes']), section='basic'))
+    fields.extend([
         field('samples', 'Samples per candidate', 2 if profile['api_engine'] == 'boltzgen_fold_opt_msa' else 1,
               minimum=1 if profile['api_engine'] != 'boltzgen_fold_opt_msa' else 2,
               maximum=int(profile.get('max_samples', 5)), section='basic'),
         field('num_recycles', 'Recycles', int(profile.get('default_recycles', 10)), minimum=1, maximum=100),
         field('seed', 'Random seed (0 = random)', 0, minimum=0, maximum=2147483647),
-    ]
+    ])
     if profile.get('supports_msa') and any(item['key'] == 'use_msa' for item in profile.get('settings', ())):
         msa_default = next(bool(item.get('default', True)) for item in profile.get('settings', ()) if item['key'] == 'use_msa')
         fields.append(field('target_use_msa', 'Use cached target MSA; fetch if missing', msa_default,
@@ -765,14 +770,17 @@ def _prediction_profile_fields(engine: str, profile: dict[str, Any]) -> list[dic
             kind = 'number'
         choices = setting.get('choices', ())
         options = [choice[0] if isinstance(choice, (tuple, list)) else choice for choice in choices]
-        fields.append(field(
+        entry = field(
             key, setting.get('label', key.replace('_', ' ').capitalize()), setting.get('default'),
             kind=kind, minimum=setting.get('min'), maximum=setting.get('max'),
             options=options, help=setting.get('help'),
-        ))
-    if engine == 'localfold':
+        )
+        if setting.get('multiline'):
+            entry['multiline'] = True
+        fields.append(entry)
+    if profile.get('terms'):
         fields.append(field('accept_alphafold3_terms', 'Accept official AlphaFold3 weight terms', False,
-                            kind='boolean', help='Required when LocalFold uses the official AlphaFold3 weights.'))
+                            kind='boolean', help='Required when using the official AlphaFold 3 weights.'))
     return fields
 
 
@@ -801,7 +809,10 @@ for _engine, _profile in _optimized_prediction.ENGINE_PROFILES.items():
     if _engine in _existing_profile_nodes:
         continue
     _kind = f'prediction_{_engine}'
-    _description = f"Refold connected target–binder candidates with {_profile['label']}."
+    _description = (
+        f"Predict structures for connected sequences or molecular inputs with {_profile['label']}."
+        if _profile.get('native_cuda_model') else f"Refold connected target–binder candidates with {_profile['label']}."
+    )
     if _profile.get('input_summary'):
         _description += f" {_profile['input_summary']}"
     if _profile.get('fixed_settings'):
@@ -810,7 +821,7 @@ for _engine, _profile in _optimized_prediction.ENGINE_PROFILES.items():
         _kind, _profile['label'], 'Structure prediction', _description,
         accepts=['sequence', 'prediction', 'molecule_task'], output='prediction',
         workflow='refolding.optimized_prediction', fields=_prediction_profile_fields(_engine, _profile),
-        color='#477e9b', formats=('pdb', 'cif'),
+        color='#477e9b', formats=('cif',) if _profile.get('native_cuda_model') else ('pdb', 'cif'),
     )
     NODE_CATALOG[_kind]['replacement_group'] = 'complex_prediction'
     NODE_CATALOG[_kind]['molecule_tasks'] = sorted(_prediction_task_support(_engine, _profile))
@@ -822,6 +833,10 @@ for _engine, _profile in _optimized_prediction.ENGINE_PROFILES.items():
     NODE_CATALOG[_kind]['requires_target_structure'] = bool(_profile.get('requires_target_template'))
     NODE_CATALOG[_kind]['engine_profile'] = _engine
     OPTIMIZED_PREDICTION_NODE_ENGINES[_kind] = _engine
+
+NODE_CATALOG["prediction_af3_cuda"]["inputs"].append(
+    {"id": "target", "label": "Target template", "accepts": ["target"], "optional": True},
+)
 
 for _kind in ('rf3', 'boltz2', 'af3', 'af2', 'protenix'):
     NODE_CATALOG[_kind]['replacement_group'] = 'complex_prediction'
@@ -1733,7 +1748,7 @@ def _layout_groups(groups, node_ids):
     return cleaned
 
 
-def clean_graph(graph: dict) -> dict:
+def clean_graph(graph: dict, *, execution_graph=False) -> dict:
     """Discard render state so saved definitions never contain execution results."""
     if not isinstance(graph, dict):
         raise ValueError("Pipeline graph must be an object.")
@@ -1743,11 +1758,16 @@ def clean_graph(graph: dict) -> dict:
         raise ValueError("Pipeline ID must be a UUID hex string.")
     if graph.get("schema_version") != SCHEMA:
         raise ValueError("Unsupported pipeline graph schema.")
-    if len(json.dumps(graph)) > 1_000_000:
+    if len(json.dumps(graph)) > (8_000_000 if execution_graph else 1_000_000):
         raise ValueError("Pipeline definition is too large.")
     nodes, edges = graph.get("nodes"), graph.get("edges")
-    if not isinstance(nodes, list) or not isinstance(edges, list) or len(nodes) > 100 or len(edges) > 250:
-        raise ValueError("A pipeline supports up to 100 nodes and 250 connections.")
+    if execution_graph:
+        from mn_molecular_design_studio.grouped_dataset_inputs import MAX_RUNTIME_STEPS, MAX_RUNTIME_EDGES
+        limits = MAX_RUNTIME_STEPS, MAX_RUNTIME_EDGES
+    else:
+        limits = 100, 250
+    if not isinstance(nodes, list) or not isinstance(edges, list) or len(nodes) > limits[0] or len(edges) > limits[1]:
+        raise ValueError(f"A pipeline supports up to {limits[0]} nodes and {limits[1]} connections.")
     cleaned = []
     for node in nodes:
         if not isinstance(node, dict) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", str(node.get("id", ""))):
@@ -1838,6 +1858,10 @@ def clean_graph(graph: dict) -> dict:
                 type(value) is type(option) and value == option for option in f["options"]
             ):
                 raise ValueError(f"Unsupported {f['label']}.")
+        if kind == "molecule_source":
+            from mn_molecular_design_studio.grouped_dataset_inputs import normalize
+            if selection := normalize(params.pop("grouped_inputs", {})):
+                params.update(grouped_inputs=selection, source_run_dir="")
         if kind == "bindcraft2":
             bindcraft2_native_overrides(params)
         pos = node.get("position") or {}
@@ -2374,9 +2398,12 @@ class PipelineInputError(ValueError):
         self.node_id = node_id
 
 
-def validate_graph(graph: dict, *, require_inputs=False, require_files=True, allow_incomplete=False) -> dict:
+def validate_graph(graph: dict, *, require_inputs=False, require_files=True, allow_incomplete=False, execution_graph=False) -> dict:
     allow_incomplete = allow_incomplete and not require_inputs
-    graph = clean_graph(migrate_template_graph(graph))
+    graph = clean_graph(migrate_template_graph(graph), execution_graph=execution_graph)
+    from mn_molecular_design_studio.grouped_dataset_inputs import graph_inputs
+    grouped = graph_inputs(graph, runnable=require_inputs)
+    grouped_target = grouped[1]["id"] if grouped and grouped[1] else None
     nodes = {n["id"]: n for n in graph["nodes"]}
     if len(nodes) != len(graph["nodes"]):
         raise ValueError("Node IDs must be unique.")
@@ -2540,7 +2567,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                     raise PipelineInputError(node_id, "Connect this sequence target directly to an IDR-compatible design step.")
                 if require_inputs and not (params.get("target_pdb") and params.get("target_sequence")):
                     raise PipelineInputError(node_id, "Enter the IDR sequence in the Target step.")
-            elif require_inputs and not params.get("target_pdb"):
+            elif require_inputs and node_id != grouped_target and not params.get("target_pdb"):
                 raise PipelineInputError(node_id, "Load a target structure before running the pipeline.")
         if require_inputs and kind == "compound_set_input":
             from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
@@ -2588,10 +2615,23 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 raise PipelineInputError(node_id, "Connect a surface prediction to these Results to attach it to a Dataset.")
             for step in surface_steps:
                 if not any(nodes[source]["data"]["kind"] == "target"
-                           and nodes[source]["data"]["params"].get("target_source_structure_id")
-                           and nodes[source]["data"]["params"].get("target_source_molecule_id")
+                           and (source == grouped_target or
+                                (nodes[source]["data"]["params"].get("target_source_structure_id")
+                                 and nodes[source]["data"]["params"].get("target_source_molecule_id")))
                            for source in incoming[step]):
                     raise PipelineInputError(node_id, "Connect a Target with a structure selected from Datasets to each surface prediction.")
+        if require_inputs and kind == "results" and node["data"]["params"].get("publish_benchmark_refolds"):
+            from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS
+
+            connected = {nodes[source]["data"]["kind"]: source for source in incoming[node_id]}
+            if set(connected) != set(BENCHMARK_INPUTS) or len(incoming[node_id]) != len(BENCHMARK_INPUTS):
+                raise PipelineInputError(node_id, "Connect the original Database selection, AF3 CUDA, ipSAE and Rosetta to these benchmark Results.")
+            cohort = connected["molecule_source"]
+            refold = connected["prediction_af3_cuda"]
+            if (not any(edge["source"] == cohort and edge["targetHandle"] == "in" for edge in incoming_edges[refold])
+                    or set(incoming[connected["ipsae"]]) != {cohort, refold}
+                    or incoming[connected["rosetta_metrics"]] != [refold]):
+                raise PipelineInputError(node_id, "Connect the same Database selection and AF3 CUDA step to ipSAE, and that AF3 CUDA step to Rosetta.")
         if kind in TEMPLATE_IDR_STEPS:
             from mn_molecular_design_studio import kejia_idr_input, peptide_trap_input
 
@@ -2740,7 +2780,8 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             raise ValueError("Select a Run output from this project.")
         if require_inputs and kind == "design_source" and not node["data"]["params"].get("source_run_dir"):
             raise ValueError("Select a successful design job from this project.")
-        if require_inputs and kind == "molecule_source" and not node["data"]["params"].get("source_run_dir"):
+        if require_inputs and kind == "molecule_source" and not (node["data"]["params"].get("source_run_dir")
+                                                                  or node["data"]["params"].get("grouped_inputs")):
             raise ValueError("Select molecules in Database and choose Use in pipeline.")
         if require_inputs and kind == "generation_source" and not node["data"]["params"].get("source_run_dir"):
             raise ValueError("Select a completed generator job from this project.")
@@ -3389,6 +3430,8 @@ def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
     try:
         from mn_molecular_design_studio.output_vocabulary import measure_capabilities
         metrics = list(measure_capabilities(kind))
+        if not metrics and spec.get("engine_profile"):
+            metrics = list(measure_capabilities(spec["engine_profile"]))
     except (ImportError, KeyError, TypeError, ValueError):
         metrics = []
     if kind in {"tile_hybrid_pose_assessment", "tile_pose_redocking", "docked_pose_assess"}:

@@ -43,6 +43,10 @@ def policy(value=None):
     if set(value) - defaults.keys() - optional:
         raise ValueError('Unsupported candidate execution settings: ' + ', '.join(sorted(set(value) - defaults.keys() - optional)))
     result = defaults | value
+    if result['mode'] == 'sharded' and 'cpu_cores' not in value:
+        from mn_molecular_design_studio.workspace import parallel_cpu_workers
+
+        result['cpu_cores'] = parallel_cpu_workers()
     if any(value.get(key) is not None for key in ('max_runtime_seconds', 'deadline_at')):
         from mn_molecular_design_studio.campaign_objectives import normalize_objective
         if result['mode'] != 'sharded':
@@ -102,7 +106,15 @@ def node_policy(graph, data):
     """Resolve shared settings, keeping the generator's fixed quotas out of downstream stages."""
     if data.get('execution') is not None:
         return policy(data['execution'])
-    settings = policy(graph.get('candidate_execution'))
+    shared = graph.get('candidate_execution') or {}
+    settings = policy(shared)
+    if settings['mode'] == 'native' and 'cpu_cores' not in shared:
+        from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+        from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
+
+        workflow = NODE_CATALOG.get(data.get('kind'), {}).get('workflow')
+        if uses_parallel_cpu(workflow):
+            settings['cpu_cores'] = default_cpu_workers(workflow)
     if settings.get('workstation_batches'):
         from mn_molecular_design_studio.workflow_modes import capability
         if not capability(data['kind']).get('generator_only'):
@@ -391,6 +403,11 @@ def collect(batch, output, *, read_rows):
     # batch receipt from them without reading shared files again.
     digest_file = cache(file_digest)
     output_hashes = {}
+    request = manifest["request"]
+    tasks = request.get("parameters", {}).get("tasks") if request["workflow"] == "refolding.optimized_prediction" else None
+    task_index = {task["source_candidate_id"]: task for task in tasks if task.get("source_candidate_id")} if tasks else {}
+    if task_index:
+        request = {**request, "parameters": {key: value for key, value in request["parameters"].items() if key != "tasks"}}
     for row, native_id in zip(rows, native_ids):
         native_parents = list(row.get('parents') or [])
         row['candidate_id'] = mapping[native_id]
@@ -399,12 +416,16 @@ def collect(batch, output, *, read_rows):
             raise ValueError('Worker result lost its input candidate lineage.')
         row_hashes = data_hashes(row, digest_file=digest_file)
         output_hashes.update(row_hashes)
+        effective_request = request
+        matching_tasks = [task_index[parent] for parent in native_parents if parent in task_index]
+        if matching_tasks:
+            effective_request = {**request, "parameters": {**request["parameters"], "tasks": matching_tasks}}
         row.setdefault('raw_metadata', {})['candidate_execution'] = dict(
             batch_id=batch['batch_id'], native_candidate_id=native_id, native_parents=native_parents,
             unit_kind=manifest.get('unit_kind', 'candidate_collection'),
             input_manifest_sha256=manifest['sha256'], scientific_key=manifest['scientific_key'],
             pipeline=manifest['pipeline'], node=manifest['node'],
-            effective_request=manifest['request'], attempts=copy.deepcopy(batch['attempts']),
+            effective_request=effective_request, attempts=copy.deepcopy(batch['attempts']),
             worker=attempt.get('worker'), allocation=attempt.get('allocation'),
             software=attempt.get('software'), hardware=attempt.get('hardware'), output_hashes=row_hashes)
     batch['source_provenance'] = output.get('source_provenance', {})

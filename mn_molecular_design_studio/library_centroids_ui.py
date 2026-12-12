@@ -10,6 +10,7 @@ from mn_molecular_design_studio.external_libraries import LibraryCatalog, FEATUR
 from mn_molecular_design_studio.cluster import config as cluster_config
 from mn_molecular_design_studio.library_preparation_ui import _worker_choices
 from mn_molecular_design_studio.centroid_chunks import balanced_chunk_sizes
+from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 
 def render_setup(schema, *, user, project_selector, submit):
@@ -150,10 +151,10 @@ def render_setup(schema, *, user, project_selector, submit):
             columns = st.columns(min(3, len(selected_nodes)))
             for index, node in enumerate(selected_nodes):
                 limit = node["cpu_available"]
-                default_cpus = min(limit, 32) if node["node_id"] == selected_node else limit
+                default_cpus = min(limit, parallel_cpu_workers())
                 count = int(columns[index % len(columns)].number_input(
                     node["name"], min_value=1, max_value=limit, value=default_cpus,
-                    help=(f"Default: {default_cpus} slots. The organizer uses its tested 32-slot setting; remote computers default to all {limit} slots currently available from their schedulers."),
+                    help=f"The shared default requests {default_cpus} workers within this workstation's {limit} available CPU slots.",
                     key="library-centroid-cpus-v3-" + node["node_id"],
                 ))
                 max_parallel_default = 1 if node["node_id"] == selected_node else count

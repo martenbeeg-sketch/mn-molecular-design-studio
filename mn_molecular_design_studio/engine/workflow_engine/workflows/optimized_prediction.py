@@ -17,7 +17,7 @@ from typing import Any, Literal
 import yaml
 
 from mn_molecular_design_studio import cofolding_msa
-from mn_molecular_design_studio import design_validation, structure_templates, localfold
+from mn_molecular_design_studio import design_validation, structure_templates, localfold, native_cuda_prediction
 
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import (
     STAGE_COMPLEX_REFOLDING,
@@ -431,6 +431,8 @@ ENGINE_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
+ENGINE_PROFILES.update(native_cuda_prediction.engine_profiles())
+
 # Every MSA-capable native adapter receives job-local A3Ms prepared by Studio.
 ENGINE_PROFILES["alphafold3"]["settings"] = (
     {"key": "model", "type": "select", "label": "AF3-family parameter set", "default": "alphafold3", "hidden": True,
@@ -439,9 +441,9 @@ ENGINE_PROFILES["alphafold3"]["settings"] = (
 # Server flags remain accepted for older saved/API requests, but are hidden in
 # the common editor: new jobs resolve the reference cache before ColabFold.
 for _engine, _profile in ENGINE_PROFILES.items():
-    _profile["supports_templates"] = _engine in structure_templates.TEMPLATE_ENGINES
+    _profile.setdefault("supports_templates", _engine in structure_templates.TEMPLATE_ENGINES)
     _profile["requires_target_template"] = _engine == "boltzgen_fold"
-    _profile["supports_msa"] = _engine not in {"atlasfold", "esmfold", "esmfold2_fast"}
+    _profile.setdefault("supports_msa", _engine not in {"atlasfold", "esmfold", "esmfold2_fast"})
     if not _profile["supports_msa"]:
         msa_note = (
             "ESMFold uses the submitted protein sequences directly; MSA search is not available."
@@ -478,6 +480,8 @@ PredictionEngine = Literal[
     "localfold", "alphafold3", "af3_torch", "openfold3_jax", "boltz2", "protenix_v2",
     "rf3_foundry", "esmfold", "esmfold2", "esmfold2_fast", "chai1", "atlasfold",
     "openfold3_ob0", "opendde_native", "protenix_v1", "colabfold", "boltzgen_fold", "mol1",
+    "af3_cuda", "boltz2_cuda", "chai1_cuda", "protenix2_cuda", "intellifold2_cuda",
+    "rosettafold3_cuda", "openbind0_cuda", "opendde_cuda", "opendde_v2_cuda", "mol1_cuda", "helico_cuda",
 ]
 OptimizationMode = Literal["off", "exact", "fast", "big"]
 _AA = frozenset("ACDEFGHIKLMNPQRSTVWYBXZJUO")
@@ -1492,6 +1496,11 @@ def _stage_native_input_without_msa(
     if kind == "af3_json":
         path = input_dir / f"{item_id}.json"
         payload = _af3_json(job_name, proteins, dna, rna, ligand_ccd_codes, ligand_smiles, seed)
+        if profile.get("native_cuda_model") == "helico":
+            for entity in payload["sequences"]:
+                if protein := entity.get("protein"):
+                    protein.pop("unpairedMsa", None)
+                    protein.pop("pairedMsa", None)
         if api_engine == "localfold":
             for entity in payload["sequences"]:
                 for polymer_kind in ('protein', 'dna', 'rna'):
@@ -2570,6 +2579,8 @@ def _prepare_prediction(
             )
     if str(engine) == "localfold":
         localfold.validate_tasks(selected_options, normalized_tasks, samples=int(samples), seed=seed)
+    if profile.get("native_cuda_model") and selected_options.get("contacts", "").strip() and len(normalized_tasks) != 1:
+        raise ValueError("Supply the Helico contact map for one molecular input at a time.")
     requested_gpu_count = _profile_gpu_count(profile, selected_mode)
     if any(task["structure_templates"] for task in normalized_tasks):
         if engine == "openfold3_ob0":
@@ -2765,6 +2776,7 @@ def run_optimized_prediction(
         for task in prepared.normalized_tasks:
             validate_component_chemistry(task, reference_root())
     profile = prepared.profile
+    cuda_model = profile.get("native_cuda_model")
     selected_mode = prepared.selected_mode
     recycle_count = prepared.recycle_count
     if samples is None:
@@ -2919,7 +2931,14 @@ def run_optimized_prediction(
             *docker_gpu_args(gpu_text),
             "--mount", f"type=bind,src={job.run_dir.resolve()},dst=/work",
         ]
-        if profile["api_engine"] == "esmfold":
+        if cuda_model:
+            reference = Path(reference_root()).expanduser().resolve()
+            command.extend(docker_host_user_args())
+            command.extend(native_cuda_prediction.stage_batch(
+                job.run_dir, raw_root, output_dir, manifest_items, cuda_model, reference,
+                selected_options, recycles=recycle_count, samples=int(samples),
+            ))
+        elif profile["api_engine"] == "esmfold":
             esmfold_cache = Path(reference_root()).expanduser().resolve() / "esm_models" / "esmfold_v1" / "torch"
             esmfold_cache.mkdir(parents=True, exist_ok=True)
             command.extend([
@@ -3054,12 +3073,18 @@ def run_optimized_prediction(
             checkpoint_provenance = [file_identity(boltz_cache / name) for name in ("boltz2_conf.ckpt", "boltz2_aff.ckpt", "ccd.pkl")]
         elif profile["api_engine"] == "mol1":
             checkpoint_provenance = [file_identity(reference / "mol1/checkpoint/mol-1-base.pt")]
+        elif cuda_model:
+            checkpoint_provenance = [
+                file_identity(reference / path) for path in native_cuda_prediction.required_references(cuda_model)
+                if Path(path).suffix == ".zst"
+            ]
         else:
             checkpoint_provenance = []
         write_json(raw_root / "execution_inputs.json", {**installed_engine, "input_files": prediction_inputs, "checkpoints": checkpoint_provenance})
         write_json(job.run_dir / "command.json", {
             "mode": "docker", "command": command, "image": profile["image"],
-            "api_version": "esmfold-cli/v1" if profile["api_engine"] == "esmfold" else "mn-predict/v1",
+            "api_version": ("cf-af3-batch/v1" if cuda_model else
+                            "esmfold-cli/v1" if profile["api_engine"] == "esmfold" else "mn-predict/v1"),
             "engine": profile["api_engine"],
         })
         write_json(raw_root / "input_mapping.json", {
@@ -3075,11 +3100,15 @@ def run_optimized_prediction(
             from mn_molecular_design_studio.native_execution import prediction_contract, record_process
             execution = prediction_contract(engine, len(normalized_tasks), seeds=selected_options.get("seed_count", 1),
                                             samples=localfold.outputs_per_seed(selected_options, int(samples)) if engine == "localfold" else int(samples), mode=selected_mode)
-            process = record_process(job.run_dir, command, native_invocations=1 if engine == "esmfold" else None,
+            process = record_process(job.run_dir, command, native_invocations=1 if engine == "esmfold" or cuda_model else None,
                                      candidate_ids=[task.get("source_candidate_id") or task["id"] for task in normalized_tasks],
                                      gpu_slots=requested_gpu_count, runner=subprocess.run,
                                      cwd=job.run_dir, stdout=stdout, stderr=stderr, check=False)
-        if profile["api_engine"] == "esmfold":
+        if cuda_model:
+            write_json(output_dir / "mn-batch-result.json", native_cuda_prediction.batch_results(
+                job.run_dir, output_dir, manifest_items, int(samples),
+            ))
+        elif profile["api_engine"] == "esmfold":
             esmfold_rows = []
             for task in normalized_tasks:
                 structure_path = output_dir / f"{task['id']}.pdb"
@@ -3112,6 +3141,8 @@ def run_optimized_prediction(
             receipt["native_invocations"] = sum(native_counts) if all(n is not None for n in native_counts) else None
             receipt["native_commands"] = commands
             receipt["native_count_basis"] = "image-side process launch receipt and verified model lifecycle" if engine in {'boltz2', 'protenix_v2', 'localfold'} else "image-side launcher receipt; inner model lifecycle unverified"
+        elif cuda_model:
+            receipt["native_count_basis"] = "One cf-af3 batch invocation for this input collection."
         else:
             receipt["native_count_basis"] = "direct native CLI" if engine == "esmfold" else "image-side receipt unavailable"
         write_json(job.run_dir / "native_execution.json", receipt)
@@ -3183,7 +3214,11 @@ def run_optimized_prediction(
                     native_localfold_pae or mol1_pae_path,
                 )
                 native_af3_pae = None
-                if pae_path is None and engine in {"alphafold3", "af3_torch", "openfold3_jax", "openfold3_ob0"}:
+                if pae_path is None and cuda_model:
+                    # The CUDA batch receipt already validated this exact sample's PAE.
+                    native_af3_pae = native_structure_path.with_name(f"{native_structure_path.stem}_confidences.json")
+                    pae_path = native_af3_pae
+                elif pae_path is None and engine in {"alphafold3", "af3_torch", "openfold3_jax", "openfold3_ob0"}:
                     native_af3_pae = af3_pae_sidecar(native_structure_path)
                     pae_path = native_af3_pae
                 metrics = {
@@ -3236,6 +3271,9 @@ def run_optimized_prediction(
                         "pae_path": str(pae_path) if pae_path else None,
                         **({"pae_format": "af3_json"} if native_af3_pae else {}),
                         **({"pae_available": bool(pae_path)} if engine == "localfold" else {}),
+                        **({"model_name": cuda_model, "model_label": profile["label"],
+                            "source_commit": native_cuda_prediction.SOURCE_COMMIT,
+                            "weights_precision": "int8", "pae_available": bool(pae_path)} if cuda_model else {}),
                         "identity_check": identity_check,
                         "molecule_chain_options": task["molecule_chain_options"],
                         "engine": engine, "image": profile["image"], "api_engine": profile["api_engine"],

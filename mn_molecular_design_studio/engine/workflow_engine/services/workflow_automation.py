@@ -422,6 +422,13 @@ def workflow_schema(workflow_id: str) -> dict[str, Any]:
     if source_parameters:
         request_fields.append("source_job")
     schema = {"schema_version": WORKFLOW_SCHEMA_VERSION, **row, "request_fields": request_fields}
+    from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
+
+    if uses_parallel_cpu(workflow_id):
+        workers = default_cpu_workers(workflow_id)
+        for field in schema["parameters"]:
+            if field["name"] in {"cpu_cores", "nprocs", "workers"} and not field["required"]:
+                field["default"] = workers
     if "compound_set_file" in source_parameters:
         schema["source_job_artifact"] = {"output": "generated_compound_set", "parameter": "compound_set_file"}
     from mn_molecular_design_studio.complex_analysis_batch import ASSESSMENT_METHODS, assessment_protocol
@@ -1159,13 +1166,25 @@ def _prepare_selection(spec, payload, request_path):
     if len(selected) > 1 and spec.mode != "queued":
         raise AutomationError(f"{spec.workflow_id} uses native selection inputs; pass its collection in one parameters object.")
     cpu, gpu = _validate_resources(payload.get("resources"))
+    from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
+
+    parallel = uses_parallel_cpu(spec.workflow_id)
     normalized = []
+    worker_requests = []
     for item in selected:
         parameters, function = _validate_generic_parameters(spec, item, request_path, source_job=payload.get("source_job"))
         parameters = _resolve_source_job(parameters, payload.get("source_job"), function, spec)
-        _apply_resource_parameters(spec, function, parameters, cpu_cores=cpu, gpu_device=gpu)
+        requested_cpu = cpu
+        if parallel and requested_cpu is None:
+            requested_cpu = parameters.get("cpu_cores") or parameters.get("nprocs") or parameters.get("workers")
+            if requested_cpu is None:
+                requested_cpu = 1 if parameters.get("selected_structure_path") else default_cpu_workers(spec.workflow_id)
+            worker_requests.append(requested_cpu)
+        _apply_resource_parameters(spec, function, parameters, cpu_cores=requested_cpu, gpu_device=gpu)
         _validate_workflow_inputs(spec, parameters)
         normalized.append(parameters)
+    if worker_requests:
+        cpu = max(worker_requests)
     merged = coalesce_prediction_parameters(spec.workflow_id, normalized)
     if merged is not None:
         _validate_workflow_inputs(spec, merged)

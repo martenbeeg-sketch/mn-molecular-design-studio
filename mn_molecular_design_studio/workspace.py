@@ -13,6 +13,7 @@ from mn_molecular_design_studio.cluster.replication import identity_edit
 
 STUDIO_SOURCE_KEY = "molecular_design_studio"
 STUDIO_SOURCE_ID = "mn-molecular-design-studio"
+DEFAULT_PARALLEL_CPU_WORKERS = 16
 
 
 def _default_results_dir() -> Path:
@@ -44,6 +45,7 @@ def load_settings(home: Path | None = None) -> dict:
         "reference_directory": str(_default_reference_dir(workspace)),
         "api_base_url": "http://127.0.0.1:8766",
         "catalog_highlight_days": 30,
+        "parallel_cpu_workers": DEFAULT_PARALLEL_CPU_WORKERS,
     }
     try:
         payload = json.loads((workspace / "settings.json").read_text(encoding="utf-8"))
@@ -66,7 +68,17 @@ def load_settings(home: Path | None = None) -> dict:
         if not isinstance(raw_highlight_days, bool) and 1 <= highlight_days <= 365
         else defaults["catalog_highlight_days"]
     )
+    workers = payload.get("parallel_cpu_workers")
+    if type(workers) is int and 1 <= workers <= 256:
+        defaults["parallel_cpu_workers"] = workers
     return defaults
+
+
+def parallel_cpu_workers() -> int:
+    """Return this workstation's parallel job default within its CPU capacity."""
+    from mn_molecular_design_studio.engine.workflow_engine.core.scheduler import configured_cpu_slots
+
+    return min(load_settings()["parallel_cpu_workers"], configured_cpu_slots())
 
 
 def save_settings(settings: dict, home: Path | None = None) -> dict:
@@ -105,6 +117,11 @@ def save_settings(settings: dict, home: Path | None = None) -> dict:
         if isinstance(settings["catalog_highlight_days"], bool) or not 1 <= highlight_days <= 365:
             raise ValueError("Tool catalog highlight duration must be between 1 and 365 days.")
         payload["catalog_highlight_days"] = highlight_days
+    if "parallel_cpu_workers" in settings:
+        workers = settings["parallel_cpu_workers"]
+        if type(workers) is not int or not 1 <= workers <= 256:
+            raise ValueError("Default CPU workers must be a whole number between 1 and 256.")
+        payload["parallel_cpu_workers"] = workers
     path = workspace / "settings.json"
     temporary_path = path.with_suffix(".json.tmp")
     temporary_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")

@@ -62,7 +62,7 @@ def prediction_contract(engine, count, *, seeds=1, samples=1, mode="off"):
     profile = ENGINE_PROFILES[engine]
     # Inspected pinned image-side adapters. Other selectable tiles remain explicit
     # unknowns until their native launcher/model lifecycle has been verified.
-    known = engine in {"boltz2", "protenix_v2", "localfold"}
+    known = engine in {"boltz2", "protenix_v2", "localfold"} or bool(profile.get("native_cuda_model"))
     per_job = seeds if engine == "boltz2" else 1 if known else None
     gpus = int(profile.get("gpu_count", {}).get(mode, 1))
     return dict(native_multi_input=True if known else None,

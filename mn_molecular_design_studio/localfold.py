@@ -147,7 +147,7 @@ def _terms_settings(workflow: str, parameters: object) -> tuple[str, dict] | Non
     if workflow == 'refolding.af3_jax_cofolding':
         if parameters.get('model_name', 'alphafold3') == 'alphafold3':
             return 'alphafold3', parameters
-    elif workflow == 'refolding.optimized_prediction' and parameters.get('engine') in ('alphafold3', 'localfold'):
+    elif workflow == 'refolding.optimized_prediction' and parameters.get('engine') in ('alphafold3', 'af3_cuda', 'localfold'):
         options = parameters.get('engine_options')
         options = options if isinstance(options, dict) else {}
         model = str(options.get('model') or 'alphafold3')

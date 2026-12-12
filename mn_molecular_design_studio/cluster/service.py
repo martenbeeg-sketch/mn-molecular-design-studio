@@ -107,6 +107,11 @@ def submit_from_api(payload, user, *, request_dir, token, authorize_path, kind="
         return None
     source = payload.get("source_job")
     has_cluster_source = bool(isinstance(source, str) and source.startswith("cluster:")) or bool(bundles.referenced_nodes(payload))
+    if kind == "pipeline" and placement == "auto" and not has_cluster_source:
+        from mn_molecular_design_studio.grouped_dataset_inputs import has_inputs
+
+        if has_inputs(payload.get("graph")):
+            placement = "local"
     # A graph pipeline owns a controller run on the submitting workstation;
     # its own nodes can still fan work out to selected cluster workers. In
     # peer mode the controller must therefore resolve its local library and

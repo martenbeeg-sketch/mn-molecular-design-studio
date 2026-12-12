@@ -161,20 +161,27 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
     """Return step summaries and, when selected, the step's linked tool and batch results."""
     states = execution.get("nodes") or {}
     order, nodes = _ordered_nodes(graph, states)
+    target_groups = execution.get("target_groups") or []
+    labels = {}
+    if target_groups:
+        order = [step for group in target_groups for step in (group.get("step_order") or group["nodes"])]
+        labels = {step: (group["id"], label) for group in target_groups for step, label in group["nodes"].items()}
     summaries = {step["id"]: step for step in logical_runs.pipeline_step_summary(execution, parent, linked)}
     steps = []
     for node in order:
         summary = summaries.get(node) or {}
         output = (states.get(node) or {}).get("output") or {}
         ensemble_count = sum(len(tile.get("trajectory_paths") or []) for tile in output.get("tile_runs") or [])
+        target_group, grouped_label = labels.get(node, ("", ""))
         steps.append({
-            "id": node, "label": nodes.get(node, {}).get("label") or summary.get("label") or node,
+            "id": node, "label": grouped_label or nodes.get(node, {}).get("label") or summary.get("label") or node,
             "status": summary.get("status") or "pending", "ensemble_count": ensemble_count,
             "candidate_count": summary.get("collected_candidate_count"),
             "worker_batch_statuses": summary.get("worker_batch_statuses") or {},
+            **({"target_group": target_group} if target_group else {}),
         })
     if step_id is None:
-        return {"steps": steps}
+        return {"steps": steps, **({"target_groups": target_groups} if target_groups else {})}
     selected = next((step for step in steps if step["id"] == step_id), None)
     if selected is None:
         return {"steps": steps}
@@ -197,7 +204,7 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
                         and job.get("project_id") == parent.get("project_id")]
             if len(recorded) == 1:
                 direct = logical_runs.source_reference(recorded[0])
-    return {"steps": steps, "step": {
+    return {"steps": steps, **({"target_groups": target_groups} if target_groups else {}), "step": {
         **selected, "error": state.get("error"), "result_reference": direct, "batches": batches,
         "candidate_preview_available": not remote and _candidate_path(run_dir, state) is not None,
     }}

@@ -141,6 +141,19 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     if not steps:
         st.caption("Step execution has not been recorded for this run.")
         return
+    active_group = ""
+    if target_groups := view.get("target_groups"):
+        st.dataframe(pd.DataFrame([
+            {"Target": group["name"], "Inputs": group["input_count"], "Outputs": group["outputs"],
+             "Saved to Data Browser": group["published"],
+             "Steps": " · ".join(f"{count} {status}" for status, count in group["statuses"].items())}
+            for group in target_groups
+        ]), hide_index=True, width="stretch")
+        labels = {group["id"]: group["name"] for group in target_groups}
+        active_group = st.selectbox("Show steps for", ["", *labels], format_func=lambda value: labels.get(value, "All targets"),
+                                    key=key + "-target")
+        if active_group:
+            steps = [step for step in steps if step.get("target_group") == active_group]
     rows = [{"Step": step["label"], "Status": _status(step["status"]),
              "Outputs": step["ensemble_count"] or step["candidate_count"],
              "Batches": " · ".join(f"{count} {status.replace('_', ' ')}"
@@ -159,7 +172,7 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
 
     request = st.session_state.pop(key + "-open", None)
     step = view.get("step")
-    if not step:
+    if not step or active_group and step.get("target_group") != active_group:
         return
     selected, label, direct = step["id"], step["label"], step["result_reference"]
     if direct and request == selected:

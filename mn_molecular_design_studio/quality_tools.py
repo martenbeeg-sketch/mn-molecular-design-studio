@@ -38,3 +38,23 @@ TOOLS = {
 }
 
 WORKFLOWS = {"analysis." + key: value for key, value in TOOLS.items()}
+
+
+def uses_parallel_cpu(workflow):
+    if workflow in {
+        "analysis.ipsae", "analysis.rosetta", "analysis.binderscope", "analysis.foldseek",
+        "ligand.docking.vina", "ligand.docking.autodock_gpu", "ligand.docking.gnina",
+        "ligand.docking.unidock_pro", "ligand.docking.rosetta_ligand",
+        "ligand.docking.unidock_pro_assessment", "ligand.docking.redock_assess",
+        "library.prepare", "library.centroids", "library.seed_dock",
+    }:
+        return True
+    profile = WORKFLOWS.get(workflow)
+    return bool(profile and not profile.get("gpu") and not profile.get("cohort"))
+
+
+def default_cpu_workers(workflow):
+    from mn_molecular_design_studio.workspace import parallel_cpu_workers
+
+    workers = parallel_cpu_workers()
+    return min(workers, 64) if workflow == "analysis.binderscope" else workers

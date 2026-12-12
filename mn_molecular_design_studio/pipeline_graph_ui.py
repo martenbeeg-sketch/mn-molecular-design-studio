@@ -1611,12 +1611,18 @@ def _screen_run_requirements(graph):
 
 def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available):
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
+    from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
 
     view_key = prefix + "-view"
     st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
               on_click=st.session_state.update, args=({view_key: "editor"},))
     st.title("Run setup")
     st.caption(graph["name"])
+    grouped = next((node["data"]["params"][GROUPED_INPUTS] for node in graph["nodes"]
+                    if node["data"]["params"].get(GROUPED_INPUTS)), None)
+    if grouped:
+        groups = grouped["groups"]
+        st.caption(f"{len(groups):,} target groups · {sum(len(group['design_ids']) for group in groups):,} selected designs · one pipeline run")
     from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
     screen = is_screening_graph(graph) and all(node["data"]["kind"] in SCREENING_STAGES for node in graph["nodes"])
     saved_docking_input = any(node["data"]["kind"] == "docked_pose_source"

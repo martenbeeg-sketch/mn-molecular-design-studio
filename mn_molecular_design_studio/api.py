@@ -1057,6 +1057,11 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
     graph = _call(clean_graph, raw_graph)
     _validate_user_path_values(graph, user, _request_directory(user, None))
     for node in graph["nodes"]:
+        if runnable and node["data"]["kind"] == "molecule_source" and node["data"]["params"].get("grouped_inputs"):
+            from mn_molecular_design_studio.grouped_dataset_inputs import resolve_groups
+            from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+            _call(resolve_groups, MolecularDatabase(), user, node["data"]["params"]["grouped_inputs"])
         if node["data"]["kind"] == "docked_pose_source":
             from mn_molecular_design_studio.docked_pose_shortlist import prepare_sources, source_info
 
@@ -1108,7 +1113,12 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
         plan = _call(validate_graph, graph, require_inputs=True)
         graph = plan["graph"]
         from mn_molecular_design_studio.candidate_pipeline import preflight
-        _call(preflight, graph, plan, project_id)
+        from mn_molecular_design_studio.grouped_dataset_inputs import graph_inputs
+
+        grouped = graph_inputs(graph)
+        grouped_target = grouped[1]["id"] if grouped else None
+        if not grouped:
+            _call(preflight, graph, plan, project_id)
         from mn_molecular_design_studio.rfdiffusion3_input import inventory
         for node in graph["nodes"]:
             if node["data"].get("enabled") is False:
@@ -1120,7 +1130,7 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
                 from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import require_nesso_references
 
                 _call(require_nesso_references)
-            if node["data"]["kind"] != "target":
+            if node["data"]["kind"] != "target" or node["id"] == grouped_target:
                 continue
             params = node["data"]["params"]
             target_path = resolve_stored_path(params["target_pdb"], must_exist=True)
@@ -1162,7 +1172,7 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
             kind = node["data"]["kind"]
             if node["data"].get("enabled") is False or node["data"].get("retained_run_dir"):
                 continue
-            if kind in TILES and TILES[kind].workflow.startswith("design."):
+            if not grouped and kind in TILES and TILES[kind].workflow.startswith("design."):
                 inputs = {
                     "target": {"target": target_contexts[edge["source"]]}
                     for edge in plan["incoming_edges"][node["id"]] if edge.get("targetHandle") == "target"
@@ -1180,7 +1190,7 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
                 target["target_chains"] = [c for c in re.split(r"[,;\s]+", params.get("target_chains", "")) if c]
             target.setdefault("target_chains", [])
             target.setdefault("hotspots", "")
-            if kind in {"bindcraft2", "bindcraft2_generator"} and target.get("target_sequence"):
+            if kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"} and target.get("target_sequence"):
                 from mn_molecular_design_studio.binder_pipeline import write_idr_fasta
 
                 with tempfile.TemporaryDirectory(prefix="studio-binder-validation-") as directory:

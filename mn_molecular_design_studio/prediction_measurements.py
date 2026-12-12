@@ -5,6 +5,8 @@ particular run emitted a score, and it does not set quality thresholds.
 """
 from __future__ import annotations
 
+from mn_molecular_design_studio.native_cuda_prediction import MODELS as CUDA_MODELS
+
 VERSION = "studio.prediction-measurements.v1"
 
 # Matrices are read from the prediction-specific sidecars used by the local
@@ -19,6 +21,7 @@ PAE_MATRIX_ENGINES = {
     "boltz2_initial_guess", "esmfold2_cofolding",
     "esmfold2_complex_validation", "esmfold2_initial_guess_validation",
     "openfold3", "rf3", "protenix",
+    *CUDA_MODELS,
 }
 
 # Exact output names accepted by the installed scalar-summary adapters. Values
@@ -56,6 +59,7 @@ SCALAR_SCORE_ALIASES = {
     "openfold3": {"ptm": ("openfold3_ptm",), "iptm": ("openfold3_iptm",)},
     "rf3": {"ptm": ("rf3_ptm",), "iptm": ("rf3_iptm",)},
     "protenix": {"ptm": ("protenix_ptm",), "iptm": ("protenix_iptm",)},
+    **{engine: {"ptm": ("ptm",), "iptm": ("iptm",)} for engine in CUDA_MODELS},
 }
 
 _PAE_SIDECAR_KEYS = (

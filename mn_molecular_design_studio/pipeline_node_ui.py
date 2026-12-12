@@ -512,7 +512,7 @@ def _render_field(field, values, key):
                                min_value=convert(field["min"]) if "min" in field else None,
                                max_value=convert(field["max"]) if "max" in field else None,
                                disabled=name=="cfg_scale" and not values.get("classifier_free_guidance"), **kwargs)
-    if name in {"target_sequence", "target_protein_sequences", "partner_protein_sequences", "dna_sequences", "rna_sequences", "ligand_smiles", "options_json", "engine_overrides_json", "condition_spec"}:
+    if field.get("multiline") or name in {"target_sequence", "target_protein_sequences", "partner_protein_sequences", "dna_sequences", "rna_sequences", "ligand_smiles", "options_json", "engine_overrides_json", "condition_spec"}:
         height = 170 if name == "options_json" else 220 if name == "condition_spec" else 110 if "sequence" in name else 85
         if name == "target_protein_sequences" and kwargs["key"] in st.session_state:
             return st.text_area(label, value=None, height=height, **kwargs)
@@ -584,6 +584,12 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
                    if parameter["name"] not in sources]
+    from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
+
+    if uses_parallel_cpu(tile.workflow):
+        for field in descriptors:
+            if field["name"] == "cpu_cores" and not field["required"]:
+                field["default"] = default_cpu_workers(tile.workflow)
     preparing_library = tile.workflow == "library.prepare"
     if preparing_library:
         from mn_molecular_design_studio.runtime import app_home, reference_root
@@ -1075,6 +1081,25 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 if not worker_specs:
                     st.info("Select at least one computer with free CPU slots. The organizer must be included.")
                     ready = False
+        elif kind == "molecule_source":
+            from mn_molecular_design_studio.grouped_dataset_inputs_ui import render
+
+            mode = st.radio("Input mode", ["Saved selection", "Group designs by target"],
+                            index=1 if values["grouped_inputs"] else 0, horizontal=True, key=key + "-input-mode")
+            if mode == "Group designs by target":
+                st.caption("Connect a Target Structure step and this Database selection to the workflow. Each selected target uses its own structure and designs.")
+                values["grouped_inputs"] = render(key, owner_id, project_id, values["grouped_inputs"])
+                if values["grouped_inputs"]:
+                    values["source_run_dir"] = ""
+                ready = bool(values["grouped_inputs"])
+            else:
+                values["grouped_inputs"] = {}
+                field = next(field for field in spec["fields"] if field["name"] == "source_run_dir")
+                values["source_run_dir"] = _render_field(field, values, key)
+                st.caption("Make a saved selection from Data Browser with Use in pipeline.")
+                ready = bool(values["source_run_dir"])
+        elif kind == "target" and any(step["data"]["params"].get("grouped_inputs") for step in graph["nodes"]):
+            st.info("The grouped Database selection supplies the structure and chains for this step in each target branch.")
         elif kind in {"target", "ligand_sdf_input", "run_source", "design_source", "generation_source", "backbone_source", "project_design_source", "md_source"}:
             with st.container(border=True):
                 contexts = render_input()
@@ -1586,7 +1611,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.caption("Protein binder design · the connected Target block provides structure, chains and hotspots.")
             primary = [f for f in spec["fields"] if f.get("section") == "basic"
                        or (spec["category"] == "Analysis" and kind != "md_analysis")]
-            optional = [f for f in spec["fields"] if f not in primary and f["name"] != "attach_surface_predictions"]
+            optional = [f for f in spec["fields"] if f not in primary
+                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds"}]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
             if any(field["name"] == "use_target_template" for field in primary):
@@ -1754,6 +1780,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 ):
                     values["attach_surface_predictions"] = _render_field(spec["fields"][0], values, key)
                     st.caption("Attach predictions to the exact saved PDB for each connected surface-analysis step. The reports stay in My results.")
+                from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS
+
+                if values["publish_benchmark_refolds"] or {parent["data"]["kind"] for parent in parents} == set(BENCHMARK_INPUTS):
+                    setting = next(field for field in spec["fields"] if field["name"] == "publish_benchmark_refolds")
+                    values["publish_benchmark_refolds"] = _render_field(setting, values, key)
+                    st.caption("Save the highest-ranked AF3 CUDA model per original design. The feature table includes every input and its experimental label.")
                 if any(port["type"] in {"md_analysis", "md_trajectory"}
                        for parent in parents for port in NODE_CATALOG[parent["data"]["kind"]]["outputs"]):
                     st.info("Collect trajectories and analysis from the connected MD steps. Review each replica in the pipeline run’s Results.")

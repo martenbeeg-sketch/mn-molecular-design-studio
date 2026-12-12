@@ -15,6 +15,7 @@ from mn_molecular_design_studio.capability_pipeline import (
 from mn_molecular_design_studio.design_capabilities import (
     ACCESS, NATIVE_VERIFICATION_LABELS, catalogue, native_verification, small_molecule_catalogue,
 )
+from mn_molecular_design_studio.native_cuda_prediction import MODELS as _CUDA_PREDICTION_ENGINES
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
 
 
@@ -341,7 +342,8 @@ def render_capabilities(key, open_pipeline, *, database_user=None, project_id=No
     catalog = editor_tool_catalog()
     operations = {kind: spec for kind, spec in catalog.items()
                   if spec["category"] in _OPERATION_CATEGORIES[category] and not spec.get("hidden")
-                  and (category != _PREDICTION_CATEGORY or kind in _PREDICTION_ENGINES)}
+                  and (category != _PREDICTION_CATEGORY or kind in _PREDICTION_ENGINES
+                       or spec.get("engine_profile") in _CUDA_PREDICTION_ENGINES)}
     if category == _DOCKING_CATEGORY:
         operations["boltz2"] = {**catalog["boltz2"], "label": _BOLTZ_AFFINITY_LABEL}
     table_key = f"{key}-operations-{category}"

@@ -19,6 +19,7 @@ from mn_molecular_design_studio.docking_preparation_protocols import (
     DEFAULT_SCRUB_PROTOCOL, SCRUB_PROTOCOLS,
 )
 from mn_molecular_design_studio.auth import user_input_root
+from mn_molecular_design_studio.workspace import parallel_cpu_workers
 from mn_molecular_design_studio.hotspot_sequence import render_hotspot_sequence
 from mn_molecular_design_studio.target_editor import TargetSource, _target_storage_path, render_saved_protein_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
@@ -1221,7 +1222,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                     )
                     cols = st.columns(3)
                     limit = int(cols[0].number_input("Compound limit (0 = all selected)", value=0, min_value=0, max_value=5000, step=1, key="ligand-rosetta-limit"))
-                    cores = int(cols[1].number_input("CPU workers", value=8, min_value=1, max_value=128, key="ligand-rosetta-cpu"))
+                    cores = int(cols[1].number_input("CPU workers", value=min(128, parallel_cpu_workers()), min_value=1, max_value=128, key="ligand-rosetta-cpu"))
                     replicates = int(cols[2].number_input("Replicates", value=1, min_value=1, max_value=100, key="ligand-rosetta-replicates"))
                     cols = st.columns(3)
                     ph = float(cols[0].number_input("Ligand protonation pH", value=7.4, min_value=0.0, max_value=14.0, step=0.1, key="ligand-rosetta-ph"))
@@ -1282,7 +1283,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                             key="ligand-autodock-gpu-compound-limit",
                         ))
                         cores = int(cols[2].number_input(
-                            "CPU cores", value=4, min_value=1, max_value=256,
+                            "CPU cores", value=parallel_cpu_workers(), min_value=1, max_value=256,
                             key="ligand-autodock-gpu-cpu-cores",
                         ))
                         gpu_device = cols[3].text_input(
@@ -1313,7 +1314,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                         ))
                         limit = int(cols[2].number_input("Compound limit (0 = all selected)", value=0, min_value=0,
                                                          max_value=compound_limit_max, key=f"ligand-{tool_key}-compound-limit"))
-                        cores = int(cols[3].number_input("CPU cores", value=4, min_value=1, max_value=256, key=f"ligand-{tool_key}-cpu-cores"))
+                        cores = int(cols[3].number_input("CPU cores", value=parallel_cpu_workers(), min_value=1, max_value=256, key=f"ligand-{tool_key}-cpu-cores"))
                         gpu_device = st.text_input("GPU device", value="0", key=f"ligand-{tool_key}-gpu", help="Use a device ID such as 0.") if (is_gnina or is_unidock) else "none"
                     unidock_mode = "classic"
                     if is_unidock:

@@ -376,6 +376,8 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
     rows = _absolute_candidates(source)
     if not rows:
         raise ValueError(f"{profile['label']} needs at least one connected candidate complex.")
+    if source.get("prediction_task_preview"):
+        rows = rows[:1]
     from mn_molecular_design_studio.batching import MAX_PREDICTION_ITEMS
     if len(rows) > MAX_PREDICTION_ITEMS:
         raise ValueError(f"{profile['label']} accepts up to {MAX_PREDICTION_ITEMS} candidate complexes per pipeline step; reduce the upstream selection.")
@@ -582,7 +584,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             pipeline_tile_workflows.TILES[kind], params["workflow_parameters"], inputs, name,
             design_mode=params.get("ligand_design_mode", ""),
         )
-    if source.get("deferred_run_source") and kind in OPTIMIZED_PREDICTION_NODE_ENGINES:
+    if kind in OPTIMIZED_PREDICTION_NODE_ENGINES and (kind == "prediction_af3_cuda" or source.get("deferred_run_source")):
         return _optimized_prediction_request(OPTIMIZED_PREDICTION_NODE_ENGINES[kind], params, source, name)
     workflow = NODE_CATALOG[kind]["workflow"]
     p = copy.deepcopy(params)
@@ -952,14 +954,16 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
     # Graph-produced intermediates stay in the workflow's ordinary outputs.
     # Curated database promotion remains an explicit, separate user action.
     request["database_collection_policy"] = "none"
-    from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows
+    from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows, uses_parallel_cpu
     workflow = str(request.get("workflow", ""))
     tile = pipeline_tile_workflows.WORKFLOWS.get(workflow)
-    if tile:
+    if tile or workflow in {"refolding.optimized_prediction", "refolding.af3_jax_cofolding"}:
         from mn_molecular_design_studio.localfold import apply_user_terms_acceptance
         request = apply_user_terms_acceptance(request, user_id=owner_id)
     cpu_analysis = workflow == "ligand.md.analysis" or workflow.startswith("analysis.") and not quality_workflows.get(workflow, {}).get("gpu", False)
-    request["resources"] = {**request.get("resources", {}), "gpu_device": "none" if cpu_analysis or workflow in {"design.kejia_idr", "design.peptide_trap"} else gpu_device, "cpu_cores": request.get("resources", {}).get("cpu_cores", 4)}
+    request["resources"] = {**request.get("resources", {}), "gpu_device": "none" if cpu_analysis or workflow in {"design.kejia_idr", "design.peptide_trap"} else gpu_device}
+    if not uses_parallel_cpu(workflow):
+        request["resources"].setdefault("cpu_cores", 4)
     if tile:
         if request["parameters"].get("cpu_cores") is not None:
             request["resources"]["cpu_cores"] = request["parameters"]["cpu_cores"]
@@ -1155,6 +1159,9 @@ def _candidate_identity_links(candidate: dict) -> list[str]:
     source_candidate = raw.get("source_candidate") if isinstance(raw.get("source_candidate"), dict) else {}
     if source_candidate.get("candidate_id"):
         links.append(str(source_candidate["candidate_id"]))
+    source_metadata = source_candidate.get("raw_metadata") or {}
+    if source_metadata.get("studio_molecule_id"):
+        links.append(str(source_metadata["studio_molecule_id"]))
     return list(dict.fromkeys(links))
 
 
@@ -1408,6 +1415,7 @@ def cancel_graph_children(run_dir: Path) -> None:
 def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, project_id: str, reuse_completed=True, gpu_device="all") -> Path:
     from mn_molecular_design_studio.engine.workflow_engine.core.workflow_queue import enqueue_workflow_call
     from mn_molecular_design_studio.collection_policy import collection_scope
+    from mn_molecular_design_studio import grouped_dataset_inputs
     from mn_molecular_design_studio.md_repetition import expand
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
@@ -1416,7 +1424,8 @@ def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, pr
         plan = validate_graph(expanded, require_inputs=True)
         graph = plan["graph"]
     from mn_molecular_design_studio.candidate_pipeline import preflight
-    preflight(graph, plan, project_id)
+    if not grouped_dataset_inputs.graph_inputs(graph):
+        preflight(graph, plan, project_id)
     if graph.get("template_id") == "unidock_active_learning":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.active_learning_controller import run_active_learning_pipeline
         with collection_scope("none"):
@@ -1435,9 +1444,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
     from mn_molecular_design_studio.candidate_pipeline import preflight
-    from mn_molecular_design_studio import connected_ligand_screen
-    preflight(graph, plan, project_id)
-    screening = connected_ligand_screen.screen_execution_plan(plan)
+    from mn_molecular_design_studio import connected_ligand_screen, grouped_dataset_inputs
+    grouped = grouped_dataset_inputs.graph_inputs(graph)
+    if not grouped:
+        preflight(graph, plan, project_id)
     job = create_job("campaign", "visual_pipeline", "visual_pipeline", {}, {"pipeline_name": pipeline_name, "graph": graph, "reuse_completed": reuse_completed, "gpu_device": "none"})
     parent = job.run_dir
     from mn_molecular_design_studio.workspace import mark_studio_job
@@ -1448,6 +1458,27 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     if not snapshot.exists():
         with snapshot.open("x") as handle:
             json.dump(graph, handle, indent=2)
+    run_groups = []
+    if grouped:
+        from mn_molecular_design_studio.cluster.candidate_batches import actor
+        from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+        compiled_path = parent / "grouped_execution_graph.json"
+        compiled = read_json(compiled_path) if compiled_path.is_file() else {}
+        if not compiled:
+            user = actor(owner_id, project_id, allow_development=bool(read_json(parent / "metadata.json").get("studio_development_mode")))
+            expanded, run_groups = grouped_dataset_inputs.expand(graph, MolecularDatabase(), user, project_id, parent)
+            plan = validate_graph(expanded, require_inputs=True, execution_graph=True)
+            preflight(plan["graph"], plan, project_id)
+            for group in run_groups:
+                group["step_order"] = [node_id for node_id in plan["order"] if node_id in group["nodes"]]
+            write_json(compiled_path, {"graph": plan["graph"], "groups": run_groups})
+        else:
+            run_groups = compiled["groups"]
+            plan = validate_graph(compiled["graph"], require_inputs=True, execution_graph=True)
+            preflight(plan["graph"], plan, project_id)
+        graph = plan["graph"]
+    screening = connected_ligand_screen.screen_execution_plan(plan)
     state = read_json(parent / "graph_execution.json") or {"nodes": {}, "graph_id": graph["id"]}
     node_states, outputs = state["nodes"], {}
     nodes = {n["id"]: n for n in graph["nodes"]}
@@ -1469,7 +1500,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     def persist():
         if shared_ledger:
             state["shared_campaign"] = shared_ledger.summary()
+        if run_groups:
+            state["target_groups"] = grouped_dataset_inputs.group_results(run_groups, node_states, result_node_ids)
         state["updated_at"] = utc_now(); write_json(parent / "graph_execution.json", state)
+    result_node_ids = {node_id for node_id, node in nodes.items() if node["data"]["kind"] == "results"}
+    group_by_node = {node_id: group for group in run_groups for node_id in group["nodes"]}
     def ancestors_of(node_id):
         pending, ancestors = list(plan["incoming"][node_id]), set()
         while pending:
@@ -1496,7 +1531,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         from mn_molecular_design_studio import candidate_sets
         category = NODE_CATALOG[nodes[node_id]["data"]["kind"]]["category"]
         source_parents = [output_for_edge(edge) for edge in plan["incoming_edges"][node_id]
-                          if edge["source"] in outputs]
+                          if edge["source"] in outputs and not (
+                              nodes[node_id]["data"]["kind"] == "prediction_af3_cuda" and edge["targetHandle"] == "target")]
         retained_sequence_source = None
         if len(source_parents) == 1 and node_id in handoff_sources:
             if category == "Sequence design" and source_parents[0].get("candidate_set_manifest"):
@@ -1673,9 +1709,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                 # existing successful branches available to Results and record
                 # the missing generator as partial provenance.
                 shared_results_fan_in = bool(shared_campaign and node["data"]["kind"] == "results")
+                benchmark_results = (node["data"]["kind"] == "results"
+                                     and node["data"]["params"].get("publish_benchmark_refolds"))
                 partial_fan_in = bool(
                     failed_parents
-                    and (settings['failure_policy'] == 'partial' or shared_results_fan_in)
+                    and (settings['failure_policy'] == 'partial' or shared_results_fan_in or benchmark_results)
                 )
                 if failed_parents and not partial_fan_in:
                     current.update(status="blocked", error="An upstream step failed."); persist(); progressed=True; continue
@@ -1715,6 +1753,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if kind in pipeline_tile_workflows.TILES:
                         by_port = {edge.get("targetHandle", "in"): item for edge, item in zip(input_edges, upstream)}
                         source = {**source, "workflow_inputs": by_port}
+                    if kind == "prediction_af3_cuda":
+                        inputs = {edge.get("targetHandle", "in"): item for edge, item in zip(input_edges, upstream)}
+                        source = inputs["in"]
+                        if params.get("use_target_template") and "target" in inputs:
+                            source = {**source, "target": inputs["target"]["target"]}
                     if any(item.get("run_sources") for item in upstream) and len(upstream) > 1:
                         if not all(item.get("run_sources") for item in upstream):
                             raise ValueError("Process Run inputs through a compatible tool before merging them with newly generated collections.")
@@ -1841,7 +1884,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if source.get("run_sources"):
                         from mn_molecular_design_studio.candidate_execution import policy as execution_policy
                         settings = execution_policy({**settings, "mode": "sharded", "placement": "auto"})
-                    if (kind in candidate_sets.KINDS and not source.get("run_sources")) or kind == "results" and source.get("candidate_set_manifest"):
+                    if ((kind in candidate_sets.KINDS and not source.get("run_sources"))
+                            or (kind == "results" and not benchmark_results and source.get("candidate_set_manifest"))):
                         expected = {nodes[p]["data"].get("evidence_namespace", p): dict(kind=nodes[p]["data"]["kind"], enabled=nodes[p]["data"].get("enabled", True),
                                              retained=bool(nodes[p]["data"].get("retained_run_dir")),
                                              status=node_states.get(p, {}).get("status"), params=nodes[p]["data"]["params"])
@@ -2073,7 +2117,12 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             key_params["native_runner_digest"] = file_digest(AF2_BINDER_EVAL)
                     if NODE_CATALOG[kind]["workflow"]:
                         from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import WORKFLOWS, _get_function
-                        effective_request = node_request(kind, params, source, "cache-specification")
+                        specification_source = source
+                        if kind in OPTIMIZED_PREDICTION_NODE_ENGINES and settings["mode"] == "sharded" and source.get("candidates_jsonl"):
+                            # The input collection is already fingerprinted. A sample is
+                            # enough to resolve engine defaults without building an oversized request.
+                            specification_source = {**source, "prediction_task_preview": True}
+                        effective_request = node_request(kind, params, specification_source, "cache-specification")
                         implementation = _get_function(WORKFLOWS[effective_request["workflow"]])
                         key_params["implementation_digest"] = file_digest(Path(inspect.getfile(implementation)))
                         from mn_molecular_design_studio.cache_provenance import execution_identity
@@ -2086,6 +2135,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         # paths whose scientific contents are covered by upstream keys.
                         key_params["effective_parameters"] = {k: v for k, v in effective.items() if k not in
                             {"source_run_dir", "candidates_jsonl", "job_name", "campaign_name", "target_pdb", "target_structure"}}
+                        if specification_source is not source:
+                            key_params["effective_parameters"].pop("tasks", None)
                         if kind in pipeline_tile_workflows.TILES:
                             key_params["tool_input_contents"] = pipeline_tile_workflows.input_digests(effective, parent)
                         if "seed" in effective:
@@ -2203,7 +2254,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             current.update(status="failed", error=f"Child job {current.get('job_code') or child.name} did not complete successfully.");persist();progressed=True
                         continue
                     cached = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
-                    if cached and not params.get("attach_surface_predictions") and _cache_valid(cached):
+                    if cached and not params.get("attach_surface_predictions") and not benchmark_results and _cache_valid(cached):
                         if NODE_CATALOG[kind]["category"] == "Structure prediction":
                             cached = _attach_refold_input_references(cached, source, parent, node_id)
                         complete(node_id, cached, key, "cached");progressed=True;continue
@@ -2328,17 +2379,40 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if kind in {"filter", "results"}:
                         rows = []
                         analysis_runs = []
+                        benchmark_sources = {}
                         for source_id, output in zip(parents, upstream):
                             analysis_runs.extend(output.get("analysis_runs") or [])
                             if output.get("analysis_run"):
                                 analysis_runs.append(output["analysis_run"])
                             review_source = {**output, "candidates_jsonl": output["review_candidates_jsonl"]} if kind == "results" and output.get("review_candidates_jsonl") else output
-                            for row in _absolute_candidates(review_source) if review_source.get("candidates_jsonl") else []:
+                            source_rows = _absolute_candidates(review_source) if review_source.get("candidates_jsonl") else []
+                            if benchmark_results:
+                                benchmark_sources[nodes[source_id]["data"]["kind"]] = source_rows
+                                continue
+                            for row in source_rows:
                                 if kind == "results":
                                     row = _add_target_aligned_pose_rmsd(row, parent)
                                     row.setdefault("raw_metadata", {}).update(pipeline_source_node=source_id, pipeline_original_candidate_id=row["candidate_id"])
                                     row["candidate_id"] = f"{source_id}:{row['candidate_id']}"
                                 rows.append(row)
+                        if benchmark_results:
+                            from mn_molecular_design_studio.benchmark_refolds import summarize, publish
+
+                            rows, report = summarize(benchmark_sources)
+                            benchmark_count = sum(bool(step["data"]["params"].get("publish_benchmark_refolds"))
+                                                  for step in nodes.values())
+                            report_name = "benchmark_features.csv" if benchmark_count == 1 else f"benchmark_features_{node_id}.csv"
+                            features = parent / "artifacts" / report_name
+                            report.to_csv(features, index=False)
+                            current["benchmark_features"] = features.relative_to(parent).as_posix()
+                            if not rows:
+                                raise ValueError("No benchmark refolds were available. The feature table records every missing prediction.")
+                            prediction = next((item for parent_id, item in zip(parents, upstream)
+                                               if nodes[parent_id]["data"]["kind"] == "prediction_af3_cuda"), {})
+                            current["benchmark_publication"] = publish(
+                                parent, rows, benchmark_sources["molecule_source"], prediction.get("target") or {},
+                                owner_id=owner_id, project_id=project_id, group_namespace=node_id if run_groups else "",
+                            )
                         if kind == "filter":
                             from mn_molecular_design_studio.candidate_selection import evaluate_selection, selected_candidates, write_selection_artifacts, selection_policy
                             outcomes = evaluate_selection(rows, params)
@@ -2570,6 +2644,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             current.update(status='pending', shared_campaign_wait='Shared native-generation concurrency is full.')
                             persist();continue
                         current['shared_job_id'] = shared_job_id
+                    from mn_molecular_design_studio.quality_tools import uses_parallel_cpu
+
+                    if uses_parallel_cpu(request["workflow"]):
+                        cpu_cores = request.get("parameters", {}).get("cpu_cores") or settings["cpu_cores"]
+                        request.setdefault("resources", {}).setdefault("cpu_cores", cpu_cores)
                     child = _submit(request, parent, node, owner_id=owner_id, project_id=project_id,
                                     gpu_device=settings.get('gpu_device', gpu_device),
                                     **({"numbering": numbering} if numbering else {}))
@@ -2618,6 +2697,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                 if not output.get("candidate_set_manifest"):
                     candidate["candidate_id"] = f"{node_id}:{candidate['candidate_id']}"
                 candidate.setdefault("raw_metadata", {})["pipeline_result_node"] = node_id
+                if group := group_by_node.get(node_id):
+                    candidate["raw_metadata"]["pipeline_target_group"] = {
+                        key: group[key] for key in ("id", "name", "target_id", "structure_id")
+                    }
                 if graph.get("task_configuration"):
                     candidate["raw_metadata"]["pipeline_task"] = graph["task_configuration"].get("task_id")
                     # Record actual graph ancestry, including edited recipes,
@@ -2655,7 +2738,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                               and (node_states[node_id].get('partial') or not any(node_states.get(a, {}).get("status") in {"failed", "blocked"}
                                           for a in ancestors_of(node_id)))]
         explicit_partial_results = [n for n in successful_results if node_states[n].get('partial')]
-        success = not failures or bool(comparison or explicit_partial_results) and bool(successful_results)
+        success = not failures or bool(comparison or explicit_partial_results or run_groups) and bool(successful_results)
         comparison_status = "partial" if (failures or any(n.get('partial') for n in node_states.values())) and success else "failed" if failures else "completed"
         state["status"] = "completed" if success else "failed"
         state["comparison_status"] = comparison_status
@@ -2675,11 +2758,27 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
             workflow_summary["shared_campaign"] = shared_summary
             state["shared_campaign"] = shared_summary
             persist()
+        benchmark_tables = {node_id: value["benchmark_features"] for node_id, value in node_states.items()
+                            if "benchmark_features" in value}
+        if run_groups and benchmark_tables:
+            tables = []
+            for node_id, relative_path in benchmark_tables.items():
+                frame = pd.read_csv(parent / relative_path, keep_default_na=False)
+                group = group_by_node[node_id]
+                frame.insert(0, "target_structure_id", group["structure_id"])
+                frame.insert(0, "target_molecule_id", group["target_id"])
+                frame.insert(0, "target_name", group["name"])
+                tables.append(frame)
+            report_path = "artifacts/grouped_benchmark_features.csv"
+            pd.concat(tables, ignore_index=True).to_csv(parent / report_path, index=False)
+            benchmark_tables["all_targets"] = report_path
         finish_job(parent, success, {"outputs": {"workflow_summary": workflow_summary, "candidates": candidates, "surface_analyses": surface_analyses, "md_analyses": md_analyses, "tile_runs": tile_runs, "pipeline_nodes": node_states,
                     "comparison_status": comparison_status, "successful_result_nodes": successful_results,
+                    **({"target_groups": state["target_groups"]} if run_groups else {}),
                     **({"shared_campaign": shared_summary} if shared_summary else {})}, "metrics": {"candidate_count": len(candidates), "surface_analysis_count": len(surface_analyses), "md_analysis_count": len(md_analyses), "node_count": len(nodes), "cached_steps": sum(v.get("status")=="cached" for v in node_states.values()), "failed_steps": len(failures),
                     **({"shared_unique_accepted": shared_summary["unique_accepted"], "shared_accepted_target": shared_summary["accepted_target"]} if shared_summary and shared_summary.get('objective_type') == 'accepted' else {}),
                     **({"shared_generated_designs": shared_summary["generated_designs"], "shared_generated_target": shared_summary["generated_target"]} if shared_summary and shared_summary.get('objective_type') == 'generated' else {})}, "downstream_artifacts": {"candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl", "graph_snapshot": "graph_snapshot.json", "graph_execution": "graph_execution.json",
+                    **({"benchmark_feature_tables": benchmark_tables} if benchmark_tables else {}),
                     **({"shared_campaign_ledger": "artifacts/shared_campaign/ledger.json"} if shared_summary else {})}})
         return parent
     except Exception:

@@ -37,7 +37,8 @@ def protein_chains(structure) -> dict[str, list]:
     if model is None:
         raise ValueError("The structure has no coordinate model.")
     return {chain.id: residues for chain in model
-            if (residues := [r for r in chain if "CA" in r and seq1(r.resname, undef_code="X") != "X"])}
+            if (residues := [r for r in chain if "CA" in r and len(r.resname) == 3
+                             and seq1(r.resname, undef_code="X") != "X"])}
 
 
 def sequence(residues: list) -> str:

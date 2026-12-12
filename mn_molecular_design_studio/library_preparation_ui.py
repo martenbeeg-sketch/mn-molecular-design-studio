@@ -10,6 +10,7 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.external_libraries import LibraryCatalog, source_columns
 from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.runtime import cpu_process_limit
 from mn_molecular_design_studio.cluster import config as cluster_config
+from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 
 def _worker_choices():
@@ -133,9 +134,8 @@ def render_setup(schema, *, user, project_selector, submit):
             limit = node["cpu_available"]
             key = prefix + "-workers-v3-" + node["node_id"]
             count = int(columns[index % len(columns)].number_input(
-                node["name"], min_value=1, max_value=limit, value=limit, step=1,
-                help=(f"The scheduler reports {limit} available CPU slots. The default uses all of them; "
-                      "lower this value to leave capacity for other work."), key=key,
+                node["name"], min_value=1, max_value=limit, value=min(limit, parallel_cpu_workers()), step=1,
+                help=f"The default follows Calculation defaults within this workstation's {limit} available CPU slots.", key=key,
             ))
             worker_nodes.append({"node_id": node["node_id"], "cpu_cores": count})
             if node["local"]:

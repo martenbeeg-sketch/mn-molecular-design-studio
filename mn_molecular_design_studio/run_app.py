@@ -7640,7 +7640,7 @@ def _render_job_details() -> None:
         preferred_csv_names = (
             ("ipsae_metrics.csv",) if is_ipsae
             else ("qc_metrics.csv",) if "analysis." + analysis_tool in QUALITY_WORKFLOWS
-            else ("paired_pose_assessment.csv", "!_ranked.csv", "!_refolded.csv", "!_trajectories.csv")
+            else ("grouped_benchmark_features.csv", "benchmark_features.csv", "paired_pose_assessment.csv", "!_ranked.csv", "!_refolded.csv", "!_trajectories.csv")
         )
         csv_artifacts.sort(
             key=lambda pair: (
@@ -9267,6 +9267,20 @@ def _render_settings() -> None:
             st.error(f"Could not save tool catalog settings: {exc}")
     if st.session_state.pop("settings-catalog-saved", False):
         st.success("Tool catalog settings saved.")
+
+    st.subheader("Calculation defaults")
+    parallel_workers = st.number_input(
+        "Default CPU workers per parallel job", min_value=1, max_value=256, step=1,
+        value=settings["parallel_cpu_workers"], key="settings-parallel-cpu-workers",
+        disabled=CURRENT_USER.get("role") != "admin",
+        help="Used by parallel analysis and pipeline batches on this workstation. A job or step can choose its own allocation.",
+    )
+    if CURRENT_USER.get("role") == "admin" and st.button("Save calculation defaults", key="settings-save-calculation"):
+        try:
+            save_settings({**settings, "parallel_cpu_workers": int(parallel_workers)}, STUDIO_WORKSPACE)
+            st.success("Calculation defaults saved for new jobs.")
+        except (OSError, ValueError) as exc:
+            st.error(str(exc))
 
     st.subheader("Runtime folders")
     st.caption(

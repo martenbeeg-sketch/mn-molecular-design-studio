@@ -10,6 +10,7 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
+from mn_molecular_design_studio.quality_tools import default_cpu_workers
 from mn_molecular_design_studio.binderscope import (
     METHOD_VERSION, REVISION, TOPOLOGIES, existing_assessments, prepare_browser_selection,
     project_selections, settings_key, validate_assessment_settings,
@@ -147,7 +148,7 @@ def _browser_dialog(database, user, index, chosen, token, *, workflow_schema, su
                     assessment.update(b_factor_interpretation="plddt_0_100", confidence_basis="User declaration for selected structures with unknown encoding.")
             _set_editor_selection(prepared, all_settings, included)
             st.rerun(scope="fragment")
-        cpu = st.number_input("CPU cores", min_value=1, max_value=64, value=4, step=1, key="binderscope-browser-cpu-" + token)
+        cpu = st.number_input("CPU workers", min_value=1, max_value=64, value=default_cpu_workers("analysis.binderscope"), step=1, key="binderscope-browser-cpu-" + token)
         repeat = st.checkbox("Create a new assessment instead of reusing this submission", key="binderscope-browser-repeat-" + token)
     known_confidence = sum(source["assessment"]["b_factor_interpretation"] == "plddt_0_100" for source in selection["sources"])
     known_topology = sum(source["assessment"]["component_format"] != "unspecified" for source in selection["sources"])
@@ -343,7 +344,7 @@ def _render_native_setup(schema, *, project_selector, submit):
     parameters["partner_chains"] = st.text_input("Reference partner chains (explicit comma-separated IDs, or none)", value="none", key="binderscope-partners")
     st.caption("The runtime is offline. Specificity requires supplied/cached records. ConSurf is not enabled.")
     ready = bool(project_id and parameters["native_run_dirs"] and target)
-    parameters["cpu_cores"] = st.number_input("CPU cores", min_value=1, max_value=64, value=4, step=1, key="binderscope-cpu")
+    parameters["cpu_cores"] = st.number_input("CPU workers", min_value=1, max_value=64, value=default_cpu_workers("analysis.binderscope"), step=1, key="binderscope-cpu")
     st.warning("These are computational screens, not experimental binding or developability verdicts. "
                "This action does not admit, reject, delete or rename designs.")
     repeat = st.checkbox("Create a new assessment instead of reusing this submission", key="binderscope-repeat",

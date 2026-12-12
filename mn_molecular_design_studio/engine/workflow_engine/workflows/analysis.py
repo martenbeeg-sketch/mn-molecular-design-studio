@@ -36,6 +36,7 @@ IPSAE_IMAGE = "mn-protein-scoring-ipsae:latest"
 PYROSETTA_IMAGE = "mn-protein-scoring-pyrosetta:latest"
 PYROSETTA_WORKDIR = Path("/opt/de_novo_binder_scoring")
 PYROSETTA_SCRIPT = PYROSETTA_WORKDIR / "scripts" / "compute_rosetta_metrics.py"
+PYROSETTA_MULTICHAIN_RUNNER = Path(__file__).with_name("rosetta_multichain_runner.py")
 
 
 # Acceptance is task-specific; an empty policy is not an affirmative pass.
@@ -2704,7 +2705,7 @@ def run_rosetta_metrics_contract(
     binder_chains: list[str] | None = None,
     target_chains: list[str] | None = None,
 ) -> Path:
-    """Score one-binder/one-target complex structures using the installed PyRosetta image."""
+    """Score one binder against the explicitly assigned target chains using PyRosetta."""
     source_run_dir = Path(source_run_dir)
     from mn_molecular_design_studio.engine.workflow_engine.workflows.quality import docker_user_args
     candidates_jsonl = Path(candidates_jsonl)
@@ -2720,6 +2721,7 @@ def run_rosetta_metrics_contract(
         or len(candidates[0].get("target_chains") or []) != 1
     ):
         raise ValueError("The current Rosetta interface scorer requires one selected protein chain in each interface group.")
+    nprocs = min(nprocs, max(1, len(candidates)))
     candidates = [{**copy.deepcopy(candidate), "metrics": {}, "_measurement_source": candidate} for candidate in candidates]
     job = _analysis_job(
         source_run_dir,
@@ -2748,6 +2750,7 @@ def run_rosetta_metrics_contract(
     )
 
     by_safe_id: dict[str, dict[str, Any]] = {}
+    target_groups: dict[str, str] = {}
     for index, candidate in enumerate(candidates, start=1):
         metrics = dict(candidate.get("metrics") or {})
         metrics.pop("rosetta_error", None)
@@ -2757,8 +2760,8 @@ def run_rosetta_metrics_contract(
             candidate["metrics"] = metrics
             continue
         binders, targets = _chain_role_groups(candidate)
-        if len(binders) != 1 or len(targets) != 1:
-            metrics["rosetta_error"] = "current Rosetta interface scorer needs one binder chain and one target chain; explicit roles required"
+        if len(binders) != 1 or not targets:
+            metrics["rosetta_error"] = "Rosetta interface scoring requires one binder chain and explicit target chains"
             candidate["metrics"] = metrics
             continue
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", _safe_id(candidate)) or f"candidate_{index}"
@@ -2791,9 +2794,9 @@ def run_rosetta_metrics_contract(
             continue
         binder_chains = role_metadata.get("binder_chains") or []
         target_chains = role_metadata.get("target_chains") or []
-        if len(binder_chains) != 1 or len(target_chains) != 1:
+        if len(binder_chains) != 1 or not target_chains:
             metrics["rosetta_error"] = (
-                "current Rosetta interface scorer needs one binder chain and one target chain; "
+                "Rosetta interface scoring requires one binder chain and explicit target chains; "
                 f"found {len(binder_chains)} binder chain(s) and {len(target_chains)} target chain(s)"
             )
             candidate["metrics"] = metrics
@@ -2804,10 +2807,19 @@ def run_rosetta_metrics_contract(
         metadata["rosetta_chain_roles"] = role_metadata.get("chain_roles")
         candidate["raw_metadata"] = metadata
         by_safe_id[safe_id] = candidate
+        target_groups[safe_id] = "".join(target_chains)
 
     command: list[str] = []
     return_code = None
     if by_safe_id:
+        runner_mount = []
+        entrypoint = [str(PYROSETTA_SCRIPT)]
+        if any(len(chains) > 1 for chains in target_groups.values()):
+            groups_path = scoring_dir / "target_chain_groups.json"
+            write_json(groups_path, target_groups)
+            runner_path = "/run/rosetta_multichain_runner.py"
+            runner_mount = ["-v", f"{PYROSETTA_MULTICHAIN_RUNNER}:{runner_path}:ro"]
+            entrypoint = [runner_path, str(PYROSETTA_SCRIPT), str(groups_path)]
         command = [
             "docker",
             "run",
@@ -2815,11 +2827,12 @@ def run_rosetta_metrics_contract(
             *docker_user_args(),
             "-v",
             f"{job.run_dir}:{job.run_dir}",
+            *runner_mount,
             "-w",
             str(PYROSETTA_WORKDIR),
             PYROSETTA_IMAGE,
             "python",
-            str(PYROSETTA_SCRIPT),
+            *entrypoint,
             "--folder",
             f"rosetta:{scoring_dir}",
             "--out-csv",
