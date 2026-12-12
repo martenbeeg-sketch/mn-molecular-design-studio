@@ -81,13 +81,37 @@ def _records(database, user, dataset_id, ids=None):
     from mn_molecular_design_studio.datasets import DatasetView, is_dataset
     from mn_molecular_design_studio.dataset_inventory import recorded_project_inputs
 
-    group = database.group(dataset_id, user)
+    group = _dataset_group(database, user, dataset_id)
     if not is_dataset(group) and not recorded_project_inputs({**group, "collection_kind": database._collection_kind(group)}):
         raise ValueError("Choose a reusable Dataset for the grouped inputs.")
-    result = DatasetView(database, dataset_id).list_molecules(user, limit=100_000, molecule_ids=ids)
+    result = DatasetView(database, group["id"]).list_molecules(user, limit=100_000, molecule_ids=ids)
     if result["next_offset"] is not None:
         raise ValueError("Choose a smaller Dataset for the grouped inputs.")
     return {record["id"]: record for record in result["items"]}
+
+
+def _dataset_group(database, user, dataset_id):
+    """Resolve a saved Dataset ID against the workstation's authorized peer copy."""
+    with database.connection() as connection:
+        rows = connection.execute(
+            "SELECT id FROM molecule_groups WHERE id=? OR "
+            "(json_extract(origin,'$._replica_group')=? AND json_extract(origin,'$._replica_node') IS NOT NULL)",
+            (dataset_id, dataset_id),
+        ).fetchall()
+    matches = {row["id"] for row in rows}
+    if dataset_id in matches or not matches:
+        return database.group(dataset_id, user)
+    readable = []
+    for replica_id in matches:
+        try:
+            readable.append(database.group(replica_id, user))
+        except PermissionError:
+            continue
+    if len(readable) > 1:
+        raise ValueError("Several workstations published a copy of the selected Dataset ID. Choose the intended Dataset.")
+    if not readable:
+        return database.group(dataset_id, user)
+    return readable[0]
 
 
 def load_records(database, user, selection):
@@ -100,6 +124,16 @@ def load_records(database, user, selection):
 
 def structures(record):
     return [entry for entry in record["structures"] if entry["format"].lower() in COORDINATES]
+
+
+def reference_structure(record, structure_id):
+    entries = structures(record)
+    exact = next((entry for entry in entries if entry["id"] == structure_id), None)
+    if exact:
+        return exact
+    replicas = [entry for entry in entries if entry["context"].get("_replica_node")
+                and entry["context"].get("_replica_structure") == structure_id]
+    return replicas[0] if len(replicas) == 1 else None
 
 
 def _proteins(record, role=None):
@@ -174,7 +208,7 @@ def resolve_groups(database, user, selection):
         target = targets.get(group["target_id"])
         if not target:
             raise ValueError("A selected target is no longer available in its Dataset.")
-        reference = next((entry for entry in structures(target) if entry["id"] == group["structure_id"]), None)
+        reference = reference_structure(target, group["structure_id"])
         if reference is None:
             raise ValueError(f"The selected reference coordinates for {target['name']} are no longer available.")
         invalid = [design for design in group["design_ids"] if target["id"] not in matches.get(design, [])]

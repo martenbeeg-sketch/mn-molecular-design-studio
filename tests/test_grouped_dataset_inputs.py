@@ -85,6 +85,26 @@ def test_grouped_selection_requires_the_exact_construct(library):
         grouped.resolve_groups(database, USER, wrong)
 
 
+def test_grouped_selection_resolves_owner_ids_on_peer(library):
+    database, selector, _, _ = library
+    origin_node = "e1927080-8d75-41ee-9745-d1700ee5a8bf"
+    remote = {**selector, "target_dataset_id": "original-targets", "design_dataset_id": "original-designs"}
+    remote["groups"] = [{**group, "structure_id": f"structure-original-{index}"}
+                        for index, group in enumerate(selector["groups"])]
+    with database.connection() as connection:
+        for key in ("target_dataset_id", "design_dataset_id"):
+            connection.execute("UPDATE molecule_groups SET origin=json_set(origin,'$._replica_node',?,'$._replica_group',?) WHERE id=?",
+                               (origin_node, remote[key], selector[key]))
+        for saved, replicated in zip(remote["groups"], selector["groups"], strict=True):
+            connection.execute("UPDATE molecule_structures SET context=json_set(context,'$._replica_node',?,'$._replica_structure',?) WHERE id=?",
+                               (origin_node, saved["structure_id"], replicated["structure_id"]))
+
+    resolved = grouped.resolve_groups(database, USER, remote)
+    assert [reference["id"] for _, reference, _ in resolved] == [group["structure_id"] for group in selector["groups"]]
+    with pytest.raises(PermissionError):
+        grouped.resolve_groups(database, {"id": "another-user", "role": "member"}, remote)
+
+
 def test_api_accepts_grouped_target_without_an_uploaded_structure(library, tmp_path, monkeypatch):
     from mn_molecular_design_studio import api
 
