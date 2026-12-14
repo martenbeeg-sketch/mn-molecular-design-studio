@@ -535,6 +535,79 @@ def test_peer_liveness_pulse_updates_both_sides_without_catalog_sync(peers,monke
         assert all(reported[node['id']]['snapshot']==SNAPSHOT for node in nodes)
 
 
+def test_tool_preset_edits_reach_an_offline_peer_through_another_peer(peers, monkeypatch):
+    from mn_molecular_design_studio.cluster import tool_presets as prefs
+
+    _, on = peers
+    offline = {2}
+    network(peers, monkeypatch, offline)
+    monkeypatch.setattr(Agent, "snapshot", lambda self, **kw: dict(
+        SNAPSHOT, preset_revision=prefs.advertised_revision()))
+    actor = {"id": "test-admin", "role": "admin"}
+    entry = {"name": "Review", "enabled": True, "tiles": [], "nodes": ["results"], "assigned_only": True}
+    entry["levels"] = prefs.minimums(entry)
+    entry["levels"]["nodes"]["results"] = "Intermediate"
+    student = {"id": "test-student", "role": "user"}
+    monkeypatch.setattr(auth, "list_users", lambda: [student])
+    with on(0):
+        initial = prefs.save(actor, "0@", "analysis", entry)
+        first = prefs.assign(actor, prefs.revision(initial), student["id"], {
+            "level": "Beginner", "presets": ["analysis"], "start": "analysis", "overrides": {"analysis": "Intermediate"},
+        })
+    with on(1):
+        Agent().publish_liveness()
+        assert prefs.read() == first
+        assert prefs.choices_for(prefs.read(), student).keys() == {"all", "analysis"}
+        assert "analysis" not in prefs.choices_for(prefs.read(), {"role": "user", "id": "other"})
+    offline.clear()
+    offline.add(0)
+    with on(2):
+        assert prefs.read() == prefs.initial()
+        Agent().publish_liveness()
+        assert prefs.read() == first
+        restored = prefs.save(actor, prefs.revision(first), "analysis", None)
+    with on(1):
+        Agent().publish_liveness()
+        assert prefs.read() == restored
+    offline.clear()
+    with on(0):
+        Agent().publish_liveness()
+        assert prefs.read() == restored
+
+
+def test_access_sync_uses_heartbeat_even_with_empty_catalog_and_offline_peer(peers, monkeypatch):
+    from mn_molecular_design_studio.cluster import workstation_access as access
+
+    nodes, on = peers
+    offline = {2}
+    network(peers, monkeypatch, offline)
+    monkeypatch.setattr(Agent, "snapshot", lambda self, **kw: dict(
+        SNAPSHOT, access_revision=access.revision(access.read())))
+    with on(0):
+        payload = {"revision": "0@", "groups": {"Group A": ["member"]},
+                   "rules": {n["id"]: {"enabled": True, "groups": ["Group A"]} for n in nodes}}
+        v1 = access.save(payload, Store().nodes(), [{"id": "member"}], "admin")
+        original = access.read()
+    with on(1):
+        Agent().publish_liveness()
+        assert access.revision(access.read()) == v1
+        with pytest.raises(PermissionError):
+            access.require_local("other")
+        access.require_local("member")
+        payload["revision"] = v1
+        payload["rules"][nodes[1]["id"]]["enabled"] = False
+        v2 = access.save(payload, Store().nodes(), [{"id": "member"}], "admin")
+        assert not access.receive({"node_id": nodes[0]["id"], "workstation_access": original})
+    with on(0):
+        Agent().publish_liveness()
+        assert access.revision(access.read()) == v2
+    offline.clear()
+    with on(2):
+        Agent().publish_liveness()
+        assert access.revision(access.read()) == v2
+        assert not access.permits(access.read(), nodes[1]["id"], "member")
+
+
 def test_agent_liveness_keeps_pulsing_while_catalog_sync_is_blocked(peers,monkeypatch):
     _,on=peers
     with on(1):

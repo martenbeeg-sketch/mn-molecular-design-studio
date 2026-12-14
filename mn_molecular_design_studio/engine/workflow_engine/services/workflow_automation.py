@@ -68,6 +68,7 @@ _INTERNAL_PARAMETERS = frozenset(
         "tool_name",
         "direct_candidates",
         "direct_input",
+        "_runtime",
     }
 )
 _COMMON_REFOLDING_FIELDS = frozenset(
@@ -172,11 +173,16 @@ _SPECS = (
     _spec("design.kejia_idr", "kejia_idr", "run_kejia_idr_threading", "design", "kejia_idr", "kejia_idr_threading", "Thread an IDR sequence fragment onto Kejia structural templates and flexibly dock the peptide. Connect ProteinMPNN and AlphaFold2 as downstream pipeline steps."),
     _spec("design.peptide_trap", "peptide_trap", "run_peptide_trap_design", "design", "peptide_trap", "peptide_trap_design", "Retarget published β-strand peptide traps with burial-pattern matching and Rosetta interface redesign. Connect independent prediction and interface analysis downstream."),
     _spec("design.bindcraft", "design", "run_bindcraft", "design", "bindcraft", "design_campaign", "Run the BindCraft 1.x vanilla workflow."),
+    _spec("design.freebindcraft", "design", "run_freebindcraft", "design", "freebindcraft", "design_campaign", "Run FreeBindCraft design with TMol scoring and export AlphaFold2 PAE."),
     _spec("design.bindcraft2", "bindcraft2", "enqueue_bindcraft2_design", "design", "bindcraft2", "bindcraft2_design", "Run a native BindCraft 2 design job.", "direct"),
     _spec("design.bindcraft2_generator", "bindcraft2", "enqueue_bindcraft2_design", "design", "bindcraft2_generator", "bindcraft2_generator", "Run BindCraft2 gradient design and emit only trajectories that pass the pre-ProteinMPNN handoff gate.", "direct"),
+    _spec("design.turbocraft2", "bindcraft2", "run_turbocraft2_design", "design", "turbocraft2", "turbocraft2_design", "Run the TurboCraft2 CUDA design, ProteinMPNN redesign, and validation workflow."),
     _spec("design.rfdiffusion3", "rfdiffusion3", "run_rfdiffusion3_design", "design", "rfdiffusion3", "rfdiffusion3_design", "All-atom protein, enzyme, nucleic-acid and small-molecule conditioned design with RFdiffusion3."),
     _spec("design.rfd4_proteina", "rfd4_proteina", "run_rfd4_proteina_design", "design", "rfd4_proteina", "rfd4_proteina_design", "Generate sequence and structure together with RFDiffusion4-Proteina using guided binder inputs, annotated CIFs, or native YAML/JSON conditions."),
+    _spec("design.rfd4_proteina_cuda", "rfd4_proteina_cuda", "run_cuda_design", "design", "rfd4_proteina_cuda", "rfd4_proteina_cuda_design", "Generate sequence and structure with the native CUDA engine, then refold with OpenFold3 and retain PAE."),
+    _spec("design.rfd4_proteina_engine_cuda", "rfd4_proteina_cuda", "run_cuda_engine", "design", "rfd4_proteina_cuda", "rfd4_proteina_cuda_engine", "Generate sequence and structure with the native CUDA engine."),
     _spec("refolding.rfd4_proteina", "rfd4_proteina", "run_rfd4_structure_prediction", "refolding", "rfd4_proteina", "rfd4_structure_prediction", "Predict protein structure with RFD4-Proteina’s own sequence-conditioned model from FASTA or a structure."),
+    _spec("refolding.rfd4_proteina_cuda", "rfd4_proteina_cuda", "run_cuda_structure_prediction", "refolding", "rfd4_proteina_cuda", "rfd4_structure_prediction", "Predict protein structure with the native CUDA RFD4-Proteina model from FASTA or a structure."),
     _spec("design.rfantibody", "rfantibody", "run_rfantibody_design", "design", "rfantibody", "rfantibody_design", "Run RFdiffusion, ProteinMPNN and RF2 antibody or nanobody design."),
     _spec("design.rfantibody_mimosa", "rfantibody", "run_rfantibody_design", "design", "rfantibody_mimosa", "rfantibody_design", "Run paper-based MIMOSA geometry or sequence-fixed guidance with the RFantibody VHH workflow."),
     _spec("design.rfpeptides", "rfpeptides", "run_rfpeptides_design", "design", "rfpeptides", "rfpeptides_design", "Generate cyclic peptide binder backbones with the RFpeptides RFdiffusion protocol."),
@@ -274,10 +280,13 @@ def _type_hints(function) -> dict[str, Any]:
 
 
 def _parameters_for(spec: WorkflowSpec) -> dict[str, inspect.Parameter]:
-    if spec.workflow_id in {"design.bindcraft2", "design.bindcraft2_generator", "design.boltzgen", "design.boltzgen_generator", "design.boltzgen_mimosa"}:
+    if spec.workflow_id in {"design.bindcraft2", "design.bindcraft2_generator", "design.turbocraft2",
+                            "design.boltzgen", "design.boltzgen_generator", "design.boltzgen_mimosa"}:
         function = _get_function(spec)
         if spec.workflow_id in {"design.bindcraft2", "design.bindcraft2_generator"}:
             hidden = {"trajectory_only"}
+        elif spec.workflow_id == "design.turbocraft2":
+            hidden = {"trajectory_only", "distributed_campaign", "dispatch_worker"}
         elif spec.workflow_id == "design.boltzgen_generator":
             hidden = {"run_vanilla_pipeline", "generator_only_tile"}
         else:
@@ -746,7 +755,8 @@ def _validate_generic_parameters(
             load_reference(normalized["pharmacophore_query"])
         except (OSError, ValueError) as exc:
             raise AutomationError(str(exc)) from exc
-    if spec.workflow_id in {"design.rfd4_proteina", "refolding.rfd4_proteina"}:
+    if spec.workflow_id in {"design.rfd4_proteina", "refolding.rfd4_proteina", "design.rfd4_proteina_cuda",
+                            "design.rfd4_proteina_engine_cuda", "refolding.rfd4_proteina_cuda"}:
         from mn_molecular_design_studio.rfd4_proteina_input import validate_run_counts
 
         try:
@@ -1002,10 +1012,13 @@ def _validate_workflow_inputs(spec: WorkflowSpec, parameters: dict[str, Any]) ->
             prepare_request(parameters)
         except (TypeError, ValueError, OSError) as exc:
             raise AutomationError(str(exc)) from exc
-    if spec.workflow_id == "design.rfd4_proteina":
+    if spec.workflow_id in {"design.rfd4_proteina", "design.rfd4_proteina_cuda", "design.rfd4_proteina_engine_cuda"}:
         from tempfile import TemporaryDirectory
         from mn_molecular_design_studio.rfd4_proteina_input import prepare_request, validate_campaign_inputs, TASKS
         try:
+            if spec.workflow_id != "design.rfd4_proteina":
+                from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_proteina_cuda import validate_options
+                parameters["options"] = validate_options(parameters, refold=spec.workflow_id == "design.rfd4_proteina_cuda")
             if campaign and campaign.get("enabled"):
                 validate_campaign_inputs(parameters)
             if _schema_only_paths.get():
@@ -1020,10 +1033,11 @@ def _validate_workflow_inputs(spec: WorkflowSpec, parameters: dict[str, Any]) ->
                     prepare_request(parameters, run_dir=Path(temporary))
         except (TypeError, ValueError, OSError) as exc:
             raise AutomationError(str(exc)) from exc
-    if spec.workflow_id == "refolding.rfd4_proteina":
-        if not any(parameters.get(k) for k in ("target_structure","protein_sequences","input_files")):
+    if spec.workflow_id in {"refolding.rfd4_proteina", "refolding.rfd4_proteina_cuda"}:
+        input_count = sum(bool(parameters.get(key)) for key in ("target_structure", "protein_sequences", "input_files"))
+        if not input_count:
             raise AutomationError("Provide protein sequence(s), a structure, or connected input structures.")
-        if parameters.get("target_structure") and (parameters.get("protein_sequences") or parameters.get("input_files")):
+        if input_count > 1 and (parameters.get("target_structure") or spec.workflow_id == "refolding.rfd4_proteina_cuda"):
             raise AutomationError("Choose one folding input source.")
     if spec.workflow_id in {"design.rfantibody", "design.rfantibody_mimosa"}:
         from mn_molecular_design_studio.rfantibody_input import validate_request

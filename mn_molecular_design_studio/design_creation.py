@@ -152,10 +152,10 @@ def candidate_creation(run_dir, candidate, *, names, local_node, local_name):
     parent = raw.get("source_candidate") or {}
     parent_creation = (parent.get("raw_metadata") or {}).get("design_creation")
     generative = str(candidate.get("stage") or "").startswith(("generation.", "sequence_design"))
-    native_bindcraft = candidate.get("source_tool") in {"bindcraft2", "bindcraft2_generator"}
+    native_bindcraft = candidate.get("source_tool") in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}
     if not generative and not native_bindcraft:
         return parent_creation if valid_creation(parent_creation, sequence) else None
-    if candidate.get("source_tool") == "bindcraft2" and not raw.get("design_creation_structure"):
+    if candidate.get("source_tool") in {"bindcraft2", "turbocraft2"} and not raw.get("design_creation_structure"):
         return None
     source = raw.get("native_structure") or raw.get("design_creation_structure") or candidate.get("complex_pdb") or candidate.get("binder_pdb")
     if not source:

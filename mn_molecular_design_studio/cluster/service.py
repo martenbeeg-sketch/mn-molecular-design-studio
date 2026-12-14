@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import bundles, capabilities, config, transport
+from . import bundles, capabilities, config, transport, workstation_access as access
 from .store import Store
 from mn_molecular_design_studio.project_lifecycle import serialized
 
@@ -60,9 +60,18 @@ def submit_from_api(payload, user, *, request_dir, token, authorize_path, kind="
     execution = payload.get("execution") or {}
     if not isinstance(execution, dict) or set(execution) - {"placement", "idempotency_key", "organizer_output_directory"}:
         raise ValueError("execution accepts placement, idempotency_key, and organizer_output_directory.")
-    placement = execution.get("placement", settings["default_placement"])
+    placement = execution.get("placement", "auto" if config.enabled() else "local")
     if kind == "pipeline" and placement is None:
-        placement = settings["default_placement"]
+        placement = "auto" if config.enabled() else "local"
+    if settings["mode"] != "disabled":
+        # A local pipeline controller is reserved for data-local inputs.
+        if not (kind == "pipeline" and placement == "local" and isinstance(payload.get("graph"), dict)
+                and isinstance(payload["graph"].get("nodes"), list) and any(
+                isinstance(n, dict) and isinstance(n.get("data"), dict)
+                and n["data"].get("kind") == "docked_pose_source" and n["data"].get("enabled", True)
+                for n in (payload.get("graph") or {}).get("nodes", []))):
+            access.require_automatic(placement, user)
+    access.require_workers(payload, user["id"])
     if kind == "pipeline" and placement not in {"auto", "local"}:
         try:
             placement = str(uuid.UUID(str(placement)))
@@ -77,6 +86,7 @@ def submit_from_api(payload, user, *, request_dir, token, authorize_path, kind="
         if user.get("role") != "admin":
             raise PermissionError("An administrator must register external library paths.")
         if placement in {"local", "auto", None}:
+            access.require_local(user["id"])
             from .agent import Agent
             if settings["mode"] != "disabled" and not Agent().storage_online():
                 raise transport.ClusterUnavailable("This workstation's Results storage is unavailable.")
@@ -119,9 +129,10 @@ def submit_from_api(payload, user, *, request_dir, token, authorize_path, kind="
     # the parent graph through the coordinator would reject those local paths
     # (or stage bulk library files that are intentionally data-local).
     if placement == "local" and not has_cluster_source and (not config.is_peer() or kind == "pipeline"):
+        access.require_local(user["id"])
         from .agent import Agent
         if not Agent().storage_online():
-            raise transport.ClusterUnavailable("This workstation's Results storage is unavailable. Restore its disk or select another workstation.")
+            raise transport.ClusterUnavailable("This workstation's Results storage is unavailable. Ask an administrator to restore its disk.")
         return None
     request_payload = copy.deepcopy(payload)
     request_payload.pop("execution", None)
@@ -207,9 +218,10 @@ def placement_options_from_api(payload, user, *, request_dir, token, authorize_p
     execution = payload.get("execution") or {}
     if not isinstance(execution, dict) or set(execution) - {"placement", "idempotency_key", "organizer_output_directory"}:
         raise ValueError("execution accepts placement, idempotency_key, and organizer_output_directory.")
-    placement = execution.get("placement", settings["default_placement"])
+    placement = execution.get("placement", "auto" if config.enabled() else "local")
     if settings["mode"] == "disabled":
         return {"placement": "local", "candidates": []}
+    access.require_automatic(placement, user)
     if placement != "auto":
         return {"placement": placement, "candidates": []}
 
@@ -250,7 +262,7 @@ def placement_options_from_api(payload, user, *, request_dir, token, authorize_p
     }
     if settings["mode"] in {"coordinator", "peer"}:
         candidates = Store().placement_options(
-            requirements, origin_node=envelope["origin_node"], affinity_node=envelope["affinity_node"],
+            requirements, origin_node=envelope["origin_node"], affinity_node=envelope["affinity_node"], owner_id=user["id"],
         )
     else:
         response = transport.request(
@@ -356,6 +368,9 @@ def accept_submission(envelope, user, *, on_dispatch=None):
     requirements = envelope.get("requirements")
     if not isinstance(requirements, dict):
         raise ValueError("Workstation requirements are missing.")
+    access.require_workers(payload, user["id"])
+    if request["kind"] == "pipeline":
+        request["payload"] = dict(payload, graph=access.automatic_graph(payload["graph"]))
     request["requirements"] = requirements
     if on_dispatch is not None:
         on_dispatch()

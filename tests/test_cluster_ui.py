@@ -34,7 +34,7 @@ def test_workstation_settings_can_disable_and_restore_database_sharing(isolated,
     share = next(item for item in at.checkbox if item.label == "Share molecular Database records with trusted peers")
     assert share.value is False
     share.set_value(True)
-    at.button[0].click().run()
+    at.button(key="cluster-settings-save").click().run()
     assert not at.exception
     assert config.load()["share_molecular_database"] is True
     assert any("next peer sync" in item.value for item in at.success)
@@ -48,7 +48,8 @@ def test_workstation_resources_are_visible_to_an_ordinary_user(isolated, monkeyp
     at = AppTest.from_string('from mn_molecular_design_studio.cluster.ui import execution_selector\nexecution_selector({"id":"scientist", "role":"user"}, "token")').run()
     assert not at.exception
     assert any("2 free GPUs" in c.value for c in at.caption)
-    assert at.selectbox[0].value == "auto"
+    assert not at.selectbox
+    assert any("automatically" in c.value for c in at.caption)
 
 
 def test_execution_selector_uses_saved_workstation_snapshot_without_coordinator_call(isolated, monkeypatch):
@@ -65,8 +66,8 @@ def test_execution_selector_uses_saved_workstation_snapshot_without_coordinator_
         'execution_selector({"id":"scientist", "role":"user"}, "token", refresh_nodes=False)'
     ).run()
     assert not at.exception
-    placement = at.selectbox[0]
-    assert "pc004032 · last reported online" in placement.options
+    assert not at.selectbox
+    assert any("pc004032" in c.value and "Last reported" in c.value for c in at.markdown)
     assert any(button.label == "Refresh workstation list" for button in at.button)
 
 
@@ -78,7 +79,7 @@ def test_execution_selector_without_cached_nodes_stays_available_without_network
         'execution_selector({"id":"scientist", "role":"user"}, "token", refresh_nodes=False)'
     ).run()
     assert not at.exception
-    assert at.selectbox[0].options == ["Automatic · available workstation", "This workstation"]
+    assert not at.selectbox
     assert any("No saved workstation list yet" in item.value for item in at.caption)
 
 
@@ -583,4 +584,80 @@ def test_local_placement_refuses_unavailable_results_disk(isolated, monkeypatch)
     config.save({"mode": "coordinator", "coordinator_url": "http://127.0.0.1:8766"})
     monkeypatch.setattr(Agent, "storage_online", lambda self: False)
     with pytest.raises(transport.ClusterUnavailable, match="Results storage"):
-        service.submit_from_api({"execution": {"placement": "local"}}, {"id": "user"}, request_dir=isolated, token="", authorize_path=lambda p: None)
+        service.submit_from_api({"execution": {"placement": "local"}}, {"id": "user", "role": "admin"}, request_dir=isolated, token="", authorize_path=lambda p: None)
+
+
+def test_mixed_workstation_revisions_and_stale_device_reports(isolated, monkeypatch):
+    config.save({"mode": "peer", "coordinator_url": "http://127.0.0.1:18766"})
+    nodes = [{"id": str(i), "name": f"host-{i}", "availability": "online",
+              "snapshot": {"accept_jobs": True, "scheduler_online": True, "code_revision": f"build-{i}",
+                           "resources": {"gpus": [{"gpu_id": 0}], "free_gpus": [{"gpu_id": 0}]}}}
+             for i in range(6)]
+    nodes[2]["availability"] = "offline"
+    nodes[3]["snapshot"]["scheduler_online"] = False
+    nodes[4]["snapshot"]["accept_jobs"] = False
+    nodes[5]["disabled"] = 1
+    assert "2 of 6" in ui._gpu_pool_summary(nodes)
+    assert "2 available" in ui._gpu_pool_summary(nodes)
+    rows = ui._workstation_rows(nodes)
+    assert [row["Available GPUs"] for row in rows] == [1, 1, None, None, None, None]
+    assert [row["Scheduler state"] for row in ui._gpu_inventory_rows(nodes)] == [
+        "Available now", "Available now", "Last reported available", "Scheduler offline", "New jobs paused", "Disabled",
+    ]
+    assert "unknown" in ui._gpu_pool_summary(nodes, snapshot_current=False)
+    assert all("now" not in row["Scheduler state"] for row in ui._gpu_inventory_rows(nodes, snapshot_current=False))
+    monkeypatch.setattr(ui, "_request", lambda path, *args, **kwargs: {"nodes": nodes} if path == "/nodes"
+                        else {"revision": "0@", "groups": {}, "computers": [], "accounts": []})
+    at = AppTest.from_string(
+        'from mn_molecular_design_studio.cluster.ui import settings\nsettings({"id":"admin","role":"admin"}, "token")'
+    ).run()
+    assert not at.exception
+    assert any("different Studio revisions" in w.value for w in at.warning)
+    assert list(at.dataframe[0].value["Studio revision"]) == [f"build-{i}" for i in range(6)]
+    nodes[1]["snapshot"]["code_revision"] = "build-0"
+    at.run()
+    assert not at.exception and not at.warning
+
+
+@pytest.mark.parametrize("second", [
+    {"items": [], "total": 2},
+    {"items": [{"cluster_job_id": "first"}], "total": 2},
+    {"items": [{"cluster_job_id": "next"}], "total": 3},
+    {"items": None, "total": 2},
+])
+def test_interrupted_refresh_never_overwrites_complete_snapshot(isolated, monkeypatch, second):
+    user = {"id": "reader"}
+    pages = iter([{"items": [{"cluster_job_id": "saved"}], "total": 1},
+                  {"items": [{"cluster_job_id": "first"}], "total": 2}, second])
+    monkeypatch.setattr(ui, "_request", lambda *args: next(pages))
+    original, stale = ui.catalog(user, "token")
+    assert not stale and original["synchronized_at"]
+    saved, stale = ui.catalog(user, "token")
+    assert stale and saved == original
+
+
+def test_catalog_cache_damage_and_disk_full_do_not_hide_current_records(isolated, monkeypatch):
+    user = {"id": "owner"}
+    def disconnected(*args):
+        raise transport.ClusterUnavailable("offline")
+    ui._cache("owner", "catalog-cache").write_text('{"items":[{}],"total":2}')
+    monkeypatch.setattr(ui, "_request", disconnected)
+    missing, stale = ui.catalog(user, "token")
+    assert stale and not missing["items"]
+    def disk_full(*args):
+        raise OSError("no space")
+    monkeypatch.setattr(config, "atomic_json", disk_full)
+    monkeypatch.setattr(ui, "_request", lambda *args: {"items":[{"cluster_job_id":"current"}],"total":1})
+    fresh, stale = ui.catalog(user, "token")
+    assert not stale and fresh["cache_write_failed"] and fresh["items"][0]["cluster_job_id"] == "current"
+
+
+def test_merging_local_jobs_reads_identity_once(isolated, monkeypatch):
+    monkeypatch.setattr(ui, "catalog", lambda *a, **k: ({"items": [], "total": 0}, False))
+    calls = []
+    monkeypatch.setattr(config, "identity", lambda: calls.append(1) or "local")
+    rows = [{"task_group": "test", "run_id": str(i)} for i in range(2500)]
+    def page(limit, offset=0):
+        return {"items": rows[offset:offset+limit], "total": len(rows)}
+    merged = ui._refresh_results_snapshot({"id":"reader"}, "token", page)
+    assert len(merged["items"]) == 2500 and len(calls) == 1

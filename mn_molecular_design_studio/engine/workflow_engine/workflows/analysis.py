@@ -626,6 +626,8 @@ def _finish_metric_analysis(
     metric_names: list[str],
     required_metrics: list[str] | None = None,
     error_key: str | None = None,
+    process_return_code: int | None = None,
+    process_error: str = "",
 ) -> Path:
     analysis_dir = job.run_dir / "artifacts" / "analysis"
     analysis_dir.mkdir(parents=True, exist_ok=True)
@@ -668,10 +670,18 @@ def _finish_metric_analysis(
             counts["scientific_status"] = "partial"
         else:
             counts["scientific_status"] = "valid"
+    # Keep worker termination separate from the validity of individual rows.
+    # A process can crash after writing a partial output file.
+    execution: dict[str, Any] = {"execution_status": "completed"}
+    if process_return_code is not None:
+        execution["process_return_code"] = process_return_code
+    if process_error or process_return_code:
+        execution["execution_status"] = "failed"
+        execution["error"] = process_error or f"Analysis process exited with code {process_return_code}."
     summary = {
         "tool": tool,
         **counts,
-        "execution_status": "completed",
+        **execution,
         "metrics": metric_names,
         "source_ranking_preserved": True,
     }
@@ -680,11 +690,11 @@ def _finish_metric_analysis(
     artifacts = _candidate_artifacts(job.run_dir)
     finish_job(
         job.run_dir,
-        counts["scored_count"] > 0,
+        counts["scored_count"] > 0 and execution["execution_status"] == "completed",
         {
             "outputs": {"artifacts": artifacts, "candidates": normalized},
             "metrics": counts,
-            "execution_status": "completed",
+            **execution,
             "scientific_status": counts["scientific_status"],
             "downstream_artifacts": {
                 "candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl",
@@ -2811,6 +2821,7 @@ def run_rosetta_metrics_contract(
 
     command: list[str] = []
     return_code = None
+    process_error = ""
     if by_safe_id:
         runner_mount = []
         entrypoint = [str(PYROSETTA_SCRIPT)]
@@ -2867,6 +2878,10 @@ def run_rosetta_metrics_contract(
             except OSError as exc:
                 stderr.write(f"Could not launch Rosetta scoring container: {exc}\n")
                 return_code = 127
+                process_error = "Rosetta container could not start. See stderr.log."
+        if return_code and not process_error:
+            detail = " (segmentation fault)" if return_code in (139, -11) else ""
+            process_error = f"Rosetta process stopped with exit code {return_code}{detail}. See stderr.log and stdout.log."
 
     result_rows: dict[str, dict[str, Any]] = {}
     if output_csv.is_file():
@@ -2899,7 +2914,7 @@ def run_rosetta_metrics_contract(
             metrics["rosetta_scoring_status"] = "completed"
         else:
             reason = f"Rosetta scorer produced no row (exit code {return_code})." if return_code is not None else "Rosetta scorer did not run."
-            metrics["rosetta_error"] = reason
+            metrics["rosetta_error"] = process_error or reason
         candidate["metrics"] = metrics
 
     for candidate in candidates:
@@ -2909,6 +2924,8 @@ def run_rosetta_metrics_contract(
         candidates,
         tool="rosetta_metrics",
         table_name="rosetta_metrics.csv",
+        process_return_code=return_code,
+        process_error=process_error,
         metric_names=["rosetta_binder_score", "rosetta_interface_dG", "rosetta_interface_sc", "rosetta_interface_dSASA"],
     )
 

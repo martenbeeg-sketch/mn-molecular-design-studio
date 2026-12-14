@@ -562,7 +562,7 @@ def test_structure_preview_and_saved_camera_are_private(api_data):
     coverage = response.json()["coordinate_coverage"]
     assert coverage["segments"] == [{
         "chain": "A", "first": "5", "last": "5", "count": 1, "position": "after_observed",
-        "kind": "unobserved", "source": "PDB REMARK 465",
+        "kind": "unobserved", "source": "PDB REMARK 465", "sequence": "G",
     }]
     filtered = client.post("/api/v1/structures/preview", json={"file_id": uploaded["id"], "coverage_chains": ["B"]},
                            headers=headers(data, "student")).json()
@@ -640,6 +640,7 @@ def test_local_execution_actions_and_results_preserve_identity(api_data, monkeyp
     run = candidate_run(data)
     nodes = client.get("/api/v1/workstations").json()["nodes"]
     assert len(nodes) == 1 and nodes[0]["snapshot"]["resources"]["cpu_free"] == 10
+    assert nodes[0]["activity"] == "Busy"
     listed = client.get("/api/v1/executions").json()
     reference = next(r["reference"] for r in listed["items"] if r["run_id"] == run.name)
     assert reference == "local:design:" + run.name
@@ -669,6 +670,11 @@ def test_resumable_actions_reuse_worker_services_without_starting_a_worker(api_d
     monkeypatch.setattr(jobs, "resume_job", lambda folder, **kwargs: calls.append((folder, kwargs)))
     path = "/api/v1/executions/local:design:" + run.name + "/actions"
     assert next(a for a in client.get(path).json()["items"] if a["action"] == "resume")["enabled"]
+    from mn_molecular_design_studio.cluster import config
+    config.save({"accept_jobs": False})
+    assert client.post(path, json={"action": "resume"}).status_code == 403
+    assert not calls
+    config.save({"accept_jobs": True})
     assert client.post(path, json={"action": "resume", "parameters": {"gpu_device": 2}}).status_code == 422
     response = client.post(path, json={"action": "resume", "parameters": {"gpu_device": "1"}})
     assert response.status_code == 202, response.text
@@ -773,6 +779,8 @@ def test_workstation_settings_are_admin_only_and_never_return_credentials(api_da
     assert updated.status_code == 200, updated.text
     assert updated.json()["restart_required"] and config.load()["accept_jobs"] is False
     assert updated.json()["share_molecular_database"] is False and config.load()["share_molecular_database"] is False
+    local_only = client.patch(path, json={"accept_jobs": True})
+    assert not local_only.json()["restart_required"]
     sharing_only = client.patch(path, json={"share_molecular_database": True})
     assert sharing_only.status_code == 200, sharing_only.text
     assert not sharing_only.json()["restart_required"]

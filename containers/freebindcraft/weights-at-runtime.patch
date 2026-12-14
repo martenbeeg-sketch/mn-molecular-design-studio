@@ -1,0 +1,32 @@
+--- a/install_linux.sh
++++ b/install_linux.sh
+@@ -134,6 +134,9 @@ if [[ -f "third_party/omm_relax/build_omm_relax.sh" ]]; then
+ fi
+ 
+ # Retain complete weights on a repeated install and resume interrupted downloads.
++if [[ "${FREEBINDCRAFT_EXTERNAL_WEIGHTS:-false}" == true ]]; then
++  printf 'AlphaFold parameters will be mounted by Studio at runtime.\n'
++else
+ mkdir -p params
+ need_params=false
+ for model in 1 2 3 4 5; do
+@@ -157,6 +160,7 @@ if [[ "$need_params" == true ]]; then
+   done
+   rm "$archive"
+ fi
++fi
+ 
+ check_args=()
+ [[ "$install_pyrosetta" == true ]] || check_args+=(--no-pyrosetta)
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -91,7 +91,8 @@ RUN bash -lc 'source ${CONDA_DIR}/etc/profile.d/conda.sh && \
+     EXTRA=""; \
+     if [ "${WITH_PYROSETTA}" != "true" ]; then EXTRA="--no-pyrosetta"; fi; \
+     if [ "${WITH_TMOL}" != "true" ]; then EXTRA="${EXTRA} --no-tmol"; fi; \
+-    bash /app/install_bindcraft.sh --pkg_manager conda --skip-gpu-check ${EXTRA} && \
++    FREEBINDCRAFT_EXTERNAL_WEIGHTS=true \
++    bash /app/install_bindcraft.sh --pkg_manager conda --skip-gpu-check ${EXTRA} && \
+     conda clean -afy && rm -rf /root/.cache/pip'
+ 
+ # Default environment

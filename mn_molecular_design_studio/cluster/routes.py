@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
-from . import bundles, config, service
+from . import bundles, config, service, tool_presets, workstation_access as access
 from .store import Store, TERMINAL
 
 
@@ -43,7 +43,26 @@ def install(app, current_user, admin_user):
 
     @router.get("/nodes")
     def nodes(user=Depends(current_user), store=Depends(coordinator)):
-        return {"nodes": store.nodes(), "coordinator_node": config.identity()}
+        return {"nodes": call(store.workstation_reports, user["id"]), "coordinator_node": config.identity()}
+
+    @router.get("/workstation-access")
+    def workstation_access(user=Depends(admin_user), store=Depends(coordinator)):
+        from mn_molecular_design_studio.auth import list_users
+        return call(access.describe, store.nodes(), list_users())
+
+    @router.put("/workstation-access")
+    def change_access(payload: dict = Body(...), user=Depends(admin_user), store=Depends(coordinator)):
+        from mn_molecular_design_studio.auth import list_users
+        try:
+            revision = access.save(payload, store.nodes(), list_users(), user["id"])
+        except access.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(503, "Workstation access settings cannot be updated.") from exc
+        store.dispatch()
+        return {"revision": revision}
 
     @router.post("/placement-options")
     def placement_options(payload: dict = Body(...), user=Depends(current_user), store=Depends(coordinator)):
@@ -57,7 +76,7 @@ def install(app, current_user, admin_user):
             raise HTTPException(422, "The origin or data-owning workstation is not registered.")
         candidates = call(
             store.placement_options, payload["requirements"],
-            origin_node=origin_node, affinity_node=affinity_node,
+            origin_node=origin_node, affinity_node=affinity_node, owner_id=user["id"],
         )
         return {"candidates": candidates}
 
@@ -279,6 +298,10 @@ def install(app, current_user, admin_user):
 
     @router.post("/submissions", status_code=202)
     def submit(payload: dict = Body(...), user=Depends(current_user), store=Depends(coordinator)):
+        call(access.require_automatic, payload.get("placement", "auto"), user)
+        needs = payload.get("requirements")
+        if user.get("role") != "admin" and isinstance(needs, dict) and "allowed_workstations" in needs:
+            raise HTTPException(403, "Studio manages the workstation pool.")
         return call(service.accept_submission, payload, user)
 
     async def receive_blob(request, *, owner_id=None):
@@ -355,6 +378,8 @@ def install(app, current_user, admin_user):
             raise HTTPException(422, "Invalid reference inventory request.")
         config.atomic_json(config.home() / ("peer-probes-" + actor["id"] + ".json"), {"references":probes})
         return {
+            **call(access.sync_response, payload.get("snapshot", {})),
+            **tool_presets.sync_response(payload.get("snapshot", {})),
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
@@ -405,6 +430,8 @@ def install(app, current_user, admin_user):
         call(store.pulse, actor["id"], payload.get("snapshot", {}))
         local = next((item for item in store.nodes() if item["id"] == config.identity()), None)
         return {
+            **call(access.sync_response, payload.get("snapshot", {})),
+            **tool_presets.sync_response(payload.get("snapshot", {})),
             "status": "ok", "node_id": actor["id"],
             "server_node_id": config.identity(),
             "snapshot": local["snapshot"] if local else {},

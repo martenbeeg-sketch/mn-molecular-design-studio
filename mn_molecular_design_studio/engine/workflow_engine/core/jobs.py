@@ -41,6 +41,7 @@ GPU_TOOL_KEYWORDS = (
     "protpardelle",
     "pxdesign",
     "rfdiffusion",
+    "turbocraft2",
 )
 _PROCESS_RESOURCE_LOCKS: dict[str, Path] = {}
 _CANCELLING_RUNS = ContextVar("studio_cancelling_runs", default=None)

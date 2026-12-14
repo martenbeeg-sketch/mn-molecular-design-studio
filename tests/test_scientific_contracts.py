@@ -205,7 +205,10 @@ def test_analysis_without_measurement_finishes_unsuccessfully(tmp_path, monkeypa
     assert captured[0][1]['summary']['scored_count'] == 0
 
 
-def test_rosetta_reports_multichain_targets_as_unsupported(design_source_factory, tmp_path, monkeypatch):
+@pytest.mark.parametrize("exit_code", [139, -11, 127, 0])
+def test_rosetta_reports_process_outcome_for_multichain_input(design_source_factory, tmp_path, monkeypatch, exit_code):
+    """Keep this contract test offline. The old unsupported-input assertion launched Docker."""
+    from types import SimpleNamespace
     from Bio.PDB import MMCIFIO
     from mn_molecular_design_studio import design_validation as dv
     from mn_molecular_design_studio.engine.workflow_engine.workflows import analysis
@@ -218,10 +221,35 @@ def test_rosetta_reports_multichain_targets_as_unsupported(design_source_factory
     row['target_chains'] = ['C', 'A']
     write_candidates(run, 'reference', [row])
     monkeypatch.setenv('MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR', str(tmp_path / 'runs'))
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command[:2])
+        if exit_code == 127:
+            raise FileNotFoundError("test container executable absent")
+        return SimpleNamespace(returncode=exit_code)
+
+    monkeypatch.setattr(analysis, "subprocess", SimpleNamespace(run=fake_run))
     scored = analysis.run_rosetta_metrics_contract(run, run / 'artifacts/normalized_candidates/candidates.jsonl')
-    assert read_json(scored / 'result.json')['success'] is False
+    assert calls == [["docker", "run"]]
+    result = read_json(scored / 'result.json')
+    assert result['success'] is False
+    assert result['scientific_status'] == 'failed'
+    assert result['process_return_code'] == exit_code
+    assert result['execution_status'] == ('failed' if exit_code else 'completed')
+    assert result['summary']['execution_status'] == result['execution_status']
+    assert read_json(scored / 'metadata.json')['status'] == 'failed'
     output = read_candidates(scored)[0]
-    assert 'one binder chain and one target' in output['metrics']['rosetta_error']
+    error = output['metrics']['rosetta_error']
+    if exit_code:
+        assert error == result['error'] == result['summary']['error']
+        assert 'stderr.log' in error
+        if exit_code == 127:
+            assert 'could not start' in error
+        else:
+            assert 'segmentation fault' in error and str(exit_code) in error
+    else:
+        assert 'produced no row' in error
     assert output['raw_metadata']['measurement_provenance']['status'] == 'error'
 
 
@@ -237,3 +265,20 @@ def test_generic_ligand_labels_restore_only_with_verified_ccd_atoms(tmp_path):
     task['scientific_contract']['components'][0]['heavy_atoms'] = {'FE': 'FE'}
     with pytest.raises(ValueError, match='atom identities'):
         restore_prediction_ccd_names(path, task)
+
+
+def test_crashed_process_cannot_pass_with_an_earlier_output_row(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import analysis
+
+    captured = []
+    monkeypatch.setattr(analysis, "finish_job", lambda run, success, result: captured.append((success, result)))
+    analysis._finish_metric_analysis(
+        SimpleNamespace(run_dir=tmp_path), [{"candidate_id": "sample", "metrics": {"value": 0.0}}],
+        tool="sample", table_name="records.csv", metric_names=["value"], required_metrics=["value"],
+        error_key="sample_error", process_return_code=139, process_error="Process stopped unexpectedly.",
+    )
+    (success, result), = captured
+    assert not success and result["summary"]["scored_count"] == 1
+    assert result["execution_status"] == "failed" and result["process_return_code"] == 139
+    assert result["summary"]["error"] == result["error"] == "Process stopped unexpectedly."

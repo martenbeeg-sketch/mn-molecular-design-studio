@@ -183,15 +183,8 @@ def render_campaign_config_editor(
         key=key + "-validation-concurrency",
     ))
 
-    placement_options = ["local", "auto", "eligible"]
-    placement = str(existing.get("workstation_selection") or "auto")
-    if placement not in placement_options:
-        placement = "auto"
-    workstation_selection = st.selectbox(
-        "Worker workstation placement", placement_options,
-        index=placement_options.index(placement), key=key + "-workstation-placement",
-        format_func={"local": "This workstation", "auto": "Any available compatible workstation", "eligible": "All eligible workstations"}.get,
-    )
+    workstation_selection = "auto"
+    st.caption("Studio assigns jobs to compatible computers allowed for your account.")
     gpu_selection = st.text_input(
         "GPU selection per workstation", value=str(existing.get("gpu_selection") or "auto"),
         key=key + "-gpu-selection",
@@ -305,7 +298,7 @@ def render_campaign_config_editor(
             for issue in plan["errors"]:
                 st.warning(issue)
             if gpu_inventory is None:
-                st.caption("GPU inventory was not supplied to this preview. Workstation/GPU selectors and resource requirements are shown; exact eligibility remains unresolved until authenticated placement checks.")
+                st.caption("GPU inventory was not supplied to this preview. Resource requirements are shown. exact eligibility remains unresolved until authenticated placement checks.")
             render_result_details(st, plan)
         except (TypeError, ValueError) as exc:
             st.warning(f"Execution plan unavailable: {exc}")

@@ -73,6 +73,7 @@ TILES = {
         )
     },
     "tile_design_bindcraft": TileWorkflow("BindCraft · Classic", "design.bindcraft", "Design pipeline", "candidates", TARGET),
+    "tile_design_freebindcraft": TileWorkflow("FreeBindCraft", "design.freebindcraft", "Design pipeline", "candidates", TARGET),
     "tile_design_rfd3_tasks": TileWorkflow("RFdiffusion3 · Ligand, enzyme and nucleic acid", "design.rfdiffusion3",
                                           "Design engine", "candidates", TARGET),
     "tile_design_boltzgen_tasks": TileWorkflow("BoltzGen · Ligand and redesign", "design.boltzgen",
@@ -288,8 +289,8 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
     if "campaign_name" in accepted:
         parameters.setdefault("campaign_name", name)
     validate_parameters(tile, parameters, set(), runnable=True, design_mode=design_mode)
-    if tile.workflow == "design.bindcraft" and Path(parameters["target_pdb"]).suffix.lower() not in {".pdb", ".ent"}:
-        raise ValueError("Classic BindCraft needs a PDB target structure.")
+    if tile.workflow in {"design.bindcraft", "design.freebindcraft"} and Path(parameters["target_pdb"]).suffix.lower() not in {".pdb", ".ent"}:
+        raise ValueError(f"{tile.label} needs a PDB target structure.")
     return {"schema_version": 1, "workflow": tile.workflow, "parameters": parameters}
 
 

@@ -1,34 +1,110 @@
 import React, {useState} from 'react';
+import {matchesStep} from './canvasTools.js';
 import {artifactLabel, portsFor} from './toolPalette.jsx';
 
-const labels = (ports, metadata) => ports.length ? ports.map(item => (
-  <li key={item.id}><strong>{item.label}</strong>
-    <small>{item.artifact_types.map(artifactLabel).join(', ')}</small>
-    {metadata && <small>{item.required ? 'Required connection' : 'Connect or configure in the step'}
-      {item.multiple && ' · accepts multiple links'}</small>}
-  </li>
-)) : <li className="panel-hint">None</li>;
+function StepList({nodes, missing, locate, catalog, close}) {
+  const [query, setQuery] = useState('');
+  const pending = new Map();
+  for (const {node, port} of missing) {
+    if (!pending.has(node.id)) pending.set(node.id, []);
+    pending.get(node.id).push(port.label);
+  }
+  const visible = nodes.filter(node => matchesStep(node, query, catalog, pending));
+  const counts = new Map();
+  for (const {data} of nodes) counts.set(data.label, (counts.get(data.label) || 0) + 1);
+  visible.sort((a, b) => Number(pending.has(b.id)) - Number(pending.has(a.id)));
+  return <section className="connection-list">
+    <strong>{missing.length ? `${missing.length} required input${missing.length === 1 ? '' : 's'} open` : 'Pipeline steps'}</strong>
+    <p>Choose a step to locate it and inspect its wires. Run setup also checks the configured inputs.</p>
+    <input aria-label="Find a step" placeholder="Find a step or input…" value={query} onChange={event => setQuery(event.target.value)}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter' && visible.length) locate(visible[0].id);
+        if (event.key === 'Escape') query ? setQuery('') : close();
+      }}/>
+    {visible.map(node => <button key={node.id} onClick={() => locate(node.id)}>
+      {node.data.label}{counts.get(node.data.label) > 1 && <small> · {node.id.slice(-6)}</small>}
+      {pending.has(node.id) && <small className="missing-input">Needs {pending.get(node.id).join(', ')}</small>}
+    </button>)}
+    {!visible.length && <p>{nodes.length ? 'No matching steps.' : 'Add a step from the tool library.'}</p>}
+  </section>;
+}
 
-export function ConnectionPanel({node, catalog, matrix, close, configure, branch}) {
+function SourcePicker({node, port, nodes, catalog, compatible, connect}) {
+  const options = nodes.flatMap(source => portsFor(catalog[source.data.kind], 'outputs').flatMap(output => {
+    const wire = {source: source.id, sourceHandle: output.id, target: node.id, targetHandle: port.id};
+    if (!compatible(wire)) return [];
+    const label = source.data.label + ' · ' + output.label;
+    return [{wire, label}];
+  }));
+  if (!options.length) return null;
+  const labels = new Map();
+  for (const {label} of options) labels.set(label, 1 + (labels.get(label) || 0));
+  return <select aria-label={'Connect ' + port.label + ' from'} value=""
+    onChange={event => connect(options[Number(event.target.value)].wire)}>
+    <option value="" disabled>Connect from…</option>
+    {options.map(({wire, label}, index) => <option key={wire.source + '/' + wire.sourceHandle} value={index}>
+      {label}{labels.get(label) > 1 ? ' · ' + wire.source.slice(-6) : ''}
+    </option>)}
+  </select>;
+}
+
+export function ConnectionPanel({node, nodes, edges, missing, locate, connect, compatible, disconnect, catalog, matrix, preset, close, configure, branch, decisions}) {
   const [handoffsOpen, setHandoffsOpen] = useState(false);
   const spec = node && catalog[node.data.kind];
   const inputs = portsFor(spec, 'inputs');
   const outputs = portsFor(spec, 'outputs');
   const handoffs = spec ? [...new Set([spec.workflow, ...(spec.workflow_aliases || [])])]
-    .flatMap(workflow => matrix.handoffs[workflow] || []) : [];
+    .flatMap(workflow => matrix.handoffs[workflow] || [])
+    .filter(item => !preset || preset.workflows.includes(item.target)) : [];
+  function labels(ports, input) {
+    if (!ports.length) return <li className="panel-hint">None</li>;
+    return ports.map(port => {
+      const links = edges.filter(edge => input
+        ? edge.target === node.id && (edge.targetHandle || 'in') === port.id
+        : edge.source === node.id && (edge.sourceHandle || 'out') === port.id);
+      return <li key={port.id}>
+        <strong>{port.label}</strong>
+        <small>{port.artifact_types.map(artifactLabel).join(', ')}</small>
+        {input && !links.length && <small className={port.required ? 'missing-input' : ''}>
+          {port.required ? 'Required connection missing' : 'Connect or configure in the step'}
+        </small>}
+        {input && port.multiple && <small>Accepts multiple links</small>}
+        {input && connect && (!links.length || port.multiple) &&
+          <SourcePicker {...{node, port, nodes, catalog, compatible, connect}}/>}
+        {links.map(edge => {
+          const peer = nodes.find(item => item.id === (input ? edge.source : edge.target));
+          if (!peer) return null;
+          return <div key={edge.id} className="connection-link">
+            <button onClick={() => locate(peer.id)}>{input ? 'From' : 'To'} {peer.data.label}</button>
+            {disconnect && <button aria-label={'Disconnect ' + peer.data.label + ' from ' + port.label}
+              title="Disconnect this wire" onClick={() => disconnect(edge.id)}>×</button>}
+          </div>;
+        })}
+      </li>;
+    });
+  }
   return <aside className="node-inspector connection-panel" aria-label="Connections">
     <div className="panel-heading"><span>Connections</span><button onClick={close} aria-label="Close connections">×</button></div>
-    {!spec ? <p className="panel-hint">Select a step to see its inputs, outputs and compatible tools.</p> : <>
+    {!spec ? <StepList nodes={nodes} missing={missing} locate={locate} catalog={catalog} close={close}/> : <>
+      <button className="all-steps" onClick={() => locate(null)}>← All steps{missing.length ? ` · ${missing.length} open input${missing.length === 1 ? '' : 's'}` : ''}</button>
       <div className="port-summary">
         <h2>{node.data.label}</h2>
-        {configure?<button onClick={configure}>Configure step</button>:<details>
+        {spec.tile_labels?.length > 0 && <p className="palette-linked-tiles">
+          {spec.tile_labels.length === 1 ? 'Tile' : 'Tiles'} · {spec.tile_labels.join(' · ')}
+        </p>}
+        {configure ? <button onClick={configure}>Configure step</button> : <details>
           <summary>Step settings</summary>
           {Object.entries(node.data.params || {}).filter(([,value])=>value!==''&&value!=null).map(([key,value])=><div className="readonly-setting" key={key}>
             <span>{spec.fields?.find(field=>field.name===key)?.label || key.replaceAll('_',' ')}</span>
             <strong>{typeof value==='object'?JSON.stringify(value):String(value)}</strong>
           </div>)}
         </details>}
-        <dl><dt>Inputs</dt><dd><ul>{labels(inputs, true)}</ul></dd><dt>Outputs</dt><dd><ul>{labels(outputs)}</ul></dd></dl>
+        {decisions && <button className="outcome-settings" onClick={decisions.open}>
+          {decisions.existing ? 'Open decision nodes' :
+            decisions.canBranch ? 'Add If / Else for this outcome' : 'Report this outcome'}
+        </button>}
+        <dl><dt>Inputs</dt><dd><ul>{labels(inputs, true)}</ul></dd><dt>Outputs</dt><dd><ul>{labels(outputs, false)}</ul></dd></dl>
       </div>
       {branch && outputs.length > 0 && <section className="connection-options">
         <h3>Add next step</h3>

@@ -206,8 +206,31 @@ ui.render_setup({},owner_id='page-smoke-user',project_selector=lambda _: 'projec
     assert title == "RFD4-Proteina"
 
 
+@pytest.mark.parametrize(("engine_only", "expected_workflow", "expected_title"), [
+    (False, inputs.CUDA_WORKFLOW, inputs.CUDA_LABEL),
+    (True, inputs.GENERATION_ONLY_WORKFLOW, inputs.GENERATION_ONLY_LABEL),
+])
+def test_cuda_tiles_submit_independent_workflows(engine_only, expected_workflow, expected_title):
+    app = AppTest.from_string(f'''import streamlit as st
+from mn_molecular_design_studio import rfd4_proteina_ui as ui
+st.session_state["submitted"] = []
+def capture(*args): st.session_state["submitted"].append(args)
+ui.render_setup({{}}, owner_id="page-smoke-user", project_selector=lambda _: "project-smoke",
+                submit=capture, cuda=True, generation_only={engine_only!r})
+''').run()
+    pills(app, "rfd4-cuda-task-pills").set_value("unconditional").run()
+    app.button(key="rfd4-submit").click().run()
+    assert not app.exception
+    (_, workflow, payload, _, _, title), = app.session_state["submitted"]
+    assert workflow == expected_workflow
+    assert title == expected_title
+    assert payload["options"]["refold"] is (not engine_only)
+    assert ("folding_recycles" in payload["options"]) is (not engine_only)
+
+
 @pytest.mark.parametrize("use_structure", [False, True])
-def test_folding_submission_payload_tracks_selected_input_mode(use_structure):
+@pytest.mark.parametrize("cuda", [False, True])
+def test_folding_submission_payload_tracks_selected_input_mode(use_structure, cuda):
     source = f'''from pathlib import Path
 import streamlit as st
 from mn_molecular_design_studio import rfd4_proteina_ui as ui
@@ -216,7 +239,7 @@ st.session_state['rfd4-target-fetched-target']={str(TARGET)!r}
 st.session_state['submitted']=[]
 def capture(*args): st.session_state['submitted'].append(args)
 ui.render_setup({{}},owner_id='page-smoke-user',project_selector=lambda _: 'project-smoke',
-                submit=capture,folding=True)
+                submit=capture,folding=True,cuda={cuda!r})
 '''
     app = AppTest.from_string(source).run()
     if use_structure:
@@ -227,9 +250,13 @@ ui.render_setup({{}},owner_id='page-smoke-user',project_selector=lambda _: 'proj
     app.button(key="rfd4-submit").click().run()
     assert not app.exception
     schema, workflow, payload, project, options, title = app.session_state["submitted"][0]
-    assert workflow == "refolding.rfd4_proteina"
+    assert workflow == (inputs.CUDA_FOLDING_WORKFLOW if cuda else "refolding.rfd4_proteina")
     assert project == "project-smoke"
     assert payload["options"]["operation"] == "structure_prediction"
+    assert payload["options"]["refold"] is False
+    if cuda:
+        assert title == inputs.CUDA_FOLDING_LABEL
+        assert "folding_recycles" not in payload["options"]
     if use_structure:
         assert payload["target_structure"] == str(TARGET)
         assert "protein_sequences" not in payload

@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from mn_molecular_design_studio.pipeline_graph import (
-    NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, fingerprint, scope_root, validate_graph,
+    NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, fingerprint,
+    rfd4_node_options, scope_root, validate_graph,
 )
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, read_json, update_status, utc_now, write_json
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
@@ -617,12 +618,12 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         # explicitly select single-sequence conditioning; binder chains retain
         # their per-chain policy through _optimized_prediction_tasks.
         p.setdefault("target_use_msa", True)
-    if kind in {"rfd4", "rfd4_fold"}:
+    if kind in RFD4_DESIGN_NODES or kind in RFD4_FOLDING_NODES:
         from mn_molecular_design_studio import design_validation
         target=source.get("target") or {}
         p["target_structure"]=p.get("target_structure") or target.get("target_pdb") or None
         p["job_name"]=name
-        if kind=="rfd4_fold":
+        if kind in RFD4_FOLDING_NODES:
             if source.get("molecule_task"):
                 task=source["molecule_task"]
                 if any(task.get(k) for k in ("dna_sequences","rna_sequences","ligand_smiles","ligand_ccd_codes")):
@@ -631,12 +632,16 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             if source.get("candidates_jsonl"):
                 rows=_absolute_candidates(source)
                 p["input_files"]=[str(design_validation.candidate_description(_path(source["run_dir"]),row)["structure_path"]) for row in rows]
-                p.setdefault('options',{})['source_candidates']={Path(path).name:{key:row.get(key) for key in ('candidate_id','target_chains','binder_chains','complex_pdb','target_pdb')} for path,row in zip(p['input_files'],rows)}
+                parents = [{key: row.get(key) for key in ('candidate_id', 'target_chains', 'binder_chains', 'complex_pdb', 'target_pdb')}
+                           for row in rows]
+                if kind == "rfd4_fold_cuda":
+                    p.setdefault("options", {})["source_candidates_by_input"] = parents
+                else:
+                    p.setdefault("options", {})["source_candidates"] = dict(zip(
+                        (Path(path).name for path in p["input_files"]), parents, strict=True))
                 p["target_structure"]=None
         else:
-            options=json.loads(p.pop("options_json","{}"))
-            if not isinstance(options,dict): raise ValueError("RFD4 task options must be a JSON object.")
-            p["options"]={"refold":False,**options}
+            p["options"] = rfd4_node_options(kind, p.pop("options_json", "{}"))
             p["input_files"]=[x.strip() for x in str(p.get("input_files") or "").splitlines() if x.strip()]
             chains=target.get("target_chains") or []
             p["target_chains"]=[x for x in re.split(r"[,;\s]+",chains) if x] if isinstance(chains,str) else chains
@@ -780,15 +785,16 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         return {"schema_version":1,"workflow":workflow,"parameters":p}
     if NODE_CATALOG[kind]["category"] in {"Design engine", "Design pipeline"}:
         target = source.get("target") or {}
-        if not target.get("target_pdb"):
+        native_bindcraft = kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}
+        if not target.get("target_pdb") and not (native_bindcraft and target.get("target_sequence")):
             raise ValueError("This design step needs a target structure.")
-        p.update(target_pdb=target["target_pdb"], target_chains=target["target_chains"], hotspots=target.get("hotspots", ""), campaign_name=name)
+        p.update(target_pdb=target.get("target_pdb"), target_chains=target.get("target_chains", []), hotspots=target.get("hotspots", ""), campaign_name=name)
         if NODE_CATALOG[kind].get("hotspot_support") == "unsupported":
             p["hotspots"] = ""
         if NODE_CATALOG[kind].get("coldspot_support") == "unsupported":
             p.pop("coldspots", None)
             p.pop("non_binding_residues", None)
-        if kind in {"bindcraft2", "bindcraft2_generator"}:
+        if native_bindcraft:
             p["coldspots"] = p.get("coldspots") or target.get("coldspots", "")
             if target.get("target_sequence"):
                 if p.get("distributed_campaign"):
@@ -815,7 +821,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             p["run_mode"] = "generation_only" if kind == "genie3" else "full_vanilla_pipeline"
         elif kind in {"pxdesign", "pxdesign_pipeline"}:
             p["run_mode"] = "generation_only" if kind == "pxdesign" else "pipeline"
-        elif kind == "bindcraft2":
+        elif kind in {"bindcraft2", "turbocraft2"}:
             from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
             overrides = bindcraft2_native_overrides(p)
             p.pop("engine_overrides_json", None)

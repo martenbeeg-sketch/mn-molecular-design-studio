@@ -179,8 +179,10 @@ def prepare_target_for_publication(pdb_data: str) -> tuple[str, dict[str, object
                 f"-{right['chain']}:{right['residue_name']}{right['residue_number']}:{right['atom_name']}"
                 f" ({clash['distance_angstrom']:.3f} A)"
             )
-        raise ValueError(
-            "Prepared target has severe non-bonded heavy-atom overlaps: "
-            + "; ".join(examples)
-        )
+        failures = list(audit["severe_clashes"])
+        has_bond_problem = any(clash.get("kind") == "malformed_peptide_bond" for clash in failures)
+        has_overlap = any(clash.get("kind") != "malformed_peptide_bond" for clash in failures)
+        findings = [label for present, label in ((has_bond_problem, "broken peptide bonds"),
+                    (has_overlap, "severe non-bonded heavy-atom overlaps")) if present]
+        raise ValueError("Prepared target has " + " and ".join(findings) + ": " + "; ".join(examples))
     return repaired, report

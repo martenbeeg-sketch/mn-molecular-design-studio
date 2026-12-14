@@ -78,6 +78,7 @@ def cofolder_methods(task='protein_protein'):
 
     direct_tasks = {
         'refolding.rfd4_proteina': {'protein', 'protein_protein'},
+        'refolding.rfd4_proteina_cuda': {'protein', 'protein_protein'},
         'refolding.protenix': {'protein', 'protein_protein'},
         'refolding.openfold3': {'protein', 'protein_protein'},
         'refolding.protenix_cli': {'protein', 'protein_protein'},

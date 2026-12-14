@@ -8,7 +8,7 @@ from mn_molecular_design_studio import library_centroids_ui as ui
 def test_centroid_tile_submits_worker_and_chunk_settings(monkeypatch, method):
     nodes = [{"node_id": "source", "name": "source", "local": True, "cpu_available": 4},
              {"node_id": "remote", "name": "remote", "local": False, "cpu_available": 3}]
-    monkeypatch.setattr(ui, "_worker_choices", lambda: nodes)
+    monkeypatch.setattr(ui, "_worker_choices", lambda owner_id: nodes)
     monkeypatch.setattr(ui.cluster_config, "identity", lambda: "source")
     monkeypatch.setattr(ui.cluster_config, "load", lambda: {"default_placement": "local"})
     monkeypatch.setattr(ui.cluster_config, "enabled", lambda: True)
@@ -27,8 +27,8 @@ render_setup(None, user={"role": "admin"}, project_selector=lambda key: "project
     assert not app.exception
     app.selectbox(key="library-centroid-method").select(method).run()
     if method != "exact":
-        assert app.number_input(key="library-centroid-cpus-v3-source").value == 4
-        assert app.number_input(key="library-centroid-cpus-v3-remote").value == 3
+        assert not any(widget.label == "Worker computers" for widget in app.multiselect)
+        assert any("2 available computers" in item.value for item in app.caption)
         app.radio(key="library-centroid-sizing").set_value("Number of chunks").run()
         app.number_input(key="library-centroid-chunk-count").set_value(324).run()
     app.text_input(key="library-centroid-output").set_value("/external/new-run").run()

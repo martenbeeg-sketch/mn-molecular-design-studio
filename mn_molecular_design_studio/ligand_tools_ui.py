@@ -142,7 +142,6 @@ def _render_vina_setup(
     project_selector: Callable[..., str | None],
     submit: Callable[..., None],
     title: str,
-    placement_options: Callable[..., dict[str, Any]] | None = None,
     prediction_state: Callable[..., dict[str, Any]] | None = None,
 ) -> None:
     from mn_molecular_design_studio.vina_ui import render_vina_setup
@@ -150,7 +149,6 @@ def _render_vina_setup(
     render_vina_setup(
         workflow_id, schema, owner_id=owner_id, compound_sets=compound_sets,
         project_selector=project_selector, submit=submit, title=title,
-        placement_options=placement_options,
         prediction_state=prediction_state,
     )
 
@@ -287,7 +285,6 @@ def render_setup(
     compound_sets: list[dict[str, Any]],
     project_selector: Callable[..., str | None],
     submit: Callable[..., None],
-    placement_options: Callable[..., dict[str, Any]] | None = None,
     prediction_state: Callable[..., dict[str, Any]] | None = None,
 ) -> None:
     is_complex_prepare = workflow_id == "ligand.complex.prepare"
@@ -338,7 +335,6 @@ def render_setup(
             compound_sets=compound_sets,
             project_selector=project_selector,
             submit=submit,
-            placement_options=placement_options,
             prediction_state=prediction_state,
             title=title,
         )

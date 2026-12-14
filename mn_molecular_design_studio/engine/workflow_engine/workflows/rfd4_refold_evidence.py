@@ -22,6 +22,14 @@ def capture_model_pair(state, refolded):
     confidence = state.af3_output_dir / f"{state.job_name}_confidences.json"
     if not (source.is_file() and confidence.is_file()):
         return
+    stem = refolded.stem.removesuffix("_refolded")
+    model = refolded.with_name(f"{stem}_oracle_model.cif")
+    evidence = refolded.with_name(f"{stem}_oracle_pae.json")
+    retain_model_pair(source, confidence, refolded, model, evidence)
+
+
+def retain_model_pair(source, confidence, refolded, model, evidence):
+    """Write the token matrix and a receipt for its exact coordinate file."""
     full_confidence = json.loads(confidence.read_text())
     if not isinstance(full_confidence, dict):
         raise ValueError("The OpenFold3 confidence file is not a JSON object.")
@@ -37,19 +45,19 @@ def capture_model_pair(state, refolded):
     if residues is not None and (not isinstance(residues, list) or len(residues) != len(matrix)):
         raise ValueError("The OpenFold3 PAE residue inventory differs from its matrix.")
 
-    stem = refolded.stem.removesuffix("_refolded")
-    model = refolded.with_name(f"{stem}_oracle_model.cif")
-    evidence = refolded.with_name(f"{stem}_oracle_pae.json")
     source_bytes = source.read_bytes()
     payload.update(schema=SCHEMA, oracle_model_sha256=sha256(source_bytes).hexdigest(),
                    refolded_sha256=sha256(refolded.read_bytes()).hexdigest())
     staging = evidence.with_suffix(".json.tmp")
     try:
         staging.write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False))
-        model.write_bytes(source_bytes)
+        if model != source:
+            model.write_bytes(source_bytes)
         staging.replace(evidence)
     finally:
         staging.unlink(missing_ok=True)
+    return {"oracle_model_path": str(model), "oracle_model_sha256": payload["oracle_model_sha256"],
+            "pae_path": str(evidence), "pae_sha256": sha256(evidence.read_bytes()).hexdigest()}
 
 
 @contextmanager

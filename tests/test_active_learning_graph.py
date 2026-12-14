@@ -371,7 +371,7 @@ def test_previous_screening_wires_migrate_without_rearranging_the_canvas():
     assert upgraded["template_version"] == graph.ACTIVE_LEARNING_TEMPLATE_VERSION
 
 
-def test_docking_picker_keeps_stale_registered_computers_for_live_check(monkeypatch):
+def test_worker_inventory_excludes_stale_and_disabled_computers(monkeypatch):
     from mn_molecular_design_studio import pipeline_node_ui
     from mn_molecular_design_studio.cluster import config as cluster_config
     from mn_molecular_design_studio.cluster.store import Store
@@ -392,8 +392,9 @@ def test_docking_picker_keeps_stale_registered_computers_for_live_check(monkeypa
 
     machines = pipeline_node_ui._available_docking_machines(gpu_engine=True)
 
-    assert [machine["id"] for machine in machines] == ["organizer", "remote"]
-    assert all(machine["heartbeat_stale"] for machine in machines)
+    assert machines == []
+    rows[1]["availability"] = "online"
+    assert [m["id"] for m in pipeline_node_ui._available_docking_machines(True)] == ["remote"]
 
 
 def test_active_docking_uses_live_worker_gpu_resources_after_stale_heartbeat(monkeypatch):

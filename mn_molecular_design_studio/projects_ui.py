@@ -13,7 +13,7 @@ from mn_molecular_design_studio.projects import cleanup_plan, project_inventory
 
 def render_projects(user, projects, *, load_inventory, on_create, on_results, on_database,
                     read_only=False, physical_purge=True, on_archive=None, coordinator=None, on_cancel=None, on_rename=None,
-                    on_datasets=None):
+                    on_datasets=None, preset_selector=None):
     title, create, refresh = st.columns([0.50, 0.28, 0.22], vertical_alignment="center")
     title.title("Projects")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
@@ -28,7 +28,16 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.success("Project created: " + name)
     if notice := st.session_state.pop("projects-cancel-notice", None):
         st.success(notice)
-    show_archived = st.toggle("Show archived projects", key="projects-show-archived")
+    if preset_selector:
+        archive_col, picker, level_col, browse = st.columns([1.15, 1.35, 1.05, .9], vertical_alignment="bottom")
+        with picker:
+            preset_selector(level_column=level_col)
+        if browse.button("Browse tools", icon=":material/apps:", key="projects-browse-tools", width="stretch"):
+            st.session_state["page"] = "All tools"
+            st.rerun()
+    else:
+        archive_col = st
+    show_archived = archive_col.toggle("Show archived projects", key="projects-show-archived")
     projects = [project for project in projects if not project.get("deleted_at")]
     if not projects:
         st.info("No accessible projects. Create a project to group your research.")

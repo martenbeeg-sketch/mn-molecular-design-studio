@@ -13,7 +13,7 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 from mn_molecular_design_studio import dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
-from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace, render_library_actions, render_selection_actions
+from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions
 from mn_molecular_design_studio.folder_tree import render_tree
 from mn_molecular_design_studio.navigation import open_dataset_results, request_dataset_import
 
@@ -30,6 +30,35 @@ def _reset_member_selection():
 def _clear_dataset_filter(key, value):
     st.session_state[key] = value
     _reset_member_selection()
+
+
+def _show_whole_dataset():
+    st.session_state["datasets-folder-order"] = "Input type"
+    st.session_state.pop("datasets-coordinate-entry", None)
+    _reset_member_selection()
+
+
+def _member_page(view, user, signature, **filters):
+    """Keep the offset valid even if another session removed the last page."""
+    key = "datasets-member-page-" + signature
+    page = max(1, int(st.session_state.get(key, 1)))
+    size = 100
+    listing = view.list_molecules(user, limit=size, offset=(page - 1) * size, **filters)
+    total = listing["total"]
+    pages = max(1, (total + size - 1) // size)
+    if page > pages:
+        st.session_state[key] = pages
+        st.rerun()
+    if pages > 1:
+        controls = st.columns([1, 2, 1], vertical_alignment="bottom")
+        controls[0].button("Previous", key="datasets-member-prev", disabled=page == 1, width="stretch",
+                           on_click=st.session_state.update, kwargs={key: page - 1})
+        controls[1].number_input("Member page", min_value=1, max_value=pages, step=1, key=key)
+        controls[2].button("Next", key="datasets-member-next", disabled=page == pages, width="stretch",
+                           on_click=st.session_state.update, kwargs={key: page + 1})
+    if total:
+        st.caption(f"{(page - 1) * size + 1:,}–{min(page * size, total):,} of {total:,} members · Page {page:,} of {pages:,}")
+    return page, listing["items"]
 
 
 @st.dialog("Dataset project references", width="large", on_dismiss=_dismiss_references)
@@ -132,9 +161,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
         configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
         database = ReadOnlyLibrary(Path(configured) if configured else None)
     read_only = read_only_workspace()
-    st.title("Datasets")
+    heading, actions = st.columns([3, 2], vertical_alignment="center")
+    heading.title("Datasets")
     from mn_molecular_design_studio.entity_properties_ui import render_folder_properties, render_notice, render_record_properties
     render_notice()
+    render_library_notice()
     if return_to := st.session_state.get("dataset-import-return"):
         if st.button("Return to setup", key="datasets-return-to-setup"):
             st.session_state["page"] = return_to
@@ -184,17 +215,19 @@ def render_datasets(user, projects, *, database=None, submit=None):
     ):
         if column.button(label, icon=icon, disabled=read_only, width="stretch", key=f"datasets-import{('-' + kind) if kind else ''}"):
             request_dataset_import(st.session_state, kind, project_id=st.session_state.get("datasets-project", ""))
-    if st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new"):
-        st.session_state["data-browser-management"] = {"kind": "group", "ids": [],
-            "project_id": st.session_state.get("datasets-project", "")}
-    render_library_actions(database, user, projects, dataset_mode=True, reference_project=st.session_state.get("datasets-project", ""))
+    with actions.container(horizontal=True, horizontal_alignment="right"):
+        if st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new"):
+            st.session_state["data-browser-management"] = {"kind": "group", "ids": [],
+                "project_id": st.session_state.get("datasets-project", "")}
+        render_library_actions(database, user, projects, dataset_mode=True, reference_project=st.session_state.get("datasets-project", ""))
     if not database.path.is_file():
         st.info("No datasets yet. Import a molecule library, sequence collection or structure, without creating a project first.")
         return
     from mn_molecular_design_studio.dataset_surface_analysis import dataset_counts
 
     try:
-        groups = datasets.catalog(database, user, source="imported")
+        groups = datasets.catalog(database, user, source="imported",
+                                  summary_cache=st.session_state.setdefault("datasets-summary-cache", {}))
         surface = dataset_counts(database, user, [group["id"] for group in groups])
     except ERRORS as exc:
         st.error("Datasets could not be loaded: " + str(exc))
@@ -245,7 +278,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
     })
     with left:
         st.markdown("### Browse datasets")
-        type_options = {"All molecules": (), "My proteins": ("protein", "protein_protein"),
+        type_options = {"All molecules": (), "Small molecules": ("small_molecule",),
+                        "DNA and RNA": ("dna", "rna"), "My proteins": ("protein", "protein_protein"),
                         "My complexes": inventory.COMPLEX_KINDS}
         molecule_type = st.selectbox(
             "Show", [*type_options, "With surface predictions"], key="datasets-molecule-type",
@@ -356,16 +390,29 @@ def render_datasets(user, projects, *, database=None, submit=None):
         request = st.session_state.get("datasets-project-editor")
         if request and request["group"]["id"] == selected:
             _reference_dialog(database, user, projects, request)
-        member_query = st.text_input("Find a member", placeholder="Compound ID, name, sequence or SMILES…", key="datasets-member-query")
+        if scoped_entries:
+            st.button("Browse the full dataset", on_click=_show_whole_dataset, key="datasets-whole-group",
+                      help="Leave the PDB entry and include members without coordinates.")
+        member_query = st.text_input("Find a member", placeholder="Compound ID, name, sequence or SMILES…",
+                                     key="datasets-member-query").strip()
         scope_id = coordinate_entry.get("structure_id", "")
         signature = hashlib.sha256(json.dumps([selected, scope_id, member_query, molecule_type]).encode()).hexdigest()[:20]
-        page_key = "datasets-member-page-" + signature
-        page = int(st.number_input("Member page", min_value=1, step=1, key=page_key))
-        listing = view.list_molecules(
-            user, query=member_query, limit=100, offset=(page - 1) * 100, member_kinds=member_kinds,
+        page, records = _member_page(
+            view, user, signature, query=member_query, member_kinds=member_kinds,
             molecule_ids=list(surface_members) if molecule_type == "With surface predictions" else None,
         )
-        records = listing["items"]
+        if not records:
+            st.session_state.pop("datasets-page-selection", None)
+            st.session_state.pop("datasets-focus-molecule", None)
+            if member_query:
+                st.info("No members match this search.")
+                st.button("Clear member search", on_click=_reset_member_selection, key="datasets-clear-member-search")
+            else:
+                st.info("There are no members in this view.")
+            if st.button("Open connected results in Data browser", key="datasets-connected-results"):
+                open_dataset_results(st.session_state, selected)
+                st.rerun()
+            return
         context = (selected, scope_id, member_query, page, molecule_type)
         retained = st.session_state.get("datasets-page-selection") or {}
         selected_ids = retained.get("ids", []) if retained.get("context") == context else []
@@ -382,22 +429,35 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 accessions[record["id"]] = ", ".join(sorted({accession for item in record["structures"]
                     if (accession := inventory.structure_accession(item["context"], record["metadata"]))}))
         show_accession = any(accessions.values())
+        show_id = any(item["metadata"].get("compound_id") for item in records)
+        page_ids = [record["id"] for record in records]
+        snapshot = hashlib.sha256(json.dumps(page_ids).encode()).hexdigest()[:16]
+        select_revision = retained.get("revision", 0)
+        with st.container(horizontal=True):
+            if st.button("Select page", key="datasets-select-page"):
+                selected_ids = page_ids
+                select_revision += 1
+            if st.button("Clear selection", key="datasets-clear-selection"):
+                selected_ids = []
+                select_revision += 1
         table = st.dataframe([{
             **({"PDB ID": accessions[record["id"]]} if show_accession else {}),
+            **({"Compound ID": record["metadata"].get("compound_id", "")} if show_id else {}),
             "Name": names[record["id"]], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
             "Sequence / SMILES": " : ".join(component.get("sequence") or component.get("smiles") or component.get("ccd", "") for component in record["components"]),
             "Structures": len(record["structures"]),
             **({"Surface predictions": sum(surface_members.get(record["id"], {}).values())} if surface_members else {}),
-            } for record in records], hide_index=True, width="stretch", height=530,
+            } for record in records], hide_index=True, width="stretch", height=min(530, 40 + 36 * len(records)),
             on_select="rerun", selection_mode="multi-row", selection_default={"selection": {"rows": [position for position, record in enumerate(records) if record["id"] in selected_ids]}},
-            key="datasets-members-" + signature + str(page))
+            key=f"datasets-members-{signature}-{page}-{snapshot}-{select_revision}")
         selected_ids = [records[position]["id"] for position in table.selection.rows if 0 <= position < len(records)]
-        st.session_state["datasets-page-selection"] = {"context": context, "ids": selected_ids}
-        st.caption(f"Page {page} · {len(records):,} input members shown. " + ("More members are available on the next page." if listing["next_offset"] is not None else "End of this member search."))
+        st.session_state["datasets-page-selection"] = {"context": context, "ids": selected_ids, "revision": select_revision}
+        st.caption(f"{len(selected_ids):,} selected on this page")
         focus = st.session_state.pop("datasets-focus-molecule", "")
         if not focus:
             ranked = sorted(records, key=lambda record: record["id"] not in surface_members)
-            focus = selected_ids[-1] if selected_ids else coordinate_entry.get("molecule_id") or (ranked[0]["id"] if ranked else "")
+            preferred = coordinate_entry.get("molecule_id")
+            focus = selected_ids[-1] if selected_ids else preferred if preferred in page_ids else ranked[0]["id"]
         chosen = [{"id": identifier, "result": {"group_id": selected, "molecule_id": identifier}}
                   for identifier in selected_ids]
         render_selection_actions(view, user, projects, chosen)
@@ -408,7 +468,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if not focus:
             st.caption("Select an input member to inspect its sequence, chemistry and saved coordinates.")
         else:
-            record = next(iter(view.list_molecules(user, molecule_ids=[focus], limit=1)["items"]), None)
+            record = next((row for row in records if row["id"] == focus), None)
+            if record is None:
+                record = next(iter(view.list_molecules(user, molecule_ids=[focus], limit=1)["items"]), None)
             if record:
                 from mn_molecular_design_studio.dataset_versions_ui import select_input_version
 

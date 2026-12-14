@@ -15,8 +15,10 @@ from functools import lru_cache
 VERSION = "studio.output.v2"
 PREFIX = "common."
 ENGINE_ALIASES = {
+    "freebindcraft": "bindcraft",
     "rfdiffusion_generator": "rfdiffusion", "rfdiffusion3_foundry": "rfdiffusion3",
     "rfdiffusion_classic": "rfdiffusion", "bindcraft2_generator": "bindcraft2",
+    "turbocraft2": "bindcraft2",
     "rfdiffusion_beta_pairing": "rfdiffusion", "protpardelle_1c": "protpardelle",
     "esmfold2_binder_design": "esmfold2_binder",
     "pxdesign_generator": "pxdesign", "genie3_generator": "genie3",
@@ -28,11 +30,15 @@ ENGINE_ALIASES = {
 }
 MPNN_ENGINES = {"proteinmpnn", "ligandmpnn", "solublempnn", "abmpnn", "hypermpnn"}
 GENERATOR_WORKFLOWS = {
+    "design.freebindcraft": "bindcraft",
     "design.rfdiffusion_generate": "rfdiffusion", "design.rfdiffusion_beta_pairing": "rfdiffusion",
     "design.rfdiffusion3": "rfdiffusion3", "design.bindcraft2": "bindcraft2",
+    "design.turbocraft2": "bindcraft2",
     "design.bindcraft2_generator": "bindcraft2", "design.boltzgen": "boltzgen",
     "design.boltzgen_generator": "boltzgen", "design.pxdesign_generate": "pxdesign",
     "design.rfd4_proteina": "rfd4_proteina",
+    "design.rfd4_proteina_cuda": "rfd4_proteina_cuda",
+    "design.rfd4_proteina_engine_cuda": "rfd4_proteina_cuda",
     "design.genie3_generate": "genie3", "design.protpardelle_generate": "protpardelle",
     "design.proteina_complexa": "proteina_complexa", "design.proteina_complexa_generate": "proteina_complexa",
     "design.rfantibody": "rfantibody", "design.rfantibody_mimosa": "rfantibody",

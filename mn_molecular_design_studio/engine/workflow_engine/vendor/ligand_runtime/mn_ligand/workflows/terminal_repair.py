@@ -242,11 +242,12 @@ def merge_extension(
     extension_length: int,
 ) -> tuple[str, dict[str, Any]]:
     chain_id = " " if chain == "_" else chain
-    model_chain_lines = []
-    for line in model_pdb.splitlines():
-        if not line.startswith("ATOM  ") or len(line) < 54 or line[21] != chain_id:
-            continue
-        model_chain_lines.append(line)
+    model_atoms = [line for line in model_pdb.splitlines() if line.startswith("ATOM  ") and len(line) >= 54]
+    model_chains = {line[21] for line in model_atoms}
+    # The input to MODELLER consists of the selected protein chain. MODELLER
+    # can emit that single chain as A even when the template specifies its author ID.
+    model_chain = next(iter(model_chains)) if len(model_chains) == 1 else chain_id
+    model_chain_lines = [line for line in model_atoms if line[21] == model_chain]
     residue_keys: list[tuple[str, str]] = []
     for line in model_chain_lines:
         key = (line[22:26], line[26])

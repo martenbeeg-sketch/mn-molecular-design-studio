@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config
+from . import config, workstation_access as access
 
 TERMINAL = {"completed", "failed", "cancelled", "succeeded"}
 ACTIVE_RESOURCE_STATUSES = {
@@ -332,16 +332,26 @@ class Store:
         self.dispatch()
 
     def pulse(self, node_id, snapshot):
-        """Refresh workstation liveness without catalog reconciliation or dispatch."""
+        """Refresh liveness without scanning the catalog on routine pulses."""
         if not isinstance(snapshot, dict):
             raise ValueError("Invalid workstation heartbeat.")
+        revision = snapshot.get("access_revision")
+        recheck = False
         with self.connect() as db:
+            if revision and revision != "0@":
+                previous = db.execute("SELECT json_extract(snapshot,'$.access_revision') FROM nodes WHERE id=?",
+                                      (node_id,)).fetchone()
+                recheck = bool(previous and previous[0] != revision)
             cursor = db.execute(
                 "UPDATE nodes SET snapshot=?,last_seen=? WHERE id=? AND disabled=0",
                 (encoded(snapshot), self.clock(), node_id),
             )
             if cursor.rowcount != 1:
                 raise LookupError("Workstation is not enrolled or has been disabled.")
+        if recheck and revision == access.revision(access.read()):
+            # Acknowledging a new policy unblocks waiting assignments even
+            # when catalog replication is busy. Routine pulses stay cheap.
+            self.dispatch()
 
     def _job(self, db, jid):
         row = db.execute("SELECT * FROM jobs WHERE id=?", (str(jid).removeprefix("cluster:"),)).fetchone()
@@ -639,12 +649,15 @@ class Store:
         effective["snapshot"] = snapshot
         return effective
 
-    def placement_options(self, needs, *, origin_node, affinity_node=None):
+    def placement_options(self, needs, *, origin_node, affinity_node=None, owner_id=None):
         """List currently compatible and available workstations without queuing."""
         nodes = self.nodes()
         options = []
+        policy = access.read()
         with self.connect() as db:
             for node in nodes:
+                if not access.permits(policy, node["id"], owner_id) or not access.synced(policy, node):
+                    continue
                 if affinity_node and node["id"] != affinity_node:
                     continue
                 if not self.compatible(node, needs):
@@ -654,7 +667,7 @@ class Store:
                     "AND status IN ('queued','claimed') LIMIT 1", (node["id"],),
                 ).fetchone()
                 usage = self._active_job_resource_usage(db, node["id"])
-                effective = self._with_active_job_resources(node, usage)
+                effective = self._with_active_job_resources(access.mask_devices(policy, node), usage)
                 if not self.capacity(effective, needs, reserved):
                     continue
                 resources = effective["snapshot"].get("resources", {})
@@ -668,23 +681,61 @@ class Store:
         ))
         return options
 
+    def _release_unclaimed(self, db, nodes, policy):
+        # Never move a claimed command. Its receipt may be in transit.
+        peer = config.is_peer()
+        by_id = {n["id"]: n for n in nodes}
+        queued = db.execute(
+            "SELECT s.job_id,s.command_id,s.placement,s.affinity_node,s.owner_id,c.node_id,s.requirements "
+            "FROM submissions s JOIN commands c ON c.id=s.command_id "
+            "WHERE s.cancelled=0 AND c.status='queued'"
+        ).fetchall()
+        for row in queued:
+            node = by_id.get(row["node_id"])
+            denied = not node or node["disabled"] or not access.permits(policy, row["node_id"], row["owner_id"])
+            if not denied and access.paused_ids(policy, row["node_id"]):
+                denied = access.paused_for_request(policy, node, json.loads(row["requirements"]))
+            offline = peer and row["placement"] == "auto" and not row["affinity_node"] and (
+                not node or node["availability"] != "online")
+            if not denied and not offline and node["snapshot"].get("accept_jobs") is not False:
+                continue
+            db.execute("UPDATE commands SET status='cancelled' WHERE id=? AND status='queued'", (row["command_id"],))
+            db.execute("UPDATE submissions SET command_id=NULL WHERE job_id=?", (row["job_id"],))
+            value = json.loads(self._job(db, row["job_id"])["payload"])
+            value.update(node_id=None, status="waiting_for_workstation",
+                         wait_reason="Waiting for an available computer permitted for this account.")
+            db.execute("UPDATE jobs SET node_id=NULL,payload=? WHERE id=?", (encoded(value), row["job_id"]))
+
+    def workstation_reports(self, owner_id):
+        """One indexed aggregate, without loading job payloads or disclosing other users."""
+        nodes = self.nodes()
+        policy = access.read()
+        # Old metadata can remain queued even when the underlying folder is
+        # gone. Only running work and current reservations indicate activity.
+        with self.connect() as db:
+            counts = dict(db.execute(
+                "SELECT s.node_id,count(*) FROM job_search_index s JOIN jobs j ON s.job_id=j.id "
+                "WHERE s.status IN ('running','preparing','starting','cancelling') "
+                "AND j.data_state='present' GROUP BY s.node_id"))
+            reserved = {r[0] for r in db.execute(
+                "SELECT DISTINCT node_id FROM commands WHERE kind IN ('workflow','pipeline') "
+                "AND status IN ('queued','claimed')")}
+        for node in nodes:
+            key = node["id"]
+            node.update(active_jobs=counts.get(key, 0), reserved=key in reserved,
+                        paused_gpu_ids=sorted(access.paused_ids(policy, key)),
+                        pool_enabled=access.rule_for(policy, key)["enabled"],
+                        permitted=access.permits(policy, key, owner_id),
+                        access_current=not policy["version"] or node["snapshot"].get("access_revision") == access.revision(policy))
+            node["activity"] = access.activity(node)
+        return nodes
+
     def dispatch(self):
         nodes = self.nodes()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if config.is_peer():
-                online = {n["id"] for n in nodes if n["availability"] == "online"}
-                queued = db.execute("SELECT s.job_id,s.command_id,c.node_id FROM submissions s JOIN commands c ON c.id=s.command_id WHERE s.placement='auto' AND s.affinity_node IS NULL AND s.cancelled=0 AND c.status='queued'").fetchall()
-                for waiting in queued:
-                    if waiting["node_id"] in online:
-                        continue
-                    # Claim and reassignment use the same transaction: once claimed,
-                    # a job remains pinned even if its acceptance reply is lost.
-                    db.execute("UPDATE commands SET status='cancelled' WHERE id=? AND status='queued'", (waiting["command_id"],))
-                    db.execute("UPDATE submissions SET command_id=NULL WHERE job_id=?", (waiting["job_id"],))
-                    value = json.loads(self._job(db, waiting["job_id"])["payload"])
-                    value.update(node_id=None, status="waiting_for_workstation", wait_reason="The selected workstation disconnected before accepting; selecting an available workstation.")
-                    db.execute("UPDATE jobs SET node_id=NULL,payload=? WHERE id=?", (encoded(value), waiting["job_id"]))
+            policy = access.read()
+            self._release_unclaimed(db, nodes, policy)
             # Resource usage is derived from the synchronized job catalog. Read
             # it once per node for this dispatch pass instead of rescanning and
             # JSON-decoding every job for every waiting submission.
@@ -725,11 +776,19 @@ class Store:
                 step = (row["owner_id"], row["project_id"], row["origin_node"], group) if group else None
                 choices = []
                 wait_reason = "Waiting for a compatible workstation."
+                eligible = False
+                syncing = False
                 for node in nodes:
                     if target and node["id"] != target:
                         continue
                     if needs.get("allowed_workstations") and node["id"] not in needs["allowed_workstations"]:
                         continue
+                    if not access.permits(policy, node["id"], row["owner_id"]):
+                        continue
+                    if not access.synced(policy, node):
+                        syncing = True
+                        continue
+                    eligible = True
                     if node["availability"] != "online":
                         wait_reason = f"Waiting for selected workstation {node['name']} to come online."
                         continue
@@ -773,9 +832,10 @@ class Store:
                         continue
                     reserved = node["id"] in reserved_node_ids
                     usage = usage_by_node.get(node["id"], {})
-                    effective = self._with_active_job_resources(
-                        node, usage
-                    )
+                    if access.paused_for_request(policy, node, needs):
+                        wait_reason = "Waiting for a compatible GPU. A required device is paused in Workstations."
+                        continue
+                    effective = self._with_active_job_resources(access.mask_devices(policy, node), usage)
                     if self.capacity(effective, needs, reserved):
                         choices.append((node, effective, refresh_local_code))
                     elif target:
@@ -803,6 +863,9 @@ class Store:
                     pair[0]["id"],
                 ))
                 if not choices:
+                    if not eligible and nodes:
+                        wait_reason = ("Waiting for workstation access settings to sync." if syncing else
+                                       "No permitted workstation for this job. Ask an administrator to check Workstation access.")
                     job = json.loads(self._job(db, row["job_id"])["payload"])
                     if job.get("status") != "waiting_for_workstation" or job.get("wait_reason") != wait_reason:
                         job.update(status="waiting_for_workstation", wait_reason=wait_reason)
@@ -865,6 +928,9 @@ class Store:
                 node = next((item for item in self.nodes() if item["id"] == submission["placement"]), None)
                 if not node or node["availability"] != "online":
                     raise ValueError("The selected workstation is not online.")
+                policy = access.read()
+                if not access.permits(policy, node["id"], job["owner_id"]) or gpu_id in access.paused_ids(policy, node["id"]):
+                    raise PermissionError("This GPU is paused or restricted.")
                 requirements = json.loads(submission["requirements"])
                 minimum_vram = float(requirements.get("min_vram_gb", 0))
                 available = next((gpu for gpu in node["snapshot"].get("resources", {}).get("free_gpus", [])
@@ -1147,6 +1213,23 @@ class Store:
             row = db.execute(query, parameters).fetchone()
             if not row:
                 return None
+            if row["kind"] in {"workflow", "pipeline"} and row["status"] == "queued":
+                policy = access.read()
+                node = db.execute("SELECT disabled,snapshot FROM nodes WHERE id=?", (node_id,)).fetchone()
+                snapshot = json.loads(node["snapshot"]) if node else {}
+                device_paused = False
+                if access.paused_ids(policy, node_id):
+                    submission = db.execute("SELECT requirements FROM submissions WHERE job_id=?", (row["job_id"],)).fetchone()
+                    device_paused = not submission or access.paused_for_request(
+                        policy, {"id": node_id, "snapshot": snapshot}, json.loads(submission["requirements"]))
+                if (device_paused or not node or node["disabled"] or snapshot.get("accept_jobs") is False
+                        or not access.permits(policy, node_id, row["owner_id"])
+                        or not access.synced(policy, {"id": node_id, "snapshot": snapshot})):
+                    # Do not let a paused compute job block cancellation or result reads.
+                    read_query = query.replace("WHERE node_id=?", "WHERE node_id=? AND kind NOT IN ('workflow','pipeline')")
+                    row = db.execute(read_query, parameters).fetchone()
+                    if not row:
+                        return None
             token = secrets.token_urlsafe(24)
             db.execute("UPDATE commands SET status='claimed',lease_token=?,lease_until=? WHERE id=?", (token, self.clock() + 180, row["id"]))
             return {"id": row["id"], "job_id": row["job_id"], "node_id": row["node_id"],

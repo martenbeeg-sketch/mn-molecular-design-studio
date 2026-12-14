@@ -1,0 +1,12 @@
+tool: freebindcraft
+group: design
+image: mn-freebindcraft:v2.3.0-0c48b4a-cu12-pae-v1
+gpu: true
+description: FreeBindCraft binder design and validation with full AlphaFold2 PAE export.
+outputs:
+  bindcraft_output:
+    path: artifacts/raw/bindcraft/output/
+    type: directory
+  candidates:
+    path: artifacts/normalized_candidates/candidates.jsonl
+    type: normalized_candidates

@@ -19,6 +19,114 @@ def edge(source, target):
     return {"id": f"{source}-{target}", "source":source, "target":target,"sourceHandle":"out","targetHandle":"in"}
 
 
+@pytest.mark.parametrize(("kind", "workflow", "refold"), [
+    ("rfd4_cuda", "design.rfd4_proteina_cuda", True),
+    ("rfd4_engine_cuda", "design.rfd4_proteina_engine_cuda", False),
+])
+def test_rfd4_cuda_nodes_share_generation_image_and_distinguish_openfold(kind, workflow, refold):
+    from mn_molecular_design_studio.cluster.capabilities import requirements
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import ORACLE_IMAGE
+
+    params = node(kind, "design")["data"]["params"]
+    request = runner.node_request(kind, {**params, "task": "unconditional"}, {}, "CUDA test")
+    assert request["workflow"] == workflow
+    assert request["parameters"]["options"]["refold"] is refold
+    needed = requirements(request, installed_images={})
+    assert "mn-rfd4-cuda:1063c96-cu128" in needed["images"]
+    assert (ORACLE_IMAGE in needed["images"]) is refold
+    assert any("openfold3/weights/" in path for path in needed["references"]) is refold
+
+
+def test_rfd4_openbind_cuda_starter_uses_two_native_cuda_nodes(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.cluster.capabilities import requirements
+    from mn_molecular_design_studio.native_cuda_prediction import IMAGE, required_references
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    template = graph.get_shared_pipeline_template("protein_design_rfd4_openbind_cuda")
+    pipeline = graph.validate_graph(template["graph"])["graph"]
+    target, generator, predictor, results = pipeline["nodes"]
+    assert [row["data"]["kind"] for row in (target, generator, predictor, results)] == [
+        "target", "rfd4_engine_cuda", "prediction_openbind0_cuda", "results",
+    ]
+    assert [(row["source"], row["target"]) for row in pipeline["edges"]] == [
+        (target["id"], generator["id"]),
+        (generator["id"], predictor["id"]),
+        (predictor["id"], results["id"]),
+    ]
+    params = predictor["data"]["params"]
+    assert params["num_recycles"] == 5
+    assert not params["target_use_msa"] and not params["use_target_template"]
+    needed = requirements({"graph": pipeline}, installed_images={})
+    assert {"mn-rfd4-cuda:1063c96-cu128", IMAGE} <= set(needed["images"])
+    assert set(needed["references"]) == set(required_references("openbind0"))
+    assert "mn-rfd4-oracle:598acab-cu13" not in needed["images"]
+
+
+def test_rfd4_cuda_structure_prediction_accepts_pipeline_protein_inputs():
+    from mn_molecular_design_studio.cluster.capabilities import requirements
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import ORACLE_IMAGE
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+    from mn_molecular_design_studio.rfd4_proteina_input import CUDA_FOLDING_WORKFLOW
+
+    pipeline, target = add_block(blank_program(), "target")
+    pipeline, generator = add_block(pipeline, "rfd4_engine_cuda", source=target)
+    pipeline, prediction = add_block(pipeline, "rfd4_fold_cuda", source=generator)
+    assert any(edge["source"] == generator and edge["target"] == prediction for edge in pipeline["edges"])
+
+    params = node("rfd4_fold_cuda", "prediction")["data"]["params"]
+    request = runner.node_request("rfd4_fold_cuda", params, {"molecule_task": {
+        "target_protein_sequences": "ACDEFG", "partner_protein_sequences": "HIKLMN",
+    }}, "Native CUDA prediction")
+    assert request["workflow"] == CUDA_FOLDING_WORKFLOW
+    assert request["parameters"]["protein_sequences"] == "ACDEFG:HIKLMN"
+    needed = requirements(request, installed_images={})
+    assert "mn-rfd4-cuda:1063c96-cu128" in needed["images"]
+    assert ORACLE_IMAGE not in needed["images"]
+
+
+@pytest.mark.parametrize(("starter", "kind", "refold"), [
+    ("protein_design_rfd4_native", "rfd4_full", True),
+    ("protein_design_rfd4_external", "rfd4_engine", False),
+])
+def test_original_rfd4_starters_use_fixed_modes_without_a_preselected_predictor(tmp_path, monkeypatch, starter, kind, refold):
+    from mn_molecular_design_studio.cluster.capabilities import requirements
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import ORACLE_IMAGE
+    from mn_molecular_design_studio.pipeline_blocks import canvas_cards, insert_block
+    from mn_molecular_design_studio.rfd4_proteina_input import IMAGE
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    template = graph.get_shared_pipeline_template(starter)
+    pipeline = graph.validate_graph(template["graph"])["graph"]
+    assert [row["data"]["kind"] for row in pipeline["nodes"]] == ["target", kind, "results"]
+    target, design, results = pipeline["nodes"]
+    assert [(row["source"], row["target"]) for row in pipeline["edges"]] == [
+        (target["id"], design["id"]), (design["id"], results["id"]),
+    ]
+    cards = canvas_cards(pipeline)
+    assert "rfd4_full" in cards and "rfd4_engine" in cards and "rfd4" not in cards
+    request = runner.node_request(kind, design["data"]["params"], {}, "Original RFD4 test")
+    assert request["workflow"] == "design.rfd4_proteina"
+    assert request["parameters"]["options"]["refold"] is refold
+    needed = requirements({"graph": pipeline}, installed_images={})
+    assert IMAGE in needed["images"]
+    assert (ORACLE_IMAGE in needed["images"]) is refold
+    if not refold:
+        updated, _ = insert_block(pipeline, pipeline["edges"][1]["id"], "prediction_openbind0_cuda", "in")
+        assert any(item["data"]["kind"] == "prediction_openbind0_cuda" for item in updated["nodes"])
+
+
+def test_saved_original_rfd4_mode_is_preserved_and_engine_cannot_start_an_oracle():
+    params = node("rfd4", "design")["data"]["params"]
+    assert runner.node_request("rfd4", params, {}, "Legacy default")["parameters"]["options"]["refold"] is False
+    params["options_json"] = '{"refold": true}'
+    assert runner.node_request("rfd4", params, {}, "Legacy refold")["parameters"]["options"]["refold"] is True
+    with pytest.raises(ValueError, match="matches the requested refolding mode"):
+        runner.node_request("rfd4_engine", params, {}, "Conflicting mode")
+    params["options_json"] = '{"apo": true}'
+    with pytest.raises(ValueError, match="separate prediction node"):
+        runner.node_request("rfd4_engine", params, {}, "Apo refold")
+
+
 def test_auto_filter_target_profile_tracks_target_and_idr_design_spec():
     target = node("target", "target")
     generator = node("rfd4", "generator")
@@ -994,7 +1102,7 @@ def test_adapters_disable_hidden_downstream_pipelines_and_bind_existing_signatur
             if spec["workflow"] == "analysis.binderscope":
                 p["workflow_parameters"].update(native_run_dirs=[str(source_run)],
                                                 target_pdb=source["target"]["target_pdb"])
-            elif spec["workflow"] == "design.bindcraft":
+            elif spec["workflow"] in {"design.bindcraft", "design.freebindcraft"}:
                 p["workflow_parameters"]["target_pdb"] = source["target"]["target_pdb"]
             elif spec["workflow"] in {"structure.tmol", "simulation.bioemu2", "simulation.bioemu2_cuda"}:
                 p["workflow_parameters"]["structure_paths"] = [source["target"]["target_pdb"]]
@@ -1493,7 +1601,7 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "projec
         "Choose a prepared compound library and fingerprint dataset.",
         "Choose a registered centroid dataset.",
         "Choose a receptor structure and review its docking box.",
-        "Select at least one docking workstation.",
+        "Open this step to refresh available computers.",
     }
     assert app.button(key=prefix + "-submit-run").disabled
     draft = app.session_state[prefix + "-graph"]

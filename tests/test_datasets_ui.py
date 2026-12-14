@@ -457,7 +457,7 @@ def test_preparation_bundles_keep_each_source_accession_and_variant_name(databas
     }
 
 
-def test_saved_mmcif_trim_flags_deposited_sequence(database):
+def test_saved_mmcif_trim_flags_deposited_sequence_and_queues_modeller(database):
     from mn_molecular_design_studio.molecular_preparation import prepare_coordinate_subset
     from mn_molecular_design_studio.preparation_history import extend_history, sha256
     from test_molecular_database_policy import _pdb_acd
@@ -503,6 +503,21 @@ _pdbx_unobs_or_zero_occ_residues.auth_comp_id
     assert gap_table.iloc[0]["Missing sequence"] == "C"
     assert gap_table.iloc[0]["Evidence"] == "mmCIF deposition"
     assert any("2/3 sequence positions mapped" in warning.value for warning in app.warning)
+    app.selectbox(key=f"dataset-prepare-{selected}-operation").set_value("Rebuild missing residues or a loop").run()
+    assert not app.exception and not app.error, [message.value for message in app.error]
+    gaps = next((widget for widget in app.multiselect if widget.label == "Missing segments to rebuild"), None)
+    assert gaps is not None, ([widget.value for widget in app.selectbox], [message.value for message in app.info])
+    gaps.set_value(gaps.options).run()
+    assert next(widget for widget in app.text_input if widget.label == "Missing amino-acid sequence").value == "C"
+    submit = next(widget for widget in app.button if widget.label == "Run preparation")
+    assert submit.disabled
+    next(widget for widget in app.checkbox if widget.label.startswith("I confirm")).set_value(True).run()
+    next(widget for widget in app.button if widget.label == "Run preparation").click().run()
+    queued = app.session_state["queued"]
+    assert queued["source_pdb"].endswith(".pdb")
+    assert queued["modelling_options"]["gaps"] == [
+        {"chain": "A", "left_resseq": 1, "right_resseq": 3, "sequence": "C", "confirmed": True}
+    ]
 
 
 def test_import_records_explicit_smiles_replacement_and_original(database, monkeypatch):
@@ -709,3 +724,19 @@ def test_my_proteins_includes_protein_only_complexes_in_the_selected_project(dat
     assert not app.exception
     assert app.session_state["datasets-project"] == project["id"]
     assert app.session_state["datasets-selected"] == saved["group_id"]
+
+
+def test_saved_selections_keep_same_names_distinct_and_clear_old_search(database, monkeypatch):
+    imported = _library(database, name="Source")
+    first, second = [datasets.create_dataset(database, USER, "Student review", molecule_ids=[identifier])
+                     for identifier in imported["molecule_ids"]]
+    app = _app(database, monkeypatch, inputs=True)
+    app.segmented_control(key="datasets-view").set_value("Data from results").run()
+    selector = app.selectbox(key="saved-selection-group")
+    assert len(set(selector.options)) == 2
+    other = first if selector.value != first["id"] else second
+    app.text_input(key="saved-selection-query").set_value("no matching entry").run()
+    assert any("No molecules match your search." in caption.value for caption in app.caption)
+    app.selectbox(key="saved-selection-group").select(other["id"]).run()
+    assert app.text_input(key="saved-selection-query").value == ""
+    assert len(app.dataframe[0].value) == 1 and not app.exception

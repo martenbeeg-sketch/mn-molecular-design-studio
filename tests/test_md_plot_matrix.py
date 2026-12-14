@@ -247,6 +247,8 @@ render_md_study(database,user,index,listed_results([outcome])[0],{{}})
 '''
     app = AppTest.from_string(source).run(timeout=30)
     assert not app.exception
+    next(item for item in app.selectbox if item.label == "Analysis").set_value("Overview · all replicas").run(timeout=30)
+    assert not app.exception
     assert any("accessible production" in row.value for row in app.warning)
     assert not app.get("image")
     report["replicas"][1]["run_id"] = "study-one-production-2"

@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {arrangeNodes, fitsCanvas, freePosition, matchesStep, missingInputs, pasteOffset, uid} from '../src/canvasTools.js';
+
+const step = (id, y, height = 220) => ({
+  id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
+});
+
+test('open inputs respect optional sockets and the default inlet', () => {
+  const inputs = [
+    {id: 'in', required: true},
+    {id: 'extra', required: true, multiple: true},
+    {id: 'optional'},
+  ];
+  const catalog = {test: {capabilities: {inputs}}};
+  const nodes = [step('a', 100), step('b', 500)];
+  const edges = [{target: 'a'}, {target: 'b', targetHandle: 'extra'}];
+  assert.deepEqual(missingInputs(nodes, edges, catalog).map(({node, port}) => [node.id, port.id]),
+    [['a', 'extra'], ['b', 'in']]);
+});
+
+test('arrange leaves space for tall cards and ignores feedback', () => {
+  const nodes = [step('a', 140), step('b', 100, 495), step('c', 180)];
+  const edges = [{source: 'b', target: 'c'}, {source: 'c', target: 'b', loop_back: true}];
+  const [a, b, c] = arrangeNodes(nodes, edges);
+  assert.equal(a.position.x, b.position.x);
+  assert.ok(a.position.y > b.position.y + 495);
+  assert.ok(c.position.x > b.position.x);
+  assert.equal(nodes[0].position.y, 140);
+  assert.deepEqual(arrangeNodes([a, b, c], edges), [a, b, c]);
+});
+
+test('new cards clear a stack of obstacles without drifting sideways', () => {
+  const stack = Array.from({length: 16}, (_, i) => step(String(i), 100 + i * 252));
+  const result = freePosition({x: 120, y: 120}, stack);
+  assert.equal(result.x, 120);
+  assert.ok(result.y > stack.at(-1).position.y + 220);
+  assert.deepEqual(freePosition({x: 510, y: 120}, stack), {x: 510, y: 120});
+});
+
+test('batch additions respect both graph limits', () => {
+  const nodes = Array(99), edges = Array(249);
+  assert.equal(fitsCanvas(nodes, edges, 1, 1), true);
+  assert.equal(fitsCanvas(nodes, edges, 2, 1), false);
+  assert.equal(fitsCanvas(nodes, edges, 1, 2), false);
+});
+
+test('identifiers only require the random bytes API', () => {
+  const source = globalThis.crypto;
+  try {
+    Object.defineProperty(globalThis, 'crypto', {configurable: true, value: {
+      getRandomValues: bytes => bytes.fill(15),
+    }});
+    assert.equal(uid(), '0f'.repeat(16));
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', {configurable: true, value: source});
+  }
+});
+
+test('repeated paste preserves a branch and clears tall neighbors', () => {
+  const original = [step('a', 0), {...step('b', 60),position:{x:500,y:60}}];
+  const occupied = [...original, step('neighbor', 270, 350)];
+  for (let i=0;i<5;i++) {
+    const {x,y} = pasteOffset(original, occupied);
+    const pasted = original.map(node => ({...node,position:{x:node.position.x+x,y:node.position.y+y}}));
+    assert.equal(pasted[1].position.y-pasted[0].position.y, 60);
+    for (const copy of pasted) for (const existing of occupied) {
+      assert.ok(Math.abs(copy.position.x - existing.position.x) >= 286 + 32 ||
+        copy.position.y >= existing.position.y + existing.measured.height + 36 ||
+        existing.position.y >= copy.position.y + copy.measured.height + 36);
+    }
+    occupied.push(...pasted);
+  }
+});
+
+test('step search includes renamed tools, IDs and open inputs in any order', () => {
+  const node = {id:'item_123',data:{label:'Invoices',kind:'file_input'}};
+  const match = text => matchesStep(node, text, {file_input:{label:'Read CSV'}}, new Map([['item_123',['Source rows']]]));
+  assert.ok(match('123 INVOICES csv'));
+  assert.ok(match('rows File_input'));
+  assert.ok(!match('missing 123'));
+});
+
+import {connectRoute, splitReport, starter, visibleDecisions} from '../src/outcomeFlow.js';
+
+test('report splits preserve the upstream source and both outcome branches', () => {
+  const initial=starter(0,0,'step-id');
+  assert.equal(initial.nodes[0].step,'step-id');
+  const nested=splitReport(initial,initial.nodes.at(-1).id,'while');
+  assert.equal(nested.nodes.length,6);
+  assert.deepEqual(nested.edges.map(edge=>edge.port),['out','then','else','matched','remaining']);
+  const gate=nested.nodes.find(node=>node.kind==='while');
+  const root=nested.nodes.find(node=>node.kind==='if');
+  assert.equal(connectRoute(nested,{source:gate.id,sourceHandle:'matched',target:root.id}),null);
+  const target=nested.nodes.at(-1).id;
+  const rewired=connectRoute(nested,{source:gate.id,sourceHandle:'matched',target});
+  assert.equal(rewired.edges.length,nested.edges.length);
+  assert.equal(rewired.edges.find(edge=>edge.port==='matched').target,target);
+});
+
+test('presets only narrow additions, retaining the catalog for placed nodes', async () => {
+  const {canAddTool, libraryTools} = await import('../src/canvasTools.js');
+  const catalog = Object.freeze({a:{key:'a'}, b:{key:'b'}, old:{key:'old',hidden:true}});
+  const preset = {nodes:['b','old','missing']};
+  const branch = {inlets:{a:[],old:[]}};
+  assert.deepEqual(libraryTools(catalog,null,null),[catalog.a,catalog.b]);
+  assert.deepEqual(libraryTools(catalog,preset,null),[catalog.b]);
+  assert.deepEqual(libraryTools(catalog,preset,branch),[]);
+  assert.deepEqual(libraryTools(catalog,null,branch),[catalog.a]);
+  assert.deepEqual(libraryTools(catalog,{nodes:[]},null),[]);
+  assert.equal(canAddTool(catalog.a,preset),false);
+  assert.equal(canAddTool(catalog.old,preset),false);
+  assert.equal(canAddTool(undefined,preset),false);
+  assert.equal(canAddTool(catalog.b,preset),true);
+  assert.ok(catalog.a && !catalog.a.hidden);
+});
+
+test('decision starters never insert controls outside the selected view', () => {
+  const available = visibleDecisions({decisions:['report']});
+  assert.deepEqual(available,['report']);
+  const flow = starter(1,2,'step',available);
+  assert.deepEqual(flow.nodes.map(n => n.kind),['step','report']);
+  assert.equal(flow.edges[0].target,flow.nodes[1].id);
+  assert.deepEqual(starter(1,2,'',[]),{nodes:[],edges:[]});
+  assert.deepEqual(visibleDecisions({decisions:['report','while']}),['while','report']);
+  assert.ok(starter(1,2,'',visibleDecisions(null)).nodes.some(n => n.kind==='if'));
+});

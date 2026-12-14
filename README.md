@@ -1,5 +1,8 @@
 # MN Molecular Design Studio
 
+Start with the [manual workflow guide](docs/manual-workflows.md) to review an
+import, build and check a draft, investigate a run, or filter saved measurements.
+
 For authenticated REST access, external library/results queries, file exports
 and the optional MCP adapter, see [REST and MCP integration](docs/api-and-mcp.md).
 
@@ -198,8 +201,6 @@ checks source snapshots again before applying, and never imports more candidates
 or changes scores, coordinates or admission decisions. Browsing does not run this
 maintenance operation. Historical repairs must run on their owning workstation;
 mixed-version readers need the new browser code to expose all activity folders.
-See the [real-data verification and limitations](docs/audits/2026-11-14-readable-library/verification.md)
-for the initial preview and historical naming maintenance.
 The [creation-time follow-up](docs/design-creation-naming.md) explains source
 evidence, retention during downstream processing, and the backed-up recovery tool.
 
@@ -208,6 +209,86 @@ shared job visibility, machine availability, remote submission through local
 schedulers, and analysis on the workstation that owns its input data. Enable it
 in Settings → Workstations or with the `cluster` CLI commands. It is disabled by
 default and does not move existing results or scheduler jobs.
+
+## Tool presets and experience levels
+
+Choose **Tool preset** and **Experience level** on Projects, All tools, or
+Pipelines. Beginner shows a smaller selection. Intermediate includes Beginner,
+and Advanced includes everything available in that preset. Students can change
+levels freely. Studio remembers a separate level per account and preset on
+this computer. Changing the account assignment resets the starting choices.
+Switching views clears discovery filters and keeps the open canvas, existing
+steps, connections, decisions and results intact.
+
+### Assign different menus to students
+
+1. Open **Users & access → Student presets & levels** and select an account.
+   You can copy another student's settings as a starting point.
+2. Tick the presets for this student. Changing one tick switches to a fixed
+   list. **Include all current and future public presets** restores the public
+   menu and clears private selections. **Clear all** starts an empty list.
+   Saving an empty list offers no new tools or nodes.
+3. Choose a starting preset and level. Optionally select different starting
+   levels by preset. Click **Save student presets** before switching students.
+
+Unassigned accounts start with the public presets at Beginner. Administrators
+start at Advanced. A student's **All tools** view combines only their available
+presets at the selected level. Administrators can use **All tools → Advanced**
+for the entire catalog, guided setup and capability matrix.
+
+### Edit preset contents
+
+In **Settings → Tool presets**, edit a preset or choose **New preset** and
+select an existing view or an empty list. New custom presets start with
+**Assignment only** enabled. Assign them explicitly to students or switch
+that option off to publish to the public menu. Turning off **Visible** hides
+the preset for everyone without removing assignments.
+
+Open **Tool tiles**, **Pipeline nodes** or **Decision controls**. Tick a level
+to include that item there and at all higher levels. Untick **Intermediate**
+to keep only **Advanced**. Untick **Advanced** to remove the item entirely.
+Search by name or category, or tick **Selected only** to review the current
+list. Filters leave all other selections intact. If / Else and While require
+Report, so their ticks update together when necessary. Check the preview and
+click **Save preset** before changing presets.
+
+Each tile lists its registered pipeline nodes. Ticking the tile includes
+all of them at the same levels. In **Pipeline nodes**, light ticks show
+which choices a tile requires. A shared node follows the earliest selected
+tile. Unticking a tile keeps any other tile's requirements and any ticks
+you made independently. Older presets keep their explicit node choices.
+You can include a standalone node without adding a tile.
+
+Built-in levels use catalog headings, form size and repeated variants as
+display heuristics. They do not measure scientific difficulty or run quality.
+Saved pre-level menus retain their selections across all three levels until
+edited. Restoring a built-in returns it to the current catalog defaults.
+
+### Move categories and inspect links
+
+Administrators can open **Settings → Categories & links** and search by
+tile, node or category. Each row moves as a group. If two tiles share a
+node, both tiles appear in one row. Selecting one tile in a preset still
+leaves the other tile independent. Standalone nodes have their own rows.
+
+Tick the rows to move. **Selected only** shows your choices across filters.
+Choose an existing category or type a new one and click **Move selected**.
+Use **Restore categories** on selected rows to return to catalog defaults.
+The default for a linked group is its primary tile's heading. Changes apply
+to the shared catalog across presets and workstations. They leave the
+original function tags, preset membership and pipeline behavior unchanged.
+
+**All tools** shows the category and node names on each tile. In the pipeline
+library, search by tile name to see its nodes. The library and step inspector
+list the matching tiles available in the current view.
+
+These settings organize discovery. They do not grant or revoke project access,
+control execution permissions or hide existing user work. Edited presets store
+stable IDs. Entries unavailable on a workstation stay saved for other computers.
+Connected peers exchange assignments and preset definitions on the regular
+heartbeat. Open pages update on the next interaction. Stale edits require a
+reload. Concurrent changes made offline use the higher version of the shared
+settings document, with workstation ID as the tie breaker.
 
 ## Create and activate the environment
 

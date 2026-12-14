@@ -246,7 +246,7 @@ def test_rfd4_runtime_launches_replicates_in_one_native_process_until_wrapper_li
     module = ast.parse(runtime.read_text())
     function = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == 'run')
     launches = []
-    context = dict(Path=Path, json=json, os=os,
+    context = dict(Path=Path, json=json, os=os, sys=sys, __file__=str(runtime),
         prepare=lambda request: [{}], compose_settings=lambda command, p, root: command,
         sampling_overrides=lambda p: [], metric_overrides=lambda p, **k: [], search_overrides=lambda p: [],
         subprocess=SimpleNamespace(run=lambda command, **kwargs: launches.append(command)))

@@ -2,6 +2,9 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Panel, Handle, Position, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
+import {arrangeNodes, canAddTool, fitsCanvas, freePosition, missingInputs, pasteOffset, uid} from './canvasTools.js';
+import {visibleDecisions} from './outcomeFlow.js';
+import {OutcomeCanvas} from './outcomeCanvas.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
 import {ToolPalette, artifactLabel, compatibleInlets, portsFor} from './toolPalette.jsx';
 import {CollapsedGroup, Frame, RoundOutline} from './workspaceBlocks.jsx';
@@ -11,7 +14,8 @@ import './style.css';
 
 const post=(type,data={})=>window.parent.postMessage({isStreamlitMessage:true,type,...data},'*');
 const copy=x=>JSON.parse(JSON.stringify(x));
-const uid=()=>crypto.randomUUID().replaceAll('-','');
+const changeKey = graph => JSON.stringify({...graph, viewport: null});
+const limitNotice = 'A pipeline supports up to 100 steps and 250 connections.';
 let catalog={};
 const emittedTypes=(node,handle,edges,nodes,seen=new Set())=>{
   if(!node||seen.has(node.id))return [];
@@ -34,7 +38,7 @@ function SocketList({ports, side, counts, onBranch}) {
       const types = port.artifact_types.map(artifactLabel);
       const detail = input ? (port.multiple ? 'Multiple links' : !port.required ? 'Wire or configure' : '') : '';
       const count = counts?.[port.id] || 0;
-      return <div key={port.id} className="node-socket-row" data-port-id={port.id} data-linked={count > 0}>
+      return <div key={port.id} className="node-socket-row" data-port-id={port.id} data-linked={count > 0} data-missing={input && port.required && !count}>
         <Handle id={port.id} type={input ? 'target' : 'source'} position={input ? Position.Left : Position.Right}
           className="typed-socket" title={port.label + (types.length ? ' · ' + types.join(', ') : '')}/>
         <span className="node-socket-text">
@@ -60,7 +64,9 @@ const StudioNode=memo(({id,data,selected})=>{
   const targetContextLabel=spec.target_context_support==='structure_only'?'Structure + chains only · interface annotations ignored':null;
   return <div className={`studio-node ${selected?'is-selected':''}`} style={{'--node-color':spec.color}}>
     <div className="node-category"><span className="category-dot"/>{spec.category}{data.status&&<span className={`node-status ${data.status}`}>{statusLabels[data.status]||data.status}</span>}</div>
-    <div className="node-title">{data.label||spec.label}</div>
+    <div className="node-title" title={spec.tile_labels?.length ? 'Tool tiles · ' + spec.tile_labels.join(' · ') : undefined}>
+      {data.label||spec.label}
+    </div>
     <div className="node-summary">{summary}</div><div className="node-edit-hint">Select to inspect <span>↗</span></div>
     {coldspotLabel&&<div className={`node-capability ${spec.coldspot_support==='unsupported'?'unsupported':'supported'}`}>{coldspotLabel}</div>}
     {hotspotLabel&&<div className={`node-capability ${spec.hotspot_support==='unsupported'?'unsupported':'supported'}`}>{hotspotLabel}</div>}
@@ -75,10 +81,7 @@ const StudioNode=memo(({id,data,selected})=>{
 const nodeTypes={studio:StudioNode, collapsedGroup:CollapsedGroup, frame:Frame};
 
 function PipelineSettingsNode({settings, onOpen}) {
-  const allowed = settings.workstation_pool?.length || 0;
-  const destination = settings.placement === 'auto' ?
-    (allowed ? `${allowed} allowed workstations` : 'Automatic placement') :
-    settings.placement === 'local' ? 'This workstation' : 'Selected workstation';
+  const destination = 'Automatic placement';
   const batching = settings.mode === 'sharded' ?
     `${settings.batch_size.toLocaleString()} per batch · ${settings.one_batch_per_workstation ? 'one at a time per workstation' : `${settings.max_in_flight} in flight`}` :
     'Tool-native execution';
@@ -102,36 +105,39 @@ function Editor({args}){
   const startingPoint=startingPoints.find(point=>point.routes.some(route=>route.id===args.template_id));
   const matrix=args.connections || matrixEmpty;
   const feedback = (source, output, target, input) => matrix.screening_feedback?.join('/') === [source, output, target, input].join('/');
-  const fitPadding=.4;
+  const fitPadding=window.innerWidth<760 ? .14 : .4;
   const [nodes,setNodes]=useState(initial.nodes),[edges,setEdges]=useState(initial.edges);
   const [groups,setGroups]=useState(initial.layout_groups || []);
+  const [decisions,setDecisions]=useState(false);
   const [panel,setPanel]=useState('');
   const [pipelineName,setPipelineName]=useState(initial.name||'Untitled pipeline');
   const [notice,setNotice]=useState(''),[selection,setSelection]=useState(null),[branch,setBranch]=useState(null);
-  const [palette,setPalette]=useState(true),[focus,setFocus]=useState(false),[historyTick,setHistoryTick]=useState(0),[helpOpen,setHelpOpen]=useState(false),[showMap,setShowMap]=useState(false);
+  const [palette,setPalette]=useState(()=>window.innerWidth>=570||!initial.nodes.length),[focus,setFocus]=useState(false),[historyTick,setHistoryTick]=useState(0),[helpOpen,setHelpOpen]=useState(false),[showMap,setShowMap]=useState(false);
   const [fullscreen,setFullscreen]=useState(false),shellRef=useRef(null);
-  const base=useRef(initial),viewport=useRef(initial.viewport||{x:0,y:0,zoom:1}),reset=useRef(args.reset_token),lastSent=useRef(''),pipelineNameRef=useRef(pipelineName);
+  const base=useRef(initial),viewport=useRef(initial.viewport||{x:0,y:0,zoom:1}),reset=useRef(args.reset_token),lastSent=useRef(null),pipelineNameRef=useRef(pipelineName);
   pipelineNameRef.current=pipelineName;
   const state=useRef({nodes,edges,groups}),history=useRef({past:[],future:[]}),clipboard=useRef(null),dragSnapshot=useRef(null);
   const groupEndpoints=useRef(new Map());
   const rf=useReactFlow(), initialized=useNodesInitialized(), fitPending=useRef(!args.restore_viewport); state.current={nodes,edges,groups};
   const snapshot=useCallback(()=>authored(state.current.nodes,state.current.edges,{...base.current,name:pipelineNameRef.current,layout_groups:pruneGroups(state.current.groups,state.current.nodes)},viewport.current),[]);
+  const restoring=useRef(false);
   const emit=useCallback((action=null)=>{
     const actionType=typeof action==='string'?action:action?.type;
     if(['save','save_as','save_template','use_template','template_route'].includes(actionType))viewport.current=rf.getViewport();
     const graph=snapshot();
-    lastSent.current=JSON.stringify(graph);
-    post('streamlit:setComponentValue',{value:{graph,...(action?{action:{...(typeof action==='string'?{type:action}:action),id:uid()}}:{})}});
+    lastSent.current=changeKey(graph);
+    const restore_settings=restoring.current;
+    restoring.current=false;
+    post('streamlit:setComponentValue',{value:{graph,restore_settings,...(action?{action:{...(typeof action==='string'?{type:action}:action),id:uid()}}:{})}});
   },[rf,snapshot]);
   const pushHistory=useCallback((snap=null)=>{const h=history.current;h.past.push(snap||snapshot());if(h.past.length>60)h.past.shift();h.future=[];setHistoryTick(x=>x+1);},[snapshot]);
-  const restore=useCallback(g=>{base.current={...base.current,name:g.name};setPipelineName(g.name||'Untitled pipeline');setNodes(copy(g.nodes));setEdges(copy(g.edges));setGroups(copy(g.layout_groups||[]));if(g.viewport){viewport.current=g.viewport;rf.setViewport(g.viewport);}},[rf]);
+  const restore=useCallback(g=>{restoring.current=true;setSelection(null);setBranch(null);setPanel('');base.current={...base.current,name:g.name};setPipelineName(g.name||'Untitled pipeline');setNodes(copy(g.nodes));setEdges(copy(g.edges));setGroups(copy(g.layout_groups||[]));if(g.viewport){viewport.current=g.viewport;rf.setViewport(g.viewport);}},[rf]);
   const undo=useCallback(()=>{const h=history.current;if(!h.past.length)return;h.future.push(snapshot());restore(h.past.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   const redo=useCallback(()=>{const h=history.current;if(!h.future.length)return;h.past.push(snapshot());restore(h.future.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   useEffect(()=>{
-    if(reset.current!==args.reset_token){reset.current=args.reset_token;base.current=args.graph;setPipelineName(args.graph.name||'Untitled pipeline');setNodes(copy(args.graph.nodes));setEdges(copy(args.graph.edges));setGroups(copy(args.graph.layout_groups||[]));history.current={past:[],future:[]};setSelection(null);viewport.current=args.graph.viewport;fitPending.current=!args.restore_viewport;if(args.restore_viewport&&viewport.current)rf.setViewport(viewport.current);}
-    base.current={...base.current,name:args.graph.name};
-    if(args.graph.name!==pipelineNameRef.current)setPipelineName(args.graph.name||'Untitled pipeline');
-  },[args.reset_token,args.graph.name,rf]);
+    if(reset.current!==args.reset_token){reset.current=args.reset_token;restoring.current=false;lastSent.current=null;base.current=args.graph;setPipelineName(args.graph.name||'Untitled pipeline');setNodes(copy(args.graph.nodes));setEdges(copy(args.graph.edges));setGroups(copy(args.graph.layout_groups||[]));history.current={past:[],future:[]};setSelection(null);viewport.current=args.graph.viewport;fitPending.current=!args.restore_viewport;if(args.restore_viewport&&viewport.current)rf.setViewport(viewport.current);}
+
+  },[args.reset_token,rf]);
   const settingsApplied=useRef(args.settings_update?.id);
   useEffect(()=>{
     const change=args.settings_update;
@@ -139,20 +145,52 @@ function Editor({args}){
     settingsApplied.current=change.id;
     const current=state.current.nodes.find(n=>n.id===change.node_id);
     const data=change.data||Object.fromEntries(['params','label','kind','description','execution','enabled','retained_run_dir','evidence_namespace'].filter(k=>k in change).map(k=>[k,change[k]]));
-    if(!current||Object.entries(data).every(([key,value])=>JSON.stringify(current.data[key])===JSON.stringify(value)))return;
+    if(!current)return;
+    const updated=change.replace_data?copy(data):{...current.data,...copy(data)};
+    if(JSON.stringify(current.data)===JSON.stringify(updated))return;
     pushHistory();
-    setNodes(prev=>prev.map(n=>n.id===change.node_id?{...n,data:{...n.data,...copy(data)}}:n));
+    setNodes(prev=>prev.map(n=>n.id===change.node_id?{...n,data:updated}:n));
   },[args.settings_update?.id,pushHistory]);
   useEffect(()=>{
     if(!args.input_contexts)return;
     setNodes(prev=>prev.map(n=>args.input_contexts[n.id]?{...n,data:{...n.data,params:{...n.data.params,...args.input_contexts[n.id]}}}:n));
   },[JSON.stringify(args.input_contexts)]);
   useEffect(()=>{
-    if(readOnly)return;
-    const timer=setTimeout(()=>{const g=snapshot(),serialized=JSON.stringify(g);if(serialized!==lastSent.current){lastSent.current=serialized;post('streamlit:setComponentValue',{value:{graph:g}});}},500);
+    if(readOnly||decisions)return;
+    // Pan, zoom and selecting a node are local interactions. Include the
+    // latest viewport with the next actual edit or explicit save.
+    if(lastSent.current===null) lastSent.current=changeKey(authored(initial.nodes,initial.edges,
+      {...initial,layout_groups:initial.layout_groups||[]},viewport.current));
+    const timer=setTimeout(()=>{
+      if(restoring.current||changeKey(snapshot())!==lastSent.current)emit();
+    },500);
     return()=>clearTimeout(timer);
-  },[nodes,edges,groups,pipelineName,readOnly,snapshot]);
+  },[nodes,edges,groups,pipelineName,readOnly,snapshot,emit,decisions]);
   useEffect(()=>{if(initialized&&fitPending.current){const id=requestAnimationFrame(()=>{rf.fitView({padding:fitPadding,maxZoom:1});fitPending.current=false;});return()=>cancelAnimationFrame(id);}},[initialized,nodes,rf,args.reset_token,fitPadding]);
+  useEffect(()=>{
+    // A saved desktop viewport can put the entire pipeline off a smaller screen.
+    // Refit on a real window resize, never on a pan, drag or inspector toggle.
+    if(!initialized)return;
+    const narrow=()=>window.innerWidth<570;
+    let timer;
+    function fitVisibleSteps(){
+      if(narrow())setPalette(false);
+      clearTimeout(timer);
+      timer=setTimeout(()=>rf.fitView({padding:window.innerWidth<760 ? .14 : .4,maxZoom:1}),100);
+    }
+    if(args.restore_viewport&&window.innerWidth<760){
+      const region=shellRef.current?.querySelector('.flow-region');
+      const boxes=region?.querySelectorAll('.react-flow__node');
+      const bounds=region?.getBoundingClientRect();
+      if(boxes&&Array.from(boxes).some(node=>{
+        const rect=node.getBoundingClientRect();
+        return rect.right<bounds.left||rect.left>bounds.right||rect.top>bounds.bottom||rect.bottom<bounds.top||
+          (narrow()&&(rect.right>bounds.right||rect.left<bounds.left));
+      }))fitVisibleSteps();
+    }
+    window.addEventListener('resize',fitVisibleSteps);
+    return()=>{clearTimeout(timer);window.removeEventListener('resize',fitVisibleSteps);};
+  },[rf,initialized,args.reset_token]);
   useEffect(()=>{post('streamlit:setFrameHeight',{height:focus?950:760});},[focus]);
   useEffect(()=>{
     const updateFullscreen=()=>{
@@ -167,21 +205,31 @@ function Editor({args}){
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),5500);return()=>clearTimeout(t);}},[notice]);
   const addNode=useCallback((kind,position,connection=null)=>{
     const spec=catalog[kind];
-    if(!spec||spec.hidden)return false;
+    if(readOnly||!canAddTool(spec,args.tool_preset))return false;
+    if(!fitsCanvas(state.current.nodes,state.current.edges,1,connection?1:0)){
+      setNotice(limitNotice);
+      return false;
+    }
     if(spec.screening_stage && state.current.nodes.some(node=>node.data.kind===kind)){
       setNotice(spec.label+' is already on the canvas. Connect to its existing input.');
       return false;
     }
     const suggested=args.screening_positions?.[kind];
     pushHistory();const pos=position||(suggested&&{x:suggested.x,y:suggested.y})||rf.screenToFlowPosition({x:window.innerWidth*.49,y:330});
-    const offsets=[[0,0],[0,210],[320,0],[-320,0],[0,-210],[320,210],[-320,210],[0,420],[640,0]];const open=offsets.map(([x,y])=>({x:pos.x+x,y:pos.y+y})).find(p=>!state.current.nodes.some(n=>Math.abs(n.position.x-p.x)<280&&Math.abs(n.position.y-p.y)<170))||{x:pos.x,y:pos.y+630};
+    const open=freePosition(pos,state.current.nodes);
     const n={id:`${kind}-${uid().slice(0,10)}`,type:'studio',position:open,selected:true,data:{kind,label:spec.label,params:Object.fromEntries(spec.fields.map(f=>[f.name,f.default]))}};
     setNodes(prev=>[...prev.map(n=>({...n,selected:false})),n]);
     if(connection)setEdges(prev=>[...prev,{...connection,id:`edge-${uid()}`,target:n.id}]);
-    setSelection(connection?.source||n.id);
+    const narrow=window.innerWidth<570;
+    if(narrow)setPalette(false);
+    setSelection(narrow ? null : n.id);
+    // Keep an appended step in view without zooming out the entire graph.
+    if(narrow || connection || open.y!==pos.y){
+      requestAnimationFrame(()=>rf.setCenter(open.x+139,open.y+110,{zoom:Math.min(1,rf.getZoom()),duration:180}));
+    }
     setNotice(connection ? `${spec.label} added and connected.` : `${spec.label} added. Connect its sockets to another step.`);
     return true;
-  },[args.screening_positions,pushHistory,rf]);
+  },[args.screening_positions,args.tool_preset,pushHistory,rf,readOnly]);
   const normalizeConnection=connection=>{
     const current=originalConnection(connection,groupEndpoints.current);
     return {...current,sourceHandle:current.sourceHandle||'out',targetHandle:current.targetHandle||'in'};
@@ -206,6 +254,8 @@ function Editor({args}){
     return !visit(target.id);
   },[matrix]);
   const onConnect=c=>{
+    if(readOnly)return;
+    if(!fitsCanvas(nodes,edges,0,1)){setNotice(limitNotice);return;}
     if(!compatible(c)){setNotice('These sockets are incompatible, occupied, or would create a cycle.');return;}
     pushHistory();
     const wire=normalizeConnection(c);
@@ -242,7 +292,7 @@ function Editor({args}){
     const members=new Set(group.members);
     const originals=nodes.filter(node=>members.has(node.id));
     const internal=edges.filter(edge=>members.has(edge.source)&&members.has(edge.target));
-    if(groups.length>=50||nodes.length+originals.length>100||edges.length+internal.length>250){
+    if(groups.length>=50||!fitsCanvas(nodes,edges,originals.length,internal.length)){
       setNotice('This group would exceed the pipeline size limit.');return;
     }
     const ids=new Map(originals.map(node=>[node.id,node.data.kind+'-'+uid().slice(0,10)]));
@@ -259,7 +309,7 @@ function Editor({args}){
   const changeCanvasNodes=changes=>{
     const real=changes.filter(change=>nodes.some(node=>node.id===change.id));
     const shifts=changes.filter(change=>change.type==='position'&&change.position&&groups.some(group=>group.id===change.id));
-    if(real.some(change=>change.type==='remove'))pushHistory();
+
     if(!real.length&&!shifts.length)return;
     setNodes(previous=>{
       let next=applyNodeChanges(real,previous);
@@ -275,55 +325,72 @@ function Editor({args}){
     if(real.some(change=>change.type==='remove')){
       const remaining=nodes.filter(node=>!real.some(change=>change.id===node.id&&change.type==='remove'));
       setGroups(items=>pruneGroups(items,remaining));
+      if(!remaining.some(node=>node.id===selection))setSelection(null);
     }
   };
-  const duplicate=useCallback(()=>{
-    const selected=state.current.nodes.filter(n=>n.selected||n.id===selection);if(!selected.length)return;
-    pushHistory();const ids=Object.fromEntries(selected.map(n=>[n.id,`${n.data.kind}-${uid().slice(0,10)}`]));
-    const clones=selected.map(n=>({...copy(n),id:ids[n.id],position:{x:n.position.x+48,y:n.position.y+48},selected:true}));
-    const newEdges=state.current.edges.filter(e=>ids[e.source]&&ids[e.target]).map(e=>({...copy(e),id:`edge-${uid()}`,source:ids[e.source],target:ids[e.target]}));
-    setNodes(prev=>[...prev.map(n=>({...n,selected:false})),...clones]);setEdges(prev=>[...prev,...newEdges]);setSelection(clones[0].id);
-  },[pushHistory,selection]);
+  const copySelection=useCallback(()=>{
+    const selected=state.current.nodes.filter(node=>node.selected);
+    const ids=new Set(selected.map(node=>node.id));
+    return {nodes:copy(selected),edges:copy(state.current.edges.filter(edge=>ids.has(edge.source)&&ids.has(edge.target)))};
+  },[]);
+  const paste=useCallback(content=>{
+    if(readOnly||!content?.nodes.length)return;
+    if(!fitsCanvas(state.current.nodes,state.current.edges,content.nodes.length,content.edges.length)){
+      setNotice(limitNotice);
+      return;
+    }
+    const ids=new Map(content.nodes.map(node=>[node.id,node.data.kind+'-'+uid().slice(0,10)]));
+    pushHistory();
+    const offset=pasteOffset(content.nodes,state.current.nodes);
+    const clones=content.nodes.map(node=>({...copy(node),id:ids.get(node.id),
+      position:{x:node.position.x+offset.x,y:node.position.y+offset.y},selected:true}));
+    setNodes(prev=>[...prev.map(node=>({...node,selected:false})),...clones]);
+    setEdges(prev=>[...prev,...content.edges.map(edge=>({...copy(edge),id:'edge-'+uid(),
+      source:ids.get(edge.source),target:ids.get(edge.target)}))]);
+    setSelection(clones[0].id);
+    requestAnimationFrame(()=>rf.fitView({nodes:clones,padding:.32,maxZoom:1,duration:180}));
+    setNotice(clones.length===1?'Copied one step.':`Copied ${clones.length} steps and ${content.edges.length} connections.`);
+  },[pushHistory,readOnly,rf]);
+  const openCanvasDialog=useCallback(async action=>{
+    if((document.fullscreenElement||document.webkitFullscreenElement)===shellRef.current){
+      const exit=document.exitFullscreen||document.webkitExitFullscreen;
+      if(exit)await exit.call(document);
+    }
+    emit(action);
+  },[emit]);
   useEffect(()=>{
+    if(decisions)return;
     const handler=e=>{
-      if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.target.isContentEditable)return;
-      if(e.key.toLowerCase()==='f'){e.preventDefault();rf.fitView({padding:fitPadding,duration:250});}
-      if(e.key==='Escape')setSelection(null);
-      if(readOnly)return;
       const mod=e.ctrlKey||e.metaKey;
+      if(mod&&e.key.toLowerCase()==='s'&&!readOnly){
+        e.preventDefault();
+        if(!args.shared_template || nodes.length)openCanvasDialog('save');
+        return;
+      }
+      if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.target.isContentEditable)return;
+      if(mod&&e.key.toLowerCase()==='f'){
+        e.preventDefault();
+        setSelection(null);
+        setPanel('connections');
+        setFocus(false);
+        setBranch(null);
+        setHelpOpen(false);
+        requestAnimationFrame(()=>shellRef.current?.querySelector('.connection-list input')?.select());
+        return;
+      }
+      if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&e.key.toLowerCase()==='f'){e.preventDefault();rf.fitView({padding:fitPadding,duration:250});}
+      if(e.key==='Escape'){setSelection(null);setPanel('');setBranch(null);setHelpOpen(false);}
+      if(readOnly)return;
       if(mod&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();}
       if(mod&&e.key.toLowerCase()==='y'){e.preventDefault();redo();}
-      if(mod&&e.key.toLowerCase()==='d'){e.preventDefault();duplicate();}
-      if(mod&&e.key.toLowerCase()==='c'){const ns=state.current.nodes.filter(n=>n.selected);clipboard.current={nodes:copy(ns),edges:copy(state.current.edges.filter(e=>ns.some(n=>n.id===e.source)&&ns.some(n=>n.id===e.target)))};}
-      if(mod&&e.key.toLowerCase()==='v'&&clipboard.current?.nodes.length){e.preventDefault();pushHistory();const c=clipboard.current,ids=Object.fromEntries(c.nodes.map(n=>[n.id,`${n.data.kind}-${uid().slice(0,10)}`]));setNodes(p=>[...p.map(n=>({...n,selected:false})),...c.nodes.map(n=>({...copy(n),id:ids[n.id],position:{x:n.position.x+70,y:n.position.y+70},selected:true}))]);setEdges(p=>[...p,...c.edges.map(e=>({...e,id:`edge-${uid()}`,source:ids[e.source],target:ids[e.target]}))]);}
+      if(mod&&e.key.toLowerCase()==='d'){e.preventDefault();paste(copySelection());}
+      if(mod&&e.key.toLowerCase()==='c'&&!window.getSelection()?.toString())clipboard.current=copySelection();
+      if(mod&&e.key.toLowerCase()==='v'&&clipboard.current?.nodes.length){e.preventDefault();paste(clipboard.current);}
     };window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);
-  },[undo,redo,duplicate,pushHistory,rf,fitPadding,readOnly]);
+  },[decisions,undo,redo,copySelection,paste,rf,fitPadding,readOnly,openCanvasDialog,args.shared_template,nodes.length]);
   const layout=()=>{
     pushHistory();
-    const ns=state.current.nodes,es=state.current.edges;
-    const levels=new Map(),visiting=new Set();
-    const level=id=>{
-      if(levels.has(id))return levels.get(id);
-      if(visiting.has(id))return 0;
-      visiting.add(id);
-      const ins=es.filter(e=>e.target===id&&!e.loop_back);
-      const value=ins.length?Math.max(...ins.map(e=>level(e.source)))+1:0;
-      levels.set(id,value);
-      return value;
-    };
-    const columns=new Map();
-    ns.forEach(node=>{
-      const column=level(node.id);
-      columns.set(column,[...(columns.get(column)||[]),node]);
-    });
-    const maxRows=Math.max(1,...[...columns.values()].map(group=>group.length));
-    const rowGap=220,top=100,nodePositions=new Map();
-    for(const [column,group] of columns){
-      const ordered=[...group].sort((a,b)=>a.position.y-b.position.y||a.id.localeCompare(b.id));
-      const startY=top+(maxRows-ordered.length)*rowGap/2;
-      ordered.forEach((node,row)=>nodePositions.set(node.id,{x:70+column*360,y:startY+row*rowGap}));
-    }
-    setNodes(ns.map(node=>({...node,position:nodePositions.get(node.id)})));
+    setNodes(arrangeNodes(state.current.nodes,state.current.edges));
     setTimeout(()=>rf.fitView({padding:.4,duration:250}),30);
   };
   const toggleFullscreen=async()=>{
@@ -379,8 +446,14 @@ function Editor({args}){
     input[targetPort] = (input[targetPort] || 0) + 1;
     output[sourcePort] = (output[sourcePort] || 0) + 1;
   }
+  const kindById = new Map(nodes.map(node => [node.id, node.data.kind]));
+  const parentsById = new Map();
+  for (const edge of edges) {
+    if (!parentsById.has(edge.target)) parentsById.set(edge.target, []);
+    parentsById.get(edge.target).push(kindById.get(edge.source));
+  }
   const displayNodes=nodes.map(n=>{
-    const incomingKinds=edges.filter(e=>e.target===n.id).map(e=>nodes.find(source=>source.id===e.source)?.data.kind);
+    const incomingKinds=parentsById.get(n.id) || [];
     const hasSurfaceAnalysis=incomingKinds.includes('surface_analysis');
     const hasOtherResults=incomingKinds.some(kind=>kind&&kind!=='surface_analysis');
     const hasMDAnalysis=incomingKinds.includes('md_analysis');
@@ -401,13 +474,40 @@ function Editor({args}){
   const projection=projectGroups(displayNodes,displayEdges,edges,groups,catalog);
   groupEndpoints.current=projection.endpoints;
   const focusedNode=nodes.find(node=>node.id===selection);
-  const openCanvasDialog=async action=>{
-    if((document.fullscreenElement||document.webkitFullscreenElement)===shellRef.current){
-      const exit=document.exitFullscreen||document.webkitExitFullscreen;
-      if(exit)await exit.call(document);
-    }
-    emit(action);
+  const missing=missingInputs(nodes,edges,catalog);
+  const locate=id=>{
+    setSelection(id);
+    setNodes(prev=>prev.map(node=>({...node,selected:node.id===id})));
+    const group=groups.find(group=>group.collapsed&&group.members.includes(id));
+    const target=projection.nodes.find(node=>node.id===(group?.id||id));
+    if(target)rf.setCenter(target.position.x+(target.measured?.width||278)/2,
+      target.position.y+(target.measured?.height||220)/2,{zoom:.9,duration:200});
   };
+  const disconnect=id=>{
+    if(readOnly)return;
+    pushHistory();
+    setEdges(prev=>prev.filter(edge=>edge.id!==id));
+    setNotice('Wire removed. Undo restores the connection.');
+  };
+  // The inspector changes the available width after the click. Only move
+  // the canvas when the selected step would fall outside the new bounds.
+  useEffect(()=>{
+    if(panel!=='connections'||!selection||canvasOnly)return;
+    const frame=requestAnimationFrame(()=>{
+      const region=shellRef.current?.querySelector('.flow-region');
+      const element=region?.querySelector('.react-flow__node[data-id="'+CSS.escape(selection)+'"]');
+      if(!element)return;
+      const bounds=region.getBoundingClientRect(), box=element.getBoundingClientRect();
+      const panelBox=shellRef.current.querySelector('.connection-panel')?.getBoundingClientRect();
+      const width=Math.min(bounds.right,panelBox?.left??Infinity)-bounds.left;
+      if(width<90||!box.width||!box.height)return;
+      if(box.left>=bounds.left&&box.right<=bounds.left+width&&box.top>=bounds.top&&box.bottom<=bounds.bottom)return;
+      const point=rf.screenToFlowPosition({x:box.x+box.width/2,y:box.y+box.height/2});
+      const zoom=rf.getZoom()*Math.min(1,(width-24)/box.width,(bounds.height-24)/box.height);
+      rf.setViewport({x:width/2-point.x*zoom,y:bounds.height/2-point.y*zoom,zoom},{duration:180});
+    });
+    return()=>cancelAnimationFrame(frame);
+  },[panel,selection,canvasOnly,rf]);
   const openSettings=id=>openCanvasDialog({type:'edit_node',node_id:id});
   const inspectNode=(event,node)=>{
     if(event.target.closest('.react-flow__handle'))return;
@@ -424,6 +524,13 @@ function Editor({args}){
       setPanel('connections');
     }
   };
+  const decisionKinds=visibleDecisions(args.tool_preset);
+  const showDecisions=args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
+  if(decisions && args.routing)return <ReactFlowProvider>
+    <OutcomeCanvas key={args.graph.id} args={args} steps={nodes} selected={selection}
+      send={decision=>post('streamlit:setComponentValue',{value:{decision}})}
+      back={()=>{setDecisions(false);fitPending.current=true;}}/>
+  </ReactFlowProvider>;
   return <div ref={shellRef} className={`editor-shell ${focus?'focus-mode':''} ${fullscreen?'fullscreen-mode':''}`}>
     <header className="editor-toolbar">
       <div className="editor-heading">
@@ -432,18 +539,22 @@ function Editor({args}){
           <input className="pipeline-name-input" aria-label={args.shared_template?'Template name':'Pipeline name'} value={pipelineName} readOnly={readOnly}
             onChange={event=>setPipelineName(event.target.value)}
             onBlur={()=>setPipelineName(name=>name.trim()||'Untitled pipeline')} title={args.shared_template?'Template name':'Pipeline name'}/>
-          <span className="draft-chip">{args.shared_template?'Shared template':args.draft_saved?'Saved pipeline':'Unsaved pipeline'}</span>
+          <span className={'draft-chip'+(args.save_warning?' save-warning':'')}>{args.shared_template?'Shared template':args.save_warning?'Unsaved changes':args.autosave?'Autosave on':'Unsaved pipeline'}</span>
         </div>
         <div className="toolbar-actions primary-actions">
           {args.shared_template ? <>
-            <button className={readOnly?'run-button':undefined} disabled={!nodes.length} onClick={()=>emit('use_template')}>Use template</button>
+            <button className={readOnly?'run-button':undefined} disabled={!nodes.length} onClick={()=>openCanvasDialog('use_template')}>Use template</button>
             {!readOnly&&<button className="run-button" disabled={!nodes.length} onClick={()=>emit('save')}>Save template</button>}
             </> : <>
-              <button onClick={()=>emit('versions')}>Versions</button>
-              <button onClick={()=>emit('runs')}>Runs</button>
-              <button onClick={()=>emit('save')}>Save</button>
-              <button className="run-button" disabled={!nodes.length} title={!nodes.length?'Add a step before setting up a run':'Review inputs and execution before submitting'}
-                onClick={()=>emit('run')}>Run setup →</button>
+              {showDecisions && <button title="Review recorded step outcomes and reports"
+                disabled={!nodes.length || args.save_warning} onClick={()=>setDecisions(true)}>
+                Decisions{args.routing.flow.nodes.length ? ' · '+args.routing.flow.nodes.length : ''}
+              </button>}
+              <button onClick={()=>openCanvasDialog('versions')}>Versions</button>
+              <button onClick={()=>openCanvasDialog('runs')}>Runs</button>
+              <button disabled={readOnly} title="Save pipeline (Ctrl+S)" onClick={()=>openCanvasDialog('save')}>Save</button>
+              <button className="run-button" disabled={readOnly||!nodes.length} title={!nodes.length?'Add a step before setting up a run':'Review inputs and execution before submitting'}
+                onClick={()=>openCanvasDialog('run')}>Run setup →</button>
             </>}
         </div>
       </div>
@@ -462,32 +573,33 @@ function Editor({args}){
       </div>}
       <div className="toolbar-actions canvas-actions">
         {!readOnly && <>
-        <button title="Undo (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}>↶</button>
-        <button title="Redo (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}>↷</button>
+        <button title="Undo canvas edit (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}>↶</button>
+        <button title="Redo canvas edit (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}>↷</button>
         <span className="toolbar-divider"/>
         <button onClick={layout} title="Arrange the current graph">Arrange</button>
         <button disabled={selectionMembers.length<2} onClick={groupSelection} title="Group selected steps">Group</button>
         </>}
-        <button aria-pressed={panel==='connections'} onClick={()=>{setPanel(panel==='connections'?'':'connections');setHelpOpen(false);}}
-          title="Inspect inputs, outputs and compatible steps">Connections</button>
+        <button aria-pressed={panel==='connections'} onClick={()=>{setPanel(panel==='connections'?'':'connections');setHelpOpen(false);setFocus(false);}}
+          title="Inspect connections or find a step (Ctrl+F)">Connections{missing.length>0&&<span className="port-count">{missing.length} open</span>}</button>
         {args.round_outline?.screen&&<button aria-pressed={panel==='round'}
           onClick={()=>{setPanel(panel==='round'?'':'round');setHelpOpen(false);}}>Screening round</button>}
         <button title="Toggle canvas overview" onClick={()=>setShowMap(!showMap)}>Map</button>
         <span className="canvas-spacer"/>
         <button onClick={()=>{setFocus(!focus);setTimeout(()=>rf.fitView({padding:fitPadding,duration:200}),80);}}>{focus?'Exit focus':'Focus canvas'}</button>
         <button onClick={toggleFullscreen} title={fullscreen?'Exit fullscreen':'Enter fullscreen'}>{fullscreen?'Exit fullscreen':'⛶ Fullscreen'}</button>
-        {!args.shared_template && <>
-          <button title="Configure campaign objective and stopping limits" onClick={()=>emit('campaign')}>Campaign</button>
-          <button title="Configure workstation, GPU and batching defaults" onClick={()=>emit('resources')}>Pipeline settings</button>
-          <button onClick={()=>emit('save_as')}>Save as…</button>
-          {args.can_edit_templates && <button disabled={!nodes.length} onClick={()=>emit('save_template')}>Save as shared template</button>}
+        {!args.shared_template && !readOnly && <>
+          <button title="Configure campaign objective and stopping limits" onClick={()=>openCanvasDialog('campaign')}>Campaign</button>
+          <button title="Configure GPU and batching defaults" onClick={()=>openCanvasDialog('resources')}>Pipeline settings</button>
+          <button onClick={()=>openCanvasDialog('save_as')}>Save as…</button>
+          {args.can_edit_templates && <button disabled={!nodes.length} onClick={()=>openCanvasDialog('save_template')}>Save as shared template</button>}
         </>}
         <button title="Canvas shortcuts and help" onClick={()=>{setHelpOpen(!helpOpen);setSelection(null);setPanel('');}}>?</button>
       </div>
     </header>
     <div className="workspace">
-      {!readOnly && palette && !canvasOnly && <ToolPalette key={branchData?.nodeId || 'all'}
-        catalog={catalog} branch={branchData} usedStages={usedStages} onConnect={wire=>{if(onConnect(wire))setBranch(null);}} onBranchPort={port=>setBranch({...branch,port})}
+      {!readOnly && palette && !canvasOnly && <ToolPalette key={JSON.stringify([branchData?.nodeId,args.tool_preset?.id,args.tool_preset?.level,args.tool_preset?.nodes,Object.values(catalog).map(s=>s.category)])}
+        preset={args.tool_preset}
+        catalog={catalog} nodes={nodes} locate={locate} branch={branchData} usedStages={usedStages} onConnect={wire=>{if(onConnect(wire))setBranch(null);}} onBranchPort={port=>setBranch({...branch,port})}
         onClearBranch={()=>setBranch(null)} onClose={()=>setPalette(false)}
         onDesignBinder={args.binder_picker ? id=>openCanvasDialog({type:'binder_picker',node_id:id}) : undefined}
         onAdd={(kind,inlet) => {
@@ -500,27 +612,37 @@ function Editor({args}){
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
           edges={projection.edges} nodeTypes={nodeTypes} nodesConnectable={!readOnly}
           onNodesChange={changeCanvasNodes}
-          onEdgesChange={changes=>{if(changes.some(c=>c.type==='remove'))pushHistory();setEdges(prev=>applyEdgeChanges(changes,prev));}}
+          onBeforeDelete={async ({nodes:removed,edges:wires})=>{
+            if(readOnly)return false;
+            if(removed.length||wires.length)pushHistory();
+            return true;
+          }}
+          onEdgesChange={changes=>setEdges(prev=>applyEdgeChanges(changes,prev))}
           onNodeDragStart={()=>{dragSnapshot.current=snapshot();}} onNodeDragStop={()=>{if(dragSnapshot.current){pushHistory(dragSnapshot.current);dragSnapshot.current=null;}}}
           onConnect={readOnly?undefined:onConnect} isValidConnection={compatible}
           onNodeClick={inspectNode}
           onNodeDoubleClick={(_,node)=>{if(!readOnly&&node.type==='studio'&&!canvasOnly)openSettings(node.id);}}
           onPaneClick={()=>{setSelection(null);if(panel==='group'||panel==='connections')setPanel('');}}
-          onEdgeDoubleClick={readOnly?undefined:(_,edge)=>{pushHistory();setEdges(es=>es.filter(e=>e.id!==edge.id));}}
-          onMoveEnd={(_,v)=>{viewport.current=v;if(!readOnly)emit();}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28} defaultEdgeOptions={{type:'default',pathOptions:{curvature:.12},style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
+          onEdgeDoubleClick={readOnly?undefined:(_,edge)=>disconnect(edge.id)}
+          onMoveEnd={(_,v)=>{viewport.current=v;}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28} defaultEdgeOptions={{type:'default',pathOptions:{curvature:.12},style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
           {!args.shared_template && !readOnly && !canvasOnly && initial.candidate_execution &&
-            <PipelineSettingsNode settings={initial.candidate_execution} onOpen={()=>emit('resources')}/>}
+            <PipelineSettingsNode settings={initial.candidate_execution} onOpen={()=>openCanvasDialog('resources')}/>}
           <Background gap={24} size={1.2} color="var(--studio-border)"/><Controls showInteractive={false} fitViewOptions={{padding:fitPadding,maxZoom:1}}/>{showMap&&<MiniMap style={{pointerEvents:'none'}} nodeColor={n=>catalog[n.data.kind]?.color||'#799687'} maskColor="color-mix(in srgb, var(--studio-surface) 72%, transparent)"/>}
         </ReactFlow>
         {!nodes.length&&<div className="canvas-empty"><h2>Your pipeline starts here</h2>
           <p>Add tools from the library{args.guided_setup?' or start with a connected workflow.':'.'}</p>
           {!palette&&<button onClick={()=>setPalette(true)}>Show tools</button>}
-          {args.guided_setup&&<button onClick={()=>emit('guided_setup')}>Guided setup</button>}
+          {args.guided_setup&&<button onClick={()=>openCanvasDialog('guided_setup')}>Guided setup</button>}
         </div>}
         {notice&&<div className="canvas-notice" role="status">{notice}</div>}
       </main>
       {!canvasOnly&&panel==='connections'&&<ConnectionPanel key={focusedNode?.id||'empty'}
-        node={focusedNode} catalog={catalog} matrix={matrix}
+        node={focusedNode} nodes={nodes} edges={edges} missing={missing} locate={locate}
+        connect={readOnly?undefined:onConnect} compatible={compatible}
+        disconnect={readOnly?undefined:disconnect} catalog={catalog} matrix={matrix} preset={args.tool_preset}
+        decisions={showDecisions && !args.save_warning ? {
+          canBranch:decisionKinds.includes('if'),
+          existing:args.routing.flow.nodes.length>0,open:()=>setDecisions(true)} : null}
         close={()=>setPanel('')} configure={readOnly?undefined:()=>openSettings(focusedNode.id)}
         branch={readOnly?undefined:port=>openBranch(focusedNode.id,port)}/>}
       {!canvasOnly&&panel==='round'&&<RoundOutline program={args.round_outline}
@@ -544,7 +666,7 @@ function Editor({args}){
         <div className="panel-heading"><span>Template canvas</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div>
         <p>Select a step to view its settings and connections. Pan by dragging the background and zoom by scrolling.</p>
       </aside>}
-      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Select a step to inspect its connections. Double-click to open its input form.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Undo / redo</dt><dd>Ctrl + Z / Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
+      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Select a step to inspect its connections. Double-click to open its input form.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
     </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run setup checks inputs before submission.'}</span><button onClick={()=>{const blob=new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='pipeline.json';a.click();URL.revokeObjectURL(url);}}>Export graph ↗</button></footer>
   </div>;
 }

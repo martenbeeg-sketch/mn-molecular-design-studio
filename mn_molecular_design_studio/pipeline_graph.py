@@ -16,12 +16,33 @@ from mn_molecular_design_studio.binder_pipeline import (
     SEQUENCE_TARGET_STEPS, STRUCTURE_TARGET_INPUTS, TEMPLATE_IDR_STEPS, sequence_template_parameters,
 )
 from mn_molecular_design_studio.runtime import app_home
+from mn_molecular_design_studio.rfd4_proteina_input import (
+    CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
+    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
+)
 from mn_molecular_design_studio.workflow_modes import MODES, capability as workflow_capability
 from mn_molecular_design_studio.docking_preparation_protocols import (
     DEFAULT_SCRUB_PROTOCOL, SCRUB_PROTOCOLS,
 )
 
 SCHEMA = "molecular-design-studio.graph.v1"
+RFD4_ORIGINAL_DESIGN_NODES = frozenset({"rfd4", "rfd4_full", "rfd4_engine"})
+RFD4_DESIGN_NODES = RFD4_ORIGINAL_DESIGN_NODES | {"rfd4_cuda", "rfd4_engine_cuda"}
+RFD4_FOLDING_NODES = frozenset({"rfd4_fold", "rfd4_fold_cuda"})
+
+
+def rfd4_node_options(kind: str, options_json: str) -> dict:
+    options = json.loads(options_json)
+    if not isinstance(options, dict):
+        raise ValueError("RFD4 task options must be a JSON object.")
+    if kind in {"rfd4_full", "rfd4_engine"}:
+        refold = kind == "rfd4_full"
+        if options.get("refold", refold) is not refold:
+            raise ValueError("Select the RFD4 design node that matches the requested refolding mode.")
+        if not refold and (options.get("apo") or options.get("reward_search") == "Best by refolding"):
+            raise ValueError("Use a separate prediction node for refolding after RFD4-Proteina Engine.")
+        return {**options, "refold": refold}
+    return {"refold": kind == "rfd4_cuda", **options}
 
 
 def field(name, label, default, *, kind="number", minimum=None, maximum=None, options=None, section="optional", help=None):
@@ -566,6 +587,16 @@ _OPTIONAL_FIELDS["complexa_generator"] = [copy.deepcopy(f) for f in _OPTIONAL_FI
 _OPTIONAL_FIELDS["pxdesign"] = [f for f in _OPTIONAL_FIELDS["pxdesign"] if f["name"] != "prepare_target_msa"]
 for _kind, _fields in _OPTIONAL_FIELDS.items():
     NODE_CATALOG[_kind]["fields"].extend(copy.deepcopy(_fields))
+NODE_CATALOG["turbocraft2"] = {
+    **copy.deepcopy(NODE_CATALOG["bindcraft2"]),
+    "key": "turbocraft2",
+    "label": "TurboCraft2",
+    "description": "Run CUDA-accelerated design, ProteinMPNN redesign, validation and filtering.",
+    "workflow": "design.turbocraft2",
+}
+for _field in NODE_CATALOG["turbocraft2"]["fields"]:
+    if _field["name"] == "engine_overrides_json":
+        _field["label"] = "Advanced native TurboCraft2 settings (JSON object)"
 # Primary controls have the same simple form structure as the tool pages.
 for _specification in NODE_CATALOG.values():
     for _field in _specification["fields"]:
@@ -646,17 +677,48 @@ NODE_CATALOG["rfdiffusion_beta_pairing"]["inputs"][0]["label"] = "Target (option
 for _kind in TEMPLATE_IDR_STEPS:
     NODE_CATALOG[_kind]["inputs"][0].update(optional=True, label="IDR sequence (optional)")
 NODE_CATALOG["rfd4"]["inputs"][0].update(optional=True, label="Target (when required by task)")
+for _kind, _label, _category, _description, _excluded_tasks in (
+    ("rfd4_full", "RFD4-Proteina", "Design pipeline",
+     "Generate designs and refold them internally with OpenFold3 by default.",
+     {"cyclic_peptide_binder", "rna_design", "score_structures"}),
+    ("rfd4_engine", "RFD4-Proteina Engine", "Design engine",
+     "Generate designs. Connect a compatible prediction node for independent refolding.", {"score_structures"}),
+):
+    NODE_CATALOG[_kind] = {**copy.deepcopy(NODE_CATALOG["rfd4"]), "key": _kind,
+                           "label": _label, "category": _category, "description": _description}
+    for _field in NODE_CATALOG[_kind]["fields"]:
+        if _field["name"] == "task":
+            _field["options"] = [task for task in _field["options"] if task not in _excluded_tasks]
+        if _field["name"] == "options_json":
+            _field["help"] = "Advanced RFD4 task settings. The selected node determines whether internal refolding runs."
+for _kind, _label, _workflow, _description in (
+    ("rfd4_cuda", CUDA_LABEL, CUDA_WORKFLOW, "Generate with the CUDA engine and retain OpenFold3 PAE with each refolded structure."),
+    ("rfd4_engine_cuda", GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, "Run the CUDA design engine. Connect a prediction node for independent refolding."),
+):
+    NODE_CATALOG[_kind] = {**copy.deepcopy(NODE_CATALOG["rfd4"]), "key": _kind,
+                           "label": _label, "workflow": _workflow, "description": _description}
+    for _field in NODE_CATALOG[_kind]["fields"]:
+        if _field["name"] == "task":
+            _field["options"] = [task for task in _field["options"] if task not in CUDA_TASKS_EXCLUDED]
+        if _field["name"] == "options_json":
+            _field["help"] = "Advanced settings for CUDA generation."
+NODE_CATALOG["rfd4"]["hidden"] = True
+NODE_CATALOG["rfd4_fold_cuda"] = {
+    **copy.deepcopy(NODE_CATALOG["rfd4_fold"]), "key": "rfd4_fold_cuda", "label": CUDA_FOLDING_LABEL,
+    "workflow": CUDA_FOLDING_WORKFLOW,
+    "description": "Fold supplied protein sequences or connected generated structures with the CUDA RFD4 model.",
+}
 # Coldspots are target-wide context, but only BindCraft2 and BoltzGen expose
 # matching engine inputs. The canvas shows this support state on every generator.
 for _kind in ('rfd3','rfdiffusion','genie3','pxdesign','pxdesign_pipeline','genie3_pipeline',
               'protpardelle','protpardelle_pipeline','complexa','complexa_generator','esm_binder'):
     NODE_CATALOG[_kind]['coldspot_support'] = 'unsupported'
-for _kind in ('bindcraft2','bindcraft2_generator'):
+for _kind in ('bindcraft2','bindcraft2_generator','turbocraft2'):
     NODE_CATALOG[_kind]['coldspot_support'] = 'native'
 for _kind in ('boltzgen','boltzgen_generator'):
     NODE_CATALOG[_kind]['coldspot_support'] = 'mapped'
 for _kind in ('rfd3', 'rfdiffusion', 'genie3', 'pxdesign', 'pxdesign_pipeline',
-              'genie3_pipeline', 'bindcraft2', 'bindcraft2_generator', 'boltzgen',
+              'genie3_pipeline', 'bindcraft2', 'bindcraft2_generator', 'turbocraft2', 'boltzgen',
               'boltzgen_generator', 'complexa'):
     NODE_CATALOG[_kind]['hotspot_support'] = 'native'
 NODE_CATALOG['complexa_generator']['hotspot_support'] = 'conditional'
@@ -1844,7 +1906,7 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             direct = any(e.get('target') == node['id'] and upstream_kinds.get(e.get('source')) == 'cofold_input' for e in edges)
             params['af2_validation_mode'] = 'target_only' if direct else 'conditioned_self_consistency'
         allowed = {f["name"] for f in NODE_CATALOG[kind]["fields"]} | ({"selected_candidate_ids"} if kind in {"design_source","generation_source","backbone_source","project_design_source"} else set())
-        if kind in {"bindcraft2", "rfd4"}:
+        if kind in RFD4_ORIGINAL_DESIGN_NODES or kind == "bindcraft2":
             allowed.add("distributed_campaign")
         if kind == 'boltz2':
             allowed |= {'prediction_config_version', 'configuration_migration', 'write_full_pae'}
@@ -1857,14 +1919,15 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             raise ValueError(f"Unsupported settings for {NODE_CATALOG[kind]['label']}: {', '.join(sorted(set(params)-allowed))}.")
         if "distributed_campaign" in params:
             campaign = params["distributed_campaign"]
-            if kind not in {"bindcraft2", "rfd4"} or not isinstance(campaign, dict) or campaign.get("enabled") is not True:
+            if (kind not in RFD4_ORIGINAL_DESIGN_NODES and kind != "bindcraft2"
+                    or not isinstance(campaign, dict) or campaign.get("enabled") is not True):
                 raise ValueError("Distributed campaign settings are available only when enabled on a supported BindCraft2 or RFD4 tile.")
             if "_shared_objective" in campaign:
                 raise ValueError("Shared-objective runtime context is generated by the graph executor and cannot be supplied in saved node settings.")
             from mn_molecular_design_studio.engine.workflow_engine.workflows.distributed_campaign import validate_campaign_config
             campaign = {**campaign, "generator_id": "bindcraft2" if kind == "bindcraft2" else "rfd4_proteina"}
             params["distributed_campaign"] = validate_campaign_config(campaign)
-            if kind == "rfd4" and (params.get("task") != "protein_binder" or params.get("input_mode") not in {"guided", "guided_binder", "condition_spec"}):
+            if kind in RFD4_ORIGINAL_DESIGN_NODES and (params.get("task") != "protein_binder" or params.get("input_mode") not in {"guided", "guided_binder", "condition_spec"}):
                 raise ValueError("RFD4 distributed campaigns support one guided or condition-spec protein-binder input.")
         if kind == "docked_pose_source" and "target_contacts" in params:
             from mn_molecular_design_studio.docked_pose_shortlist import normalize_contact_rules
@@ -1909,8 +1972,10 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             from mn_molecular_design_studio.grouped_dataset_inputs import normalize
             if selection := normalize(params.pop("grouped_inputs", {})):
                 params.update(grouped_inputs=selection, source_run_dir="")
-        if kind == "bindcraft2":
+        if kind in {"bindcraft2", "turbocraft2"}:
             bindcraft2_native_overrides(params)
+        if kind in {"rfd4_full", "rfd4_engine"}:
+            rfd4_node_options(kind, params["options_json"])
         pos = node.get("position") or {}
         position = {axis: float(pos.get(axis, 0)) for axis in ("x", "y")}
         if not all(math.isfinite(v) and abs(v) < 1e7 for v in position.values()):
@@ -2558,6 +2623,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                                    else any(ligand_context[source] for source in incoming[node_id]))
         if kind == 'af2' and ligand_context[node_id]:
             raise ValueError('AlphaFold2 does not predict ligand complexes. Use RosettaFold3, or ESMFold for the binder alone.')
+        inherited_types = set()
         for edge in incoming_edges[node_id]:
             source = edge["source"]
             if (nodes[source]["data"]["kind"] == "run_source"
@@ -2566,10 +2632,17 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 if not compatible_docking_pose_analysis(kind):
                     raise ValueError("Explicit docking-pose selections connect only to registered protein–ligand analysis tools such as PLIP.")
             input_port = next(port for port in spec["inputs"] if port.get("id", "in") == edge.get("targetHandle", "in"))
-            upstream_type = output_types[source]
+            # A node can publish different artifacts on different sockets.
+            # Filters preserve their input type across their output branches.
+            source_kind = nodes[source]["data"]["kind"]
+            if source_kind == "filter":
+                upstream_type = output_types[source]
+            else:
+                upstream_type = next(port["type"] for port in NODE_CATALOG[source_kind]["outputs"]
+                                     if port["id"] == edge.get("sourceHandle", "out"))
+            inherited_types.add(upstream_type)
             if upstream_type != "candidates" and upstream_type not in input_port.get("accepts", []):
                 raise ValueError(f"{nodes[source]['data']['label']} does not supply {upstream_type} artifacts required by {input_port['label']} on {spec['label']}.")
-        inherited_types = {output_types[source] for source in incoming[node_id]}
         output_types[node_id] = (next(iter(inherited_types)) if kind == "filter" and len(inherited_types) == 1
                                  else "candidates" if kind == "filter" and inherited_types
                                  else spec["outputs"][0]["type"] if spec["outputs"] else "results")
@@ -2790,7 +2863,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                     raise ValueError(f"{node['data']['label']} does not accept {ligand_format.upper()} ligand inputs.")
         if require_inputs and kind == "complexa_generator" and not incoming[node_id] and not node["data"]["params"].get("target_pdb"):
             raise ValueError("Load a structure in Proteina-Complexa Generator or connect a Target block.")
-        if require_inputs and kind == "rfd4" and not incoming[node_id]:
+        if require_inputs and kind in RFD4_DESIGN_NODES and not incoming[node_id]:
             params = node["data"]["params"]
             if params["task"] == "cyclic_peptide_binder":
                 raise PipelineInputError(node_id, "Connect a Target step with the annotated cyclic complex.")
@@ -2798,7 +2871,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if needs_target and not params["target_structure"]:
                 raise PipelineInputError(node_id, "Connect a Target step or supply an input structure for RFD4.")
         length = node["data"]["params"].get("binder_length")
-        scaffold_mode = kind in {"bindcraft2", "bindcraft2_generator"} and node["data"]["params"].get("modality") in {"VHH", "scFv", "Fab", "ARP"}
+        scaffold_mode = kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"} and node["data"]["params"].get("modality") in {"VHH", "scFv", "Fab", "ARP"}
         if isinstance(length, str) and not (length == "" and scaffold_mode):
             match = re.fullmatch(r"(\d+)(?:-(\d+))?", length)
             if not match or not 1 <= int(match[1]) <= int(match[2] or match[1]) <= 10000:
@@ -2999,16 +3072,40 @@ def set_draft_trashed(owner_id: str, project_id: str, pipeline_id: str, *,
                                 enabled=trashed, expected_revision=expected_revision)
 
 
+def _verified_definition(path, pipeline_id):
+    """Reject partial writes, misplaced snapshots and edits outside the revision protocol."""
+    draft = json.loads(path.read_text(encoding="utf-8"))
+    graph = draft.get("graph") if isinstance(draft, dict) else None
+    if (not isinstance(graph, dict) or not re.fullmatch(r"[a-f0-9]{32}", pipeline_id)
+            or graph.get("id") != pipeline_id or not isinstance(draft.get("saved_at"), str)
+            or not isinstance(graph.get("name"), str) or not isinstance(graph.get("nodes"), list)
+            or not isinstance(graph.get("edges"), list)):
+        raise ValueError("Invalid saved pipeline record.")
+    digest = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
+    if draft.get("revision") != digest:
+        raise ValueError("The pipeline no longer matches its saved revision.")
+    return draft
+
+
+def find_definition(owner_id: str, project_id: str, pipeline_id: str) -> dict | None:
+    """Read the current draft status without enumerating sibling drafts or versions."""
+    path = _pipeline_draft_path(owner_id, project_id, pipeline_id)
+    try:
+        return _verified_definition(path, pipeline_id)
+    except FileNotFoundError:
+        return None
+
+
 def list_definitions(owner_id: str, project_id: str, *, include_archived=False, include_trashed=False) -> list[dict]:
     definitions = []
     for path in scope_root(owner_id, project_id).glob("*/draft.json"):
         try:
-            draft = json.loads(path.read_text())
+            draft = _verified_definition(path, path.parent.name)
             if (draft.get("archived_at") and not include_archived) or (draft.get("trashed_at") and not include_trashed):
                 continue
             draft["versions"] = len(list((path.parent / "versions").glob("*.json")))
             definitions.append(draft)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
     return sorted(definitions, key=lambda d: d["saved_at"], reverse=True)
 
@@ -3031,8 +3128,10 @@ PROTEIN_DESIGN_STARTING_POINTS = (
     {"label": "Design against a target", "routes": (
         {"id": "protein_design", "label": "RFdiffusion3 · separate evaluation"},
         {"id": "protein_design_native", "label": "BindCraft2 · native evaluation"},
-        {"id": "protein_design_rfd4_native", "label": "RFD4 · internal refolding"},
-        {"id": "protein_design_rfd4_external", "label": "RFD4 · external refolding with Boltz-2"},
+        {"id": "protein_design_turbocraft2", "label": "TurboCraft2 · native evaluation"},
+        {"id": "protein_design_rfd4_native", "label": "RFD4-Proteina"},
+        {"id": "protein_design_rfd4_external", "label": "RFD4-Proteina Engine"},
+        {"id": "protein_design_rfd4_openbind_cuda", "label": "RFD4 (CUDA) → OpenBind-0 (CUDA)"},
         {"id": "protein_design_comparison", "label": "Compare BindCraft2 and RFD4"},
         {"id": "protein_design_idr", "label": "Peptide / IDR · template-based recognition"},
     )},
@@ -3055,6 +3154,23 @@ def shared_template_starting_points(template_id):
 def _protein_design_starter(template_id):
     from mn_molecular_design_studio.scientific_tasks import new_task_graph
 
+    if template_id == "protein_design_turbocraft2":
+        from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+
+        graph, target = add_block(blank_program(), "target")
+        graph, design = add_block(graph, "turbocraft2", source=target)
+        graph, _ = add_block(graph, "results", source=design)
+        return graph
+    if template_id == "protein_design_rfd4_openbind_cuda":
+        from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+
+        graph, target = add_block(blank_program(), "target")
+        graph, design = add_block(graph, "rfd4_engine_cuda", source=target)
+        graph, prediction = add_block(graph, "prediction_openbind0_cuda", source=design)
+        graph, _ = add_block(graph, "results", source=prediction)
+        predictor = next(node for node in graph["nodes"] if node["id"] == prediction)
+        predictor["data"]["params"].update(target_use_msa=False, use_target_template=False, num_recycles=5)
+        return graph
     if template_id == "protein_design_redesign":
         # The Target Structure picker already supports saved structures and uploads.
         kinds = ("target", "esm_if1", "esmfold", "results")
@@ -3079,22 +3195,12 @@ def _protein_design_starter(template_id):
     elif template_id == "protein_design_native":
         graph = new_task_graph("targeted_protein_binder", {"methods": ["bindcraft2"]})
     elif template_id in {"protein_design_rfd4_native", "protein_design_rfd4_external"}:
-        internal = template_id == "protein_design_rfd4_native"
-        graph = new_task_graph("targeted_protein_binder", {
-            "methods": ["rfd4"],
-            "method_settings": {"rfd4": {"options_json": json.dumps({"refold": internal})}},
-        })
-        rfd4 = next(node for node in graph["nodes"] if node["data"]["kind"] == "rfd4")
-        predictor = next(node for node in graph["nodes"] if node["data"]["kind"] == "boltz2")
-        if internal:
-            rfd4["data"]["label"] = "RFD4 · design and internal refolding"
-            results = next(node for node in graph["nodes"] if node["data"]["kind"] == "results")
-            results["position"] = predictor["position"]
-            graph["nodes"].remove(predictor)
-            graph["edges"] = [edge for edge in graph["edges"] if edge["target"] != predictor["id"]]
-            next(edge for edge in graph["edges"] if edge["source"] == predictor["id"])["source"] = rfd4["id"]
-        else:
-            predictor["data"]["label"] = "Boltz-2 · external refolding"
+        from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+
+        kind = "rfd4_full" if template_id == "protein_design_rfd4_native" else "rfd4_engine"
+        graph, target = add_block(blank_program(), "target")
+        graph, design = add_block(graph, kind, source=target)
+        graph, _ = add_block(graph, "results", source=design)
     elif template_id == "protein_design_comparison":
         from mn_molecular_design_studio.candidate_pipeline import new_pipeline
 
@@ -3128,6 +3234,29 @@ def _template_revision(graph):
     return hashlib.sha256(json.dumps(graph, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _stable_starter_ids(graph):
+    """Make generated starter previews reproducible across requests and workers.
+
+    The canvas assigns fresh UUIDs to new blocks and wires. Only normalize those
+    on factory-generated templates. Named nodes and all saved graphs keep their IDs.
+    """
+    namespace = uuid.UUID(graph["id"])
+    random_id = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
+    replacements = {}
+    for index, node in enumerate(graph["nodes"]):
+        if random_id.fullmatch(node["id"]):
+            identifier = uuid.uuid5(namespace, f"node/{index}/{node['data']['kind']}").hex
+            replacements[node["id"]] = identifier
+            node["id"] = identifier
+    for index, edge in enumerate(graph["edges"]):
+        for key in ("source", "target"):
+            edge[key] = replacements.get(edge[key], edge[key])
+        if random_id.fullmatch(edge["id"]):
+            edge["id"] = uuid.uuid5(namespace, f"edge/{index}").hex
+    for group in graph.get("layout_groups", []):
+        group["members"] = [replacements.get(member, member) for member in group["members"]]
+
+
 def get_shared_pipeline_template(template_id: str) -> dict:
     path = _shared_template_path(template_id)
     points = shared_template_starting_points(template_id)
@@ -3144,6 +3273,7 @@ def get_shared_pipeline_template(template_id: str) -> dict:
         graph_id = hashlib.sha256(template_id.encode("utf-8")).hexdigest()[:32]
         starter = _protein_design_starter(template_id) if points else new_graph(template_id)
         graph = clean_graph({**starter, "id": graph_id, "name": name})
+        _stable_starter_ids(graph)
         record = {"id": template_id, "name": name, "description": description,
                   "revision": _template_revision(graph), "graph": graph}
     if points:
@@ -3304,24 +3434,32 @@ def list_versions(owner_id: str, project_id: str, pipeline_id: str) -> list[dict
     versions = []
     for path in (scope_root(owner_id, project_id) / pipeline_id / "versions").glob("*.json"):
         try:
-            versions.append(json.loads(path.read_text()))
-        except (OSError, ValueError):
+            version = _verified_definition(path, pipeline_id)
+            if version["revision"] == path.stem:
+                versions.append(version)
+        except (OSError, ValueError, RecursionError):
             continue
     return sorted(versions, key=lambda d: d["saved_at"], reverse=True)
 
 
 NODE_CATALOG["rfd4"]["inputs"][0]["optional"] = True
-NODE_CATALOG["rfd4_fold"]["inputs"][0]["optional"] = True
+for _kind in RFD4_FOLDING_NODES:
+    NODE_CATALOG[_kind]["inputs"][0]["optional"] = True
 
 WORKFLOW_ROLES = {
     "design.rfd4_proteina": "Design engine",
+    CUDA_WORKFLOW: "Design pipeline",
+    GENERATION_ONLY_WORKFLOW: "Design engine",
     "refolding.rfd4_proteina": "Structure prediction engine",
+    CUDA_FOLDING_WORKFLOW: "Structure prediction engine",
     **{workflow: "Sequence design engine" for workflow in inverse_folding_input.WORKFLOWS.values()},
     **{workflow:'Design engine' for workflow in generator_input.WORKFLOWS.values()},
     "design.rfdiffusion3": "Design engine",
     "design.rfpeptides": "Design engine · downstream sequence design available",
     "design.rfdiffusion_classic": "Design engine · pipeline available",
     "design.bindcraft2": "Design pipeline", "design.boltzgen": "Design pipeline",
+    "design.freebindcraft": "Design pipeline",
+    "design.turbocraft2": "Design pipeline",
     "design.bindcraft2_generator": "Design engine", "design.boltzgen_generator": "Design engine",
     "design.pxdesign": "Design pipeline", "design.proteina_complexa": "Design pipeline",
     "design.proteina_complexa_generate": "Design engine",

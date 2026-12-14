@@ -481,15 +481,28 @@ def _worker_loop(worker_index: int, stop: threading.Event, workflow: str = WORKF
     client = _client()
     worker_id = f"{socket.gethostname()}-{os.getpid()}-{worker_index}-{uuid4().hex[:8]}"
 
-    def register_worker(root: Path) -> None:
-        client.register_worker(
+    from mn_molecular_design_studio.cluster.workstation_access import local_limits
+
+    registered_exclusions = ()
+
+    def register_worker(root: Path, excluded=()) -> None:
+        nonlocal registered_exclusions
+        labels = {"app_home": str(app_home()), "results_root": str(root), "worker": "molecular-design-studio"}
+        if excluded:
+            labels["exclude_gpu_ids"] = ",".join(map(str, excluded))
+        registered = client.register_worker(
             app_id=APP_ID,
             worker_id=worker_id,
             workflows=[workflow],
             pid=os.getpid(),
             hostname=socket.gethostname(),
-            labels={"app_home": str(app_home()), "results_root": str(root), "worker": "molecular-design-studio"},
+            labels=labels,
         )
+        # Older schedulers echo arbitrary labels. Only the explicit receipt
+        # confirms that this worker will be prevented from using paused GPUs.
+        if excluded and (registered or {}).get("excluded_gpu_ids") != list(excluded):
+            raise RuntimeError("The scheduler has not acknowledged the paused GPUs.")
+        registered_exclusions = excluded
 
     while not stop.is_set():
         try:
@@ -513,8 +526,12 @@ def _worker_loop(worker_index: int, stop: threading.Event, workflow: str = WORKF
             # Read the persisted Results directory before each claim. This
             # covers Settings changes made while the bridge is already alive.
             refreshed_root = _refresh_workspace_paths()
-            if refreshed_root != results_root:
-                register_worker(refreshed_root)
+            limits = local_limits()
+            if limits is None:
+                stop.wait(2.0)
+                continue
+            if refreshed_root != results_root or limits != registered_exclusions:
+                register_worker(refreshed_root, limits)
                 results_root = refreshed_root
             job = client.claim_job(app_id=APP_ID, worker_id=worker_id)
         except Exception:

@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import logging
+import os
 import shutil
 import signal
 import threading
@@ -13,7 +14,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import bundles, capabilities, config, context, progress as job_progress, transport
+from . import bundles, capabilities, config, context, progress as job_progress, tool_presets, transport, workstation_access as access
 from mn_molecular_design_studio.native_filter_metrics import native_filter_evidence
 
 log = logging.getLogger(__name__)
@@ -247,6 +248,11 @@ class Agent:
             self._inventory = {"code_revision": capabilities.code_revision(), "images": capabilities.images()}
             self._inventory_time = time.monotonic()
         online, resources = capabilities.resources()
+        try:
+            resources = dict(resources, host_load_1m=round(os.getloadavg()[0], 2),
+                             host_threads=os.cpu_count())
+        except (AttributeError, OSError):
+            pass  # Some platforms do not expose a system load average.
         storage_online = self.storage_online()
         return self._inventory | {"scheduler_online": online, "resources": resources,
                                   "references": capabilities.reference_inventory(self._reference_probes),
@@ -255,7 +261,9 @@ class Agent:
                                       cached_only=cached_reference_hashes_only,
                                   ),
                                   "accept_jobs": config.load()["accept_jobs"] and storage_online,
-                                  "storage_available": storage_online}
+                                  "storage_available": storage_online,
+                                  "access_revision": access.revision(access.read()),
+                                  "preset_revision": tool_presets.advertised_revision()}
 
     def _refresh_reference_probes(self, store=None):
         """Refresh model-path probes from local requests and peer requests."""
@@ -491,7 +499,7 @@ class Agent:
         if settings["mode"] == "peer":
             changed = any(
                 previous_local.get(key) != snapshot.get(key)
-                for key in ("images", "references", "reference_hashes", "code_revision", "accept_jobs", "scheduler_online")
+                for key in ("images", "references", "reference_hashes", "code_revision", "accept_jobs", "scheduler_online", "access_revision")
             )
             store.pulse(self.node_id, snapshot)
             for peer in settings.get("peers", []):
@@ -509,6 +517,8 @@ class Agent:
                         raise transport.ClusterUnavailable(
                             "The configured peer address belongs to another workstation."
                         )
+                    changed = access.receive(response) or changed
+                    tool_presets.receive(response)
                     previous_peer = next(
                         (node.get("snapshot", {}) for node in store.nodes() if node["id"] == peer["id"]),
                         {},
@@ -516,7 +526,7 @@ class Agent:
                     peer_snapshot = response.get("snapshot") or {}
                     changed = changed or any(
                         previous_peer.get(key) != peer_snapshot.get(key)
-                        for key in ("images", "references", "reference_hashes", "code_revision", "accept_jobs", "scheduler_online")
+                        for key in ("images", "references", "reference_hashes", "code_revision", "accept_jobs", "scheduler_online", "access_revision")
                     )
                     store.pulse(peer["id"], peer_snapshot)
                 except Exception as exc:
@@ -536,6 +546,9 @@ class Agent:
                 raise RuntimeError(
                     "This credential belongs to another workstation. Check the enrollment file."
                 )
+            if settings["mode"] == "worker":
+                access.receive(response)
+                tool_presets.receive(response)
         config.atomic_json(config.home() / "agent-status.json", {
             "last_heartbeat": time.time(), "node_id": self.node_id, "online": True,
         })
@@ -721,6 +734,8 @@ class Agent:
         response, error = {}, None
         try:
             if command["kind"] in {"workflow", "pipeline"}:
+                access.require_local(command["owner_id"])
+                access.require_workers(command["payload"].get("payload", {}), command["owner_id"])
                 response = self.submit(command)
             elif command["kind"] == "inspect":
                 from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import inspect_job, saved_job_results

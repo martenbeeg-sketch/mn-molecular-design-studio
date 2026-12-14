@@ -258,6 +258,7 @@ class MolecularDatabase:
                 added_at TEXT NOT NULL, PRIMARY KEY(group_id,molecule_id)
             );
             CREATE INDEX IF NOT EXISTS molecular_members_by_molecule ON molecule_members(molecule_id);
+            CREATE INDEX IF NOT EXISTS molecular_members_page ON molecule_members(group_id,added_at,molecule_id);
             CREATE TABLE IF NOT EXISTS molecule_structures (
                 id TEXT PRIMARY KEY, molecule_id TEXT NOT NULL REFERENCES molecules(id),
                 group_id TEXT NOT NULL REFERENCES molecule_groups(id), path TEXT NOT NULL,
@@ -555,6 +556,45 @@ class MolecularDatabase:
         with self.connection() as connection:
             return self._create_group(connection, user, name, project_id=project_id, import_method=import_method,
                                       origin=origin, group_id=group_id, schema=schema)
+
+    def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None):
+        """Create a collection from the selected memberships in a single database snapshot."""
+        selected = list(dict.fromkeys(ids))
+        if source_groups is not None and (set(source_groups) != set(selected) or
+                any(not isinstance(value, str) or not value for value in source_groups.values())):
+            raise ValueError("Select a source collection for each molecule.")
+        from mn_molecular_design_studio.molecule_schema import validate_record
+
+        with self.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            group_id = self._create_group(connection, user, name, project_id=project_id, origin=origin)
+            if not selected:
+                return group_id
+            # One identity can have different names and metadata in several
+            # collections. Never substitute a newer row for an explicit source.
+            rows = connection.execute("""
+                SELECT mm.*, g.owner_id, g.project_id, g.origin
+                FROM molecule_members mm JOIN molecule_groups g ON g.id=mm.group_id
+                WHERE mm.molecule_id IN (SELECT value FROM json_each(?))
+                ORDER BY mm.added_at DESC, mm.group_id
+            """, (_json(selected),))
+            access, found = {}, set()
+            stamp = _now()
+            for row in rows:
+                identifier, source = row["molecule_id"], row["group_id"]
+                if identifier in found or (source_groups is not None and source_groups[identifier] != source):
+                    continue
+                if source not in access:
+                    access[source] = self._can_read(row, user)
+                if not access[source]:
+                    continue
+                validate_record({"components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}, {})
+                connection.execute("INSERT INTO molecule_members VALUES (?,?,?,?,?,?)",
+                    (group_id, identifier, row["name"], row["components"], row["metadata"], stamp))
+                found.add(identifier)
+            if found != set(selected):
+                raise PermissionError("Some selected molecules are missing or inaccessible. Refresh the selection.")
+            return group_id
 
     def _create_group(self, connection, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
         from mn_molecular_design_studio.molecule_schema import validate_schema
@@ -998,7 +1038,6 @@ class MolecularDatabase:
         audit_batch_id = uuid.uuid4().hex if import_audit else None
         # The group, members and validation report must commit together.
         with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
             if not group_id:
                 group_id = self._create_group(connection, user, name, project_id=project_id,
                                               import_method=import_method, origin=origin)
@@ -1727,8 +1766,8 @@ class MolecularDatabase:
             raise ValueError("Some selected molecules have no evaluation in the contributing runs.")
         specification = {"version": "studio.comparison.v1", "evaluation_filters": {"evaluation_ids": frozen},
                          "settings": settings or {}, "selection_policy": "frozen evaluations"}
-        group = self.create_group(user, name, project_id=project_id, origin={"type": "comparison", "collection_kind": "curated", "comparison_spec": specification})
-        self.add_to_group(user, group, molecule_ids)
+        group = self.create_group_with_members(user, name, molecule_ids, project_id=project_id,
+            origin={"type": "comparison", "collection_kind": "curated", "comparison_spec": specification})
         return {"group_id": group, "molecule_count": len(rows), "comparison_spec": specification}
 
     def molecules_by_ids(self, user, ids: list[str]) -> list[dict]:
@@ -1845,10 +1884,14 @@ class MolecularDatabase:
             connection.execute("UPDATE molecule_members SET components=? WHERE group_id=? AND molecule_id=?", (_json(components), group_id, molecule_id))
 
     def compound_snapshot(self, user, ids, *, name="Selected compounds", project_id="") -> dict:
-        from mn_molecular_design_studio import ligand_compounds
         from mn_molecular_design_studio.auth import require_project_access
         require_project_access(user, project_id or None)
         rows = self.molecules_by_ids(user, ids)
+        return self._write_compound_snapshot(user, rows, name=name, project_id=project_id)
+
+    def _write_compound_snapshot(self, user, rows, *, name, project_id, group_id=""):
+        from mn_molecular_design_studio import ligand_compounds
+
         compounds, seen = [], set()
         for row in rows:
             components = row["components"]
@@ -1858,11 +1901,16 @@ class MolecularDatabase:
             compound_id = re_safe(metadata.get("compound_id") or metadata.get("pubchem_cid")
                                   or metadata.get("catalog_id") or row["name"])[:80] or row["id"]
             if compound_id.casefold() in seen:
-                compound_id += "-" + row["id"][-8:]
+                base = compound_id + "-" + row["id"][-8:]
+                compound_id = base
+                suffix = 2
+                while compound_id.casefold() in seen:
+                    compound_id = f"{base}-{suffix}"
+                    suffix += 1
             seen.add(compound_id.casefold())
             compounds.append({"compound_id": compound_id, "compound_name": row["name"], "smiles": components[0]["smiles"],
                               "properties": {**row["metadata"], "studio_molecule_id": row["id"]}})
-        digest = hashlib.sha256(_json([user["id"], project_id, compounds]).encode()).hexdigest()
+        digest = hashlib.sha256(_json([user["id"], project_id, group_id, name, compounds]).encode()).hexdigest()
         from mn_molecular_design_studio.auth import user_input_root
         path = user_input_root(user["id"]) / "database_selections" / (digest + ".json")
         if not path.is_file():
@@ -1870,18 +1918,42 @@ class MolecularDatabase:
                 project_id=project_id, created_at=_now(), compound_set_id="selection-" + digest[:24])
         return {"path": str(path), "name": name, "compound_count": len(compounds), "molecule_ids": [row["id"] for row in rows]}
 
+    def compound_groups(self, user, *, collection="library"):
+        """List eligible sets without serializing every accessible compound."""
+        groups = [group for group in self.groups(user, collection=collection) if group["molecule_count"]]
+        if not groups:
+            return []
+        with self.connection() as connection:
+            eligible = {row[0] for row in connection.execute(
+                "SELECT value FROM json_each(?) g WHERE NOT EXISTS ("
+                "SELECT 1 FROM molecule_members m WHERE m.group_id=g.value AND ("
+                "json_array_length(m.components) IS NOT 1 OR json_extract(m.components,'$[0].type') IS NOT 'small_molecule' "
+                "OR coalesce(json_extract(m.components,'$[0].smiles'),'')=''))",
+                (_json([group["id"] for group in groups]),),
+            )}
+        return [group for group in groups if group["id"] in eligible]
+
+    def compound_group_snapshot(self, user, group_id, *, project_id=None):
+        """Use names, source identifiers and properties from this membership only."""
+        from mn_molecular_design_studio.auth import require_project_access
+
+        group = self.group(group_id, user)
+        destination = group["project_id"] if project_id is None else project_id
+        require_project_access(user, destination or None)
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT molecule_id AS id,name,components,metadata FROM molecule_members "
+                "WHERE group_id=? ORDER BY added_at,molecule_id LIMIT 100001", (group_id,),
+            ).fetchall()
+        if not 1 <= len(rows) <= 100_000:
+            raise ValueError("Choose a compound dataset containing between 1 and 100,000 molecules.")
+        members = [{**dict(row), "components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}
+                   for row in rows]
+        return self._write_compound_snapshot(user, members, name=group["name"], project_id=destination, group_id=group_id)
+
     def compound_options(self, user, *, collection="library"):
-        result = []
-        for group in self.groups(user, collection=collection):
-            if not group["molecule_count"]:
-                continue
-            with self.connection() as connection:
-                rows = connection.execute("SELECT molecule_id,components FROM molecule_members WHERE group_id=? ORDER BY added_at,molecule_id", (group["id"],)).fetchall()
-            if any(len(c := json.loads(row["components"])) != 1 or not c[0].get("smiles") for row in rows):
-                continue
-            snapshot = self.compound_snapshot(user, [row["molecule_id"] for row in rows], name=group["name"], project_id=group["project_id"])
-            result.append({**snapshot, "group_id": "library:" + group["id"]})
-        return result
+        return [{**self.compound_group_snapshot(user, group["id"]), "group_id": "library:" + group["id"]}
+                for group in self.compound_groups(user, collection=collection)]
 
     def _verified_structure_content(self, row, path):
         """Verify one read against retained identity, never current-byte identity."""

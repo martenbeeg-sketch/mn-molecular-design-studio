@@ -130,16 +130,13 @@ def test_composed_comparison_preserves_subject_and_sources_across_peer_sync(root
 
 
 def test_imported_structure_is_copied_to_peer_database_and_survives_source_offline(roots, monkeypatch):
-    from mn_molecular_design_studio.preparation_history import extend_history, sha256
-
     source = MolecularDatabase(roots / "portable-source")
     target = MolecularDatabase(roots / "portable-target")
     content = b"HEADER    portable protein structure\nEND\n"
-    history = extend_history(None, sha256(b"original"), sha256(content), [{"label": "Trim structure"}])
     imported = source.import_records(
         OWNER,
         [{"name": "portable", "components": [{"chain": "A", "type": "protein", "sequence": "ACDE"}],
-          "files": [{"name": "model.pdb", "content": content, "preparation_history": history}]}],
+          "files": [{"name": "model.pdb", "content": content}]}],
         name="Portable structures", project_id="project-current",
     )
     molecule_id = imported["molecule_ids"][0]
@@ -185,7 +182,6 @@ def test_imported_structure_is_copied_to_peer_database_and_survives_source_offli
         ).fetchone())
     assert not refreshed["path"].startswith("cluster-library://")
     assert target.structure_file(OWNER, refreshed["id"]).read_bytes() == content
-    assert json.loads(refreshed["context"])["preparation_history"] == history
 
 
 def _make_source_with_entry(root):

@@ -89,16 +89,12 @@ def source_revision(group):
     return hashlib.sha256(json.dumps([group["project_id"], group["owner_id"], group.get("origin")], sort_keys=True).encode()).hexdigest()
 
 
-def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None):
+def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
     origin = input_origin(user, project_ids, source_kind="results" if from_results else "imported")
-    if molecule_ids:
-        writable.molecules_by_ids(user, list(molecule_ids))
-    group_id = writable.create_group(user, name, origin=origin)
-    if molecule_ids:
-        writable.add_to_group(user, group_id, list(molecule_ids))
+    group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups)
     return writable.group(group_id, user)
 
 
@@ -130,21 +126,48 @@ def save_project_references(database, user, group_id, project_ids, *, expected_r
     return writable.group(group_id, user)
 
 
-def catalog(database, user, *, project_id="", query="", kind="", source=""):
+def _member_summaries(database, persisted, project_inputs, cache):
+    from mn_molecular_design_studio import dataset_inventory as inventory
+    from mn_molecular_design_studio.browser_revision import revision
+
+    def version():
+        if cache is None:
+            return None
+        stat = database.path.stat()
+        with database.connection() as connection:
+            current = revision(connection)
+        if current is None:  # Older libraries have no edit tracking.
+            return None
+        return stat.st_dev, stat.st_ino, current
+
+    registered = tuple(sorted(group["id"] for group in persisted))
+    captured = tuple(sorted(group["id"] for group in project_inputs))
+    token = version()
+    key = token, registered, captured
+    if token and cache.get("key") == key:
+        return cache["summaries"]
+    summaries = inventory.summarize(database, registered)
+    summaries.update(inventory.summarize(database, captured, project_inputs=True))
+    if token and token == version():
+        cache.update(key=key, summaries=summaries)
+    return summaries
+
+
+def catalog(database, user, *, project_id="", query="", kind="", source="", summary_cache=None):
     from mn_molecular_design_studio import dataset_inventory as inventory
 
     candidates = database.groups(user, collection="all", scope="all")
     persisted = [group for group in candidates if is_dataset(group) or
                  (inventory.recorded_project_inputs(group) and not inventory.filtered_project_inputs(group))]
     project_inputs = [group for group in candidates if inventory.filtered_project_inputs(group)]
-    summaries = inventory.summarize(database, [group["id"] for group in persisted])
-    summaries.update(inventory.summarize(database, [group["id"] for group in project_inputs], project_inputs=True))
+    # Always refresh permissions and labels, even on a member-count cache hit.
+    summaries = _member_summaries(database, persisted, project_inputs, summary_cache)
     result = []
     for group in persisted + project_inputs:
         summary = summaries.get(group["id"], {})
         if not summary and inventory.filtered_project_inputs(group):
             continue
-        member_kinds = summary.get("member_kinds", {})
+        member_kinds = dict(summary.get("member_kinds", {}))
         category = (
             "Empty datasets" if not member_kinds else
             "Small-molecule libraries" if set(member_kinds) == {"small_molecule"} else
@@ -185,7 +208,9 @@ def display_labels(groups, projects):
             if peer := (group.get("origin") or {}).get("_replica_node"):
                 label += " · " + peer[:8]
         labels[group["id"]] = label
-    return labels
+    collisions = Counter(label.casefold() for label in labels.values())
+    return {identifier: label + " · " + identifier[:8] if collisions[label.casefold()] > 1 else label
+            for identifier, label in labels.items()}
 
 
 class DatasetView:
@@ -233,30 +258,41 @@ class DatasetView:
             clause += f" AND ({member_kind}) IN (SELECT value FROM json_each(?))"
             parameters.append(json.dumps(list(kinds)))
         if kwargs.get("molecule_ids") is not None:
-            clause += " AND m.id IN (SELECT value FROM json_each(?))"
+            clause += " AND mm.molecule_id IN (SELECT value FROM json_each(?))"
             parameters.append(json.dumps(kwargs["molecule_ids"]))
         with self.database.connection() as connection:
             connection.execute("BEGIN")
             labels = visible_records(connection, {group["id"]: group})
             if kwargs.get("query"):
-                needle = "%" + kwargs["query"] + "%"
-                match = (f"mm.name LIKE ? OR mm.components LIKE ? OR mm.metadata LIKE ? OR EXISTS (SELECT 1 "
-                         f"FROM molecule_structures s WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id "
-                         f"{scope} AND (s.label LIKE ? OR json_extract(s.context,'$.source_filename') LIKE ?))")
-                parameters.extend((needle, needle, needle, *scope_parameters, needle, needle))
+                # Match literal identifiers and values, not SQL wildcards or
+                # ubiquitous JSON keys such as compound_id.
+                needle = "%" + kwargs["query"].replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+                # Most members won't match. Only parse components that could
+                # contain the text, including JSON with escaped characters.
+                match = (
+                    "mm.name LIKE ? ESCAPE '!' OR "
+                    "((mm.components LIKE ? ESCAPE '!' OR instr(mm.components, char(92))) AND EXISTS ("
+                    "SELECT 1 FROM json_each(mm.components) c WHERE json_extract(c.value,'$.sequence') LIKE ? ESCAPE '!' "
+                    "OR json_extract(c.value,'$.smiles') LIKE ? ESCAPE '!' OR json_extract(c.value,'$.ccd') LIKE ? ESCAPE '!')) "
+                    "OR (mm.metadata <> '{}' AND EXISTS (SELECT 1 FROM json_each(mm.metadata) WHERE value LIKE ? ESCAPE '!')) "
+                    "OR mm.molecule_id IN (SELECT s.molecule_id FROM molecule_structures s WHERE s.group_id=? "
+                    f"{scope} AND (s.label LIKE ? ESCAPE '!' OR json_extract(s.context,'$.source_filename') LIKE ? ESCAPE '!'))"
+                )
+                parameters.extend((*([needle] * 6), self.group_id, *scope_parameters, needle, needle))
                 if labels:
                     connection.create_function("studio_component_id", 1, component_id, deterministic=True)
                     connection.create_function("studio_dataset_entry", 1, lambda identifier: entry_subject(group, identifier), deterministic=True)
-                    match += (" OR EXISTS (SELECT 1 FROM entity_names label WHERE label.scope=? AND (label.name LIKE ? OR label.aliases LIKE ?) "
-                        "AND ((label.kind='entry' AND label.subject_id=studio_dataset_entry(m.id)) OR (label.kind='target' AND EXISTS "
+                    match += (" OR EXISTS (SELECT 1 FROM entity_names label WHERE label.scope=? AND (label.name LIKE ? ESCAPE '!' OR label.aliases LIKE ? ESCAPE '!') "
+                        "AND ((label.kind='entry' AND label.subject_id=studio_dataset_entry(mm.molecule_id)) OR (label.kind='target' AND EXISTS "
                         "(SELECT 1 FROM json_each(mm.components) component WHERE label.subject_id=studio_component_id(component.value)))))")
                     parameters.extend([group_scope(group), needle, needle])
                 clause += " AND (" + match + ")"
-            total = connection.execute("SELECT count(*) FROM molecules m JOIN molecule_members mm ON mm.molecule_id=m.id WHERE "
-                + clause, parameters).fetchone()[0]
+            count_join = " JOIN molecules m ON mm.molecule_id=m.id" if project_inputs or kinds else ""
+            total = connection.execute("SELECT count(*) FROM molecule_members mm" + count_join +
+                " WHERE " + clause, parameters).fetchone()[0]
             rows = connection.execute(f"SELECT m.*,mm.name,mm.metadata,mm.components AS member_components, {member_kind} AS member_kind "
                 "FROM molecules m JOIN molecule_members mm ON mm.molecule_id=m.id WHERE " + clause
-                + " ORDER BY mm.added_at,m.id LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
+                + " ORDER BY mm.added_at,mm.molecule_id LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
             records = {row["id"]: {**dict(row), "components": json.loads(row["member_components"]), "metadata": json.loads(row["metadata"]),
                 "groups": [{"id": group["id"], "name": group["name"]}], "origin": group["origin"], "schema": group["schema"],
                 "structures": [], "sources": [], "scores": {}, "score_sources": {}, "observations": [], "selected_evaluation": None}

@@ -5,6 +5,69 @@ and job metadata. Each installation has its own API, account database, local com
 scheduler, job catalog and Results storage. In **Independent workstations** mode
 (`mode=peer`), no particular workstation must remain switched on.
 
+## Managing workstation access
+
+Open **Settings → Workstations** as a Studio administrator. The live inventory
+updates every 15 seconds from enrolled agents. It reports connection, activity,
+your access, available resources and the last report. Studio never scans the LAN.
+A heartbeat older than 45 seconds is marked unreachable. After 120 seconds the
+computer is offline. Cached reports cannot establish current availability.
+
+**Busy** means that Studio detects running work, reserved capacity, GPU use of
+at least 10%, or a one-minute system load averaging at least 0.8 per CPU thread.
+This is a status indicator. A busy computer may have capacity left. A paused
+computer can still be busy with work already accepted.
+
+1. Add a group and select its members by Studio username. Membership follows
+   the stable account ID. An account can belong to several groups.
+2. Use each computer's switch to admit or pause new jobs. Choose **All users**
+   or **Selected groups**. Membership in any selected group grants access.
+   These settings also apply to administrators when they submit work.
+3. Choose **Save workstation access** to apply the groups and computers together.
+   **Reload saved access** discards pending edits and reloads enrolled computers
+   and accounts. Group membership is independent of project and results access.
+
+Until the first save, existing computers retain their previous access. After
+the first save, new computers start paused. The local **Accept new jobs** switch
+in **Connection and local settings** can further limit a computer. Enabling it
+cannot override a group restriction. Data-local work must still be permitted on
+the computer that holds the files.
+
+Each administrator save checks the local revision. The policy travels over the
+existing trusted agent connections, independently of catalog synchronization.
+An offline peer retains its last policy until reconnection. Remote computers
+must acknowledge the new revision before receiving assignments under that
+policy. Avoid concurrent changes on isolated peers. On reconnection the higher
+version wins, with workstation ID breaking a tie. Confirm **Policy** is
+**Current** across the inventory after changes. Upgrade every API, agent,
+worker and UI before relying on these controls.
+
+## Set aside a GPU or a PC during a run
+
+In **Settings → Workstations**, use **Pause GPUs on** for individual device
+indices or turn **Use** off for an entire computer. Save the change. To return
+a GPU to Studio, remove it from the paused list and save again. Check the
+reported device indices after a hardware change.
+
+- In **GPU inventory**, wait for the computer to report the new policy.
+  **Draining** means the device still has a scheduler allocation. **Paused · no
+  reservation** means the last report showed no scheduler allocation. Other
+  applications may still use the GPU. An offline report cannot confirm release.
+- The Studio queue checks access again before handing a job to a PC.
+  Unclaimed automatic work can move to another permitted, compatible PC.
+  Running jobs keep their allocations until they finish. Studio does not
+  cancel or copy a running process.
+- The local scheduler holds waiting jobs that need the paused device.
+  If a request needs every GPU, specific files on one computer, a specific
+  Studio revision or other resources unavailable elsewhere, it may wait.
+  A pipeline controller already tied to a machine stays there. Leave that
+  machine online for results and coordination.
+- Studio workers send the scheduler the device indices they cannot use.
+  Install the matching MN Compute Scheduler release with support for the
+  `exclude_gpu_ids` worker label. With an older scheduler, Studio workers
+  suspend claims while exclusions are configured. Other apps keep their own
+  resource permissions.
+
 ## Normal operation and outages
 
 - Sign in, create projects, submit local jobs and analyze local results even when
@@ -14,7 +77,8 @@ scheduler, job catalog and Results storage. In **Independent workstations** mode
   durable cursors and resumes after an outage or process restart.
 - Automatic placement prefers this workstation when compatible resources are
   available. Otherwise it selects a compatible peer using its latest resource
-  report. Explicit **This workstation** submissions use the local queue.
+  report and the account’s workstation access. The UI assigns computers automatically.
+  Workstation filters in Results only change the records displayed.
 - Each originating installation keeps its own durable submission queue. Execution
   machines poll their peers directly for assigned commands. A third workstation
   does not relay or authorize this communication.

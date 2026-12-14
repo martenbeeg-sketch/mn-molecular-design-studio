@@ -293,7 +293,7 @@ def test_rfd4_tile_campaign_controls_expose_independent_settings_before_submit()
     assert any(widget.label == "Scientific acceptance policy" for widget in app.selectbox)
     assert any(widget.label == "Maximum concurrent generation jobs" for widget in app.number_input)
     assert any(widget.label == "Concurrent downstream validations" for widget in app.number_input)
-    assert any(widget.label == "Worker workstation placement" for widget in app.selectbox)
+    assert not any(widget.label == "Worker workstation placement" for widget in app.selectbox)
     assert any("Effective campaign settings before submission" in item.value for item in app.markdown)
 
     app.number_input(key="tile-campaign-accepted-target").set_value(3)
@@ -302,7 +302,6 @@ def test_rfd4_tile_campaign_controls_expose_independent_settings_before_submit()
     app.number_input(key="tile-campaign-native-designs-per-job").set_value(5).run()
     app.number_input(key="tile-campaign-generation-job-concurrency").set_value(2)
     app.number_input(key="tile-campaign-validation-concurrency").set_value(4)
-    app.selectbox(key="tile-campaign-workstation-placement").set_value("eligible")
     app.run()
     config = app.session_state["effective_config"]
     assert app.session_state["config_ready"] is True
@@ -314,7 +313,7 @@ def test_rfd4_tile_campaign_controls_expose_independent_settings_before_submit()
     assert config["batch_size"] == 1
     assert config["max_concurrent_batches"] == 1
     assert config["max_concurrent_validations"] == 4
-    assert config["workstation_selection"] == "eligible"
+    assert config["workstation_selection"] == "auto"
     assert config["seed"] == 17
     assert config["generator_id"] == "rfd4_proteina"
     assert config["validation_stages"][0]["required_metrics"] == ["iptm", "ptm", "plddt_mean"]

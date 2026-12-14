@@ -15,6 +15,14 @@ from mn_molecular_design_studio.design_validation import protein_chains, read_st
 UPSTREAM_VERSION = "RFD4-Proteina 0.0.3"
 UPSTREAM_COMMIT = "9d35ee4f6328fd9b17f5b84756ee5db99d6d89ac"
 IMAGE = "mn-rfd4-proteina:0.0.3-cu130"
+CUDA_WORKFLOW = "design.rfd4_proteina_cuda"
+CUDA_LABEL = "RFD4-Proteina (CUDA)"
+GENERATION_ONLY_WORKFLOW = "design.rfd4_proteina_engine_cuda"
+GENERATION_ONLY_LABEL = "RFD4-Proteina Engine (CUDA)"
+CUDA_FOLDING_WORKFLOW = "refolding.rfd4_proteina_cuda"
+CUDA_FOLDING_LABEL = "RFD4-Proteina Structure Prediction (CUDA)"
+CUDA_WORKFLOWS = frozenset({CUDA_WORKFLOW, GENERATION_ONLY_WORKFLOW, CUDA_FOLDING_WORKFLOW})
+CUDA_TASKS_EXCLUDED = frozenset({"score_structures", "cyclic_peptide_binder"})
 CYCLIC_TASK = "cyclic_peptide_binder"
 CYCLIC_COMMIT = "6306a210dd17dcae8e4e0f381b5b74a719d9b30e"
 CYCLIC_IMAGE = "mn-rfd4-proteina:0.0.3-6306a21-cu130"
@@ -657,27 +665,39 @@ def prepare_request(parameters: dict[str, Any], *, run_dir: Path) -> dict[str, A
         raise ValueError('Chain length must be an ordered range from 20 to 1024 residues.')
     root=run_dir/'artifacts/rfd4_proteina'; staging=root/'input'; staging.mkdir(parents=True,exist_ok=True)
     staged={}; originals={}; total=0
-    def stage(source):
+    def stage(source, *, filename=None):
         nonlocal total
         source=Path(source).expanduser().resolve()
         if not source.is_file() or source.suffix.lower() not in {'.pdb','.ent','.cif','.mmcif'}:
             raise ValueError(f'Missing or unsupported structure: {source.name}')
-        if source.name in originals:
-            if originals[source.name]!=source: raise ValueError('Structure filenames must be unique: '+source.name)
-            return staged[source.name]
+        filename = filename or source.name
+        if filename in originals:
+            if originals[filename]!=source: raise ValueError('Structure filenames must be unique: '+filename)
+            return staged[filename]
         total+=source.stat().st_size
         if source.stat().st_size>50_000_000 or total>100_000_000:
             raise ValueError('Structure inputs must be under 50 MB each and 100 MB total.')
-        destination=staging/source.name
+        destination=staging/filename
         if source.suffix.lower() in {'.pdb','.ent'}:
-            destination=staging/(source.name+'.cif')
+            destination=staging/(filename+'.cif')
             writer=MMCIFIO(); writer.set_structure(read_structure(source)); writer.save(str(destination))
         elif source!=destination:
             destination.write_bytes(source.read_bytes())
-        originals[source.name]=source; staged[source.name]=destination
+        originals[filename]=source; staged[filename]=destination
         return destination
-    files=[stage(x) for x in p.get('input_files') or []]
-    if len(files)>128: raise ValueError('Upload at most 128 structures.')
+    input_files = p.get("input_files") or []
+    if len(input_files)>128: raise ValueError('Upload at most 128 structures.')
+    parents = p["options"].pop("source_candidates_by_input", None)
+    if parents is None:
+        files = [stage(path) for path in input_files]
+    else:
+        if (task != "existing_structure" or p["options"].get("operation") != "structure_prediction"
+                or not isinstance(parents, list) or len(parents) != len(input_files)
+                or any(not isinstance(parent, dict) for parent in parents)):
+            raise ValueError("RFD4 needs one source candidate record per input structure.")
+        names = [f"prediction-input-{index:04d}{Path(path).suffix}" for index, path in enumerate(input_files, 1)]
+        files = [stage(path, filename=name) for path, name in zip(input_files, names, strict=True)]
+        p["options"]["source_candidates"] = dict(zip(names, parents, strict=True))
     target=stage(p['target_structure']) if p.get('target_structure') else None
     for key in ('avoid_structures','also_bind_structures'):
         p[key]=['/work/'+stage(x).relative_to(run_dir).as_posix() for x in p.get(key) or []]

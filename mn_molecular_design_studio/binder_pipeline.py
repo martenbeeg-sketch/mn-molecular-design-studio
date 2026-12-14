@@ -30,7 +30,10 @@ BC2_FORMATS = {
     "multidomain": "multidomain", "homo_oligomer": "homo_oligomer",
 }
 
-SEQUENCE_TARGET_STEPS = frozenset({"rfd4", "bindcraft2", "bindcraft2_generator", "peptide_trap", "kejia_idr"})
+SEQUENCE_TARGET_STEPS = frozenset({
+    "rfd4", "rfd4_full", "rfd4_engine", "rfd4_cuda", "rfd4_engine_cuda",
+    "bindcraft2", "bindcraft2_generator", "turbocraft2", "peptide_trap", "kejia_idr",
+})
 TEMPLATE_IDR_STEPS = frozenset({"peptide_trap", "kejia_idr"})
 RFD4_MODULAR_ROUTES = frozenset({"rfd4-generator", "rfd4-external"})
 RFD4_PRESET_ROUTES = RFD4_MODULAR_ROUTES | {"rfd4-internal"}
@@ -131,6 +134,8 @@ ROUTES = (
       for fmt in BC2_FORMATS),
     Route("bindcraft-classic", "BindCraft", "Classic validation and filters", "structure", "miniprotein", "tile_design_bindcraft",
           "Use the classic BindCraft workflow and its native acceptance filters with a PDB target."),
+    Route("freebindcraft", "FreeBindCraft", "Native validation and PAE", "structure", "miniprotein", "tile_design_freebindcraft",
+          "Use BindCraft inputs with FreeBindCraft's native TMol scoring and AlphaFold2 PAE export."),
     Route("protpardelle-binder", "Protpardelle-1C", "Sequence design and Boltz-2", "structure", "miniprotein", "protpardelle",
           "Generate target-conditioned backbones, design sequences and refold with Boltz-2."),
     Route("rfdiffusion-beta-pairing", "RFdiffusion β-pairing", "ProteinMPNN and AF2 Initial Guess", "structure",
@@ -299,7 +304,7 @@ def new_binder_pipeline(route_id, *, target_input, binder_format, inputs=None, g
             values = {"workflow_parameters": {"task": "nanobody", "framework": "h-NbBCII10", "mimosa_enabled": True}}
         elif route.method == "tile_design_boltzgen_mimosa":
             values = {"workflow_parameters": {"task": "nanobody"}}
-        elif route.method == "tile_design_bindcraft":
+        elif route.method in {"tile_design_bindcraft", "tile_design_freebindcraft"}:
             values = {"workflow_parameters": {"binder_length": "60-100"}}
         elif route.id == "rfd3-cyclic":
             values = {"workflow_parameters": {"task": "cyclic_peptide_binder", "num_designs": 1,

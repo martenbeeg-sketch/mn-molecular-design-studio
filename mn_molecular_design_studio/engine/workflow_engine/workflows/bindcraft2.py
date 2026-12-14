@@ -5,6 +5,7 @@ import math
 import re
 import shlex
 import subprocess
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,10 @@ BINDCRAFT2_JOB_KIND = "bindcraft2_design"
 BINDCRAFT2_IMAGE = "mn-bindcraft2:v1.0.4-cu13-pae-v1"
 BINDCRAFT2_SOURCE_COMMIT = "d502f19a187a1bc8c05e833ca9cbab7bc1934fe7"
 BINDCRAFT2_SOURCE_URL = "https://github.com/PacesaLab/BindCraft2.git"
+TURBOCRAFT2_TOOL = "turbocraft2"
+TURBOCRAFT2_IMAGE = "mn-turbocraft2:v1.0.3-70f375f-cu13-pae-v1"
+TURBOCRAFT2_SOURCE_COMMIT = "70f375f6edd5368d97cf6f13de84a7d4ece393dd"
+TURBOCRAFT2_SOURCE_URL = "https://github.com/cytokineking/TurboCraft2.git"
 BINDCRAFT2_REFERENCE_SUBDIR = "alphafold_models"
 BINDCRAFT2_MODELS = tuple(
     [f"model_{index}_multimer_v3" for index in range(1, 6)] + ["model_1_ptm", "model_2_ptm"]
@@ -502,9 +507,16 @@ def _prepare_bindcraft2_run(
     gpu_device: object = "0",
     dispatch_worker: bool,
     parent_run_dir: Path | None = None,
+    _runtime: str = BINDCRAFT2_TOOL,
 ) -> Path:
+    turbo = _runtime == TURBOCRAFT2_TOOL
+    tool = TURBOCRAFT2_TOOL if turbo else BINDCRAFT2_TOOL
+    job_type = f"{tool}_design"
+    image = TURBOCRAFT2_IMAGE if turbo else BINDCRAFT2_IMAGE
     distributed_config = dict(distributed_campaign or {})
     distributed_enabled = bool(distributed_config.get("enabled"))
+    if turbo and (trajectory_only or distributed_enabled):
+        raise ValueError("TurboCraft2 runs the full native design workflow as a single Studio job.")
     if distributed_enabled:
         if trajectory_only:
             raise ValueError("Distributed acceptance campaigns require the full BindCraft2 design tile.")
@@ -512,6 +524,9 @@ def _prepare_bindcraft2_run(
 
         distributed_config = validate_campaign_config(distributed_config)
         distributed_config.setdefault("gpu_selection", normalize_gpu_device(gpu_device))
+        tool = job_type = "bindcraft2_campaign"
+    elif trajectory_only:
+        tool = job_type = BINDCRAFT2_GENERATOR_TOOL
     target_type = str(target_type).strip().lower()
     target_chains = [str(chain).strip() for chain in (target_chains or []) if str(chain).strip()]
     if target_type not in {"structure", "sequence"}:
@@ -610,11 +625,10 @@ def _prepare_bindcraft2_run(
             "BindCraft 2 AlphaFold parameters are missing or incomplete under "
             f"{bindcraft2_reference_directory()}: {', '.join(parameters)}"
         )
-    if not bindcraft2_image_available():
-        raise RuntimeError(
-            f"Docker image {BINDCRAFT2_IMAGE} is missing. Build it with "
-            "bash scripts/build_bindcraft2_pae_image.sh from the Design Studio repository root."
-        )
+    image_available = bindcraft2_image_available(image) if turbo else bindcraft2_image_available()
+    if not image_available:
+        script = "containers/turbocraft2/build_image.sh" if turbo else "scripts/build_bindcraft2_pae_image.sh"
+        raise RuntimeError(f"Docker image {image} is missing. Run bash {script} from the Studio repository.")
 
     selected_gpu = "none" if distributed_enabled else normalize_gpu_device(gpu_device)
     params = {
@@ -648,9 +662,10 @@ def _prepare_bindcraft2_run(
         "workers_per_gpu": settings["workers_per_gpu"],
         "cpu_cores": int(cpu_cores),
         "gpu_device": selected_gpu,
-        "docker_image": BINDCRAFT2_IMAGE,
-        "bindcraft2_source_commit": BINDCRAFT2_SOURCE_COMMIT,
-        "bindcraft2_source_url": BINDCRAFT2_SOURCE_URL,
+        "docker_image": image,
+        "bindcraft2_source_commit": TURBOCRAFT2_SOURCE_COMMIT if turbo else BINDCRAFT2_SOURCE_COMMIT,
+        "bindcraft2_source_url": TURBOCRAFT2_SOURCE_URL if turbo else BINDCRAFT2_SOURCE_URL,
+        **({"engine_variant": TURBOCRAFT2_TOOL} if turbo else {}),
         "reference_key": f"reference:///{BINDCRAFT2_REFERENCE_SUBDIR}",
         "quality_filters": quality_filters or {},
         "trajectory_only": bool(trajectory_only),
@@ -658,8 +673,8 @@ def _prepare_bindcraft2_run(
     }
     job = create_job(
         DESIGN_GROUP,
-        "bindcraft2_campaign" if distributed_enabled else "bindcraft2_generator" if trajectory_only else "bindcraft2_design",
-        "bindcraft2_campaign" if distributed_enabled else BINDCRAFT2_GENERATOR_TOOL if trajectory_only else BINDCRAFT2_TOOL,
+        job_type,
+        tool,
         inputs={
             "target_type": target_type,
             "target_structure": f"artifacts/raw/bindcraft2/{target_filename}" if target_type == "structure" else None,
@@ -700,9 +715,9 @@ def _prepare_bindcraft2_run(
             },
         )
     else:
-        parent_metadata = read_json(Path(parent_run_dir) / "metadata.json") if parent_run_dir else {}
-        parent_allocation = parent_metadata.get("resource_allocation") if isinstance(parent_metadata.get("resource_allocation"), dict) else {}
         child_metadata = read_json(job.run_dir / "metadata.json")
+        parent_metadata = read_json(Path(parent_run_dir) / "metadata.json") if parent_run_dir else child_metadata
+        parent_allocation = parent_metadata.get("resource_allocation") if isinstance(parent_metadata.get("resource_allocation"), dict) else {}
         child_metadata["resource_allocation"] = {
             **parent_allocation,
             "cpu_cores": int(parent_allocation.get("cpu_cores") or cpu_cores),
@@ -769,6 +784,7 @@ def enqueue_bindcraft2_design(
     cpu_cores: int = 4,
     gpu_device: object = "0",
     dispatch_worker: bool = True,
+    _runtime: str = BINDCRAFT2_TOOL,
 ) -> Path:
     campaign_config = dict(distributed_campaign or {})
     selected_gpu = normalize_gpu_device(gpu_device)
@@ -819,7 +835,15 @@ def enqueue_bindcraft2_design(
         cpu_cores=cpu_cores,
         gpu_device=gpu_device,
         dispatch_worker=dispatch_worker,
+        _runtime=_runtime,
     )
+
+
+@wraps(enqueue_bindcraft2_design, assigned=("__annotations__", "__doc__"))
+def run_turbocraft2_design(**parameters) -> Path:
+    parameters.update(dispatch_worker=False, _runtime=TURBOCRAFT2_TOOL)
+    run_dir = enqueue_bindcraft2_design(**parameters)
+    return run_bindcraft2_job(run_dir)
 
 
 def run_bindcraft2_campaign(
@@ -1033,9 +1057,10 @@ def normalize_bindcraft2_candidates(run_dir: Path, settings: dict[str, Any]) -> 
     output_dir = raw_dir / "output"
     if bool(settings.get("trajectory_only")):
         return _normalize_bindcraft2_trajectory_candidates(run_dir, settings, raw_dir, target_artifact)
+    tool = TURBOCRAFT2_TOOL if settings.get("engine_variant") == TURBOCRAFT2_TOOL else BINDCRAFT2_TOOL
     ranked_csv = output_dir / "3_Ranked" / "!_Ranked.csv"
     if not ranked_csv.is_file():
-        return write_candidates(run_dir, BINDCRAFT2_TOOL, [])
+        return write_candidates(run_dir, tool, [])
 
     # BindCraft 2 can include designs in its ranked table that failed the
     # native refolding filters. Keep the ranked order, but carry the actual
@@ -1146,9 +1171,9 @@ def normalize_bindcraft2_candidates(run_dir: Path, settings: dict[str, Any]) -> 
             )
             candidates.append(
                 {
-                    "candidate_id": f"bindcraft2_{index:05d}",
+                    "candidate_id": f"{tool}_{index:05d}",
                     "stage": STAGE_COMPLEX_REFOLDING,
-                    "source_tool": BINDCRAFT2_TOOL,
+                    "source_tool": tool,
                     "target_pdb": target_ref,
                     "complex_pdb": complex_ref,
                     "binder_pdb": None,
@@ -1159,6 +1184,8 @@ def normalize_bindcraft2_candidates(run_dir: Path, settings: dict[str, Any]) -> 
                     "binder_length": str(row.get("length") or requested_length),
                     "metrics": metrics,
                     "raw_metadata": {
+                        **({"engine_image": settings["docker_image"],
+                            "engine_source_commit": settings["bindcraft2_source_commit"]} if tool == TURBOCRAFT2_TOOL else {}),
                         "bindcraft2_design": design_name,
                         "bindcraft2_ranked_csv": ranked_csv.relative_to(run_dir).as_posix(),
                         "bindcraft2_output_structure": complex_ref,
@@ -1178,7 +1205,7 @@ def normalize_bindcraft2_candidates(run_dir: Path, settings: dict[str, Any]) -> 
                     },
                 }
             )
-    return write_candidates(run_dir, BINDCRAFT2_TOOL, candidates)
+    return write_candidates(run_dir, tool, candidates)
 
 
 def _bindcraft2_artifacts(run_dir: Path, *, trajectory_only: bool = False) -> list[dict[str, Any]]:
@@ -1268,7 +1295,7 @@ def run_bindcraft2_job(run_dir: Path) -> Path:
     command_for_record = _portable_command(command, reference_dir)
     write_json(
         run_dir / "command.json",
-        {"mode": "docker", "steps": [{"name": BINDCRAFT2_TOOL, "command": command_for_record}]},
+        {"mode": "docker", "steps": [{"name": params.get("engine_variant", BINDCRAFT2_TOOL), "command": command_for_record}]},
     )
     update_status(run_dir, "running")
     stdout_path = run_dir / "stdout.log"

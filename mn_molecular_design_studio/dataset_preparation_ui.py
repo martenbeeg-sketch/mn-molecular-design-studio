@@ -25,9 +25,8 @@ MAX_INLINE_COORDINATE_BYTES = 50_000_000
 def _annotation_source(view, user, selected, history):
     hashes = [history.get("source_sha256")]
     for step in history.get("steps", []):
-        details = step.get("details")
-        if isinstance(details, dict):
-            hashes.append(details.get("original_deposition_sha256"))
+        details = step.get("details") or {}
+        hashes.append(details.get("original_deposition_sha256"))
     digests = {digest for digest in hashes if isinstance(digest, str) and len(digest) == 64}
     if not digests:
         return None
@@ -41,18 +40,15 @@ def _annotation_source(view, user, selected, history):
     for (structure_id,) in rows:
         try:
             original = view.structure_file(user, structure_id)
-            if original.stat().st_size <= MAX_INLINE_COORDINATE_BYTES:
-                content = original.read_bytes()
-                if sha256(content) in digests:
-                    return content, original.name
+            return original.read_bytes(), original.name
         except ERRORS:
             continue
     return None
 
 
 def _coverage_ranges(chosen, observed, history):
-    prior = next((details["ranges"] for step in reversed(history.get("steps", []))
-                  if isinstance(details := step.get("details"), dict) and isinstance(details.get("ranges"), dict)), {})
+    prior = next((step["details"]["ranges"] for step in reversed(history.get("steps", []))
+                  if isinstance((step.get("details") or {}).get("ranges"), dict)), {})
     scope = {}
     for chain, bounds in chosen.items():
         if bounds == observed[chain]:
@@ -69,6 +65,8 @@ def _selected_coverage(data, filename, annotation_source, ranges):
 def _render_missing_coordinates(report):
     if not report["segments"]:
         return
+    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP
+
     st.warning("Missing or uncertain residue coordinates in the selected structure.")
     positions = {"internal": "Internal", "before_observed": "Before observed region",
                  "after_observed": "After observed region", "undetermined": "Undetermined"}
@@ -77,7 +75,8 @@ def _render_missing_coordinates(report):
                    else f"{gap['first']}–{gap['last']}", "Location": positions[gap["position"]],
                    "Finding": kinds[gap["kind"]], "Missing sequence": gap.get("sequence") or "",
                    "Evidence": gap["source"]} for gap in report["segments"]], hide_index=True)
-
+    if any(gap["position"] == "internal" and (gap["count"] or 0) > MAX_MODELED_GAP for gap in report["segments"]):
+        st.caption(f"The MODELLER gap tool handles internal gaps of up to {MAX_MODELED_GAP} residues.")
 
 
 def _render_expected_sequence_check(data, filename, components, chosen, metadata, key):
@@ -198,7 +197,7 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             coordinate_report = _selected_coverage(changed, path.name, annotations, _coverage_ranges(chosen, ranges, parent_history))
             _render_missing_coordinates(coordinate_report)
             _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key)
-        run_tools = submit and pdb and has_polymer and any(
+        run_tools = submit and has_polymer and any(
             component["type"] == "protein" and component["chain"] in chosen for component in record["components"])
         if save or run_tools:
             changed_sha = sha256(changed)
@@ -243,8 +242,17 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
 
             if len(changed) <= MAX_INLINE_COORDINATE_BYTES:
                 viewer_key = f"{key}-pick-{changed_sha}"
-            tip, highlights = render_protein_tools(user, path, changed, history, key, projects, preferred_projects,
-                                                    submit, viewer_key=viewer_key)
+            if not pdb and any(len(chain) != 1 for chain in chosen):
+                st.info("MODELLER and PDBFixer require single-character chain IDs in the selected structure.")
+            else:
+                repair_input = changed
+                if not pdb:
+                    repair_input = prepare_coordinate_subset(data, path.name, chosen, remove_waters=remove_waters,
+                        remove_nonpolymer=remove_nonpolymer, output_format="pdb")
+                    history = extend_history(history, changed_sha, sha256(repair_input),
+                                             [{"label": "Convert mmCIF to PDB for preparation"}])
+                tip, highlights = render_protein_tools(user, path, repair_input, history, key, projects,
+                    preferred_projects, submit, viewer_key=viewer_key, coordinate_coverage=coordinate_report)
         with preview:
             if has_polymer:
                 pick_residue = bool(viewer_key and tip)

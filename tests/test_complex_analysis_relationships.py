@@ -133,7 +133,10 @@ render_saved_evidence(MolecularDatabase(), {OWNER!r}, selection)
     app.session_state['complex-analysis-assessment-open'] = True
     next(item for item in app.selectbox if item.label == 'Open molecular system / study').set_value(2).run()
     assert not app.exception
-    assert all(value.startswith('study-c') for value in app.dataframe[-1].value['Study / replica'])
+    # Details and metric definitions can follow the page of observations.
+    pages = [table.value for table in app.dataframe if 'Study / replica' in table.value.columns]
+    assert len(pages) == 1 and not pages[0].empty
+    assert all(value.startswith('study-c') for value in pages[0]['Study / replica'])
     assert app.session_state['complex-analysis-evidence-selection']['relationship']['target_ref'] == 'beta'
     assert 'complex-analysis-workflow-samples' not in app.session_state
     assert app.session_state['complex-analysis-assessment-open'] is False

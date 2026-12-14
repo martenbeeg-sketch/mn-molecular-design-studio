@@ -1,5 +1,6 @@
 """Exercise every advertised setup without submitting scientific jobs."""
 
+import copy
 import json
 from html import escape
 
@@ -162,10 +163,49 @@ render_design_tasks("coverage", lambda graph: st.session_state.__setitem__("cove
     assert reopened["revision"] == saved["revision"] and reopened["graph"] == graph
 
 
+def _saved_inputs(operation, monkeypatch):
+    """Supply typed test data for the operations which extend an existing graph."""
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+    from mn_molecular_design_studio.pipeline_extensions import EXTENSIONS, extension_options
+
+    if operation not in EXTENSIONS:
+        return {}
+    with pytest.raises(ValueError, match="existing pipeline"):
+        build_capability_graph(operation)
+    sample = copy.deepcopy(NODE_CATALOG["compound_set_input"])
+    sample.update(key="fixture_input", label="Recorded test rows")
+    sample["outputs"].append({"id": "sample", "label": "Recorded value",
+                              "type": NODE_CATALOG[operation]["inputs"][0]["accepts"][0]})
+    monkeypatch.setitem(NODE_CATALOG, "fixture_input", sample)
+    base, first = add_block(blank_program(), "fixture_input")
+    if operation == "refold_select":
+        base, _ = add_block(base, "results", source=first, output="sample")
+    else:
+        base, second = add_block(base, "fixture_input")
+        if operation == "ligand_pose_collection":
+            base, compare = add_block(base, "ligand_pose_consensus", source=first, output="sample", target_port="alpha")
+            base = connect_blocks(base, second, "sample", compare, "beta")
+            base, _ = add_block(base, "results", source=compare)
+        else:
+            base, results = add_block(base, "results", source=first)
+            base = connect_blocks(base, second, "out", results, "in")
+    base = validate_graph(base)["graph"]
+    choices = {}
+    for port, available in extension_options(base, operation).items():
+        choices[port] = next(option for option in available if option not in choices.values())
+    return {"base_graph": base, "connections": choices}
+
+
 @pytest.mark.parametrize(("operation", "options"), tuple(operation_cases()))
-def test_operation_preset_contract(operation, options):
+def test_operation_preset_contract(operation, options, monkeypatch):
+    options = {**options, **_saved_inputs(operation, monkeypatch)}
+    before = copy.deepcopy(options)
     graph = build_capability_graph(operation, **options)
     assert_editable(graph, operation)
+    assert options == before
+    if "base_graph" in options:
+        assert graph["id"] != options["base_graph"]["id"]
+        assert len(graph["nodes"]) == len(options["base_graph"]["nodes"]) + 1
     by_kind = {node["data"]["kind"]: node["data"]["params"] for node in graph["nodes"]}
     if mode := options.get("prediction_mode"):
         assert by_kind["cofold_input"]["task_type"] == mode
@@ -182,6 +222,7 @@ def test_operation_setup_saves_and_reopens_preset(operation, options, monkeypatc
     from streamlit.testing.v1 import AppTest
 
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    options = {**options, **_saved_inputs(operation, monkeypatch)}
     setup = {k: v for k, v in options.items() if k in
              {"predict_affinity", "ligand_design_mode", "bioemu2_mode", "design_task"}}
     setup["prediction"] = bool(options.get("prediction_mode") and not options.get("predict_affinity")) or (
@@ -190,8 +231,15 @@ def test_operation_setup_saves_and_reopens_preset(operation, options, monkeypatc
 import streamlit as st
 from mn_molecular_design_studio.design_capabilities_ui import _operation_setup
 _operation_setup({operation!r}, "setup", lambda graph: st.session_state.__setitem__("graph", graph),
+                 drafts=st.session_state["project_drafts"],
                  database_user={{"id": "coverage-user", "role": "user"}}, project_id="coverage-project", **{setup!r})
 """)
+    app.session_state["project_drafts"] = []
+    if "base_graph" in options:
+        app.run()
+        assert not app.exception and not app.button
+        assert "existing pipeline" in app.info[0].value
+        app.session_state["project_drafts"] = [{"graph": options["base_graph"]}]
     if options.get("source") == "molecule_source":
         # Selection, access and provenance are exercised through the live database-input check.
         def ready_source(*args):

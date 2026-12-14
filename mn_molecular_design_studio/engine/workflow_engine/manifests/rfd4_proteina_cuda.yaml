@@ -1,0 +1,12 @@
+tool: rfd4_proteina_cuda
+group: design
+image: mn-rfd4-cuda:1063c96-cu128
+gpu: true
+description: Native CUDA sequence and structure co-design with optional OpenFold3 confidence.
+outputs:
+  candidates:
+    path: artifacts/normalized_candidates/candidates.jsonl
+    type: candidate_set
+  structures:
+    path: artifacts/rfd4_proteina/output
+    type: structure_ensemble

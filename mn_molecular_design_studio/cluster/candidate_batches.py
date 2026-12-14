@@ -37,7 +37,7 @@ class NoEligiblePeerAvailable(ValueError):
 
 
 def select_eligible_peer(
-    needs, *, origin_node, ordinal=1, exclude_node_ids=(), include_origin_node=False,
+    needs, *, origin_node, ordinal=1, exclude_node_ids=(), include_origin_node=False, owner_id=None,
 ):
     """Choose a currently-capable workstation using its live resource capacity.
 
@@ -49,7 +49,7 @@ def select_eligible_peer(
     excluded = {str(value) for value in exclude_node_ids if value}
     def peer_options(requirements):
         return [
-            item for item in store.placement_options(requirements, origin_node=origin_node)
+            item for item in store.placement_options(requirements, origin_node=origin_node, owner_id=owner_id)
             if (include_origin_node or item.get("node_id") != origin_node)
             and item.get("node_id") not in excluded
         ]
@@ -210,7 +210,7 @@ def submit(request, manifest, submission_key, settings, *, owner_id, project_id,
         if requested_placement == 'eligible':
             selection = select_eligible_peer(
                 needs,
-                origin_node=config.identity(),
+                origin_node=config.identity(), owner_id=owner_id,
                 ordinal=settings.get('placement_ordinal', 1),
                 exclude_node_ids=settings.get('exclude_node_ids', ()),
                 include_origin_node=bool(settings.get('include_origin_node', False)),

@@ -1036,7 +1036,7 @@ def get_job_access_record(task_group: str, run_id: str) -> dict[str, Any] | None
     _reconcile_for_read(root)
     with _connection() as connection:
         row = connection.execute(
-            "SELECT owner_id, project_id, task_group, run_id, run_relative_path FROM jobs "
+            "SELECT owner_id, project_id, task_group, run_id, run_relative_path, status, hidden FROM jobs "
             "WHERE storage_root_id=? AND task_group=? AND run_id=?",
             (_root_id(root), task_group, run_id),
         ).fetchone()

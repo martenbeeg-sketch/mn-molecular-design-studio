@@ -379,25 +379,15 @@ def render_md_analysis_setup(
         except ValueError as exc:
             st.error(str(exc))
             charge_input_valid = False
-    placement_ok = True
     settings: dict[str, Any] = {}
     try:
         from mn_molecular_design_studio.cluster import config as cluster_config
         if cluster_config.enabled():
-            owner_node = str(row.get("_md_source_node") or cluster_config.identity())
-            selected_placement = "auto" if source else str(st.session_state.get(
-                "cluster-placement", cluster_config.load().get("default_placement", "auto")))
-            allowed_placements = {"auto", owner_node} if is_remote else {"auto", "local", owner_node}
-            if selected_placement not in allowed_placements:
-                where = row.get("node_name") or "the source workstation" if is_remote else "this workstation"
-                st.warning(f"The selected source data is on {where}. Change the workstation selector to Automatic or the source owner; the trajectory will not be copied to another machine.")
-                placement_ok = False
-            else:
-                settings["_execution"] = {"placement": selected_placement}
+            settings["_execution"] = {"placement": "auto"}
     except (ImportError, OSError, ValueError):
         pass
 
-    disabled = not ligand_selection or not protein_selection or not project_id or not placement_ok or not charge_input_valid
+    disabled = not ligand_selection or not protein_selection or not project_id or not charge_input_valid
     if st.button("Run MD analysis", type="primary", disabled=disabled, key=f"md-analysis-run-{selected['option_id']}"):
         try:
             if is_remote:

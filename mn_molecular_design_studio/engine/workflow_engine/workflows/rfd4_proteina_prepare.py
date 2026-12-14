@@ -13,6 +13,21 @@ from mn_molecular_design_studio.engine.workflow_engine.core.docker_runner import
 from mn_molecular_design_studio.engine.workflow_engine.core.manifests import load_manifest
 
 
+def preparation_invocation(run_dir: Path, prepared: dict, task: str) -> tuple[dict, list[str]]:
+    runtime_dir = prepared["root"] / "runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    runtime_source = Path(__file__).with_name("rfd4_runtime.py")
+    runtime_path = runtime_dir / runtime_source.name
+    shutil.copy2(runtime_source, runtime_path)
+    image, _ = inputs.runtime_for(task)
+    manifest = {**load_manifest("rfd4_proteina"), "entrypoint": "python", "gpu": False, "image": image}
+    return manifest, [
+        "/work/" + runtime_path.relative_to(run_dir).as_posix(),
+        "/work/" + prepared["request_path"].relative_to(run_dir).as_posix(),
+        "--prepare-only",
+    ]
+
+
 def validate_inputs(parameters: dict[str, Any], *, timeout_seconds: int = 300) -> dict[str, Any]:
     """Validate and prepare the current form inputs inside the pinned image.
 
@@ -35,19 +50,7 @@ def validate_inputs(parameters: dict[str, Any], *, timeout_seconds: int = 300) -
             payload["target_structure"] = str(sequence_structure(protein_sequences, run_dir / "sequence_input.cif"))
 
         prepared = inputs.prepare_request(payload, run_dir=run_dir)
-        runtime_dir = prepared["root"] / "runtime"
-        runtime_dir.mkdir(parents=True, exist_ok=True)
-        runtime_source = Path(__file__).with_name("rfd4_runtime.py")
-        runtime_path = runtime_dir / runtime_source.name
-        shutil.copy2(runtime_source, runtime_path)
-
-        image, _ = inputs.runtime_for(payload.get("task", "protein_binder"))
-        manifest = {**load_manifest("rfd4_proteina"), "entrypoint": "python", "gpu": False, "image": image}
-        args = [
-            "/work/" + runtime_path.relative_to(run_dir).as_posix(),
-            "/work/" + prepared["request_path"].relative_to(run_dir).as_posix(),
-            "--prepare-only",
-        ]
+        manifest, args = preparation_invocation(run_dir, prepared, payload.get("task", "protein_binder"))
         command = build_docker_command(
             manifest,
             run_dir,

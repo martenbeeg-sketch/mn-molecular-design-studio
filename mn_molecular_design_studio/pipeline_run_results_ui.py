@@ -1,15 +1,48 @@
 """Render pipeline steps and navigate to their tool and batch results."""
 
+from collections import Counter
+import hashlib
+
 import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio import pipeline_run_results
 from mn_molecular_design_studio.cluster import config
+from mn_molecular_design_studio.data_browser_table import table_csv
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label
 
 
 def _status(value):
     return str(value or "unknown").replace("_", " ").capitalize()
+
+
+_ISSUES = {"failed", "blocked", "cancelled", "canceled", "interrupted", "partial", "lost", "aborted", "error"}
+
+
+def _needs_review(step):
+    return step["status"].lower() in _ISSUES or any(
+        count and status.lower() in _ISSUES for status, count in step["worker_batch_statuses"].items())
+
+
+def _step_controls(steps, key):
+    counts = Counter(_status(step["status"]) for step in steps)
+    st.caption(" · ".join(f"{count:,} {status.lower()}" for status, count in counts.items()))
+    issues = [step for step in steps if _needs_review(step)]
+    if issues:
+        message, jump = st.columns([3, 2], vertical_alignment="center")
+        message.warning(f"{len(issues):,} of {len(steps):,} steps have a recorded issue or an affected batch.")
+        jump.button("Inspect first issue", key=key + "-first-issue", width="stretch",
+                    on_click=st.session_state.update, kwargs={key: issues[0]["id"], key + "-search": "",
+                                                            key + "-status": []})
+    if len(steps) >= 5:
+        search, status = st.columns(2)
+        query = search.text_input("Find a step", key=key + "-search", placeholder="Name or step ID").strip().casefold()
+        if not set(st.session_state.get(key + "-status", [])).issubset(counts):
+            st.session_state[key + "-status"] = []
+        statuses = status.multiselect("Step status", list(counts), key=key + "-status", placeholder="All statuses")
+        steps = [step for step in steps if (not statuses or _status(step["status"]) in statuses)
+                 and query in f"{step['id']} {step['label']}".casefold()]
+    return steps
 
 
 def render_docked_pose_shortlist(path, key):
@@ -92,6 +125,11 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
     workstations = {node["id"]: node.get("name") or node["id"]
                     for node in st.session_state.get(f"cluster-nodes-snapshot:{user_id}", [])
                     if isinstance(node, dict) and node.get("id")}
+    if len(batches) > 5:
+        statuses = sorted({_status(row["status"]) for row in batches})
+        selected = st.multiselect("Batch status", statuses, key=key + "-status", placeholder="All batches")
+        if selected:
+            batches = [row for row in batches if _status(row["status"]) in selected]
     rows = []
     references = [row["result_reference"] for row in batches]
     for row in batches:
@@ -103,6 +141,7 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
             "Workstation": config.display_name(name) if name else "—",
             "Attempts": row["attempt_count"], "Detail": row["detail"],
         })
+    key += "-" + hashlib.sha256(repr(references).encode()).hexdigest()[:16]
     st.dataframe(rows, hide_index=True, width="stretch",
                  column_config={"Results": st.column_config.ButtonColumn(
                      "Results", type="tertiary", key=key, pinned=True,
@@ -110,6 +149,22 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
                  )})
     if not any(references):
         st.caption("No worker job is linked to the recorded batches.")
+
+
+def _render_saved_inputs(run_dir, execution, step_id, key):
+    try:
+        rows = pipeline_run_results.saved_input_rows(run_dir, execution, step_id)
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    if not rows:
+        st.caption("The saved input set is empty.")
+        return
+    shown = rows[:pipeline_run_results.PREVIEW_LIMIT]
+    st.caption(f"Showing {len(shown):,} of {len(rows):,} saved input rows. Inputs are separate from generated results.")
+    st.dataframe(shown, hide_index=True, width="stretch")
+    st.download_button("Download all input rows (CSV)", table_csv(rows), file_name="saved-inputs.csv",
+                       mime="text/csv", key=key + "-inputs-csv", on_click="ignore")
 
 
 def _render_candidate_preview(run_dir, execution, step_id, key):
@@ -127,10 +182,36 @@ def _render_candidate_preview(run_dir, execution, step_id, key):
                      **{result_field_label(name): value for name, value in row["metrics"].items()}}
                     for row in preview["rows"]]
             st.dataframe(rows, hide_index=True, width="stretch")
+            st.download_button("Download preview CSV", table_csv(rows), file_name="candidate-preview.csv",
+                               mime="text/csv", key=key + "-preview-csv", on_click="ignore")
         else:
             st.caption("The collected file contains no candidate rows in the preview.")
         if preview and preview["truncated"]:
             st.caption(f"Showing a preview of up to {pipeline_run_results.PREVIEW_LIMIT} collected candidates.")
+
+
+def _decision_reports(owner_id, pipeline_id, steps, key):
+    from mn_molecular_design_studio import outcome_routing
+
+    try:
+        saved = outcome_routing.load(owner_id, pipeline_id)
+        if not saved["flow"]["nodes"]:
+            return
+        rows = outcome_routing.evaluate(saved["flow"], [
+            {**step, "attention": _needs_review(step)} for step in steps])
+    except (OSError, ValueError, RecursionError):
+        st.caption("Decision reports unavailable. Check the source step in the pipeline’s Decisions view.")
+        return
+    with st.expander("Decision reports · " + str(len(rows)) + " steps"):
+        st.caption("Current private decisions applied to the complete recorded run, before display filters. "
+                   "Rules " + saved["revision"][:8])
+        counts = Counter(row["Report"] for row in rows)
+        selected = st.selectbox("Report", [None, *counts], key=key + "-route-" + saved["revision"],
+            format_func=lambda label: f"{label} · {counts[label]}" if label else "All branches")
+        data = [row for row in rows if not selected or row["Report"] == selected]
+        st.dataframe(data, hide_index=True, width="stretch")
+        st.download_button("Download decision report", table_csv(data), file_name="decision-report.csv",
+                           mime="text/csv", key=key + "-decision-csv", on_click="ignore")
 
 
 def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None):
@@ -141,6 +222,8 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     if not steps:
         st.caption("Step execution has not been recorded for this run.")
         return
+    if user_id and graph.get("id"):
+        _decision_reports(user_id, graph["id"], steps, key)
     active_group = ""
     if target_groups := view.get("target_groups"):
         st.dataframe(pd.DataFrame([
@@ -154,25 +237,40 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
                                     key=key + "-target")
         if active_group:
             steps = [step for step in steps if step.get("target_group") == active_group]
+    steps = _step_controls(steps, key)
+    if not steps:
+        st.info("No steps match these filters.")
+        return
     rows = [{"Step": step["label"], "Status": _status(step["status"]),
              "Outputs": step["ensemble_count"] or step["candidate_count"],
              "Batches": " · ".join(f"{count} {status.replace('_', ' ')}"
                                    for status, count in step["worker_batch_statuses"].items())}
             for step in steps]
-    errors = sum(row["Status"] == "Failed" for row in rows)
-    if errors:
-        st.warning(f"{errors} {'step failed' if errors == 1 else 'steps failed'}. Select a failed step for its recorded error.")
-    click_key = key + "-click"
+    ids = [step["id"] for step in steps]
+    inputs = []
+    if run_dir is not None and not parent_ref.startswith("cluster:"):
+        inputs = [node for node in pipeline_run_results.saved_input_steps(graph, execution) if node in ids]
+    click_key = key + "-click-" + hashlib.sha256(repr(ids).encode()).hexdigest()[:16]
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
                  column_config={"Step": st.column_config.ButtonColumn(
                      "Step", type="tertiary", alignment="left", key=click_key,
-                     on_click=_select_step, args=(click_key, key, [step["id"] for step in steps]),
+                     on_click=_select_step, args=(click_key, key, ids),
                  )})
-    st.caption("Select a step to open its tool results or view its batches and execution details.")
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption("Select a step to inspect its results and batches.")
+        if len(inputs) == 1:
+            st.button("View saved inputs", key=key + "-inputs", on_click=st.session_state.update, kwargs={key: inputs[0]})
+        elif inputs:
+            st.caption("Select an input step to inspect its saved rows.")
+        export = [{**row, "Step ID": step["id"], "Target group": step.get("target_group"),
+                   "Run": parent_ref, "Error": (execution.get("nodes", {}).get(step["id"]) or {}).get("error")}
+                  for row, step in zip(rows, steps)]
+        st.download_button("Download steps CSV", table_csv(export), file_name="pipeline-steps.csv",
+                           mime="text/csv", key=key + "-export", on_click="ignore")
 
     request = st.session_state.pop(key + "-open", None)
     step = view.get("step")
-    if not step or active_group and step.get("target_group") != active_group:
+    if not step or step["id"] not in ids:
         return
     selected, label, direct = step["id"], step["label"], step["result_reference"]
     if direct and request == selected:
@@ -183,7 +281,7 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     caption = _status(step["status"])
     if ensemble_count := step["ensemble_count"]:
         caption += f" · {ensemble_count:,} {'ensemble' if ensemble_count == 1 else 'ensembles'}"
-    elif step["candidate_count"] is not None:
+    elif selected not in inputs and step["candidate_count"] is not None:
         caption += f" · {step['candidate_count']:,} collected candidate outputs"
     st.caption(caption)
     if selection := step.get("refold_selection"):
@@ -201,10 +299,14 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
         _render_batches(step["batches"], key + "-batch-" + selected, parent_ref, label, user_id)
     if step["candidate_preview_available"]:
         _render_candidate_preview(run_dir, execution, selected, key + "-" + selected)
-    if not (step["candidate_preview_available"] or step["batches"] or direct or step["error"]):
+    if selected in inputs:
+        _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
+    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"]):
         st.caption("This step has no separate tool result.")
-        graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
-        params = (graph_node.get("data") or {}).get("params")
-        if params:
-            with st.expander("Recorded step settings"):
+    graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
+    params = (graph_node.get("data") or {}).get("params")
+    if params:
+        panel = st.expander("Recorded step settings", key=key + "-settings-" + selected, on_change="rerun")
+        if panel.open:
+            with panel:
                 render_result_details(st, params)

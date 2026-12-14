@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import sqlite3
 import sys
@@ -19,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from . import config, progress as job_progress, transport
+from .workstation_access import activity as _activity
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_value_text
 
@@ -28,6 +30,7 @@ _TOOL_LABELS = {
     "optimized_prediction": "Structure Prediction",
     "bindcraft": "BindCraft",
     "bindcraft2": "BindCraft2",
+    "turbocraft2": "TurboCraft2",
     "bindcraft2_generator": "BindCraft2 Generator",
     "boltzgen": "BoltzGen",
     "boltzgen_generator": "BoltzGen Generator",
@@ -145,7 +148,8 @@ def _request(path, token, payload=None, method="GET", **kwargs):
 
 def _is_bindcraft2_job(row):
     identity = " ".join(str(row.get(key) or "") for key in ("tool", "job_type", "workflow")).casefold()
-    return "bindcraft2" in identity.replace(" ", "") or "bindcraft 2" in identity
+    collapsed = identity.replace(" ", "")
+    return "bindcraft2" in collapsed or "turbocraft2" in collapsed
 
 
 def _row_progress(row):
@@ -337,7 +341,6 @@ def _entry_status(entry):
     return str(row.get("status") or "unknown").replace("_", " ").title()
 
 
-
 def _run_summary_csv(entries, projects, *, stale):
     """Keep the same grouping and ordering as the listing, across all pages."""
     from mn_molecular_design_studio.data_browser_table import table_csv
@@ -358,7 +361,6 @@ def _run_summary_csv(entries, projects, *, stale):
             "Snapshot": "Last synchronized" if stale else "Loaded",
         })
     return table_csv(records)
-
 
 
 def _campaign_wall_elapsed(members, *, now=None):
@@ -1325,9 +1327,8 @@ _BINDCRAFT2_RESULT_COLUMNS = (
 
 def _candidate_result_rows(candidates, tool=""):
     """Build a cross-tool result table, retaining BindCraft2's native metrics."""
-    is_bindcraft2 = "bindcraft2" in str(tool).casefold() or any(
-        isinstance(candidate, dict)
-        and "bindcraft2" in str(candidate.get("source_tool") or candidate.get("tool") or "").casefold()
+    is_bindcraft2 = _is_bindcraft2_job({"tool": tool}) or any(
+        isinstance(candidate, dict) and _is_bindcraft2_job({"tool": candidate.get("source_tool") or candidate.get("tool")})
         for candidate in candidates
     )
     metric_columns = (
@@ -1874,24 +1875,55 @@ def _cache(user_id, name):
     return config.home() / (name + "-" + safe + ".json")
 
 
+_LOG = logging.getLogger(__name__)
+
+
+def _check_catalog_page(page, expected=None):
+    if (not isinstance(page, dict) or not isinstance(page.get("items"), list)
+            or type(page.get("total")) is not int or page["total"] < len(page["items"])
+            or any(not isinstance(row, dict) for row in page["items"])):
+        raise transport.ClusterUnavailable("Invalid job catalog response.")
+    if expected is not None and (page["total"] != expected or not page["items"]):
+        raise transport.ClusterUnavailable("Job catalog changed during pagination.")
+
+
+def _check_complete_catalog(page):
+    _check_catalog_page(page)
+    ids = [row["cluster_job_id"] for row in page["items"] if row.get("cluster_job_id")]
+    if (len(page["items"]) != page["total"] or any(not isinstance(key, str) for key in ids)
+            or len(set(ids)) != len(ids)):
+        raise transport.ClusterUnavailable("Incomplete or overlapping job catalog pages.")
+
+
 def catalog(user, token, *, include_hidden=False):
+    """Replace the per-user offline copy only after receiving a complete listing."""
     path = _cache(user["id"], "catalog-cache-hidden" if include_hidden else "catalog-cache")
+    suffix = "&include_hidden=true" if include_hidden else ""
     try:
-        query = "?limit=1000" + ("&include_hidden=true" if include_hidden else "")
-        result = _request("/jobs" + query, token)
-        total = result["total"]
-        while len(result["items"]) < total:
-            page = _request(f"/jobs?limit=1000&offset={len(result['items'])}" + ("&include_hidden=true" if include_hidden else ""), token)
-            if not page["items"]:
-                break
+        page = _request("/jobs?limit=1000" + suffix, token)
+        _check_catalog_page(page)
+        result = {**page, "items": list(page["items"])}
+        while len(result["items"]) < result["total"]:
+            page = _request(f"/jobs?limit=1000&offset={len(result['items'])}" + suffix, token)
+            _check_catalog_page(page, result["total"])
             result["items"].extend(page["items"])
-        config.atomic_json(path, result)
-        return result, False
-    except transport.ClusterUnavailable:
+        _check_complete_catalog(result)
+    except (transport.ClusterUnavailable, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        _LOG.warning("Could not refresh the job catalog (%s). Checking the offline copy.", type(exc).__name__)
         try:
-            return json.loads(path.read_text()), True
-        except (FileNotFoundError, json.JSONDecodeError):
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            _check_complete_catalog(saved)
+            return saved, True
+        except (OSError, ValueError, transport.ClusterUnavailable) as cache_error:
+            _LOG.warning("No complete offline job catalog (%s). Showing local jobs.", type(cache_error).__name__)
             return {"items": [], "total": 0}, True
+    result["synchronized_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        config.atomic_json(path, result)
+    except OSError as exc:
+        _LOG.warning("Could not save the offline job catalog (%s).", type(exc).__name__)
+        result["cache_write_failed"] = True
+    return result, False
 
 
 def _refresh_results_snapshot(user, token, local_search):
@@ -1906,10 +1938,11 @@ def _refresh_results_snapshot(user, token, local_search):
             break
         local.extend(more)
     local_name = config.load()["name"]
+    local_id = config.identity()
     known = {(r.get("node_id"), r.get("task_group"), r.get("run_id")): i for i, r in enumerate(rows)}
     for row in local:
-        key = (config.identity(), row["task_group"], row["run_id"])
-        item = dict(row, node_id=config.identity(), node_name=local_name, availability="online")
+        key = (local_id, row["task_group"], row["run_id"])
+        item = dict(row, node_id=local_id, node_name=local_name, availability="online")
         if _is_bindcraft2_job(item):
             item["progress"] = _row_progress(item)
         if key in known:
@@ -1922,30 +1955,105 @@ def _refresh_results_snapshot(user, token, local_search):
     return {
         "items": rows,
         "stale": stale,
+        "synchronized_at": page.get("synchronized_at"),
+        "cache_write_failed": page.get("cache_write_failed", False),
+        "has_remote_snapshot": bool(page.get("synchronized_at") or page["items"]),
         "user_id": str(user.get("id") or ""),
         "refreshed_at": time.monotonic(),
     }
 
 
-def _gpu_counts(node):
+def _resource_report(node):
     snapshot = node.get("snapshot") if isinstance(node.get("snapshot"), dict) else {}
     resources = snapshot.get("resources") if isinstance(snapshot.get("resources"), dict) else {}
+    return snapshot, resources
+
+
+def _gpu_counts(node):
+    _, resources = _resource_report(node)
     detected = resources.get("gpus")
     free = resources.get("free_gpus")
+    paused = {str(g) for g in node.get("paused_gpu_ids", [])}
+    available = (sum(str(g.get("gpu_id", g.get("index"))) not in paused for g in free if isinstance(g, dict))
+                 if isinstance(free, list) else None)
     if isinstance(detected, list):
         if not isinstance(free, list):
             return len(detected), None, None
-        return len(detected), len(free), max(0, len(detected) - len(free))
+        return len(detected), available, max(0, len(detected) - len(free))
     if isinstance(free, list):
-        return None, len(free), None
+        return None, available, None
     return None, None, None
+
+
+def _workstation_issue(node):
+    """Explain why a reported free device is outside the current pool."""
+    snapshot, _ = _resource_report(node)
+    if node.get("disabled"):
+        return "Disabled"
+    if str(node.get("availability") or "").casefold() != "online":
+        return "Offline" if node.get("availability") == "offline" else "Connection unknown"
+    if node.get("pool_enabled") is False:
+        return "Paused by administrator"
+    if node.get("permitted") is False:
+        return "Restricted"
+    if node.get("access_current") is False:
+        return "Syncing access"
+    if snapshot.get("scheduler_online") is False:
+        return "Scheduler offline"
+    if snapshot.get("accept_jobs") is False:
+        return "New jobs paused"
+    return ""
+
+
+def _gpu_pool_summary(nodes, *, snapshot_current=True):
+    if not snapshot_current:
+        return "Cached workstation reports. Current GPU availability is unknown."
+    counts = [_gpu_counts(node) for node in nodes if not _workstation_issue(node)]
+    if not counts:
+        return "No current GPU pool report is available."
+    totals = [str(sum(values)) if None not in values else "unknown" for values in zip(*counts)]
+    return (f"{len(counts)} of {len(nodes)} workstations in the pool · "
+            f"{totals[0]} detected · {totals[1]} available · {totals[2]} allocated GPUs")
+
+
+def _workstation_rows(nodes):
+    rows = []
+    for node in nodes:
+        snapshot, resources = _resource_report(node)
+        issue = _workstation_issue(node)
+        detected, available, allocated = _gpu_counts(node)
+        rows.append({
+            "Workstation": config.display_name(str(node.get("name") or node.get("id") or "Unknown")),
+            "Connection": node.get("availability") or "unknown",
+            "Activity": _activity(node), "Active jobs": node.get("active_jobs"),
+            "Your access": issue or "Allowed",
+            "Policy": "Updating" if node.get("access_current") is False else "Current",
+            "Scheduler": {True: "Online", False: "Offline"}.get(snapshot.get("scheduler_online"), "Not reported"),
+            "Studio revision": str(snapshot.get("code_revision") or "")[:12] or "Not reported",
+            "Detected GPUs": detected, "Available GPUs": None if issue else available,
+            "Allocated GPUs": None if issue else allocated,
+            "Paused GPUs": ", ".join(str(i) for i in node.get("paused_gpu_ids", [])) or "—",
+            "Free CPU threads": None if issue else resources.get("cpu_free"),
+            "System load (1 min)": resources.get("host_load_1m") if node.get("availability") == "online" else None,
+            "Accepts jobs": snapshot.get("accept_jobs"), "Last seen": node.get("last_seen_at"),
+        })
+    return rows
+
+
+def _show_revision_notice(nodes):
+    revisions = set()
+    for node in nodes:
+        snapshot, _ = _resource_report(node)
+        if not _workstation_issue(node) and snapshot.get("code_revision"):
+            revisions.add(str(snapshot["code_revision"]))
+    if len(revisions) > 1:
+        st.warning("Online workstations report different Studio revisions. Jobs that require a matching revision may wait.")
 
 
 def _gpu_inventory_rows(nodes, *, snapshot_current=True):
     rows = []
     for node in nodes:
-        snapshot = node.get("snapshot") if isinstance(node.get("snapshot"), dict) else {}
-        resources = snapshot.get("resources") if isinstance(snapshot.get("resources"), dict) else {}
+        _, resources = _resource_report(node)
         detected = resources.get("gpus")
         free = resources.get("free_gpus")
         free_known = isinstance(free, list)
@@ -1955,22 +2063,39 @@ def _gpu_inventory_rows(nodes, *, snapshot_current=True):
             str(gpu.get("gpu_id", gpu.get("index")))
             for gpu in free if isinstance(gpu, dict) and gpu.get("gpu_id", gpu.get("index")) is not None
         }
-        is_online = snapshot_current and str(node.get("availability") or "").casefold() == "online"
+        issue = _workstation_issue(node)
+        is_online = snapshot_current and not issue
         for gpu in devices:
             if not isinstance(gpu, dict):
                 continue
             device_id = str(gpu.get("gpu_id") if gpu.get("gpu_id") is not None else gpu.get("index", "—"))
             available = device_id in free_ids
-            if not free_known:
+            load = gpu.get("utilization_percent")
+            current = snapshot_current and node.get("availability") == "online"
+            usage = f"{load:.0f}%" if current and isinstance(load, (int, float)) and 0 <= load <= 100 else "—"
+            paused = node.get("pool_enabled") is False or device_id in {str(i) for i in node.get("paused_gpu_ids", [])}
+            if paused and snapshot_current:
+                if node.get("availability") != "online" or not free_known:
+                    state = "Paused · status unknown"
+                elif node.get("access_current") is False:
+                    state = "Pause pending sync"
+                else:
+                    state = "Paused · no reservation" if available else "Draining · still allocated"
+            elif not free_known:
                 state = "Allocation status not reported" if is_online else "Last reported allocation status unavailable"
             elif is_online:
                 state = "Available now" if available else "Allocated now"
+                if available and usage != "—" and load >= 10:
+                    state = "In use · no reservation"
+            elif snapshot_current and issue in {"Disabled", "New jobs paused", "Scheduler offline"}:
+                state = issue
             else:
                 state = "Last reported available" if available else "Last reported allocated"
             rows.append({
                 "Workstation": config.display_name(str(node.get("name") or node.get("id") or "Unknown")),
                 "Device": device_id,
                 "Model": str(gpu.get("name") or gpu.get("model") or "GPU model not reported"),
+                "GPU use": usage,
                 "Scheduler state": state,
                 "Connection": str(node.get("availability") or "unknown").title(),
                 "Resource snapshot": str(node.get("last_seen_at") or "Not timestamped"),
@@ -1997,84 +2122,204 @@ def _cached_execution_nodes(user_id):
 def execution_selector(user, token, *, refresh_nodes=True):
     if not config.enabled():
         return
-    settings = config.load()
-    user_id = str(user["id"])
+    st.session_state.pop("cluster-placement", None)
+    with st.sidebar:
+        _live_pool(str(user["id"]), token, refresh_nodes)
+
+
+@st.fragment(run_every="15s")
+def _live_pool(user_id, token, refresh_nodes):
     session_key = f"cluster-nodes-snapshot:{user_id}"
+    checked = session_key + ":checked"
+    now = time.monotonic()
+    manual = st.button("Refresh workstation list", key="cluster-refresh-nodes")
+    # Keep browsing responsive on the first render. A fragment tick will fetch
+    # a fresh report even if the user never clicks the refresh button.
     if not refresh_nodes:
-        refresh_nodes = st.sidebar.button("Refresh workstation list", key="cluster-refresh-nodes")
-    snapshot_current = bool(refresh_nodes)
-    if refresh_nodes:
+        st.session_state.setdefault(checked, now)
+    due = now - st.session_state.get(checked, -100) >= 12
+    if manual or due:
+        st.session_state[checked] = now
         try:
-            nodes = _request("/nodes", token)["nodes"]
+            nodes = _request("/nodes", token, timeout=3)["nodes"]
             if not isinstance(nodes, list):
-                raise ValueError("Coordinator returned an invalid workstation list")
+                raise ValueError("Invalid workstation list")
             st.session_state[session_key] = nodes
-            config.atomic_json(_cache(user_id, "nodes-cache"), {"nodes": nodes})
-        except (transport.ClusterUnavailable, ValueError, KeyError):
-            snapshot_current = False
-            nodes = _cached_execution_nodes(user_id)
+            st.session_state[session_key + ":fresh"] = True
+            try:
+                config.atomic_json(_cache(user_id, "nodes-cache"), {"nodes": nodes})
+            except OSError:
+                logging.getLogger(__name__).debug("Cannot cache workstation reports", exc_info=True)
+        except (transport.ClusterUnavailable, ValueError, KeyError, TypeError):
+            st.session_state[session_key + ":fresh"] = False
+    snapshot_current = st.session_state.get(session_key + ":fresh", False)
+    nodes = [node for node in _cached_execution_nodes(user_id) if isinstance(node, dict)]
+    st.caption("Studio assigns jobs automatically · refreshes every 15 s")
+    if not nodes:
+        st.caption("No saved workstation list yet. Waiting for reports.")
     else:
-        snapshot_current = False
-        nodes = _cached_execution_nodes(user_id)
-    names = {}
-    for node in nodes:
-        if not isinstance(node, dict) or not node.get("id") or not node.get("name") or node["id"] == config.identity():
-            continue
-        availability = str(node.get("availability") or "unknown")
-        if not snapshot_current:
-            availability = f"last reported {availability}"
-        names[node["id"]] = f"{config.display_name(node['name'])} · {availability}"
-    options = ["auto", "local", *names]
-    if st.session_state.get("cluster-placement") not in options:
-        st.session_state["cluster-placement"] = settings["default_placement"]
-    st.sidebar.selectbox("Run new jobs on", options, format_func=lambda value: {"auto": "Automatic · available workstation", "local": "This workstation"}.get(value, names.get(value, value)), key="cluster-placement")
-    st.sidebar.caption(f"This workstation: {config.display_name(settings['name'])}")
-    if not refresh_nodes and not nodes:
-        st.sidebar.caption("No saved workstation list yet. Refresh it here when you need to choose a remote workstation.")
-    if nodes:
-        with st.sidebar.expander("Workstation resources"):
-            pool_counts = [_gpu_counts(node) for node in nodes]
-            pool_detected = sum(item[0] or 0 for item in pool_counts) if all(item[0] is not None for item in pool_counts) else None
-            pool_available = sum(item[1] for item in pool_counts) if all(item[1] is not None for item in pool_counts) else None
-            pool_allocated = sum(item[2] or 0 for item in pool_counts) if all(item[2] is not None for item in pool_counts) else None
-            pool_age = "current coordinator response" if snapshot_current else "cached workstation snapshots"
-            detected_text = str(pool_detected) if pool_detected is not None else "total not reported"
-            available_text = str(pool_available) if pool_available is not None else "available count not reported"
-            allocated_text = str(pool_allocated) if pool_allocated is not None else "allocated count not reported"
-            st.caption(f"Pool snapshot ({pool_age}): {detected_text} detected · {available_text} · {allocated_text} GPUs.")
+        eligible = [n for n in nodes if not _workstation_issue(n)]
+        idle = sum(_activity(n) == "Idle" for n in eligible)
+        busy = sum(_activity(n) == "Busy" for n in eligible)
+        label = f"{idle} idle · {busy} busy" if snapshot_current else "Status unavailable"
+        with st.expander("Workstations · " + label):
+            st.caption(_gpu_pool_summary(nodes, snapshot_current=snapshot_current))
+            if snapshot_current:
+                _show_revision_notice(nodes)
             for node in nodes:
-                snapshot = node.get("snapshot") if isinstance(node.get("snapshot"), dict) else {}
-                resource = snapshot.get("resources") if isinstance(snapshot.get("resources"), dict) else {}
-                st.write(f"**{config.display_name(node.get('name') or node.get('id') or 'Unknown')}** · {node.get('availability', 'unknown')}")
-                detected = resource.get("gpus")
-                free = resource.get("free_gpus")
-                if isinstance(free, list):
-                    gpu_summary = f"{len(free)} free GPUs available"
-                else:
-                    free = []
-                    gpu_summary = "GPU availability/allocations not reported"
-                if isinstance(detected, list) and isinstance(resource.get("free_gpus"), list):
-                    gpu_summary += f" · {len(detected)} detected · {max(0, len(detected) - len(free))} allocated"
-                elif isinstance(detected, list):
-                    gpu_summary += f" · {len(detected)} detected"
-                else:
-                    gpu_summary += " · total inventory not reported"
-                if not snapshot_current:
-                    gpu_summary += " (cached report)"
-                st.caption(f"{gpu_summary} · {resource.get('cpu_free', 0)} free CPU threads · {resource.get('ram_available_gb', 0):.0f} GB RAM available")
+                snapshot, resource = _resource_report(node)
+                name = config.display_name(node.get("name") or node.get("id") or "Unknown")
+                status = (_workstation_issue(node) or _activity(node)) if snapshot_current else node.get("availability", "unknown")
+                st.write(f"**{name}** · {status}" if snapshot_current else f"**{name}** · Last reported {status.lower()}")
+                detected, free, allocated = _gpu_counts(node)
+                report = []
+                if not snapshot_current or _workstation_issue(node):
+                    report.append("Last report")
+                report.append(f"{free} free GPUs" if free is not None else "Free GPU count unknown")
+                if detected is not None:
+                    report.append(f"{detected} detected")
+                if allocated is not None:
+                    report.append(f"{allocated} allocated")
+                if resource.get("cpu_free") is not None:
+                    report.append(f"{resource['cpu_free']} free CPU threads")
+                if isinstance(resource.get("ram_available_gb"), (int, float)):
+                    report.append(f"{resource['ram_available_gb']:.0f} GB RAM available")
+                if revision := snapshot.get("code_revision"):
+                    report.append(f"Studio {str(revision)[:12]}")
+                st.caption(" · ".join(report))
                 for gpu_row in _gpu_inventory_rows([node], snapshot_current=snapshot_current):
-                    st.caption(f"GPU {gpu_row['Device']} · {gpu_row['Model']} · {gpu_row['Scheduler state']}")
+                    usage = "" if gpu_row["GPU use"] == "—" else f" · {gpu_row['GPU use']} load"
+                    st.caption(f"GPU {gpu_row['Device']} · {gpu_row['Model']}{usage} · {gpu_row['Scheduler state']}")
+
+
+@st.fragment(run_every="15s")
+def _live_inventory(token):
+    try:
+        nodes = [n for n in _request("/nodes", token, timeout=4)["nodes"] if isinstance(n, dict)]
+    except (transport.ClusterUnavailable, ValueError, KeyError, TypeError) as exc:
+        st.warning(f"Live workstation status unavailable. {exc}")
+        return
+    _show_revision_notice(nodes)
+    st.caption("Updates every 15 seconds. Busy indicates active work, reserved capacity, GPU use of at least 10% "
+               "or a one-minute system load of at least 0.8 per CPU thread. Busy computers may still have free slots.")
+    st.dataframe(pd.DataFrame(_workstation_rows(nodes)), hide_index=True, width="stretch")
+    with st.expander("GPU inventory", expanded=True):
+        st.caption(_gpu_pool_summary(nodes))
+        st.caption("Available counts exclude reservations and pauses. GPU use also reflects work outside Studio.")
+        gpu_rows = _gpu_inventory_rows(nodes)
+        if gpu_rows:
+            st.dataframe(gpu_rows, hide_index=True, width="stretch")
+        else:
+            st.info("No GPU inventory has been reported.")
+
+
+def _access_editor(user, token):
+    st.subheader("Workstation access")
+    st.caption("Turn off a computer or pause individual GPUs, then save. Running jobs finish. "
+               "Unclaimed automatic jobs can use other compatible computers. Work already queued locally, "
+               "or tied to specific files or devices, may wait.")
+    key = "access-editor:" + str(user["id"])
+    if st.session_state.pop(key + ":saved", False):
+        st.success("Access saved. Connected computers update at their next heartbeat.")
+    if st.button("Reload saved access", key=key + ":reload", icon=":material/refresh:",
+                 help="Discard unsaved group and computer edits and reload the account list."):
+        st.session_state.pop(key, None)
+    if key not in st.session_state:
+        try:
+            response = _request("/workstation-access", token, timeout=5)
+            if not all(field in response for field in ("accounts", "computers", "groups", "revision")):
+                raise ValueError("The workstation API needs an update.")
+            st.session_state[key] = dict(response, nonce=uuid.uuid4().hex)
+        except (transport.ClusterUnavailable, ValueError, TypeError) as exc:
+            st.warning(f"Cannot load workstation access. {exc}")
+            return
+    saved = st.session_state[key]
+    prefix = "ws:" + saved["nonce"]
+    groups = saved["groups"]
+    accounts = {u["id"]: u["username"] for u in saved["accounts"] if not u.get("disabled")}
+    st.markdown("**User groups**")
+    name_col, add_col = st.columns([3, 1], vertical_alignment="bottom")
+    new = name_col.text_input("New group name", max_chars=60, placeholder="Students", key=prefix + "new").strip()
+    if add_col.button("Add group", key=prefix + "add"):
+        if not new or new.casefold() in {name.casefold() for name in groups}:
+            st.warning("Enter a unique group name.")
+        else:
+            groups[new] = []
+    members = {}
+    for index, (name, ids) in enumerate(groups.items()):
+        left, right = st.columns([3, 1], vertical_alignment="bottom")
+        members[name] = left.multiselect(
+            f"Members of {name}", list(accounts), default=[uid for uid in ids if uid in accounts],
+            format_func=accounts.get, key=f"{prefix}:members:{index}")
+        if right.checkbox("Remove group", key=f"{prefix}:remove:{index}"):
+            members.pop(name)
+    st.markdown("**Computers**")
+    st.caption("Group restrictions include administrators. After the first save, newly enrolled PCs stay paused until enabled here.")
+    rules = {}
+    invalid = False
+    for node in saved["computers"]:
+        node_id = node["id"]
+        label = config.display_name(node["name"])
+        with st.container(border=True):
+            left, right = st.columns([1, 2], vertical_alignment="center")
+            enabled = left.toggle(f"Use {label}", value=node["enabled"], key=prefix + node_id)
+            selected = node["groups"]
+            limited = right.radio(f"Access to {label}", ("All users", "Selected groups"),
+                                  index=int(selected is not None), horizontal=True, key=prefix + "limit:" + node_id)
+            allowed = None
+            if limited == "Selected groups":
+                allowed = st.multiselect(f"Groups allowed on {label}", list(members),
+                                         default=[g for g in (selected or []) if g in members],
+                                         key=prefix + "groups:" + node_id)
+                if enabled and not allowed:
+                    st.warning("Select a group or pause this computer.")
+                    invalid = True
+            paused = node.get("paused_gpu_ids", [])
+            devices = {d["id"]: d["name"] for d in node.get("devices", [])}
+            for slot in paused:
+                devices.setdefault(slot, "Last reported")
+            if devices:
+                paused = st.multiselect(
+                    f"Pause GPUs on {label}", sorted(devices), default=paused,
+                    format_func=lambda slot, names=devices: f"GPU {slot} · {names[slot]}".rstrip(" ·"),
+                    key=prefix + "pause:" + node_id, placeholder="No GPUs paused",
+                    help="These GPU indices are set aside for other work. Remove a GPU from this list to resume it. "
+                         "Check GPU inventory for pending sync or running allocations before using a device.")
+            rules[node_id] = {"enabled": enabled, "groups": allowed, "paused_gpu_ids": sorted(paused)}
+    if not rules:
+        st.info("Enroll a workstation to configure its access.")
+        return
+    if not any(r["enabled"] for r in rules.values()):
+        st.warning("Saving will pause new work on every computer.")
+    if st.button("Save workstation access", type="primary", disabled=invalid, key=prefix + "apply"):
+        try:
+            _request("/workstation-access", token, {"revision": saved["revision"], "groups": members, "rules": rules},
+                     method="PUT")
+        except (ValueError, transport.ClusterUnavailable) as exc:
+            st.error(str(exc))
+        else:
+            del st.session_state[key]
+            st.session_state[key + ":saved"] = True
+            st.rerun()
 
 
 def settings(user, token):
     st.subheader("Workstations")
     current = config.load()
-    st.caption("Share the job catalog and send new work to available workstations. Molecular Database records can also sync between trusted peers; scientific result files stay on their execution machine.")
+    st.caption("Studio uses enrolled computers and keeps result files on the computer that produced them.")
     if user.get("role") != "admin":
         st.write(f"{current['name']} · {current['mode']}")
         st.caption("Molecular Database sharing is enabled." if current.get("share_molecular_database", True)
                    else "Molecular Database sharing is disabled on this workstation.")
         return
+    if current["mode"] != "disabled":
+        _live_inventory(token)
+        _access_editor(user, token)
+    with st.expander("Connection and local settings", expanded=current["mode"] == "disabled"):
+        _connection_settings(current, token)
+
+
+def _connection_settings(current, token):
     modes = ["disabled", "peer", "coordinator", "worker"]
     mode = st.selectbox("Workstation connection", modes, index=modes.index(current["mode"]),
                         format_func=lambda v: {"disabled": "Standalone", "peer": "Independent workstations", "coordinator": "Coordinator (legacy)", "worker": "Connected workstation (legacy)"}[v], key="cluster-settings-mode")
@@ -2083,7 +2328,8 @@ def settings(user, token):
         st.session_state[name_key] = config.display_name(current["name"])
     name = st.text_input("Workstation name", value=config.display_name(current["name"]), key=name_key)
     address = st.text_input("Local API address" if mode == "peer" else "Coordinator API address", value=current["coordinator_url"] or "http://127.0.0.1:8766", key="cluster-settings-url")
-    accept = st.checkbox("Accept new jobs on this workstation", value=current["accept_jobs"], key="cluster-settings-accept")
+    accept = st.checkbox("Accept new jobs on this workstation", value=current["accept_jobs"], key="cluster-settings-accept",
+                         help="This local switch can also pause admissions. Enabling it never overrides group restrictions.")
     share_database = st.checkbox(
         "Share molecular Database records with trusted peers",
         value=current.get("share_molecular_database", True),
@@ -2106,11 +2352,11 @@ def settings(user, token):
                 changes.update(node_token=enrollment["node_token"], default_placement="auto")
             config.save(changes)
             restart_required = any(changes[key] != current.get(key) for key in changes
-                                   if key != "share_molecular_database")
+                                   if key not in {"share_molecular_database", "accept_jobs"})
             st.success(
                 "Workstation settings saved. Start or restart the API and agent services to apply connection changes."
                 if restart_required else
-                "Settings saved. Molecular Database sharing takes effect on the next peer sync."
+                "Settings saved. Local admission updates on the next heartbeat. Database sharing updates on the next peer sync."
             )
         except (ValueError, OSError) as exc:
             st.error(str(exc))
@@ -2119,31 +2365,6 @@ def settings(user, token):
         st.caption("The background agent publishes resources and accepts work while the browser interface is closed.")
     if current["mode"] == "disabled":
         return
-    try:
-        nodes = _request("/nodes", token)["nodes"]
-        st.dataframe(pd.DataFrame([{"Workstation": config.display_name(n["name"]), "Connection": n["availability"], "Last seen": n["last_seen_at"],
-                                   "Detected GPUs": _gpu_counts(n)[0],
-                                   "Available GPUs": _gpu_counts(n)[1],
-                                   "Allocated GPUs": _gpu_counts(n)[2],
-                                   "Free CPU threads": n["snapshot"].get("resources", {}).get("cpu_free"),
-                                   "Accepts jobs": n["snapshot"].get("accept_jobs", False)} for n in nodes]), hide_index=True, use_container_width=True)
-        with st.expander("GPU inventory", expanded=True):
-            counts = [_gpu_counts(node) for node in nodes]
-            total_detected = sum(item[0] or 0 for item in counts) if all(item[0] is not None for item in counts) else None
-            total_available = sum(item[1] for item in counts) if all(item[1] is not None for item in counts) else None
-            total_allocated = sum(item[2] or 0 for item in counts) if all(item[2] is not None for item in counts) else None
-            detected_label = str(total_detected) if total_detected is not None else "Not reported"
-            available_label = str(total_available) if total_available is not None else "Not reported"
-            allocated_label = str(total_allocated) if total_allocated is not None else "Not reported"
-            st.caption(f"Latest workstation snapshots: {detected_label} detected · {available_label} available · {allocated_label} allocated GPUs.")
-            gpu_rows = _gpu_inventory_rows(nodes)
-            if gpu_rows:
-                st.caption("Available means unreserved in the latest scheduler snapshot. Offline workstations show their last reported state.")
-                st.dataframe(gpu_rows, hide_index=True, use_container_width=True)
-            else:
-                st.info("GPU inventory has not been reported by the connected workstations.")
-    except (transport.ClusterUnavailable, ValueError) as exc:
-        st.info(str(exc))
     if current["mode"] == "peer":
         st.caption("Accounts and projects are stored locally and synchronized with trusted workstations. Each machine remains usable when the others are offline.")
         from .replication import Replica
@@ -2189,6 +2410,9 @@ def _rerun_results_app():
 
 
 def _render_runs_content(user, token, local_search, *, elapsed_label=None, elapsed_since=None, submit=None):
+    from collections import Counter
+    from mn_molecular_design_studio.run_listing_ui import clear_filters, status_summary
+
     if st.session_state.pop("cluster-results-reset-selection", False):
         for key in list(st.session_state):
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):
@@ -2256,11 +2480,19 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             if snapshot is None:
                 st.error(f"Could not load jobs: {exc}")
                 return
-            st.error(f"Refresh failed; showing the last loaded jobs. {exc}")
+            snapshot = {**snapshot, "stale": True}
+            st.session_state["cluster-results-catalog-snapshot"] = snapshot
+            st.error(f"Refresh failed. Showing the last loaded jobs. {exc}")
     rows = list(snapshot.get("items") or [])
     stale = bool(snapshot.get("stale"))
-    if stale:
-        st.info("Coordinator unavailable. Showing the last synchronized catalog and current local jobs. Remote status is last known.")
+    if stale and not snapshot.get("has_remote_snapshot", True):
+        st.warning("No complete workstation report is available. Only local jobs are shown.")
+    elif stale:
+        st.info("The workstation refresh was incomplete. Remote job statuses are from the last successful refresh.")
+    if synced := snapshot.get("synchronized_at"):
+        st.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
+    if snapshot.get("cache_write_failed"):
+        st.warning("The current job list could not be saved for offline use.")
     show_removed = st.toggle("Show removed jobs", key="cluster-results-show-removed")
     old_has_active = bool(st.session_state.get("cluster-results-has-active-jobs", False))
     active_statuses = {
@@ -2290,7 +2522,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     controls = st.columns([0.38, 0.21, 0.21] if view == "Calendar" else [0.38, 0.21, 0.21, 0.20])
     search_col, machine_col, status_col = controls[:3]
     query = search_col.text_input("Search runs", placeholder="Name, engine, or run ID", key="cluster-results-query",
-                                 persist_state="session").casefold()
+                                 persist_state="session").strip().casefold()
     names = {r.get("node_id"): config.display_name(r.get("node_name") or "Not assigned") for r in rows if r.get("node_id")}
     machine = machine_col.selectbox("Workstation", ["", *names], format_func=lambda v: names.get(v, "All workstations"),
                                   key="cluster-results-machine", persist_state="session")
@@ -2356,6 +2588,8 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         key="cluster-results-project",
         persist_state="session",
     )
+    if query or project or machine or statuses:
+        st.button("Clear filters", key="cluster-results-clear-filters", on_click=clear_filters, kwargs={"cluster": True})
     filters_key = (query, machine, project, tuple(sorted(statuses)), sort_by, show_removed,
                    group_pipeline_runs, group_campaign_batches)
     if st.session_state.get("cluster-results-filter-state") != filters_key:
@@ -2493,11 +2727,16 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     campaign_count = sum(entry["kind"] == "campaign" for entry in display_entries)
     if campaign_count:
         caption += f" {campaign_count} result collection{'s' if campaign_count != 1 else ''}."
+    if statuses or machine or query:
+        caption += " A matching job includes its whole run. Counts show the run status."
     st.caption(caption)
     if display_entries:
-        st.download_button("Run summary CSV", lambda: _run_summary_csv(display_entries, project_names, stale=stale),
-                           file_name="run-summary.csv", mime="text/csv", key="cluster-results-summary-csv",
-                           on_click="ignore", help="Download all matching runs across pages, including job references.")
+        summary, download = st.columns([3, 1], vertical_alignment="center")
+        with summary:
+            status_summary(Counter(_entry_status(entry) for entry in display_entries))
+        download.download_button("Run summary CSV", lambda: _run_summary_csv(display_entries, project_names, stale=stale),
+                                 file_name="run-summary.csv", mime="text/csv", key="cluster-results-summary-csv",
+                                 on_click="ignore", help="Download all matching runs across pages, including job references.")
     page_size_col, page_col, range_col = st.columns([0.24, 0.24, 0.52], vertical_alignment="bottom")
     page_size = page_size_col.selectbox("Entries per page", [25, 50, 100], index=1, key="cluster-results-page-size")
     page_size_key = "cluster-results-page-size-last"
@@ -2845,8 +3084,8 @@ def render_job(reference, user, token, submit):
         st.info("The saved job record remains available. Full files and live analysis will be available when the owning workstation reconnects.")
     if row.get("wait_reason"):
         st.info(row["wait_reason"])
-    if row.get("error"):
-        st.error(row["error"])
+    from mn_molecular_design_studio.tool_presets_ui import result_guide
+    result_guide(row.get("status"), row.get("error"), remote=True)
     transfer = row.get("library_transfer")
     if transfer:
         transferred = int(transfer.get("transferred_bytes") or 0)
@@ -2996,8 +3235,9 @@ def render_job(reference, user, token, submit):
                 if "rfpeptides" in tool:
                     st.info("RFpeptides generated cyclic peptide backbones. It does not design amino-acid sequences; run ProteinMPNN or another sequence-design tool as a follow-up.")
                 rows = _candidate_result_rows(candidates, tool=tool)
-                if "bindcraft2" in tool:
-                    st.caption("The table includes BindCraft2's ranked confidence, interface, clash, and developability metrics. Scroll horizontally to see all columns.")
+                is_bindcraft2 = _is_bindcraft2_job(job_identity)
+                if is_bindcraft2:
+                    st.caption("Scroll horizontally to see the ranked confidence, interface, clash, and developability metrics.")
                 st.dataframe(
                     pd.DataFrame(rows),
                     hide_index=True,
@@ -3006,7 +3246,7 @@ def render_job(reference, user, token, submit):
                     column_config={"Sequence": st.column_config.TextColumn(width="large")},
                 )
                 parameter_rows, filter_rows = ([], [])
-                if "bindcraft2" in tool:
+                if is_bindcraft2:
                     parameter_rows, filter_rows = _bindcraft2_run_parameter_rows(data)
                 requested_candidate = st.session_state.pop(f"cluster-candidate-default-{jid}", None)
                 default_candidate_index = next(
@@ -3083,7 +3323,7 @@ def render_job(reference, user, token, submit):
                                         representation_type="cartoon",
                                     )]
                                     overlay_key = None
-                                    if "bindcraft2" in tool:
+                                    if is_bindcraft2:
                                         candidate_token = hashlib.sha256(candidate_key.encode()).hexdigest()[:12]
                                         overlay_key = f"cluster-bc2-overlay-{jid}-{candidate_token}"
                                         if st.checkbox(
@@ -3249,7 +3489,7 @@ def render_job(reference, user, token, submit):
                 parameters = {"require_monomer_success": False, "recycling_steps": st.number_input("Recycles", 1, 20, 3, key="cluster-recycles-" + jid),
                               "sampling_steps": st.number_input("Sampling steps", 1, 1000, 200, key="cluster-steps-" + jid),
                               "diffusion_samples": st.number_input("Samples", 1, 20, 1, key="cluster-samples-" + jid)}
-            if st.button("Queue on " + config.display_name(row.get("node_name") or "owning workstation"), type="primary", key="cluster-next-" + jid):
+            if st.button("Queue using source data", type="primary", key="cluster-next-" + jid):
                 result = submit("/api/v1/workflows", {"schema_version": 1, "workflow": workflow, "parameters": parameters,
                                                      "project_id": row["project_id"], "source_job": "cluster:" + jid,
                                                      "execution": {"placement": "auto", "idempotency_key": str(uuid.uuid4())}})

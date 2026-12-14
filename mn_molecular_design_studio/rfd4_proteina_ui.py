@@ -107,9 +107,10 @@ def _load_example_inputs(example: str, owner_id: str) -> None:
     st.session_state["rfd4-example-loaded-notice"] = notice
 
 
-def render_setup(schema: dict, *, owner_id: str, project_selector, submit, folding=False) -> None:
+def render_setup(schema: dict, *, owner_id: str, project_selector, submit, folding=False, cuda=False, generation_only=False) -> None:
     with st.container(key="rfd4-surface"):
-        _render_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit, folding=folding)
+        _render_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit,
+                        folding=folding, cuda=cuda, generation_only=generation_only)
 
 
 def _retain_pill_choice(key,default):
@@ -248,7 +249,7 @@ def _residues(title,path,chains,key):
     return value
 
 
-def _optional(task,o,p,path,chains,folding,*,condition_spec=False):
+def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
     antibody=task in ('nanobody','antibody','tcr')
     design_type=o.get('score_design_type',task)
     if task=='score_structures':
@@ -297,7 +298,7 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False):
                 for key,title in [('helix_residues','Helix Residues'),('strand_residues','Strand Residues'),('loop_residues','Loop Residues')]:o[key]=_residues(title,path,chains,'rfd4-'+key)
         o['sampling_effort']=_pills('Sampling Effort',['Fast','Balanced','Thorough'],'Balanced',key='rfd4-effort-'+task)
         p['nsteps']=st.number_input('Sampling Steps',60,120,60,key='rfd4-steps-'+task)
-        if task!='rna_design' and not folding:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
+        if task!='rna_design' and not folding and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
         o['deterministic']=st.checkbox('Deterministic Sampling',key='rfd4-deterministic-'+task)
         o['backbone_noise']=st.number_input('Backbone Noise',.01,1.5,1.,key='rfd4-bbnoise-'+task)
         o['latent_noise']=st.number_input('Latent Noise',.01,5.,1.,key='rfd4-latnoise-'+task)
@@ -310,9 +311,9 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False):
         if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):
             o['favor_amino_acids']={r['amino_acid']:r['probability'] for r in _objects('Favor Amino Acids','rfd4-favor-'+task,'favor')}
         if not folding:
-            o['cluster']=st.checkbox('Cluster Designs',key='rfd4-cluster-'+task)
+            if not cuda:o['cluster']=st.checkbox('Cluster Designs',key='rfd4-cluster-'+task)
             o['filter_conditions']=st.checkbox('Drop Designs That Break Conditions',value=True,key='rfd4-filter-'+task)
-            if task not in ('antibody','tcr','rna_design',inputs.CYCLIC_TASK):o['refold']=st.checkbox('Check Designs by Refolding',value=True,key='rfd4-refold-'+task)
+            if not cuda and task not in ('antibody','tcr','rna_design',inputs.CYCLIC_TASK):o['refold']=st.checkbox('Check Designs by Refolding',value=True,key='rfd4-refold-'+task)
             else:o['refold']=False
     if o.get('refold'):
         fields=[]
@@ -321,12 +322,12 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False):
         if design_type in ('unconditional','small_molecule_binder','enzyme','motif_scaffolding'):fields.append(('refold_backbone_rmsd_limit','Refold Backbone RMSD Limit'))
         if design_type in ('enzyme','motif_scaffolding'):fields.append(('motif_rmsd_limit','Motif RMSD Limit'))
         for key,label in fields:o[key]=st.number_input(label,.1,30.,value=None,placeholder="Authors' limit",key='rfd4-'+key+'-'+task)
-    if task in ('protein_binder','small_molecule_binder','dna_binder'):
+    if not cuda and task in ('protein_binder','small_molecule_binder','dna_binder'):
         o['apo']=st.checkbox('Check Binders Fold Alone',key='rfd4-apo-'+task)
-    if task in ('protein_binder','small_molecule_binder'):
+    if not cuda and task in ('protein_binder','small_molecule_binder'):
         o['energy']=st.checkbox('Score Interface Energy',key='rfd4-energy-'+task)
-    if task not in ('antibody','tcr','rna_design','score_structures') and not folding:o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
-    if task!='score_structures':o['save_trajectory']=st.checkbox('Save Trajectory',key='rfd4-trajectory-'+task)
+    if not cuda and task not in ('antibody','tcr','rna_design','score_structures') and not folding:o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
+    if not cuda and task!='score_structures':o['save_trajectory']=st.checkbox('Save Trajectory',key='rfd4-trajectory-'+task)
     if o.get('refold') or o.get('apo') or o.get('reward_search')=='Best by refolding':
         from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
         engines=compatible_engines(design_type)
@@ -335,13 +336,16 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False):
         if o['folding_engine']=='alphafold3':o['accept_alphafold3_terms']=st.checkbox('Accept official AlphaFold3 weight terms')
 
 
-def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False):
+def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False,cuda=False,generation_only=False):
     if st.button('← Back to All tools',key='rfd4-back'):
         st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
     title='RFD4-Proteina Structure Prediction' if folding else 'RFD4-Proteina'
+    if cuda:
+        title=inputs.CUDA_FOLDING_LABEL if folding else inputs.GENERATION_ONLY_LABEL if generation_only else inputs.CUDA_LABEL
     render_tool_header(
-        title, "Generates protein structure and sequence together, from scratch or around a target, motif or ligand.",
-        metadata=("Structure prediction" if folding else "Protein design") + " · v0.0.3",
+        title, "Predict protein structures with RFD4 while keeping the input sequences fixed." if folding else
+        "Generates protein structure and sequence together, from scratch or around a target, motif or ligand.",
+        metadata=("Structure prediction" if folding else "Protein design") + (" · CUDA" if cuda else " · v0.0.3"),
         links=(("Source code", "https://github.com/RosettaCommons/RFD4-Proteina"), ("Paper", "https://rfd4-proteina.org/")),
     )
     for col,label,text in zip(st.columns([1,1,1,.8]),['Show Outputs','Show Settings','API Docs','Details'],[
@@ -355,7 +359,10 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     job_name=a.text_input('Job Name',value='rfd4-structure-prediction' if folding else 'rfd4-proteina-design',key='rfd4-job-name')
     with b:project_id=project_selector('rfd4-fold' if folding else 'rfd4-proteina')
     task_labels={**inputs.TASKS,**{key:value['label'] for key,value in PREVIEW_TASKS.items()}}
-    task='existing_structure' if folding else _pills('Design Task',list(task_labels),'protein_binder',key='rfd4-task-pills',labels=task_labels)
+    if cuda:
+        task_labels = {key: label for key, label in task_labels.items() if key not in inputs.CUDA_TASKS_EXCLUDED}
+    task_key = 'rfd4-cuda-task-pills' if cuda else 'rfd4-task-pills'
+    task='existing_structure' if folding else _pills('Design Task',list(task_labels),'protein_binder',key=task_key,labels=task_labels)
     preview_task=task in PREVIEW_TASKS
     if not folding:
         st.markdown(PREVIEW_TASKS[task]['description'] if preview_task else inputs.TASK_HELP[task])
@@ -478,16 +485,20 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
             'internal GPU dataloader batch size.'
         ),
     )
-    if task=='protein_binder':
+    if task=='protein_binder' and not cuda:
         p['avoid_structures']=_source(owner_id,key='rfd4-avoid',label='Structures to Avoid',multiple=True)
         p['also_bind_structures']=_source(owner_id,key='rfd4-alsobind',label='Structures to Also Bind',multiple=True)
     if task=='idr_peptide_binder':
-        with st.expander('View Optional Settings'):_optional('protein_binder',o,p,path,chains,folding,condition_spec=True)
+        with st.expander('View Optional Settings'):_optional('protein_binder',o,p,path,chains,folding,condition_spec=True,cuda=cuda)
     elif not preview_task:
-        with st.expander('View Optional Settings'):_optional(task,o,p,path,chains,folding)
+        with st.expander('View Optional Settings'):_optional(task,o,p,path,chains,folding,cuda=cuda)
+    if cuda and not folding:
+        o['refold'] = not generation_only
+        if not generation_only:
+            o['folding_recycles'] = st.number_input('OpenFold3 Recycles', 1, 100, 5, key='rfd4-cuda-recycles')
     if folding:o.update(refold=False,filter_conditions=False)
     with st.popover('Compute settings'):
-        p['batch_size']=st.number_input(
+        if not cuda:p['batch_size']=st.number_input(
             'RFD4 GPU Batch Size', 1, 16, 1, key='rfd4-batch-size',
             help=(
                 'RFD4’s internal dataloader/inference batch size: how many designs it processes together on the GPU. '
@@ -496,10 +507,10 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
             ),
         )
         p['cpu_cores']=st.number_input('CPU Cores',1,256,8,key='rfd4-cpu-cores')
-        p['compile_model']=st.checkbox('Compile Model',key='rfd4-compile-model')
+        if not cuda:p['compile_model']=st.checkbox('Compile Model',key='rfd4-compile-model')
         prioritize=st.checkbox('Prioritize in Scheduler Queue',key='rfd4-prioritize')
     campaign_ready = True
-    if not folding and task in {'protein_binder', 'idr_peptide_binder'}:
+    if not folding and not cuda and task in {'protein_binder', 'idr_peptide_binder'}:
         with st.expander('Campaign objective (optional)'):
             from mn_molecular_design_studio.distributed_campaign_config_ui import render_campaign_config_editor
             campaign, campaign_ready = render_campaign_config_editor(
@@ -508,7 +519,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
             )
             if campaign:
                 p['distributed_campaign'] = campaign
-    if not folding:
+    if not folding and not cuda:
         st.button('Load example inputs',on_click=_load_example_inputs,args=('pd_l1_binder',owner_id),key='rfd4-load-example')
     validate_clicked, submit_column, _ = st.columns([1.25,1,1])
     validate_clicked=validate_clicked.button('Validate / Prepare',disabled=not ready,key='rfd4-validate-prepare')
@@ -531,8 +542,13 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
             inputs.validate_options(p)
             if folding:
                 params={k:v for k,v in p.items() if k in {'target_structure','protein_sequences','num_designs','nsteps','seed','options','cpu_cores','job_name','batch_size','compile_model'}}
-                submit(schema,'refolding.rfd4_proteina',params,project_id,{'prioritize':prioritize},title)
-            else:submit(schema,'design.rfd4_proteina',p,project_id,{'prioritize':prioritize},title)
+                workflow = inputs.CUDA_FOLDING_WORKFLOW if cuda else 'refolding.rfd4_proteina'
+                submit(schema,workflow,params,project_id,{'prioritize':prioritize},title)
+            else:
+                workflow = 'design.rfd4_proteina'
+                if cuda:
+                    workflow = inputs.GENERATION_ONLY_WORKFLOW if generation_only else inputs.CUDA_WORKFLOW
+                submit(schema,workflow,p,project_id,{'prioritize':prioritize},title)
         except (ValueError,OSError) as exc:st.error(str(exc))
     if not project_id:st.caption('Select a project to submit.')
 
@@ -541,9 +557,12 @@ def render_folding_setup(schema,**kwargs):render_setup(schema,folding=True,**kwa
 
 
 def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameters: dict, result: dict) -> None:
-    folding=(parameters.get('options') or {}).get('operation')=='structure_prediction' or bool(parameters.get('protein_sequences'))
+    folding = ((parameters.get("options") or {}).get("operation") == "structure_prediction"
+               or bool(parameters.get("protein_sequences"))
+               or any((row.get("metrics") or {}).get("result_kind") == "structure_prediction" for row in candidates))
     st.subheader("RFD4-Proteina structure predictions" if folding else "RFD4-Proteina designs")
-    st.caption("RFDiffusion4-Proteina co-designs sequence and structure. Selected refolding checks and native metrics are recorded with each run. Continue with other prediction or analysis nodes in a pipeline.")
+    st.caption("RFD4 predicts coordinates with the protein sequences held fixed." if folding else
+               "RFDiffusion4-Proteina co-designs sequence and structure. Selected refolding checks and native metrics are recorded with each run. Continue with other prediction or analysis nodes in a pipeline.")
     if not candidates:
         st.info("No retained structures. Check the native metrics and run logs for filtering decisions or errors.")
         return

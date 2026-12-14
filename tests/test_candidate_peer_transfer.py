@@ -186,7 +186,7 @@ def test_eligible_campaign_placement_uses_origin_and_live_capacity_options(tmp_p
     class Store:
         def connect(self):
             return Connection()
-        def placement_options(self, needs, *, origin_node):
+        def placement_options(self, needs, *, origin_node, owner_id=None):
             assert needs['gpu_count'] == 1
             assert needs['gpu_runtime_profiles'] == {}
             assert origin_node == 'origin'
@@ -229,7 +229,7 @@ def test_eligible_campaign_placement_uses_origin_and_live_capacity_options(tmp_p
 
 def test_eligible_peer_placement_excludes_origin_by_default(monkeypatch):
     class Store:
-        def placement_options(self, _needs, *, origin_node):
+        def placement_options(self, _needs, *, origin_node, owner_id=None):
             assert origin_node == 'origin'
             return [{'node_id': 'origin'}, {'node_id': 'peer'}]
 
@@ -241,7 +241,7 @@ def test_eligible_placement_waits_for_exact_reference_probe_before_dispatch(monk
     requirements_seen = []
 
     class Store:
-        def placement_options(self, needs, *, origin_node):
+        def placement_options(self, needs, *, origin_node, owner_id=None):
             assert origin_node == 'origin'
             requirements_seen.append(dict(needs))
             if needs.get('references') or needs.get('reference_hashes'):

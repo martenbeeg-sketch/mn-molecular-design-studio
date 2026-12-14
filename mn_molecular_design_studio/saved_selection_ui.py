@@ -12,8 +12,15 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 
 def render_saved_selections(database, user, projects):
     from mn_molecular_design_studio.data_browser_ui import _render_structure
+    from mn_molecular_design_studio.database_actions_ui import ERRORS
+    from mn_molecular_design_studio.datasets_ui import _member_page
 
-    groups = datasets.catalog(database, user, source="results")
+    try:
+        groups = datasets.catalog(database, user, source="results",
+                                  summary_cache=st.session_state.setdefault("saved-selection-summary-cache", {}))
+    except ERRORS as exc:
+        st.error(f"Could not load saved selections. {exc}")
+        return
     if not groups:
         st.info("Save a selection from the Results table to reuse those molecules later.")
         return
@@ -25,22 +32,28 @@ def render_saved_selections(database, user, projects):
             st.session_state[selection_key] = choice
     group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=selection_key)
     group = lookup[group_id]
+    if st.session_state.get("saved-selection-current") != group_id:
+        st.session_state["saved-selection-current"] = group_id
+        st.session_state.pop("saved-selection-query", None)
     view = datasets.DatasetView(database, group_id, saved_results=True)
     left, right = st.columns([3, 2])
     with left:
         query = st.text_input("Find a molecule", key="saved-selection-query")
         scope = hashlib.sha256(f"{group_id}\0{query}".encode()).hexdigest()[:16]
-        page = st.number_input("Page", min_value=1, max_value=max(1, (group["molecule_count"] + 99) // 100),
-                               step=1, key="saved-selection-page-" + scope)
-        members = view.list_molecules(user, query=query, limit=100, offset=(page - 1) * 100)["items"]
-        if not members:
-            st.caption("No molecules match on this page.")
+        try:
+            page, members = _member_page(view, user, "saved-" + scope, query=query)
+        except ERRORS as exc:
+            st.error(f"Could not load selection members. {exc}")
             return
+        if not members:
+            st.caption("No molecules match your search." if query else "This selection is empty.")
+            return
+        snapshot = hashlib.sha256(repr([row["id"] for row in members]).encode()).hexdigest()[:16]
         table = st.dataframe(
             [{"Name": row["name"], "Type": MEMBER_LABELS.get(row["member_kind"], row["member_kind"]),
               "Structures": len(row["structures"])} for row in members],
             hide_index=True, width="stretch", on_select="rerun", selection_mode="multi-row",
-            key=f"saved-selection-table-{scope}-{page}",
+            key=f"saved-selection-table-{scope}-{page}-{snapshot}",
         )
         selected = [members[i] for i in table.selection.rows if 0 <= i < len(members)]
         render_selection_actions(view, user, projects, [

@@ -15,6 +15,22 @@ from mn_molecular_design_studio.protein_modelling import loop_residues, observed
 PUBLIC_PDB = Path(dataset_modelling_ui.__file__).parent / "assets/inverse_folding/1CRN.pdb"
 
 
+def test_terminal_extension_restores_the_original_author_chain(monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import _studio_ligand_runtime_root
+
+    monkeypatch.syspath_prepend(str(_studio_ligand_runtime_root()))
+    from mn_ligand.workflows.terminal_repair import merge_extension
+
+    model = PUBLIC_PDB.read_text()
+    source = "\n".join(line[:21] + "R" + line[22:] for line in model.splitlines()
+                       if line.startswith("ATOM  ") and int(line[22:26]) <= 44) + "\nTER\nEND\n"
+    repaired, report = merge_extension(source, model, chain="R", original_end=44, extension_length=2)
+    chains = observed_chains(repaired)
+    assert set(chains) == {"R"}
+    assert list(chains["R"])[-3:] == ["44", "45", "46"]
+    assert report["junction_cn_angstrom"] == pytest.approx(1.33, abs=0.1)
+
+
 def test_prepared_complex_keeps_bound_ligand_and_discards_replaced_modified_residue():
     protein = "ATOM      1  CA  CYS X 294       1.000   2.000   3.000  1.00 20.00           C"
     modified = "HETATM    1  CA  CAS X 294       1.000   2.000   3.000  1.00 20.00           C"

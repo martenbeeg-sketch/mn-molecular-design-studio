@@ -70,7 +70,7 @@ def local_path(run_dir, value):
     return path
 
 
-def normalize_outputs(run_dir, prepared, task, requested):
+def normalize_outputs(run_dir, prepared, task, requested, *, source_tool="rfd4_proteina", engine_version=None, upstream_commit=None):
     root=prepared['root']; index_path=root/'result_index.json'
     if not index_path.is_file(): return []
     index=json.loads(index_path.read_text()); records=[]
@@ -109,6 +109,7 @@ def normalize_outputs(run_dir, prepared, task, requested):
         folding=task=='existing_structure' and prepared['parameters'].get('options',{}).get('operation')=='structure_prediction'
         stage=STAGE_ANALYSIS if task=='score_structures' else (STAGE_COMPLEX_REFOLDING if targets else STAGE_MONOMER_REFOLDING) if folding else STAGE_GENERATION_BACKBONE_SEQUENCE
         metrics={'generated_residue_count':item.get('residue_count'),'result_kind':'structure_prediction' if folding else 'structure_scoring' if task=='score_structures' else 'sequence_structure_codesign'}
+        metrics.update(item.get('metrics') or {})
         if len(native)==1:
             for key,value in native[0].items():
                 if value in ('','nan','NaN'): continue
@@ -123,19 +124,19 @@ def normalize_outputs(run_dir, prepared, task, requested):
                 raise ValueError('RFD4 returned a designed chain outside the requested length range.')
         target_reference=prepared.get('target_structure')
         target_artifact=str(local_path(run_dir,target_reference)) if target_reference else None
-        record={'candidate_id':ident,'source_tool':'rfd4_proteina','stage':stage,
+        record={'candidate_id':ident,'source_tool':source_tool,'stage':stage,
                         'parents':[parent['candidate_id']] if parent.get('candidate_id') else [],
                         'complex_pdb':str(path),'binder_pdb':None if task == inputs.CYCLIC_TASK else str(binder_path),'binder_sequence':sequence,
                         'target_pdb':target_artifact,'target_chains':targets,'binder_chains':binder,
                         'metrics':metrics,'raw_metadata':{'task':task,'native_structure':str(path),
                         **({'binder_format': 'cyclic_peptide', 'cyclic_bond_recorded': True} if task == inputs.CYCLIC_TASK else {}),
                         'source_candidate':parent,
-                        'sequences_by_chain':item.get('sequences',{}),'engine_version':inputs.UPSTREAM_VERSION,
-                        'upstream_commit':inputs.runtime_for(task)[1],'requested_designs':requested,
+                        'sequences_by_chain':item.get('sequences',{}),'engine_version':engine_version or inputs.UPSTREAM_VERSION,
+                        'upstream_commit':upstream_commit or inputs.runtime_for(task)[1],'requested_designs':requested,
                         'studio_molecule_id':ident,'components':components,'unsupported_chemistry':unsupported_chemistry,
                         'reference_constraints':{key:prepared['parameters'].get(key) for key in ('task','condition_spec','options')},
                         'folding_engine':prepared['parameters'].get('options',{}).get('folding_engine','openfold3_jax') if prepared['parameters'].get('options',{}).get('refold',True) else None}}
-        if not folding and prepared['parameters'].get('options',{}).get('refold',True):
+        if source_tool == 'rfd4_proteina' and not folding and prepared['parameters'].get('options',{}).get('refold',True):
             from mn_molecular_design_studio.rfd4_representations import refolded_representation
             representation=refolded_representation(path,metrics,root=run_dir)
             if representation:

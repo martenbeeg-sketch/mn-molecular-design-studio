@@ -13,7 +13,7 @@ from mn_molecular_design_studio.cluster import config as cluster_config
 from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 
-def _worker_choices():
+def _worker_choices(owner_id=None):
     from mn_molecular_design_studio.cluster.store import Store
 
     organizer_id = cluster_config.identity()
@@ -22,21 +22,18 @@ def _worker_choices():
     by_id = {}
     if settings["mode"] != "disabled":
         try:
-            for node in Store().nodes():
+            from mn_molecular_design_studio.cluster.workstation_access import usable
+            for node in Store().workstation_reports(owner_id):
                 snapshot = node.get("snapshot") or {}
-                if node.get("disabled"):
+                if not usable(node):
                     continue
                 resources = snapshot.get("resources") or {}
                 total = int(resources.get("cpu_total") or 1)
                 free = int(resources.get("cpu_free") or 0)
                 node_id = str(node["id"])
                 local = node_id == organizer_id
-                # Peer snapshots can expire while metadata sync is running.
-                # Keep registered enabled nodes selectable; the tile's submit
-                # validator checks their live scheduler and free slots over SSH.
-                # The organizer's selected CPU allocation also becomes the
-                # local chunk worker's allocation, so expose its full pool;
-                # remote workers can only lease slots currently free there.
+                if not local and free < 1:
+                    continue
                 available = min(256, max(1, total if local else (free or total)))
                 name = cluster_config.display_name(node.get("name"))
                 by_id[node_id] = {"node_id": node_id, "name": name, "local": local,
@@ -44,7 +41,7 @@ def _worker_choices():
                                   "availability": node.get("availability", "unknown")}
         except (OSError, ValueError, KeyError):
             pass
-    if organizer_id not in by_id:
+    if settings["mode"] == "disabled":
         name = cluster_config.display_name(settings.get("name") or "This workstation")
         by_id[organizer_id] = {"node_id": organizer_id, "name": name, "local": True,
                                "cpu_available": local_limit, "cpu_total": local_limit}
@@ -70,8 +67,11 @@ def render_setup(schema, *, user, project_selector, submit):
     )
     record = choices.get(selected)
     prefix = "library-prep-" + selected
-    nodes = _worker_choices()
-    local_node = next(item for item in nodes if item["local"])
+    nodes = _worker_choices(user.get("id"))
+    local_node = next((item for item in nodes if item["local"]), None)
+    if not local_node:
+        st.info("The computer holding the source files is offline or restricted.")
+        return
     if record and record.get("owner_node_id") and record["owner_node_id"] != local_node["node_id"]:
         st.info(f"This library record points to source files on workstation {record['owner_node_id']}. Select files that exist on this organizer, or open the tile on their owning workstation.")
 
@@ -112,34 +112,11 @@ def render_setup(schema, *, user, project_selector, submit):
         key=prefix + "-output",
     )
 
-    default_node_ids = [local_node["node_id"]]
-    chosen_ids = st.multiselect(
-        "Worker computers",
-        options=[item["node_id"] for item in nodes],
-        default=default_node_ids,
-        format_func=lambda node_id: next(item["name"] for item in nodes if item["node_id"] == node_id)
-            + (" · organizer" if node_id == local_node["node_id"] else ""),
-        help="One scheduled Studio job streams records to worker processes on these computers. Include the organizer because it owns the source library.",
-        key=prefix + "-worker-nodes",
-    )
-    if local_node["node_id"] not in chosen_ids:
-        st.warning("Include the organizer among the workers; it reads the source file and submits the single parent job.")
-    worker_nodes = []
-    local_workers = None
-    selected_nodes = [item for item in nodes if item["node_id"] in chosen_ids]
-    if selected_nodes:
-        st.markdown("**CPU processes per computer**")
-        columns = st.columns(min(3, len(selected_nodes)))
-        for index, node in enumerate(selected_nodes):
-            limit = node["cpu_available"]
-            key = prefix + "-workers-v3-" + node["node_id"]
-            count = int(columns[index % len(columns)].number_input(
-                node["name"], min_value=1, max_value=limit, value=min(limit, parallel_cpu_workers()), step=1,
-                help=f"The default follows Calculation defaults within this workstation's {limit} available CPU slots.", key=key,
-            ))
-            worker_nodes.append({"node_id": node["node_id"], "cpu_cores": count})
-            if node["local"]:
-                local_workers = count
+    # Preserve the data-local default. This tile reads organizer-only paths.
+    limit = local_node["cpu_available"]
+    local_workers = int(st.number_input("CPU processes", min_value=1, max_value=limit,
+                                        value=min(limit, parallel_cpu_workers()), key=prefix + "-cpu"))
+    worker_nodes = [{"node_id": local_node["node_id"], "cpu_cores": local_workers}]
 
     selection_mode = st.selectbox(
         "Record selection", ["first_rows", "random_sample"],
@@ -170,14 +147,14 @@ def render_setup(schema, *, user, project_selector, submit):
     )) if selection_mode == "random_sample" else 42
     if selection_mode == "random_sample" and max_records == 0:
         st.error("Set a positive random sample size.")
-    ssh_user = st.text_input("SSH account on worker computers", value="compute", key=prefix + "-ssh-user")
+    ssh_user = "compute"
 
     step_cols = st.columns(3)
     step_cols[0].markdown("**1 · Library source**  \nID + SMILES table or SDF")
     step_cols[1].markdown("**2 · Prepare fingerprints**  \nOpenVS Morgan · radius 2 · 1024 bits")
     step_cols[2].markdown("**3 · Compact library table**  \nID + optional Name + SMILES + packed fingerprint")
     st.caption("Valid records are written as Zstandard-compressed Parquet. Fingerprints use feature Morgan radius 2, 1024 bits, feature atom invariants and chirality. CPU processes stream bounded batches; invalid records are written separately. Limited runs retain their selected source rows as Parquet. Random mode makes a reproducible uniform sample across the full source without replacement.")
-    st.info("One job is queued on the organizer's scheduler. Its worker processes run on the selected computers, and generated outputs are collected only after every worker finishes. The original library remains on the organizer.")
+    st.info("Preparation runs where the source library is stored.")
 
     ready = bool(project_id and library_name.strip() and paths and (id_column.strip() or sdf_only)
                  and output.strip() and local_workers and worker_nodes and ssh_user.strip() and max_records_valid

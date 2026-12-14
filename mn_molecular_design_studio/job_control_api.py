@@ -28,6 +28,7 @@ ACTION_PARAMETERS = {
 def install(app, current_user, *, resolve_job, call):
     from mn_molecular_design_studio.cluster import config, service
     from mn_molecular_design_studio.cluster.store import Store, TERMINAL
+    from mn_molecular_design_studio.cluster import workstation_access as access
     from mn_molecular_design_studio.engine.workflow_engine.services import local_automation as local
     from mn_molecular_design_studio.engine.workflow_engine.core import jobs
     router = APIRouter(prefix="/api/v1/executions", tags=["job control"])
@@ -45,13 +46,13 @@ def install(app, current_user, *, resolve_job, call):
             token = request.headers.get("authorization", "").removeprefix("Bearer ")
             return call(transport.request, "/api/v1/cluster/nodes", token=token)
         if config.enabled():
-            return {"nodes": Store().nodes(), "local_node": config.identity()}
+            return {"nodes": call(Store().workstation_reports, user["id"]), "local_node": config.identity()}
         from mn_molecular_design_studio.cluster.capabilities import resources
         scheduler_online, snapshot = call(resources)
-        return {"nodes": [{"id": config.identity(), "name": config.load()["name"], "availability": "online",
-                           "snapshot": {"resources": snapshot, "scheduler_online": scheduler_online,
-                                        "accept_jobs": scheduler_online and config.load()["accept_jobs"]}}],
-                "local_node": config.identity()}
+        node = {"id": config.identity(), "name": config.load()["name"], "availability": "online",
+                "snapshot": {"resources": snapshot, "scheduler_online": scheduler_online,
+                             "accept_jobs": scheduler_online and config.load()["accept_jobs"]}}
+        return {"nodes": [dict(node, activity=access.activity(node))], "local_node": node["id"]}
 
     @router.get("")
     def list_executions(request: Request, project_id: str | None = None, distributed: bool = True, query: str = "",
@@ -235,6 +236,9 @@ def install(app, current_user, *, resolve_job, call):
         elif payload.action == "pause":
             call(jobs.pause_job, folder, reason="Paused through Studio API")
         elif payload.action == "resume":
+            call(access.require_local, user["id"])
+            if row.get("owner_id") and row["owner_id"] != user["id"]:
+                call(access.require_local, row["owner_id"])
             if "gpu_device" in params and not isinstance(params["gpu_device"], str):
                 raise HTTPException(422, "gpu_device must be a string.")
             try:

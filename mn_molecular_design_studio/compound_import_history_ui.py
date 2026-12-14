@@ -175,6 +175,15 @@ def render_batch_report(database, user, batch, *, prefix):
     st.download_button("Download full validation report", lambda: _report_csv(database.iter_import_batch_rows(user, batch_id)),
                        file_name=Path(batch["source_name"]).stem + "-validation.csv", on_click="ignore",
                        mime="text/csv", key=key + "-download")
+    if total and st.toggle("Review rules for this page", key=key + "-rules"):
+        from mn_molecular_design_studio.review_rules_ui import render_review
+
+        st.caption("Review the visible rows only. Issues count warnings and errors, with at least one for "
+                   "duplicate, invalid or empty rows. The saved batch stays unchanged.")
+        render_review(user["id"], key + "-review", [
+            dict(name=row["name"], identifier=row["source_id"], status=row["status"],
+                 issues=max(len(row["warnings"]) + len(row["errors"]), int(row["status"] in {"duplicate", "empty", "invalid"})))
+            for row in result["items"]])
     if batch.get("source_path") and st.button("Verify original upload", key=key + "-verify"):
         try:
             _, content = database.verified_import_source(user, batch_id)

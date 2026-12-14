@@ -1,0 +1,31 @@
+--- a/functions/colabdesign_utils.py
++++ b/functions/colabdesign_utils.py
+@@ -40,6 +40,7 @@ from .pyrosetta_utils import pr_relax, pr_relax_batch, align_pdbs
+ from .generic_utils import update_failures
+ from .logging_utils import vprint
+ from .ipsae_utils import calculate_ipsae
++from .studio_pae import write_prediction_pae
+ 
+ def save_design_animation(af_model, output_path):
+     """Render optional ColabDesign output without losing a completed design."""
+@@ -2116,6 +2117,7 @@ def hallucinate(af_model, design_name, length, seed, helicity_value, target_pdb,
+     if af_model.aux["log"]["terminate"] == "":
+         try:
+             traj_pae_matrix = np.array(af_model._tmp["best"]["aux"]["pae"])
++            write_prediction_pae(model_pdb_path, traj_pae_matrix)
+             traj_ipsae = calculate_ipsae(traj_pae_matrix, af_model._target_len, length)
+             af_model.aux["log"]["ipSAE"] = traj_ipsae['ipSAE']
+             if isinstance(best_log, dict):
+@@ -2241,10 +2243,11 @@ def predict_binder_complex(prediction_model, binder_sequence, mpnn_design_name, target_pdb, chain, length, trajectory_pdb, prediction_models, advanced_settings,
+             if pass_af2_filters or save_all:
+-                prediction_model.save_pdb(complex_pdb)
++                prediction_model.save_pdb(complex_pdb, get_best=False)
+ 
+                 # Calculate ipSAE from full PAE matrix
+                 t_ipsae = time.monotonic()
+                 try:
+                     pae_matrix = np.array(prediction_model.aux["pae"])
++                    write_prediction_pae(complex_pdb, pae_matrix)
+                     target_len = prediction_model._target_len
+                     binder_len = prediction_model._binder_len
+                     ipsae_result = calculate_ipsae(pae_matrix, target_len, binder_len)

@@ -23,7 +23,7 @@ from mn_molecular_design_studio.data_browser_table import (
     COLUMN_PRESETS, column_label, default_columns, evaluation_entries, result_table, table_columns, table_csv, table_profile,
 )
 from mn_molecular_design_studio.binderscope_table import NUMBER_FORMATS, PREFIX, VIEWER_COLUMN, inspector_choices, inspector_label
-from mn_molecular_design_studio.database_actions_ui import read_only_workspace, render_library_actions, render_selection_actions
+from mn_molecular_design_studio.database_actions_ui import read_only_workspace, render_library_actions, render_library_notice, render_selection_actions
 from mn_molecular_design_studio.navigation import database_destination
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 
@@ -350,12 +350,12 @@ def _render_details(database, user, cache, index, entry):
                 preserved = admission_measurements(record)
                 if preserved:
                     st.caption("Generator measurements preserved in SQL admission evidence; these are not a newly reconstructed Evaluation.")
-                    st.dataframe(preserved, hide_index=True, use_container_width=True, column_order=["Value", "Measurement", "Tool"],
+                    st.dataframe(preserved, hide_index=True, width="stretch", column_order=["Value", "Measurement", "Tool"],
                         column_config={"Value": st.column_config.TextColumn(width="small")})
                 elif record["observations"]:
                     for observation in record["observations"]:
                         st.dataframe([{"Metric": result_field_label(name), "Value": result_value_text(value, summarize_fields=True)}
-                            for name, value in observation["metrics"].items()], hide_index=True, use_container_width=True)
+                            for name, value in observation["metrics"].items()], hide_index=True, width="stretch")
                 else:
                     st.caption("No original measurements are recorded on this SQL result. Missing values are not zero.")
             for original in original_results:
@@ -413,7 +413,7 @@ def _render_details(database, user, cache, index, entry):
                     render_result_details(st, creation)
             st.dataframe([{"Tool": tool_label(row["tool"]), "Run": row["run_id"], "Candidate": row.get("candidate", ""),
                            "Model / pose": row["model"], "Collection": row["collection"]} for row in entry["outcome"]["originals"]],
-                         hide_index=True, use_container_width=True)
+                         hide_index=True, width="stretch")
             with st.expander("Source evidence"):
                 render_result_details(st, record["sources"])
             if other_calculations:
@@ -421,7 +421,7 @@ def _render_details(database, user, cache, index, entry):
                     st.caption("These are not asserted to be post-analysis of the selected result. Open their own saved result to inspect scores.")
                     st.dataframe([{"Method": tool_label(row["tool"]), "Run": row["run_id"],
                         "Relationship": row["structure_relation"]} for row in other_calculations],
-                        hide_index=True, use_container_width=True)
+                        hide_index=True, width="stretch")
 
 
 def render_data_browser(user, projects, *, database=None, workflow_schema=None, submit=None):
@@ -440,11 +440,14 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     dataset_request = st.session_state.pop("dataset-results-request", None)
     if destination and dataset_request and destination.get("group_id") == dataset_request["group_id"]:
         st.session_state["data-browser-dataset-context"] = dataset_request
-    st.title("Data browser")
+    title, actions = st.columns([3, 2], vertical_alignment="center")
+    title.title("Data browser")
     st.caption("Saved scientific outcomes, structures and attached analyses. Reusable input libraries are managed in Datasets.")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
     render_notice()
-    render_library_actions(database, user, projects, browser_only=True)
+    render_library_notice()
+    with actions.container(horizontal=True, horizontal_alignment="right"):
+        render_library_actions(database, user, projects, browser_only=True)
     if not database.path.is_file():
         st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
         return
@@ -640,6 +643,16 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         entries.sort(key=lambda entry: not bool(entry["result"]["structure_ids"]))
         signature = hashlib.sha256(json.dumps([scope_id, selected_id, query, listing,
             [(entry["id"], entry["structure_id"]) for entry in entries]]).encode()).hexdigest()[:20]
+        measurement = ""
+        if not md_selected and not foldseek_structures and entries:
+            from mn_molecular_design_studio.result_explorer import explore_measurements
+
+            with result_controls:
+                original = entries
+                entries, measurement = explore_measurements(database, index, entries, scopes_key, signature, cache=cache)
+                if entries is not original:
+                    signature = hashlib.sha256(json.dumps([signature, measurement,
+                        [(entry["id"], entry["structure_id"]) for entry in entries]]).encode()).hexdigest()[:20]
         if md_selected:
             visible, page, view_signature = entries[:50], 1, signature
             analysis_toolbar = None
@@ -684,19 +697,31 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 displayed_rows = [{**row, VIEWER_COLUMN: request["label"] if request["assessments"] else None}
                     for row, request in zip(rows, requests)] if has_viewers else rows
                 displayed_columns = list(columns)
+                if measurement and measurement not in displayed_columns:
+                    displayed_columns.insert(1 if "Name" in displayed_columns else 0, measurement)
+                if not displayed_columns:
+                    displayed_columns = ["Name"]
                 if has_viewers:
                     displayed_columns.insert(displayed_columns.index("Name") + 1 if "Name" in displayed_columns else 0, VIEWER_COLUMN)
                 displayed_rows = [{field: _result_table_cell(field, row.get(field)) for field in displayed_columns}
                                   for row in displayed_rows]
                 table_key = "data-browser-table-" + view_signature + str(page)
-                if foldseek_structures:
-                    with result_controls:
+                with result_controls, st.container(horizontal=True, vertical_alignment="center"):
+                    if foldseek_structures:
                         if st.button(f"Select all {len(visible):,} shown", key=f"data-browser-select-foldseek-{view_signature}"):
                             page_selection["selected"] = [entry["id"] for entry in visible]
                             page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
-                    table_key += f'-{page_selection.get("table_revision", 0)}'
+                    elif st.button("Select page", key="data-browser-select-page"):
+                        page_selection["selected"] = [entry["id"] for entry in visible]
+                        page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
+                    if st.button("Clear selection", key="data-browser-clear-page"):
+                        page_selection["selected"] = []
+                        page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
+                    selected_count = st.empty()
+                table_key += f'-{page_selection.get("table_revision", 0)}'
                 retained_rows = [position for position, entry in enumerate(visible) if entry["id"] in page_selection["selected"]]
-                event = st.dataframe(displayed_rows, hide_index=True, width="stretch", height=720 if layout == "Table" else 565,
+                event = st.dataframe(displayed_rows, hide_index=True, width="stretch",
+                    height=min(720 if layout == "Table" else 565, 40 + 36 * len(displayed_rows)),
                     column_order=displayed_columns,
                     column_config={**{field: column_label(field) for field in table_columns(rows)},
                         **{field: st.column_config.NumberColumn(column_label(field), format=number_format)
@@ -717,6 +742,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 if selected_ids != page_selection["selected"]:
                     page_selection["focused"] = selected_ids[-1] if selected_ids else visible[0]["id"]
                 page_selection["selected"] = selected_ids
+                selected_count.caption(f"{len(selected_ids):,} selected")
             selected_entries = [entry for entry in visible if entry["id"] in page_selection["selected"]]
             focused = next(entry for entry in visible if entry["id"] == page_selection["focused"])
             from mn_molecular_design_studio.binderscope_ui import render_saved_browser_action, render_saved_row_request
@@ -727,7 +753,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 render_saved_row_request(database, user, index, visible, context=context)
         else:
             focused = None
-            if inventory:
+            if measurement:
+                st.info("No rows match the measurement filter. Change the range or switch off measurement exploration.")
+            elif inventory:
                 st.info(f'No saved results match the search “{query}” in this folder. The search does not remove SQL data.' if query else
                     "No saved results match the current refinements. This does not mean the SQL data was removed.")
                 if query or activity or construct or coordinates_only or molecule_type:
@@ -748,7 +776,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             jobs = source_jobs(index, inventory, selection)
             with result_controls.expander(f"Source jobs & provenance ({len(jobs):,})"):
                 st.caption("Execution batches are retained here; they are not separate scientific experiments.")
-                st.dataframe(jobs, hide_index=True, use_container_width=True)
+                st.dataframe(jobs, hide_index=True, width="stretch")
         if focused and focused["outcome"]["outcome_kind"] == "Dynamics":
             from mn_molecular_design_studio.md_browser_ui import render_md_study
             context_panel = st.popover("MD analysis & snapshot selection", icon=":material/analytics:") if layout == "Structure" else st.container()

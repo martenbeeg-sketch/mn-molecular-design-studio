@@ -8,6 +8,29 @@ API and MCP use the same declared compatibility matrix. In MCP, use
 `tool_connections` with `view="connections"`, `operation`, `direction` and `port`.
 Run validation also checks the graph's inputs and scientific constraints.
 
+Use **Compact** to shorten the cards in the tool library. **On canvas**
+lists the steps already in the draft. Select one to center it in the editor.
+**Actions → Edit a copy** opens a new draft with its own ID. The library hides
+unreadable or incompatible drafts and keeps unfinished, editable graphs.
+
+**Decisions** opens the pipeline’s reporting canvas. **Step outcomes** can
+read one step or every step in the recorded run. Route those records through
+**If / Else** and bounded **While** nodes into named reports. You can also
+select a step and choose **Add If / Else for this outcome** to start with that
+step. The decisions are private display settings for a pipeline on this
+workstation. A report cannot trigger a workflow. See the
+[reporting walkthrough](manual-workflows.md#route-recorded-outcomes-to-reports).
+
+In **Connections**, choose **All steps** to find a step by name or check
+unconnected required inputs. Select an input to choose a compatible output
+already on the canvas. Follow an existing link to its other end or disconnect
+the wire in the same panel.
+
+The **Compound set** form lists accessible compound datasets. **Apply to
+pipeline** freezes a copy with the selected dataset's names, identifiers and
+properties. Later edits to the dataset leave this copy unchanged. Select the
+dataset again to refresh it. The saved-file field remains available.
+
 Shift-select steps and click **Group** to name, collapse or duplicate them. A
 collapsed group exposes its boundary sockets. It keeps the original runnable
 steps and wires in the draft. **Open group** shows the contents on the canvas.
@@ -110,13 +133,14 @@ chemical hydrogen-bond classification. See [MD analysis contracts and limits](md
 
 - Drag a block to any position. Drag between its sockets to connect steps.
 - Branch an output to compare downstream engines; Results can collect several branches.
-- Click a block to open its input form. Main controls and **Optional settings** start with the saved node values. **Reset to tool defaults** loads defaults from the same workflow schema as its standalone tool page.
-- **Apply to pipeline** saves the form to the draft; **Cancel** keeps the existing values. Applied engine settings can be undone on the canvas.
+- Select a block to inspect it. Double-click to open the form. Main controls and **Optional settings** start with the saved values. **Reset to tool defaults** loads the tool's defaults.
+- **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
 - Click a Target block to use the familiar structure upload/fetch, chain, trim, and hotspot editor. The Successful project designs block opens the project’s eligible design selection. **Target & inputs** above the canvas also provides shortcuts to these forms.
 - Connected upstream structures and sequences appear as inherited inputs in engine forms; editing the engine settings preserves those connections.
 - Scroll to zoom; drag the background to pan; press **F** to fit.
-- Shift-select several blocks. **Ctrl+D** duplicates; **Delete** removes selected blocks or wires.
-- **Ctrl+Z** undoes; **Ctrl+Shift+Z** redoes. Double-click a wire to disconnect it.
+- Press **Ctrl+F** on the canvas to find a step by name, tool, identifier or missing input. Press **Enter** to locate the first match. **Escape** clears the search and a second press closes it.
+- Shift-select several blocks. **Ctrl+D** duplicates them. **Ctrl+C** and **Ctrl+V** copy and paste a selection with its internal connections. Repeated pastes move to free space. **Delete** removes selected blocks or wires.
+- **Ctrl+Z** undoes an edit. **Ctrl+Shift+Z** redoes it. Double-click a wire to disconnect it.
 - **Focus canvas** expands the working area. **Map** toggles a small overview.
 
 The library distinguishes a design engine (generation only) from a complete design pipeline.
@@ -145,6 +169,11 @@ The [Python API tutorial](https://github.com/RosettaCommons/RFD4-Proteina/blob/m
 Saved pipelines are editable setups that autosave within the selected project.
 A **saved version** is a snapshot of one setup. A **run** is an execution with
 its own snapshot and results.
+
+Pan and zoom stay local until the next edit or explicit save. Use **Ctrl+S**
+or **Save** to keep the current framing. If autosave reports an error, keep
+the tab open. Download the unsaved graph as a backup and retry **Save** when
+the service is available. The editor checks the last saved revision on retry.
 
 Use **Actions → Move to Trash** to remove a setup from the library. **Trash**
 restores the same pipeline and its saved versions. Previous runs remain available.

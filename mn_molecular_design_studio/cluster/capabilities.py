@@ -109,7 +109,7 @@ def requirements(payload, *, references=(), installed_images=None):
     workflows = []
     if payload.get("graph"):
         from mn_molecular_design_studio.pipeline_graph import (
-            NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES,
+            NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_ORIGINAL_DESIGN_NODES, rfd4_node_options,
         )
         for node in payload["graph"]["nodes"]:
             kind = node["data"]["kind"]
@@ -117,6 +117,8 @@ def requirements(payload, *, references=(), installed_images=None):
             if spec.get("workflow"):
                 parameters = node["data"].get("params", {})
                 parameters = parameters.get("workflow_parameters", parameters)
+                if kind in RFD4_ORIGINAL_DESIGN_NODES:
+                    parameters = {**parameters, "options": rfd4_node_options(kind, parameters.get("options_json", "{}"))}
                 engine = OPTIMIZED_PREDICTION_NODE_ENGINES.get(kind)
                 profile = ENGINE_PROFILES.get(engine, {})
                 if profile.get("native_cuda_model"):
@@ -192,6 +194,19 @@ def requirements(payload, *, references=(), installed_images=None):
                     needed_images.add(manifest["image"])
                 cpu_only = cpu_only and not manifest.get("gpu", False)
             needed_refs.update(SURFACE_REQUIRED_REFERENCES.get(tool, ()))
+        from mn_molecular_design_studio.rfd4_proteina_input import CUDA_FOLDING_WORKFLOW, CUDA_WORKFLOWS, IMAGE as RFD4_IMAGE
+        if workflow in CUDA_WORKFLOWS:
+            needed_images.add(RFD4_IMAGE)
+            if workflow == CUDA_FOLDING_WORKFLOW:
+                from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_proteina_cuda import CACHE_PATH
+
+                needed_refs.add(CACHE_PATH + "/model-rfd4p-int8/manifest.json")
+            if workflow == "design.rfd4_proteina_cuda":
+                from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import ORACLE_IMAGE, model_bundle
+                needed_images.add(ORACLE_IMAGE)
+                weights = model_bundle() / "openfold3/weights"
+                needed_refs.update((weights / name).relative_to(reference_root()).as_posix()
+                                   for name in ("of3_ported_weights.bin.zst", "of3_ported_weights.provenance.json"))
         if workflow == "simulation.bioemu2_cuda":
             from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2_cuda import required_references
 
@@ -296,6 +311,14 @@ def requirements(payload, *, references=(), installed_images=None):
         elif workflow.startswith("design.bindcraft2"):
             from mn_molecular_design_studio.engine.workflow_engine.workflows.bindcraft2 import BINDCRAFT2_IMAGE
             needed_images.add(p.get("docker_image") or BINDCRAFT2_IMAGE)
+            needed_refs.add("alphafold_models")
+            cpu_only = False
+        elif workflow == "design.freebindcraft":
+            needed_refs.add("alphafold_models")
+            cpu_only = False
+        elif workflow == "design.turbocraft2":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.bindcraft2 import TURBOCRAFT2_IMAGE
+            needed_images.add(TURBOCRAFT2_IMAGE)
             needed_refs.add("alphafold_models")
             cpu_only = False
         elif workflow == "design.esmfold2_binder":

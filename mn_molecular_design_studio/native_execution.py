@@ -84,6 +84,12 @@ def request_contract(request, count):
     """Expected execution of one scheduler child; conditional groups are bounds."""
     workflow = request["workflow"]
     p = request.get("parameters", {})
+    if workflow == "refolding.rfd4_proteina_cuda":
+        return dict(native_multi_input=False, native_invocations=count,
+                    docker_processes=count + 1 if count else 0, gpu_allocation_events=1 if count else 0,
+                    gpu_slots=1 if count else 0, prediction_outputs=count * int(p.get("num_designs", 1)),
+                    model_initializations=count, count_basis="CUDA RFD4 runner source verified",
+                    model_reuse="A CUDA model process handles all predictions for one input; the next input starts a new process.")
     if workflow == 'refolding.rfd4_proteina':
         replicates = int(p.get('num_designs', 1))
         invocations = (replicates + 99) // 100 if count else 0

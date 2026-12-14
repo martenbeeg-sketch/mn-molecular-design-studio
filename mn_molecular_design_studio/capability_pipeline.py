@@ -2,6 +2,7 @@
 
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_NODES
 from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+from mn_molecular_design_studio.pipeline_extensions import EXTENSIONS, extend_copy
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, connection_compatibility, new_graph, validate_graph
 
 
@@ -46,9 +47,14 @@ def source_choices(kind, *, database_available=False):
 
 
 def build_capability_graph(kind, *, prediction_mode=None, ligand_design_mode="", predict_affinity=False,
-                           bioemu2_mode=None, source="", prepare=False, design_task=""):
+                           bioemu2_mode=None, source="", prepare=False, design_task="", base_graph=None,
+                           connections=None):
     """Build the required steps, leaving actual input selection to the node editors."""
     title = NODE_CATALOG[kind]["label"]
+    if kind in EXTENSIONS:
+        if not base_graph or not connections:
+            raise ValueError(f"{title} needs compatible outputs from an existing pipeline.")
+        return extend_copy(base_graph, kind, connections)
     if prediction_mode:
         from mn_molecular_design_studio.scientific_tasks import new_task_graph
 
@@ -59,6 +65,12 @@ def build_capability_graph(kind, *, prediction_mode=None, ligand_design_mode="",
         graph = new_task_graph("molecular_structure_prediction", config)
     elif kind == "md_analysis":
         graph = new_graph("md_analysis")
+    elif kind in {"docked_pose_rank", "compound_set_export"}:
+        # Reuse the registered saved-results starter. Both entries require a
+        # collection and cannot start with a disconnected block.
+        graph = new_graph("docked_pose_shortlist")
+        if kind == "compound_set_export":
+            graph = add_followup(graph, kind)
     elif kind == "abmpnn":
         graph = new_graph("abmpnn_cdr_redesign")
     else:

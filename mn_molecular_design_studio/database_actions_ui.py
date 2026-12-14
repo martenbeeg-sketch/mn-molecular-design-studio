@@ -90,6 +90,11 @@ def _collections_dialog(database, user, projects, *, dataset_mode=False):
             st.rerun(scope="app")
 
 
+def render_library_notice():
+    if message := st.session_state.pop("molecular-database-flash", None):
+        st.success(message)
+
+
 def render_library_actions(database, user, projects, *, dataset_mode=False, browser_only=False, reference_project=""):
     from mn_molecular_design_studio.database_ui import render_column_dialog, render_group_dialog, render_import_dialog
 
@@ -110,8 +115,6 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         if not dataset_mode:
             st.checkbox("Include historical indexed data", key="data-browser-indexed-history",
                 help="Advanced inspection of saved SQL history. This does not admit unreviewed designs or import run folders.")
-    if message := st.session_state.pop("molecular-database-flash", None):
-        st.success(message)
     if st.session_state.get("molecular-import-open"):
         if browser_only:
             from mn_molecular_design_studio.navigation import open_datasets
@@ -128,7 +131,7 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         if request["kind"] == "group":
             render_group_dialog(user, projects, request["ids"], request.get("project_id", ""),
                 database=MolecularDatabase(database.root), dataset_mode=dataset_mode,
-                from_results=request.get("from_results"))
+                from_results=request.get("from_results"), source_groups=request.get("source_groups"))
         else:
             render_column_dialog(user, request["group_id"], database=MolecularDatabase(database.root))
 
@@ -142,15 +145,21 @@ def _selection_dialog(database, user, projects, entries, project_id):
     from mn_molecular_design_studio.database_ui import render_use_selection
     from mn_molecular_design_studio.molecule_exports import export_molecules
 
-    ids = list(dict.fromkeys(entry["result"]["molecule_id"] for entry in entries))
+    sources = {}
+    for entry in entries:
+        result = entry["result"]
+        sources.setdefault(result["molecule_id"], result.get("group_id") or getattr(database, "group_id", ""))
+    ids = list(sources)
     from_results = (not getattr(database, "input_only", False)
                     or any(entry.get("source_kind") == "results" for entry in entries))
     st.caption(f"{len(ids):,} selected molecules")
+    if len(ids) != len(entries):
+        st.caption("Repeated molecules are saved once using the first selected row’s name and metadata.")
     read_only = read_only_workspace()
     if st.button("Save result selection" if from_results else "Save as reusable dataset",
                  disabled=read_only, key="data-browser-collect-selection"):
         st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
-                                                     "from_results": from_results}
+                                                     "from_results": from_results, "source_groups": sources}
         _dismiss_selection()
         if from_results:
             st.session_state["page"] = "Data Browser"

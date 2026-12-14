@@ -1,0 +1,188 @@
+# Manual workflows in Molecular Design Studio
+
+Choose **Datasets** to work on reusable inputs, **Pipelines** to build a draft,
+**My results** to investigate an execution, and **Data browser** to compare
+measurements saved in the database. A dataset can have several project
+references. Those references leave ownership and access unchanged.
+
+## Review a compound import
+
+1. Open **Datasets → Import compounds**. Choose a destination and continue.
+2. Upload a table or paste SMILES. For a workbook, choose the worksheet. Check
+   the ID, display name and SMILES mappings. Use a text column in the source
+   spreadsheet if leading zeros carry meaning.
+3. Compare **Source rows** with **Unique structures**, **Duplicates** and
+   **Invalid or blank**. Use **Check numeric source columns** to spot missing
+   values, unexpected ranges or text in a measurement column.
+4. Choose **Rows to correct** to review invalid rows. Search for a name, an
+   identifier or a row such as `#4`. Look under **Duplicates** for the first
+   matching row. Change to **All rows** to search outside the current filter.
+5. Download the validation report. Review the proposed changes, then confirm
+   and choose **Import molecules**. The report retains the original source
+   IDs and excluded rows. Use **Require a duplicate-free source file** when
+   you want to resolve duplicates in the original file first.
+
+To try the review without using research data, save this example as
+`review.csv` and choose a new dataset.
+
+```csv
+id;name;SMILES;measurement
+001;Initial;CCO;1.4
+001;Other;CC;0
+001__2;Duplicate;CCO;3.1
+009;Check;bad;none
+010;Missing;;2.3
+```
+
+Expect five source rows, two unique structures, one duplicate, one invalid
+row and one blank SMILES. The repeated ID on row 2 becomes `001__3` because
+row 3 already uses `001__2`. Row 3 repeats the structure on row 1. Its
+measurement remains in the source history. The zero on row 2 is a value.
+
+Search the saved dataset by name, identifier or molecular text. The member
+list uses pages of up to 100. **Select page** affects only the displayed
+members. Review the selection before changing membership.
+
+### Revisit an earlier import
+
+Choose **Show import history** on a dataset and select a batch. Search the
+saved report by name, ID or an exact source row such as `#42`. Use **Show
+rows** to focus on duplicates, invalid or blank rows, or reviewed replacements.
+The table shows up to 100 matches per page. **Download full validation report**
+includes every row in the selected batch, including rows outside the filter.
+
+Choose **Verify original upload** to compare the saved file with its original
+SHA-256 checksum. A match enables **Download original upload**. If the file
+has changed or is missing, the validation report remains available.
+
+### Review a page before exporting it
+
+Turn on **Review rules for this page**. The preview keeps the original name,
+the edited name and the path taken through each rule. Change **Order** to
+move a rule. Lower numbers run first. A rule can read the previous decision.
+A loop that stalls or reaches its limit sends the row to review.
+
+**Download review CSV** exports just the visible page. It includes rows marked
+**Skip** so you can audit the decisions. The stored import stays unchanged.
+**Save rules** keeps the instructions privately on this workstation. To reuse
+them, select the name and choose **Load**. The same rules can clean up step
+names under **Pipelines → Row cleanup**. Apply approved name changes to a
+copy after checking the preview.
+
+## Make a draft and check the inputs
+
+1. Open **Pipelines**, choose a project and select **New pipeline**. Start
+   with an empty canvas or choose a template. A saved pipeline can also be
+   found by step name or tool identifier.
+2. Add **Compound set** and **Results & comparison** for a simple input
+   check. Select the results step and open **Connections**. Choose the
+   compound output from the input menu. The missing connection should clear.
+3. Double-click **Compound set**, choose the imported dataset and select
+   **Apply to pipeline**. This saves a snapshot of the dataset for the draft.
+4. Save, reopen the draft and select **Run setup → Check readiness**.
+   Readiness checks inputs. **Submit run** is a separate action.
+
+Some choices in **Capabilities** need an intermediate result. **Add to a
+copy** offers compatible saved drafts and connections. Select distinct outputs
+where two inputs are required. The original draft remains unchanged. If no
+draft qualifies, the picker explains which connection is missing.
+
+See [Visual pipelines](visual-pipelines.md) for connections, keyboard shortcuts,
+autosave recovery and versions.
+
+## Route recorded outcomes to reports
+
+1. Open a pipeline in a project. Choose **Decisions** in the editor toolbar.
+   The first time, you see a starter branch. Choose **All steps** or a single
+   step under **Step outcomes**.
+2. In **If / Else**, choose **Needs review**. A failed step or a failed
+   worker batch follows **Then**. Other steps follow **Else**. Name the two
+   reports so the labels make sense to your class.
+3. To split either branch again, choose **+ If / Else** or **+ While** inside
+   its report. You can also drag a node from the toolbar, double-click a wire
+   to remove it and drag between sockets to reconnect it.
+4. **Preview** shows which path each step took. It uses example statuses
+   when a matching execution is unavailable. **Save decisions** keeps the
+   reporting graph under your account on this workstation.
+5. In **My results**, open a run of that pipeline. Expand **Decision reports**
+   under **Pipeline steps**. Choose a report or all branches and download the
+   CSV. The report uses the complete recorded run before any screen filters.
+   Changing the saved decisions also changes how earlier runs are displayed.
+
+**While** reads the incoming steps in order. With **Completed or cached** and
+a limit of two, a sequence of completed, pending and completed steps sends
+the first step to **Matched** and the last two to **Remaining**. The pending
+step ends the loop. Each incoming row reaches one report. No job is submitted
+or repeated. Decisions stay separate from the pipeline’s saved versions and
+are specific to its ID. A new copy starts with its own reporting setup.
+
+## Investigate a run
+
+In **My results**, set a project or status filter and check the status counts.
+Use **View** to open a job. Returning to the list retains the page. A selection
+can span several pages, so review the listed job references before confirming
+a bulk action.
+
+In the pipeline steps view, **Inspect first issue** opens the first step with
+a recorded problem, including a failed worker batch. For five or more steps,
+use **Find a step** or **Step status**. Download the steps CSV to keep a record
+of the listing. A preview CSV contains only the preview rows.
+
+For a local run with a **Compound set** step, select **View saved inputs**.
+If the run has several input sets, select the input step you want. The table
+shows the first 100 rows from the copy saved with that run. **Download all
+input rows (CSV)** includes every row in the set. The app verifies the file
+checksum before displaying the data. A run that only passes inputs to
+**Results & comparison** can finish with zero generated results.
+
+The preview supports files up to 8 MiB and tables up to 500 columns and
+500,000 cells. Larger inputs are available as JSON under **Files**. The app
+leaves missing or changed snapshots unavailable instead of substituting a
+newer database selection.
+
+When a run fails, look for the reported cause above the tabs. **Logs** opens
+a nonempty error log first when one is available. An interrupted process can
+leave some rows behind. Check the run status before using those rows.
+
+**Prepare CSV export** captures all matching local jobs in one database read.
+Refresh and prepare again to include later changes. On a cluster, **Run
+summary CSV** includes job references and workstation IDs. A matching job can
+bring its whole group into the list. Counts describe the resulting runs.
+
+## Check workstation reports
+
+Expand **Workstation resources** in the sidebar. A cached report shows the
+last known state. Current totals exclude offline and disabled workstations,
+offline schedulers and workstations with new jobs paused. An unreserved GPU
+can still be unsuitable for a particular job.
+
+Administrators can compare the scheduler state, last report time and Studio
+revision in **Settings → Workstations**. The revision is a fingerprint of
+Studio source files. A warning appears when the workstations in the pool
+report different revisions. Jobs that require a specific revision may wait.
+
+If a connection drops during a refresh, **My results** retains the last
+complete workstation report and shows its synchronization time in UTC when
+available. Current local records remain accessible. A warning indicates when
+Studio cannot save the latest report for offline use.
+
+## Reopen a result selection
+
+Select the rows in **Data browser**, then choose **Data actions → Save
+result selection**. Name the selection and choose **Save selection**.
+Look for it under **Datasets → Data from results** or **Data browser →
+Saved selections**. If the same molecule appears several times, Studio
+keeps one membership with the first selected row’s name and metadata. For
+the individual measurements, keep a separate results table export.
+
+## Investigate saved measurements
+
+Open **Data browser** and select a project, folder or experiment. Turn on
+**Explore measurements across pages**. Choose a method and a measurement.
+Check how many values are available before filtering. **Missing value** finds
+gaps. **Within range** uses inclusive limits. Choose an order and inspect a
+result's scores, parameters or history.
+
+Use **Table columns & CSV export → Prepare CSV** to export matches across
+pages. The [table guide](data-browser-tables.md) describes the two export
+modes, chart limits and handling of missing measurements.

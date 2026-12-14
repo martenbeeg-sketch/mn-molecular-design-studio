@@ -18,6 +18,8 @@ def render_campaign_lifecycle_controls(
     status: str,
     context: dict[str, Any] | None,
     cancel: Callable[[str], Any],
+    user_id: str | None = None,
+    owner_id: str | None = None,
 ) -> None:
     """Expose campaign-specific controls while respecting resumable job states."""
     if not context:
@@ -70,6 +72,10 @@ def render_campaign_lifecycle_controls(
         )
         if resumable and st.button(resume_label, key="campaign-resume-" + reference):
             try:
+                from mn_molecular_design_studio.cluster.workstation_access import require_local
+                require_local(user_id)
+                if owner_id and owner_id != user_id:
+                    require_local(owner_id)
                 if generation_recoverable:
                     from mn_molecular_design_studio.engine.workflow_engine.workflows.distributed_campaign import (
                         resume_rfd4_campaign_generation,

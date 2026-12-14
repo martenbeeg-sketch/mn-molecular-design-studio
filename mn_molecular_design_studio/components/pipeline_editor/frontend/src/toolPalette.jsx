@@ -1,4 +1,5 @@
 import React, {useMemo, useState} from 'react';
+import {libraryTools} from './canvasTools.js';
 
 const artifactNames = {
   target: 'Target structure', molecule_task: 'Molecular inputs', candidates: 'Candidates',
@@ -51,6 +52,9 @@ function ToolCard({spec, inlets, onAdd}) {
     <span className="palette-card-header"><strong>{spec.label}</strong>
       {(!inlets || inlets.length === 1) && <span className="palette-add" aria-hidden="true">+</span>}
     </span>
+    {spec.tile_labels?.length > 0 && <span className="palette-linked-tiles">
+      {spec.tile_labels.length === 1 ? 'Tile' : 'Tiles'} · {spec.tile_labels.join(' · ')}
+    </span>}
     {description && <span className="palette-card-description" title={description}>{description}</span>}
     <span className="palette-card-ports">
       {inputs.length > 0 && <span><b>IN</b><span>{preview(inputs)}</span></span>}
@@ -68,26 +72,40 @@ function ToolCard({spec, inlets, onAdd}) {
   </article>;
 }
 
-export function ToolPalette({catalog, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
+export function ToolPalette({catalog, preset, nodes, locate, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({});
+  const [onCanvas, setOnCanvas] = useState(false);
+  const [compact, setCompact] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [openGroups, setOpenGroups] = useState({});
-  const available = useMemo(() => Object.values(catalog).filter(
-    spec => !spec.hidden && (!branch || branch.inlets[spec.key])), [catalog, branch?.inlets]);
+  const available = useMemo(() => libraryTools(catalog, preset, branch), [catalog, preset, branch?.inlets]);
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const searched = available.filter(spec => {
+  const index = useMemo(() => available.map(spec => {
     const haystack = [spec.label, spec.key, spec.description, spec.palette?.description, spec.category,
-      ...(spec.palette?.functions || []), ...(spec.palette?.modalities || []).map(modalityLabel),
+      ...(spec.tile_labels || []), ...(spec.palette?.functions || []), ...(spec.palette?.modalities || []).map(modalityLabel),
       ...portsFor(spec, 'inputs').map(port => port.label),
       ...portsFor(spec, 'outputs').map(port => port.label)].filter(Boolean).join(' ').toLowerCase();
-    return words.every(word => haystack.includes(word));
-  });
+    return {spec, haystack};
+  }), [available]);
+  const searched = words.length
+    ? index.filter(item => words.every(word => item.haystack.includes(word))).map(item => item.spec)
+    : available;
   const matches = (spec, except) => filterFields.every(([key, , get]) =>
     key === except || !filters[key] || get(spec).includes(filters[key]));
   const matching = searched.filter(spec => matches(spec));
+  const placed = onCanvas ? nodes.filter(node => {
+    const spec = catalog[node.data.kind];
+    if (!spec || !matches(spec)) return false;
+    const label = [node.data.label, node.id, spec.label, spec.category, spec.key, ...(spec.tile_labels || [])].join(' ').toLowerCase();
+    return words.every(word => label.includes(word));
+  }) : [];
   const shown = matching.filter(spec => !usedStages.has(spec.key));
-  const existing = (branch?.existing || []).filter(option => matching.some(spec => spec.key === option.kind));
+  const existing = (branch?.existing || []).filter(option => {
+    const spec = catalog[option.kind];
+    return matching.includes(spec) || (preset && !available.includes(spec) && matches(spec)
+      && words.every(word => [option.label, spec.label, spec.key].join(' ').toLowerCase().includes(word)));
+  });
   const grouped = new Map();
   for (const spec of shown) {
     if (!grouped.has(spec.category)) grouped.set(spec.category, []);
@@ -96,14 +114,18 @@ export function ToolPalette({catalog, branch, usedStages, onConnect, onBranchPor
   const groups = [...grouped.keys()].sort((a, b) => groupRank(a) - groupRank(b) || a.localeCompare(b));
   const filterCount = Object.values(filters).filter(Boolean).length;
   const revealGroups = Boolean(words.length || filterCount || branch);
-  return <aside className="node-library tool-palette" aria-label="Tool library">
+  return <aside className={'node-library tool-palette' + (compact ? ' is-compact' : '')} aria-label="Tool library">
     <div className="palette-controls">
       <div className="panel-heading">
-        <span>Tool library</span><button onClick={onClose} title="Hide library" aria-label="Hide library">‹</button>
+        <span title={preset?.name} style={{overflowWrap:'anywhere'}}>{preset ? [preset.name,preset.level].filter(Boolean).join(' · ') : 'Tool library'}</span><button onClick={onClose} title="Hide library" aria-label="Hide library">‹</button>
       </div>
+      {!branch && <div role="group" aria-label="Library view" className="palette-modes">
+        <button type="button" aria-pressed={!onCanvas} onClick={() => setOnCanvas(false)}>{preset ? 'Preset tools' : 'All tools'}</button>
+        <button type="button" aria-pressed={onCanvas} onClick={() => setOnCanvas(true)}>On canvas · {nodes.length}</button>
+      </div>}
       {branch && <div className="palette-branch">
         <div className="palette-branch-heading"><strong>{branch.node.data.label}</strong>
-          <button type="button" onClick={() => {setFilters({});onClearBranch();}}>Show all tools</button></div>
+          <button type="button" onClick={() => {setFilters({});onClearBranch();}}>{preset ? 'Back to preset' : 'Show all tools'}</button></div>
         {onDesignBinder && branch.node.data.kind === 'target' &&
           <button type="button" className="palette-design-binder" onClick={() => onDesignBinder(branch.node.id)}>
             Design a binder…
@@ -115,20 +137,23 @@ export function ToolPalette({catalog, branch, usedStages, onConnect, onBranchPor
           </select>
         </label>
       </div>}
-      <input aria-label="Search pipeline tools" placeholder="Search tools…" value={query}
+      <input aria-label="Search pipeline tools" placeholder={onCanvas ? "Find a placed step…" : "Search tools…"} value={query}
         onChange={event => setQuery(event.target.value)}/>
       <div className="palette-filter-bar">
         <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
           Filters{filterCount ? ' (' + filterCount + ')' : ''}
         </button>
+        {!onCanvas && <button type="button" aria-pressed={compact}
+          title="Toggle tool descriptions and sockets" onClick={() => setCompact(!compact)}>Compact</button>}
         {(filterCount > 0 || words.length > 0) && <button type="button"
           onClick={() => {setQuery('');setFilters({});}}>Clear</button>}
+        {onCanvas ? <span role="status">{placed.length} {placed.length === 1 ? 'step' : 'steps'}</span> :
         <span role="status">{shown.length} {shown.length === 1 ? 'tool' : 'tools'}
-          {existing.length > 0 && ' · ' + existing.length + ' existing'}</span>
+          {existing.length > 0 && ' · ' + existing.length + ' existing'}</span>}
       </div>
       {advanced && <div className="palette-filters">
         {filterFields.map(([key, label, get, format]) => {
-          const values = unique(searched.filter(spec => matches(spec, key)).flatMap(get));
+          const values = unique((onCanvas ? nodes.map(n => catalog[n.data.kind]).filter(Boolean) : searched).filter(spec => matches(spec, key)).flatMap(get));
           const selected = filters[key] || '';
           if (selected && !values.includes(selected)) values.unshift(selected);
           return <label key={key}>{label}
@@ -140,23 +165,35 @@ export function ToolPalette({catalog, branch, usedStages, onConnect, onBranchPor
         })}
       </div>}
     </div>
+    {onCanvas ? <section className="placed-steps">
+      {!placed.length && <p className="palette-empty">{nodes.length ? 'No steps match these filters.' : 'Add a step from the library to start.'}</p>}
+      {placed.map(node => <button key={node.id} type="button" aria-pressed={Boolean(node.selected)}
+          onClick={() => locate(node.id)} title={'Locate ' + node.data.label}
+          style={{'--tool-color':catalog[node.data.kind].color}}>
+        <strong>{node.data.label}</strong>
+        <small>{catalog[node.data.kind].label} · {node.id.slice(-6)}</small>
+      </button>)}
+    </section> : <>
     {existing.length > 0 && <section className="palette-existing">
       <h3>Connect to an existing step</h3>
       {existing.map(({wire, label, port}) => <button key={wire.target + '/' + wire.targetHandle}
         onClick={() => onConnect(wire)}>Connect to {label} · {port}</button>)}
     </section>}
-    {!groups.length && !existing.length && <p className="palette-empty">{branch && !available.length
-      ? 'No registered tools accept this output.' : 'No tools match these filters.'}</p>}
+    {!groups.length && !existing.length && <p className="palette-empty">{preset && !available.length
+      ? 'No matching nodes in this view. Try a different preset or experience level above the editor.'
+      : branch && !available.length ? 'No registered tools accept this output.' : 'No tools match these filters.'}</p>}
     {groups.map(group => {
-      const opened = openGroups[group] ?? (revealGroups || groupRank(group) < 3);
+      const groupKey = (revealGroups ? query + JSON.stringify(filters) : '') + group;
+      const opened = openGroups[groupKey] ?? (revealGroups || groupRank(group) < 3);
       return <section key={group}>
         <button className="palette-group" aria-expanded={opened}
-          onClick={() => setOpenGroups({...openGroups, [group]:!opened})}>
+          onClick={() => setOpenGroups({...openGroups, [groupKey]:!opened})}>
           <span>{opened ? '▾' : '▸'} {group}</span><span>{grouped.get(group).length}</span>
         </button>
         {opened && grouped.get(group).sort((a, b) => a.label.localeCompare(b.label)).map(spec =>
           <ToolCard key={spec.key} spec={spec} inlets={branch?.inlets[spec.key]} onAdd={onAdd}/>)}
       </section>;
     })}
+    </>}
   </aside>;
 }

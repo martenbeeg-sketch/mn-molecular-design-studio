@@ -8,7 +8,7 @@ import re
 
 from mn_molecular_design_studio.structure_labels import ranked_bindcraft2_labels
 
-_BINDER_TOOLS = {"bindcraft", "bindcraft2", "kejia_idr", "peptide_trap", "rfd4_binder_acceptance_campaign"}
+_BINDER_TOOLS = {"bindcraft", "bindcraft2", "freebindcraft", "kejia_idr", "peptide_trap", "rfd4_binder_acceptance_campaign"}
 _BINDER_TASKS = {"targeted_protein_binder", "template_peptide_idr", "protein_binder"}
 _SHA = re.compile(r"[a-f0-9]{64}")
 _COMPLETED = {"completed", "complete", "success", "succeeded", "ok"}

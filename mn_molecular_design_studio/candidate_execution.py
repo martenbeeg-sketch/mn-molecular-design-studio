@@ -600,7 +600,7 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
                 attempt['native_execution'] = remote_job['native_execution']
             if output is not None and collects_ensembles:
                 collect_ensemble(batch, output["result"], output["result_path"], output["artifact_paths"],
-                                 "cluster:" + str(batch["cluster_job_id"]))
+                                 "cluster:" + str(batch["cluster_job_id"]), workflow=ensemble_workflow)
             elif output is not None:
                 attempt['software'] = remote_job.get('metadata', {}).get('software_environment', {})
                 rows = collect(batch, output, read_rows=graph._absolute_candidates)
@@ -644,7 +644,8 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
                 elif collects_ensembles:
                     artifacts = [path.relative_to(child) for path in (child / "artifacts/bioemu2").rglob("*")
                                  if path.is_file() and path.resolve().is_relative_to(child.resolve())]
-                    collect_ensemble(batch, result, child / "result.json", artifacts, f"{child.parent.name}/{child.name}")
+                    collect_ensemble(batch, result, child / "result.json", artifacts, f"{child.parent.name}/{child.name}",
+                                     workflow=ensemble_workflow)
                 else:
                     from mn_molecular_design_studio.cluster.capabilities import gpu_details
                     attempt['hardware'] = gpu_details()

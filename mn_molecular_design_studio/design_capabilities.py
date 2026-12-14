@@ -59,6 +59,7 @@ OTHER_TASKS = {
     "ligand_design": "Small-molecule generation",
     "new_fold": "New protein fold",
     "redesign": "Existing structure redesign",
+    "standalone": "Additional standalone tools",
 }
 
 
@@ -78,6 +79,7 @@ class Capability:
 def _capabilities():
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+    from mn_molecular_design_studio.tool_catalog import TOOL_CATALOG_WORKFLOW_IDS
 
     capabilities = [
         Capability(route.engine, route.format, NODE_CATALOG[route.method]["workflow"], "pipeline",
@@ -98,6 +100,16 @@ def _capabilities():
                             for task in tasks)
     capabilities.extend(Capability(tile.label, "ligand_design", tile.workflow, "canvas", target_input="", canvas_node=kind)
                         for kind, tile in TILES.items() if tile.category == "Ligand generation")
+    # Catalog entries without a documented preset still have their own forms.
+    # Do not infer supported formats or verification claims from an engine name.
+    represented = {item.workflow for item in capabilities}
+    for kind, spec in NODE_CATALOG.items():
+        workflow = spec.get("workflow") or ""
+        if (workflow.startswith("design.") and workflow in TOOL_CATALOG_WORKFLOW_IDS
+                and workflow not in represented and not spec.get("hidden")):
+            capabilities.append(Capability(spec["label"], "standalone", workflow, "tile",
+                                           target_input="", canvas_node=kind))
+            represented.add(workflow)
     return tuple(capabilities)
 
 

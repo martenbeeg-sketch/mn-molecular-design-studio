@@ -5,6 +5,9 @@ from mn_molecular_design_studio import generator_input
 from mn_molecular_design_studio.engine.workflow_engine.workflows import optimized_prediction
 from mn_molecular_design_studio.pipeline_graph import WORKFLOW_ROLES
 from mn_molecular_design_studio.quality_tools import WORKFLOWS as QUALITY_WORKFLOWS
+from mn_molecular_design_studio.rfd4_proteina_input import (
+    CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_WORKFLOW, GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
+)
 from mn_molecular_design_studio.tool_references import references_for_tool
 
 
@@ -25,6 +28,8 @@ WORKFLOW_TITLES = {
     "Proteina Complexa Generate": "Proteina-Complexa Generator",
     "Bindcraft2": "BindCraft2",
     "Bindcraft2 Generator": "BindCraft2 Generator",
+    "Turbocraft2": "TurboCraft2",
+    "Freebindcraft": "FreeBindCraft",
     "Rfantibody": "RFantibody",
     "Rfantibody Mimosa": "MIMOSA · RFantibody",
     "Rfpeptides": "RFpeptides",
@@ -50,6 +55,8 @@ WORKFLOW_TITLES = {
     "Rfdiffusion3 Foundry": "RFdiffusion3",
     "Rfdiffusion3": "RFdiffusion3",
     "Rfd4 Proteina": "RFD4-Proteina",
+    "Rfd4 Proteina Cuda": CUDA_LABEL,
+    "Rfd4 Proteina Engine Cuda": GENERATION_ONLY_LABEL,
     "Ipsae": "ipSAE & Structure Analysis",
     "Tmol": "TMol",
     "Rosetta Metrics": "Rosetta Interface Metrics",
@@ -94,10 +101,15 @@ TOOL_CATALOG_WORKFLOW_IDS = {
     "design.kejia_idr",
     "design.peptide_trap",
     "design.bindcraft2",
+    "design.freebindcraft",
+    "design.turbocraft2",
     "design.bindcraft2_generator",
     "design.rfdiffusion3",
     "design.rfd4_proteina",
+    CUDA_WORKFLOW,
+    GENERATION_ONLY_WORKFLOW,
     "refolding.rfd4_proteina",
+    CUDA_FOLDING_WORKFLOW,
     "design.rfantibody",
     "design.rfantibody_mimosa",
     "design.rfpeptides",
@@ -198,11 +210,16 @@ TOOL_WORKFLOW_CODE_VERSIONS = {
     "detection.masif_seed": ("MaSIF-seed 7715391", False),
     "detection.surface_analysis": ("PeSTo · ScanNet · Surf2Spot · MaSIF-seed", False),
     "design.bindcraft2": ("BindCraft 2 v1.0.4", False),
+    "design.turbocraft2": ("TurboCraft2 v1.0.3 · CUDA 13", True),
+    "design.freebindcraft": ("FreeBindCraft v2.3.0 · CUDA 12", True),
     "design.bindcraft2_generator": ("BindCraft 2 v1.0.4", False),
     "design.rfdiffusion_classic": ("RFdiffusion · version not pinned", False),
     "design.rfdiffusion3": ("RFdiffusion3 a36d29c · cyclic mode 8bffbcb", False),
     "refolding.rfd4_proteina": ("RFD4-Proteina 0.0.3 · native folding", False),
+    CUDA_FOLDING_WORKFLOW: ("LocalFold CUDA · 1063c96", True),
     "design.rfd4_proteina": ("RFD4-Proteina 0.0.3 · 9d35ee4 · cyclic mode 6306a21", False),
+    CUDA_WORKFLOW: ("LocalFold CUDA · 1063c96", True),
+    GENERATION_ONLY_WORKFLOW: ("LocalFold CUDA · 1063c96", True),
     "design.rfantibody": ("RFantibody 3e5a5bb · CUDA 11.8", False),
     "design.rfantibody_mimosa": ("MIMOSA-RFA · RFantibody 3e5a5bb", False),
     "design.rfpeptides": ("RFpeptides · RFdiffusion 86507b6 · CUDA 12.8", False),
@@ -358,6 +375,8 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "campaign": ["Existing Results"],
     }
     input_types_by_workflow = {
+        "design.turbocraft2": ["FASTA / Sequence", "Structure (PDB)", "Structure (mmCIF)"],
+        "design.freebindcraft": ["Structure (PDB)"],
         "design.kejia_idr": ["FASTA / Sequence", "Structure (PDB)", "Structure (mmCIF)"],
         "design.peptide_trap": ["FASTA / Sequence", "Template Library"],
         "ligand.complex.prepare": ["Protein–Ligand Complex (PDB)"],
@@ -374,7 +393,10 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "design.proteina_complexa_generate": ["Structure (PDB)", "Structure (mmCIF)"],
         "design.rfdiffusion3": ["Structure (PDB)", "Structure (mmCIF)", "JSON"],
         "refolding.rfd4_proteina": ["FASTA / Sequence", "Structure (PDB)", "Structure (mmCIF)"],
+        CUDA_FOLDING_WORKFLOW: ["FASTA / Sequence", "Structure (PDB)", "Structure (mmCIF)"],
         "design.rfd4_proteina": ["Structure (PDB)", "Structure (mmCIF)", "Annotated CIF", "YAML / JSON"],
+        CUDA_WORKFLOW: ["Structure (PDB)", "Structure (mmCIF)", "Annotated CIF", "YAML / JSON"],
+        GENERATION_ONLY_WORKFLOW: ["Structure (PDB)", "Structure (mmCIF)", "Annotated CIF", "YAML / JSON"],
         "design.rfpeptides": ["Structure (PDB)", "Structure (mmCIF)"],
         "refolding.esmfold2_cofolding": ["Protein Sequences"],
         "refolding.af3_jax_cofolding": ["Molecule Fields"],
@@ -419,13 +441,13 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
     functions = [function_by_workflow.get(workflow, function_by_prefix.get(prefix, "Molecular Design"))]
     if workflow in WORKFLOW_ROLES:
         functions.insert(0, WORKFLOW_ROLES[workflow])
-    if workflow in {"design.bindcraft2", "design.bindcraft2_generator"}:
+    if workflow in {"design.bindcraft2", "design.bindcraft2_generator", "design.turbocraft2"}:
         functions.append("Antibody Design")
     return {
         "functions": functions,
         "modalities": (
             ["Protein", "Antibody", "Peptide"]
-            if workflow in {"design.bindcraft2", "design.bindcraft2_generator"}
+            if workflow in {"design.bindcraft2", "design.bindcraft2_generator", "design.turbocraft2"}
             else ["Protein", "DNA", "RNA", "Ligand"]
             if workflow in {"refolding.af3_jax_cofolding", "design.rfdiffusion3"}
             else ["Protein", "Peptide"] if workflow in {"design.rfpeptides", "design.kejia_idr", "design.peptide_trap"}
@@ -498,7 +520,10 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
                 "key": workflow_id,
                 "group_id": None,
                 "workflow": workflow_id,
-                "title": {"library.prepare": "Prepare library", "library.centroids": "Create centroids"}.get(workflow_id) or ("RFD4-Proteina Structure Prediction" if workflow_id == "refolding.rfd4_proteina" else (QUALITY_WORKFLOWS.get(workflow_id, {}).get("name") or WORKFLOW_TITLES.get(base_title, base_title))),
+                "title": {"library.prepare": "Prepare library", "library.centroids": "Create centroids",
+                          "refolding.rfd4_proteina": "RFD4-Proteina Structure Prediction",
+                          CUDA_FOLDING_WORKFLOW: CUDA_FOLDING_LABEL}.get(workflow_id) or (
+                              QUALITY_WORKFLOWS.get(workflow_id, {}).get("name") or WORKFLOW_TITLES.get(base_title, base_title)),
                 "description": row["description"],
                 "workflow_ids": [workflow_id],
                 "workflow_rows": [row],

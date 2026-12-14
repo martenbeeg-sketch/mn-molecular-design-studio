@@ -111,7 +111,7 @@ def render_followup(user, *, workflow_schema, project_selector, submit):
             source["receipt"] = {**record, "attempt": attempt}
             st.info("This analysis was already submitted with these settings.")
             return
-        execution = settings.get("_execution") or {"placement": "local"}
+        execution = settings.get("_execution") or {}
         settings = {**settings, "_execution": {**execution, "idempotency_key": record["idempotency_key"]}}
         try:
             result = submit(schema, workflow, parameters, project, settings, label)

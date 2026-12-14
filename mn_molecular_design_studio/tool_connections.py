@@ -120,6 +120,35 @@ def editor_tool_catalog():
     return result
 
 
+def canvas_catalog(nodes):
+    """Send only the model used by the browser. The full contract stays on the server."""
+    active = {node["data"]["kind"] for node in nodes}
+    return {kind: spec for kind, spec in _canvas_specs().items() if not spec.get("hidden") or kind in active}
+
+
+@lru_cache(maxsize=1)
+def _canvas_specs():
+    result = {}
+    for kind, spec in editor_tool_catalog().items():
+        # The form schema and scientific metadata can be large. The editor only
+        # constructs defaults, labels read-only settings and displays sockets.
+        result[kind] = {
+            **{key: spec[key] for key in (
+                "key", "label", "category", "description", "palette", "color", "workflow", "workflow_aliases",
+                "inputs", "outputs", "hidden", "screening_stage", "coldspot_support", "hotspot_support",
+                "target_context_support",
+            ) if key in spec},
+            "fields": [{key: field[key] for key in ("name", "label", "default") if key in field}
+                       for field in spec["fields"]],
+            "capabilities": {
+                side: [{key: value for key, value in port.items() if key != "metrics"}
+                       for port in spec["capabilities"][side]]
+                for side in ("inputs", "outputs")
+            },
+        }
+    return result
+
+
 @lru_cache(maxsize=1)
 def editor_connections():
     """Compact lookup for the canvas, built from the same rows as API/MCP discovery."""

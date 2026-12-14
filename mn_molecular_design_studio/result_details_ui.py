@@ -18,6 +18,24 @@ _METRIC_LABELS = {
 }
 
 
+def job_failure_reason(status, metadata, result):
+    """Show the recorded cause for the current attempt, with a bounded fallback."""
+    if str(status).casefold() not in {"failed", "error", "interrupted", "aborted", "lost"}:
+        return ""
+    summary = result.get("summary")
+    for value in (metadata.get("artifact_collection_error"), metadata.get("worker_error"),
+                  result.get("error"), result.get("worker_error"),
+                  summary.get("error") if isinstance(summary, Mapping) else None):
+        if isinstance(value, str) and value.strip():
+            message = value.strip()
+            return message if len(message) <= 1200 else message[:1199] + "…"
+    if result.get("process_return_code"):
+        return f"The process stopped with exit code {result['process_return_code']}."
+    if result.get("scientific_status") == "failed":
+        return "No valid measurements were recorded. Individual rows may contain more details."
+    return "The worker did not record a failure reason."
+
+
 def result_field_label(field):
     text = str(field).replace("_", " ")
     words = text.split()

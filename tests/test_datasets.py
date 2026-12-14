@@ -297,3 +297,43 @@ def test_catalog_separates_result_collections_from_imports_and_proven_project_st
             "AND json_extract(context,'$.input_role')='prediction_system'", (captured,)).fetchone()
     with pytest.raises(PermissionError):
         view.structure_file(ADMIN, prediction)
+
+
+def test_saving_selection_uses_exact_membership_even_when_another_is_newer(database):
+    source = database.import_records(USER, [{**compounds()[0], "name": "First", "metadata": {"batch": "A"}}])
+    identifier, = source["molecule_ids"]
+    later = database.import_records(USER, [{**compounds()[0], "name": "Later", "metadata": {"batch": "B"}}])
+    assert later["molecule_ids"] == [identifier]
+    saved = datasets.create_dataset(database, USER, "Review", molecule_ids=[identifier, identifier],
+                                    source_groups={identifier: source["group_id"]})
+    member, = datasets.DatasetView(database, saved["id"]).list_molecules(USER)["items"]
+    assert member["name"] == "First" and member["metadata"]["batch"] == "A"
+    assert datasets.registration(saved)["source_kind"] == "results"
+    assert datasets.catalog(database, USER, source="results")[0]["id"] == saved["id"]
+
+
+def test_registration_rolls_back_if_source_missing_or_inaccessible(database):
+    source = database.import_records(USER, compounds())
+    private = database.import_records(OTHER, compounds())
+    identifier, = source["molecule_ids"]
+    before = database.groups(USER)
+    for wrong_group in (private["group_id"], "removed"):
+        with pytest.raises(PermissionError, match="missing or inaccessible"):
+            datasets.create_dataset(database, USER, "Stale", molecule_ids=[identifier],
+                                    source_groups={identifier: wrong_group})
+    assert database.groups(USER) == before
+
+
+def test_registration_rolls_back_group_links_and_members_on_write_error(database):
+    import sqlite3
+    source = database.import_records(ADMIN, compounds())
+    project = projects()[0]
+    with database.connection() as connection:
+        connection.execute("""CREATE TRIGGER fail_registration BEFORE INSERT ON molecule_members
+                              BEGIN SELECT RAISE(ABORT, 'Simulated error'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="Simulated error"):
+        datasets.create_dataset(database, ADMIN, "Not saved", molecule_ids=source["molecule_ids"], project_ids=[project])
+    with database.connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM molecule_groups").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM molecule_members").fetchone()[0] == 1
+        assert not connection.execute("SELECT 1 FROM dataset_project_links").fetchall()

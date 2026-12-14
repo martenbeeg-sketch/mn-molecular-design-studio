@@ -19,6 +19,7 @@ from mn_molecular_design_studio.design_capabilities import (
 )
 from mn_molecular_design_studio.native_cuda_prediction import MODELS as _CUDA_PREDICTION_ENGINES
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_extensions import EXTENSIONS, extension_options
 
 
 _PROTEIN_DESIGN_CATEGORY = "Protein design"
@@ -30,7 +31,7 @@ _ANALYSIS_CATEGORY = "Analysis & validation"
 _CANDIDATE_SELECTION_TASK = "Combine, filter & rank candidates"
 _BOLTZ_AFFINITY_LABEL = "Boltz-2 affinity"
 _PREDICTION_ENGINES = frozenset({
-    "af2", "af3", "boltz2", "rf3", "rfd4_fold", "prediction_chai1", "prediction_colabfold",
+    "af2", "af3", "boltz2", "rf3", "rfd4_fold", "rfd4_fold_cuda", "prediction_chai1", "prediction_colabfold",
     "prediction_esmfold2", "prediction_openfold3_ob0", "prediction_protenix_v2",
 })
 _OPERATION_CATEGORIES = {
@@ -289,6 +290,11 @@ def render_design_tasks(key, open_pipeline):
     selected_rows = [row for row in rows if row["engine"] == engine and row["output"] == output]
     if not selected_rows:
         return
+    if selected_rows[0]["access"] == "tile":
+        from mn_molecular_design_studio.navigation import open_workflow_tool
+
+        open_workflow_tool(st.session_state, selected_rows[0]["workflow"])
+        st.rerun()
 
     @st.dialog(f"{engine} · {columns[output]}", width="large")
     def details():
@@ -326,7 +332,7 @@ def render_design_tasks(key, open_pipeline):
     details()
 
 
-def render_capabilities(key, open_pipeline, *, database_user=None, project_id=None):
+def render_capabilities(key, open_pipeline, *, database_user=None, project_id=None, drafts=()):
     from mn_molecular_design_studio.tool_connections import editor_tool_catalog
 
     st.subheader("Capabilities")
@@ -375,10 +381,11 @@ def render_capabilities(key, open_pipeline, *, database_user=None, project_id=No
     for kind in order:
         spec = operations[kind]
         label = escape(spec["label"])
+        action = "Add to a copy" if kind in EXTENSIONS else "Pipeline Builder"
         purpose = f'<small class="operation-use">{escape(uses[kind])}</small>' if uses.get(kind) else ""
         table.append(f'<tr><th scope="row">{label}{purpose}</th>'
                      f'<td><button type="button" data-engine="{escape(kind)}" '
-                     f'data-pipeline="true" aria-label="Pipeline Builder · {label}">Pipeline Builder</button></td></tr>')
+                     f'data-pipeline="true" aria-label="{action} · {label}">{action}</button></td></tr>')
     choice = _matrix(data="".join([*table, "</tbody></table>"]), key=table_key,
                      on_choose_change=lambda: None).get("choose")
     if not choice or choice[0] not in operations:
@@ -392,7 +399,7 @@ def render_capabilities(key, open_pipeline, *, database_user=None, project_id=No
         try:
             affinity = category == _DOCKING_CATEGORY and kind == "boltz2"
             _operation_setup(kind, f"{table_key}-{kind}", open_pipeline, prediction=category == _PREDICTION_CATEGORY,
-                             predict_affinity=affinity, database_user=database_user, project_id=project_id)
+                             predict_affinity=affinity, database_user=database_user, project_id=project_id, drafts=drafts)
         except (ValueError, OSError) as exc:
             st.error(str(exc))
 
@@ -451,11 +458,50 @@ def _render_bioemu2_modes(key, open_pipeline):
     details()
 
 
+def _extension_setup(kind, key, open_pipeline, drafts):
+    eligible = {}
+    for draft in drafts:
+        if draft.get("archived_at") or draft.get("trashed_at"):
+            continue
+        graph = draft["graph"]
+        if options := extension_options(graph, kind):
+            eligible[graph["id"]] = (graph, options)
+    if not eligible:
+        st.info("This step needs outputs from an existing pipeline. Choose a project with a compatible "
+                "saved pipeline or add the step from the canvas tool library.")
+        return
+    st.caption("Work on a copy of a saved pipeline. The original and its versions stay unchanged.")
+    identifier = st.selectbox("Saved pipeline", list(eligible), key=key + "-base",
+                              format_func=lambda value: f"{eligible[value][0]['name']} · {value[:8]}")
+    graph, options = eligible[identifier]
+    port_labels = {port["id"]: port["label"] for port in NODE_CATALOG[kind]["inputs"]}
+    choices = {}
+    for port, outputs in options.items():
+        available = [item for item in outputs if item not in choices.values()]
+        if not available:
+            st.info("Choose different outputs for the inputs.")
+            return
+        labels = {item: f"{outputs[item]} · {(item if isinstance(item, str) else item[0])[:8]}"
+                  for item in available}
+        choices[port] = st.selectbox(port_labels.get(port, "Insert on connection"), available,
+            key=f"{key}-base-{identifier}-{port}", format_func=labels.get)
+    try:
+        updated = build_capability_graph(kind, base_graph=graph, connections=choices)
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    _render_plan(updated, key, open_pipeline)
+
+
 def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affinity=False,
-                     ligand_design_mode="", bioemu2_mode=None, design_task="", database_user=None, project_id=None):
+                     ligand_design_mode="", bioemu2_mode=None, design_task="", database_user=None, project_id=None,
+                     drafts=()):
     spec = NODE_CATALOG[kind]
     if not bioemu2_mode:
         st.caption(spec["description"])
+    if kind in EXTENSIONS:
+        _extension_setup(kind, key, open_pipeline, drafts)
+        return
     from_saved = False
     if prediction and kind in SAVED_DESIGN_REFOLDERS - {"af2"}:
         from_saved = st.radio("Starting input", ["New molecular inputs", "Saved designs"],
@@ -490,9 +536,14 @@ def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affi
     if kind == "ipsae":
         st.caption("Select results with matching PAE and structure files.")
 
-    graph = build_capability_graph(kind, prediction_mode=mode, predict_affinity=predict_affinity,
-                                   ligand_design_mode=ligand_design_mode, bioemu2_mode=bioemu2_mode,
-                                   source=source, prepare=prepare, design_task=design_task)
+    try:
+        graph = build_capability_graph(kind, prediction_mode=mode, predict_affinity=predict_affinity,
+                                       ligand_design_mode=ligand_design_mode, bioemu2_mode=bioemu2_mode,
+                                       source=source, prepare=prepare, design_task=design_task)
+    except ValueError as exc:
+        st.warning("This preset could not be connected. " + str(exc))
+        st.caption("Choose another starting option or use New pipeline to start with an empty canvas.")
+        return
     added = []
     if kind in {"tile_complex_prepare", "tile_md_amber_prepare"}:
         optional = _choose_step(graph, "Run a simulation", MD_ENGINES, key + "-simulation")

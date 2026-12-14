@@ -8,11 +8,10 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 
-from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
-
-from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, RFD4_ORIGINAL_DESIGN_NODES
 from mn_molecular_design_studio.studio_layout import render_tool_header
 
 
@@ -28,7 +27,7 @@ def node_form_defaults(kind):
     from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
     native = {p["name"]: p.get("default") for p in workflow_schema(spec["workflow"])["parameters"]}
     aliases = {"sequences": "num_seq_per_target" if kind in {"foundry_mpnn", "ligandmpnn"} else "num_mpnn_seqs",
-               "num_designs": "max_trajectories" if kind == "bindcraft2_generator" else "number_of_final_designs" if kind == "bindcraft2" else "num_designs"}
+               "num_designs": "max_trajectories" if kind == "bindcraft2_generator" else "number_of_final_designs" if kind in {"bindcraft2", "turbocraft2"} else "num_designs"}
     for field in spec["fields"]:
         source = aliases.get(field["name"], field["name"])
         if native.get(source) is not None:
@@ -151,7 +150,7 @@ def _connected_inputs(graph, node_id):
 def _render_step_execution(node, graph, key):
     """Configure execution where the user configures the corresponding canvas step."""
     from mn_molecular_design_studio import candidate_execution
-    from mn_molecular_design_studio.cluster import config as cluster_config
+    from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
     from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
 
     data = node.get("data", {})
@@ -240,54 +239,8 @@ def _render_step_execution(node, graph, key):
         if not distribute:
             policy.pop("one_batch_per_workstation", None)
 
-        nodes = []
-        try:
-            if cluster_config.load()["mode"] in {"peer", "coordinator"}:
-                from mn_molecular_design_studio.cluster.store import Store
-                nodes = Store().nodes()
-        except (OSError, ValueError, KeyError, TypeError):
-            nodes = []
-        destinations = {
-            "local": "This workstation",
-            "auto": "Automatic · eligible trusted workstations",
-            **{item["id"]: cluster_config.display_name(item["name"]) + " · " + item["availability"]
-               for item in nodes},
-        }
-        selected_placement = policy.get("placement", "local")
-        policy["placement"] = st.selectbox(
-            "Workstation", list(destinations), format_func=destinations.get,
-            index=list(destinations).index(selected_placement) if selected_placement in destinations else 0,
-            key=key + "-execution-placement",
-        )
-        if not distribute or policy["placement"] != "auto":
-            policy.pop("workstation_pool", None)
-        allocations = policy.pop("workstation_batches", {})
-        from mn_molecular_design_studio.workflow_modes import capability
-
-        if distribute and policy["placement"] == "auto" and capability(kind).get("generator_only"):
-            fixed_batches = st.checkbox(
-                "Set batch counts by workstation", value=bool(allocations), key=key + "-execution-fixed-batches",
-                help="Each workstation gets its assigned number of batches. GPU auto selects an available GPU for each batch.",
-            )
-            if fixed_batches:
-                selected = st.multiselect(
-                    "Workstations", [item["id"] for item in nodes
-                                     if not policy.get("workstation_pool") or item["id"] in policy["workstation_pool"]],
-                    default=[item["id"] for item in nodes if item["id"] in allocations],
-                    format_func=destinations.get, key=key + "-execution-fixed-workstations",
-                )
-                if selected:
-                    policy["workstation_batches"] = {
-                        workstation: int(st.number_input(
-                            f"Batches on {destinations[workstation].split(' · ')[0]}",
-                            min_value=1, max_value=10000, value=allocations.get(workstation, 1),
-                            key=key + "-execution-fixed-count-" + workstation,
-                        )) for workstation in selected
-                    }
-                    batch_count = sum(policy["workstation_batches"].values())
-                    st.caption(f"{batch_count:,} batches · {batch_count * policy['batch_size']:,} designs. Match the design count above.")
-                else:
-                    execution_ready = False
+        automatic_settings(policy)
+        st.caption("Studio assigns jobs automatically using your workstation access.")
         gpu_selector = st.text_input(
             "GPU selector", value=policy.get("gpu_device", ""), key=key + "-execution-gpu",
             help="Use auto, all, or device indices such as 0 or 0,1. The existing scheduler checks reservations.",
@@ -459,6 +412,8 @@ def _render_connection_card(node, graph):
 
 def _render_field(field, values, key):
     name = field["name"]
+    if name == "workstation_selection":
+        return "auto"
     value = values.get(name, field["default"])
     label = field["label"]
     label = {"timesteps":"Diffusion timesteps", "seed":"Random seed (0 = random)"}.get(name, label)
@@ -694,7 +649,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
         values, ready = render_pipeline_inputs(settings, connected="candidates_jsonl" in sources,
                                                owner_id=owner_id, key=key)
-        managed = {"mode", "structure_paths", "protein_sequences", "source_run_dir", "candidates_jsonl"}
+        managed = {"mode", "structure_paths", "protein_sequences", "source_run_dir", "candidates_jsonl", "ligand_ccd_overrides"}
         if values["mode"] != "propagate":
             managed.add("lag_time_ns")
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
@@ -839,27 +794,24 @@ def _centroid_manifest_row_count(path):
     return count if count >= 0 else None
 
 
-def _available_docking_machines(gpu_engine):
-    """Show enabled registered machines with a recent usable resource snapshot.
-
-    A stale peer heartbeat is not proof that a remote computer is down. The
-    active-learning controller rechecks its scheduler and free GPUs over SSH
-    when the node is applied, before it can be run.
-    """
+def _available_docking_machines(gpu_engine, owner_id=None):
+    """Only show live, admitted workers. Saved lists do not override permissions."""
+    from mn_molecular_design_studio.cluster.workstation_access import usable
     from mn_molecular_design_studio.cluster.store import Store
     from mn_molecular_design_studio.cluster import config as cluster_config
     from mn_molecular_design_studio.cluster.config import display_name
 
     machines = []
-    for row in Store().nodes():
-        if row.get("disabled"):
+    for row in Store().workstation_reports(owner_id):
+        if not usable(row):
             continue
         snapshot = row.get("snapshot") or {}
         resources = snapshot.get("resources") or {}
         if not snapshot.get("accept_jobs") or not snapshot.get("scheduler_online"):
             continue
         gpu_list = resources.get("free_gpus") if "free_gpus" in resources else resources.get("gpus", [])
-        gpu_list = gpu_list or []
+        paused = {str(g) for g in row.get("paused_gpu_ids", [])}
+        gpu_list = [gpu for gpu in gpu_list or [] if str(gpu.get("gpu_id")) not in paused]
         if gpu_engine and not gpu_list:
             continue
         machines.append({"id": row["id"], "name": display_name(row["name"]), "gpus": gpu_list,
@@ -869,26 +821,35 @@ def _available_docking_machines(gpu_engine):
     return machines
 
 
-def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False, observed_candidates=()):
+def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
+                     observed_candidates=(), tool_preset=None):
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
     kind = node["data"]["kind"]
     spec = NODE_CATALOG[kind]
     values = {f["name"]:copy.deepcopy(node["data"]["params"].get(f["name"],f["default"])) for f in spec["fields"]}
     values.update({k:copy.deepcopy(v) for k,v in node["data"]["params"].items() if k in {"selected_candidate_ids", "configuration_migration", "prediction_config_version"}})
-    if kind in {"bindcraft2", "rfd4"} and "distributed_campaign" in node["data"]["params"]:
+    if (kind in RFD4_ORIGINAL_DESIGN_NODES or kind == "bindcraft2") and "distributed_campaign" in node["data"]["params"]:
         values["distributed_campaign"] = copy.deepcopy(node["data"]["params"]["distributed_campaign"])
     if kind == "boltz2":
         values["prediction_config_version"] = 2
+    from mn_molecular_design_studio.tool_presets_ui import canvas_rows
+    display = canvas_rows({kind: spec}, tool_preset)[kind]
     with st.container(key="pipeline-node-form"):
         render_tool_header(node["data"].get("label") or spec["label"],
                            node["data"].get("description") or spec["description"],
-                           eyebrow=spec["category"], step=True)
+                           eyebrow=display["category"], step=True)
+        if display["tile_labels"]:
+            st.caption("Tool tiles · " + " · ".join(display["tile_labels"]))
         replacements = compatible_node_replacements(node, graph)
+        if tool_preset is not None:
+            replacements = [k for k in replacements if k in tool_preset["nodes"]]
+            if kind not in tool_preset["nodes"]:
+                st.caption("This step is outside your current tool view. You can still inspect and edit it here.")
         replacement_kind = None
         if replacements:
             with st.expander("Replace this step", expanded=False):
-                st.caption("Choose another tool in this category. The node stays in place, compatible connections are kept, and shared settings carry over when valid.")
+                st.caption("Choose a compatible replacement. The node stays in place and keeps compatible connections and settings.")
                 replacement_kind = st.selectbox(
                     "Replacement tool",
                     [""] + replacements,
@@ -1010,29 +971,20 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 profile = ("total_score", "REU") if values["engine"] == "RosettaLigand" else ("binding_energy", "kcal/mol") if values["engine"] == "AutoDock-GPU" else ("vina_score", "kcal/mol")
                 values.update(score_field=profile[0], score_units=profile[1], score_direction="Lower is better")
             gpu_engine = values["engine"] in {"UniDock Pro", "GNINA", "AutoDock-GPU"}
-            st.caption("Each selected GPU processes one batch at a time through its Studio scheduler. The computer's CPU budget is shared between its GPUs. Idle GPUs can take pending batches. Failed compounds are recorded once without rescue attempts; the organizer collects scores and retained poses before round cleanup.")
+            st.caption("Studio uses available computers permitted for your account.")
             machines = []
             try:
-                machines = _available_docking_machines(gpu_engine)
+                machines = _available_docking_machines(gpu_engine, owner_id)
             except (OSError, ValueError, KeyError, TypeError):
                 machines = []
             if not machines:
                 st.warning("No registered Studio computer with compatible resources is available for this docking engine.")
                 ready = False
             else:
-                labels = {machine["id"]: f"{machine['name']} · {str(len(machine['gpus'])) + ' GPU(s)' if gpu_engine else 'CPU'}"
-                          + (" · stale heartbeat; rechecked on Apply" if machine["heartbeat_stale"] else "")
-                          for machine in machines}
-                available_ids = list(labels)
                 current_workers = values.get("worker_nodes") if isinstance(values.get("worker_nodes"), list) else []
-                current_ids = [str(item.get("node_id")) for item in current_workers if isinstance(item, dict)]
-                default_ids = [item for item in current_ids if item in available_ids] or available_ids
-                chosen_ids = st.multiselect("Docking computers", available_ids,
-                    default=default_ids, format_func=lambda value: labels[value], key=key + "-docking-machines-" + values["engine"])
                 worker_specs = []
-                no_cpu_slots = False
-                for machine_id in chosen_ids:
-                    machine = next(item for item in machines if item["id"] == machine_id)
+                for machine in machines:
+                    machine_id = machine["id"]
                     gpu_ids = [str(gpu.get("gpu_id", index)) for index, gpu in enumerate(machine["gpus"])]
                     old = next((item for item in current_workers if isinstance(item, dict) and item.get("node_id") == machine_id), {})
                     cpu_available = int(machine["cpu_free"])
@@ -1040,29 +992,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         # The campaign coordinator holds one scheduled CPU slot while it queues the docking shard.
                         cpu_available = max(0, cpu_available - 1)
                     if cpu_available < 1:
-                        no_cpu_slots = True
                         continue
-                    cpu_default = min(cpu_available, max(1, int(old.get("cpu_cores") or cpu_available)))
-                    selected_cpus = st.number_input(
-                        f"Total CPU worker slots · {machine['name']}", min_value=1, max_value=cpu_available,
-                        value=cpu_default, step=1, key=key + "-docking-cpus-" + machine_id,
-                    )
-                    selected_gpus = []
-                    if gpu_engine:
-                        gpu_values = [str(value) for value in (old.get("gpu_devices") or [old.get("gpu_device") or gpu_ids[0]])]
-                        selected_gpus = st.multiselect(f"GPUs · {machine['name']}", gpu_ids,
-                            default=[value for value in gpu_values if value in gpu_ids],
-                            key=key + "-docking-gpus-" + machine_id,
-                            format_func=lambda value: f"GPU {value}")
-                        if not selected_gpus or len(selected_gpus) > int(selected_cpus):
-                            ready = False
-                            st.warning("Select at least one GPU and allocate at least one CPU slot per GPU.")
-                    batch_share = int(st.number_input(
-                        f"Batch share per GPU · {machine['name']}", min_value=1, max_value=100,
-                        value=min(100, max(1, int(old.get("batch_share") or 1))), step=1,
-                        key=key + "-docking-share-" + machine_id,
-                        help="Relative initial share per GPU. Faster GPUs can take batches still pending on other workers, so the final allocation adjusts during the round.",
-                    ))
+                    selected_cpus = min(cpu_available, max(1, int(old.get("cpu_cores") or cpu_available)))
+                    selected_gpus = gpu_ids[:1] if gpu_engine else []
+                    batch_share = min(100, max(1, int(old.get("batch_share") or 1)))
                     worker_specs.append({"node_id": machine_id, "gpu_devices": selected_gpus,
                                          "gpu_device": selected_gpus[0] if selected_gpus else "none",
                                          "cpu_cores": int(selected_cpus), "name": machine["name"],
@@ -1077,11 +1010,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         with columns[index % 2]:
                             field_key = key + "-" + values["engine"] if field_spec["name"] in {"score_field", "score_units", "score_direction"} else key
                             values[field_spec["name"]] = _render_field(field_spec, values, field_key)
-                if no_cpu_slots:
-                    st.warning("A selected computer has no free CPU slots for a docking worker. Free some slots or choose another computer.")
-                    ready = False
                 if not worker_specs:
-                    st.info("Select at least one computer with free CPU slots. The organizer must be included.")
+                    st.info("No permitted computer has free CPU slots. Refresh when capacity is available.")
                     ready = False
         elif kind == "molecule_source":
             from mn_molecular_design_studio.grouped_dataset_inputs_ui import render
@@ -1102,7 +1032,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 ready = bool(values["source_run_dir"])
         elif kind == "target" and any(step["data"]["params"].get("grouped_inputs") for step in graph["nodes"]):
             st.info("The grouped Database selection supplies the structure and chains for this step in each target branch.")
-        elif kind in {"target", "ligand_sdf_input", "run_source", "design_source", "generation_source", "backbone_source", "project_design_source", "md_source"}:
+        elif kind in {"target", "compound_set_input", "ligand_sdf_input", "run_source", "design_source", "generation_source", "backbone_source", "project_design_source", "md_source"}:
             with st.container(border=True):
                 contexts = render_input()
                 ready = node["id"] in contexts
@@ -1513,7 +1443,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                             "Units": metric.get("unit", ""),
                         })
                     if rows:
-                        st.dataframe(rows, hide_index=True, use_container_width=True)
+                        st.dataframe(rows, hide_index=True, width="stretch")
                         st.caption("These are rejection gates. A missing or unavailable required measurement does not pass. The native design workflow’s own pass/reject result remains a separate decision.")
                     inactive = preset.get("inactive_criteria", [])
                     if inactive:
@@ -1543,7 +1473,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         st.dataframe([{
                             "Measurement": METRICS.get(rule.get("metric_id"), {}).get("label", rule["field"]),
                             "Pass criterion": f"{rule['operator']} {rule['value']:g}",
-                        } for rule in effective_policy["mandatory_filters"]], hide_index=True, use_container_width=True)
+                        } for rule in effective_policy["mandatory_filters"]], hide_index=True, width="stretch")
                         st.caption("Each required measurement must meet its threshold.")
                     elif preview_error:
                         st.warning(preview_error)
@@ -1629,7 +1559,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     if not localfold.profile_for(ENGINE_PROFILES["localfold"], model)["supports_templates"]:
                         primary = [field for field in primary if field["name"] != "use_target_template"]
                         st.caption("The selected LocalFold model uses sequence input.")
-            if kind == "rfd4" and values["task"] == "cyclic_peptide_binder":
+            if kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] == "cyclic_peptide_binder":
                 primary = [field for field in primary if field["name"] not in {"input_mode", "length_min", "length_max"}]
                 optional = [field for field in optional if field["name"] not in {"target_structure", "condition_spec", "input_files"}]
                 st.caption("Upload the annotated cyclic complex in the Target step. "
@@ -1642,7 +1572,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
                 primary = [field for field in primary if field["name"] != "template_structure"]
                 optional = [field for field in optional if field["name"] not in {"binder_chain", "peptide_chain"}]
-            bindcraft = kind in {"bindcraft2", "bindcraft2_generator"}
+            bindcraft = kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}
             if bindcraft:
                 from mn_molecular_design_studio.engine.workflow_engine.workflows.bindcraft2 import (
                     BC2_PRESET_LENGTHS, BC2_SCAFFOLD_FORMATS, BC2_SCAFFOLD_EDIT_DEFAULTS,
@@ -1736,7 +1666,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         ready = False
                 else:
                     values["template_structure"] = ""
-            if kind == "rfd4" and values["task"] in {"antibody", "tcr", "rna_design"} and values["input_mode"] == "guided":
+            if kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] in {"antibody", "tcr", "rna_design"} and values["input_mode"] == "guided":
                 try:
                     options = json.loads(values["options_json"])
                     if not isinstance(options, dict):
@@ -1797,10 +1727,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if kind == "campaign_stop":
                 st.info("This node uses the upstream Shared scientific filters policy to configure the existing native distributed campaign controller. The campaign stops at the first reached limit: passing-design target, maximum design attempts, runtime, or absolute deadline.")
                 st.caption("Native jobs retain their engine settings, job identities, retries and recovery. Designs per native job is separate from the model's internal GPU microbatch. Rejected structures remain on their producing workstation when the RFD4 accepted-only transfer path is available.")
-        if kind == "bindcraft2" and connected_target.get("target_input") == "idr":
-            st.caption("BindCraft2 takes the target sequence. Residue annotations on Target are available to compatible branches.")
+        if kind in {"bindcraft2", "turbocraft2"} and connected_target.get("target_input") == "idr":
+            st.caption(f"{spec['label']} takes the target sequence. Residue annotations on Target are available to compatible branches.")
             values.pop("distributed_campaign", None)
-        elif kind == "bindcraft2" or kind == "rfd4" and values["task"] == "protein_binder":
+        elif kind == "bindcraft2" or kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] == "protein_binder":
                 shared_campaign = graph.get("shared_campaign") if isinstance(graph.get("shared_campaign"), dict) else {}
                 has_stop_node = any(item.get("data", {}).get("kind") == "campaign_stop" for item in graph.get("nodes", []))
                 if has_stop_node:
@@ -1811,7 +1741,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     with st.expander("Campaign objective (optional)", expanded=bool(values.get("distributed_campaign"))):
                         from mn_molecular_design_studio.distributed_campaign_config_ui import render_campaign_config_editor
                         campaign, campaign_ready = render_campaign_config_editor(
-                            st, kind, values.get("distributed_campaign"), key=key + "-campaign",
+                            st, "rfd4" if kind in RFD4_ORIGINAL_DESIGN_NODES else kind,
+                            values.get("distributed_campaign"), key=key + "-campaign",
                             seed=int(values.get("campaign_seed", values.get("seed", 0)) or 0),
                             generation_cpu_cores=values.get("cpu_cores"),
                         )
@@ -1820,15 +1751,22 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         else:
                             values["distributed_campaign"] = campaign
                         ready = ready and campaign_ready
-        node_updates, execution_ready = _render_step_execution(node, graph, key)
+        if (tool_preset or {}).get("level") == "Beginner" and spec["category"] in {
+                "Design engine", "Design pipeline", "Structure prediction", "Sequence design", "Analysis"}:
+            has_overrides = (node["data"].get("execution") or not node["data"].get("enabled", True)
+                             or node["data"].get("retained_run_dir"))
+            with st.expander("Advanced step settings", expanded=bool(has_overrides)):
+                node_updates, execution_ready = _render_step_execution(node, graph, key)
+        else:
+            node_updates, execution_ready = _render_step_execution(node, graph, key)
         ready = ready and execution_ready
         st.caption("Apply saves this step to the draft. The pipeline runs only when you choose Run pipeline on the canvas.")
         a,b,c = st.columns([1.3,1,1.3])
-        if a.button("Reset to tool defaults", key=key+"-defaults", disabled=kind in {"target","binder_context","design_source","generation_source","backbone_source","project_design_source","results"}, use_container_width=True):
+        if a.button("Reset to tool defaults", key=key+"-defaults", disabled=kind in {"target","binder_context","design_source","generation_source","backbone_source","project_design_source","results"}, width="stretch"):
             action="reset"
-        if b.button("Cancel", key=key+"-cancel", use_container_width=True):
+        if b.button("Cancel", key=key+"-cancel", width="stretch"):
             action="cancel"
-        if c.button("Apply to pipeline", type="primary", key=key+"-apply", disabled=not ready, use_container_width=True):
+        if c.button("Apply to pipeline", type="primary", key=key+"-apply", disabled=not ready, width="stretch"):
             action="apply"
     result = (values, label, action, replacement_kind)
     return (*result, node_updates) if include_node_updates else result

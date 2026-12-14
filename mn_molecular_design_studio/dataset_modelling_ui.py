@@ -38,8 +38,13 @@ def _gap_flanks(gap):
     return tuple((gap["chain"], str(gap[field])) for field in ("left_resseq", "right_resseq"))
 
 
-def _available_gaps(path, chains):
-    return {f"Chain {gap['chain']} · {gap['left_code']}{gap['left_resseq']}–{gap['right_code']}{gap['right_resseq']}": gap
+def _available_gaps(path, chains, coordinate_coverage):
+    hints = {(row["chain"], row["first"], row["last"]): row["sequence"]
+             for row in coordinate_coverage.get("segments", [])
+             if row["kind"] == "unobserved" and row.get("sequence")}
+    return {f"Chain {gap['chain']} · {gap['left_code']}{gap['left_resseq']}–{gap['right_code']}{gap['right_resseq']}":
+            {**gap, "suggestion": hints.get((gap["chain"], str(gap["author_start"]), str(gap["author_end"])),
+                                             gap["suggestion"])}
             for gap in _gaps(str(path)) if gap["numbering_gap_length"] <= MAX_MODELED_GAP
             and all(label in chains.get(chain, {}) for chain, label in _gap_flanks(gap))}
 
@@ -155,7 +160,7 @@ def _trim_to_attachment(key, chain, number):
     st.session_state.pop(key + "-extension-site", None)
 
 
-def _extension_options(chains, key, viewer_key):
+def _extension_options(chains, key, viewer_key, coordinate_coverage):
     chain = st.selectbox("Chain to extend", list(chains), key=key + "-extension-chain")
     residues = chains[chain]
     terminus = next(reversed(residues))
@@ -172,7 +177,11 @@ def _extension_options(chains, key, viewer_key):
                       help="Makes this residue the end of the chain in the preview.", on_click=_trim_to_attachment,
                       args=(key, chain, number))
             st.caption("Confirm the trim to attach here, or click the current terminus.")
-    sequence = "".join(st.text_input("Amino acids to append", placeholder="e.g. GSG", max_chars=30,
+    first_unobserved = str(residues[terminus].id[1] + 1)
+    suggestion = next((gap["sequence"] for gap in coordinate_coverage.get("segments", [])
+                       if gap["chain"] == chain and gap["position"] == "after_observed" and gap["kind"] == "unobserved"
+                       and gap["first"] == first_unobserved and 0 < len(gap.get("sequence") or "") <= 30), "")
+    sequence = "".join(st.text_input("Amino acids to append", value=suggestion, placeholder="e.g. GSG", max_chars=30,
                                      key=key + "-extension-sequence").upper().split())
     models = st.number_input("MODELLER conformations", min_value=1, max_value=50, value=10,
                              key=key + "-extension-models")
@@ -203,7 +212,7 @@ def _substitution_options(chains, key):
         (chain, label) for label in selected]
 
 
-def _operation_parameters(operation, chains, gaps, key, viewer_key):
+def _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_coverage):
     if operation == REPAIR:
         refine = st.checkbox("Refine rebuilt atoms with OpenMM", value=True, key=key + "-openmm",
                              help="Relaxes rebuilt atoms while holding the observed protein backbone fixed.")
@@ -214,7 +223,7 @@ def _operation_parameters(operation, chains, gaps, key, viewer_key):
         st.info("Keep a protein chain in the preview to use MODELLER.")
         return {}, False, []
     if operation == EXTEND:
-        parameters, ready, sites = _extension_options(chains, key, viewer_key)
+        parameters, ready, sites = _extension_options(chains, key, viewer_key, coordinate_coverage)
         return {"repair": False, **parameters}, ready, sites
     if operation == REBUILD:
         options, ready, sites = _gap_options(gaps, key)
@@ -226,18 +235,23 @@ def _operation_parameters(operation, chains, gaps, key, viewer_key):
 
 
 def render_protein_tools(user, source_path, selected_pdb, input_history, key, projects, preferred_projects, submit,
-                         *, viewer_key=""):
+                         *, viewer_key="", coordinate_coverage=None):
     st.markdown("**Repair and model the selected trim**")
     operation = st.selectbox("Preparation operation", [REPAIR, *PICK_HINTS], key=key + "-operation")
     parameters, ready, highlights = {}, False, []
     try:
         chains = ({chain: residues for chain, residues in observed_chains(selected_pdb.decode("utf-8")).items()
                    if residues} if operation in PICK_HINTS else {})
-        gaps = _available_gaps(source_path, chains) if operation == REBUILD else {}
+        gaps = {}
+        if operation == REBUILD:
+            gap_source = source_path
+            if source_path.suffix.lower() not in {".pdb", ".ent"}:
+                gap_source = MolecularDatabase.materialize_structure_input(user, selected_pdb, ".pdb")
+            gaps = _available_gaps(gap_source, chains, coordinate_coverage or {})
         site = _read_pick(viewer_key, key + "-last-pick", chains)
         if site and (message := _apply_pick(site, operation, chains, gaps, key, viewer_key)):
             st.info(message)
-        parameters, ready, selected = _operation_parameters(operation, chains, gaps, key, viewer_key)
+        parameters, ready, selected = _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_coverage or {})
         for chain, label in selected:
             number, insertion = chains[chain][label].id[1:]
             highlights.append(f"{chain}:{number}^{insertion.strip() or '_'}")
@@ -255,7 +269,7 @@ def render_protein_tools(user, source_path, selected_pdb, input_history, key, pr
         try:
             source = MolecularDatabase.materialize_structure_input(user, selected_pdb, ".pdb")
             workflow = "ligand.complex.prepare"
-            execution = {"placement": "local", "idempotency_key": secrets.token_urlsafe(24)}
+            execution = {"idempotency_key": secrets.token_urlsafe(24)}
             result = submit(workflow_schema(workflow), workflow,
                             {"source_pdb": str(source), "input_preparation_history_text": json.dumps(input_history), **parameters},
                             project, {"_execution": execution}, operation)

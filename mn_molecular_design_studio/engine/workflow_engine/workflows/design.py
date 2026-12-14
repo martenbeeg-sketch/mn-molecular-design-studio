@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from functools import wraps
 from pathlib import Path
 
 from mn_molecular_design_studio.engine.workflow_engine.core.execution_timing import execution_phase
@@ -49,6 +50,7 @@ DESIGN_GROUP = "design"
 MIMOSA_BOLTZGEN_IMAGE = "mn-boltzgen-opt:mimosa-local"
 RFDIFFUSION_SCAFFOLD_LIBRARY_CONTAINER_DIR = "/models/ppi_scaffolds"
 BINDCRAFT_RESOURCE_DIR = Path(__file__).resolve().parents[1] / "data" / "bindcraft"
+FREEBINDCRAFT_SOURCE_COMMIT = "0c48b4a402730afa8e2e115f6cb4ad027568a25c"
 RFDIFFUSION_BUNDLED_SCAFFOLD_TAR = (
     Path(__file__).resolve().parents[1] / "data" / "reference" / "ppi_scaffolds_subset.tar.gz"
 )
@@ -394,17 +396,20 @@ def _copy_bindcraft_settings(run_dir: Path, params: dict) -> None:
         "lengths": parse_binder_lengths(params["binder_length"]),
         "number_of_final_designs": params["number_of_final_designs"],
     }
-    write_json(bindcraft_dir / "input.json", input_dict)
-    write_json(
-        bindcraft_dir / "settings_advanced.json",
-        _bindcraft_advanced_settings(
-            params["advanced_settings_file"],
-            params["max_trajectories"],
-            params.get("num_seqs_override"),
-            params.get("max_mpnn_sequences_override"),
-            bool(params.get("enable_mpnn", True)),
-        ),
+    settings = _bindcraft_advanced_settings(
+        params["advanced_settings_file"],
+        params["max_trajectories"],
+        params.get("num_seqs_override"),
+        params.get("max_mpnn_sequences_override"),
+        bool(params.get("enable_mpnn", True)),
     )
+    if params.get("engine_variant") == "freebindcraft":
+        # FreeBindCraft runs from /app so its native helpers resolve correctly.
+        input_dict.update(design_path="/work/artifacts/raw/bindcraft/output",
+                          starting_pdb="/work/artifacts/raw/bindcraft/input_pdb.pdb")
+        settings["af_params_dir"] = "/af_reference"
+    write_json(bindcraft_dir / "input.json", input_dict)
+    write_json(bindcraft_dir / "settings_advanced.json", settings)
     filters_path = _bindcraft_resource("settings_filters", params["filter_settings"])
     write_json(bindcraft_dir / "settings_filters.json", _read_json_file(filters_path))
 
@@ -451,6 +456,7 @@ def _normalize_bindcraft_candidates(run_dir: Path, params: dict, target_artifact
         for pdb_path in sorted(output_dir.glob(pattern)):
             pdb_by_design.setdefault(pdb_path.stem, pdb_path)
     candidates: list[dict] = []
+    tool = "freebindcraft" if params.get("engine_variant") == "freebindcraft" else "bindcraft"
     for index, pdb_path in enumerate(pdb_by_design.values(), start=1):
         design_name = pdb_path.stem
         metrics = _bindcraft_stats_for_design(stats, design_name)
@@ -474,10 +480,20 @@ def _normalize_bindcraft_candidates(run_dir: Path, params: dict, target_artifact
         except ValueError:
             complex_path = str(pdb_path)
             target_path = str(target_artifact)
+        confidence = {}
+        if tool == "freebindcraft":
+            from mn_molecular_design_studio.freebindcraft_pae import export_paired_prediction_pae
+
+            directory = "Trajectory" if is_generator_trajectory else "MPNN"
+            prediction_pdb = output_dir / directory / pdb_path.name
+            pae = export_paired_prediction_pae(prediction_pdb, pdb_path)
+            if pae is not None:
+                confidence = {"pae_path": _rel_path(run_dir, pae),
+                              "pae_reference_pdb": _rel_path(run_dir, prediction_pdb)}
         candidates.append(
             {
-                "candidate_id": f"bindcraft_{index:05d}",
-                "source_tool": "bindcraft",
+                "candidate_id": f"{tool}_{index:05d}",
+                "source_tool": tool,
                 "stage": STAGE_GENERATION_BACKBONE_SEQUENCE
                 if is_generator_trajectory
                 else STAGE_COMPLEX_REFOLDING,
@@ -498,6 +514,7 @@ def _normalize_bindcraft_candidates(run_dir: Path, params: dict, target_artifact
                     "target_chain_inference": chain_inference,
                 },
                 "raw_metadata": {
+                    **confidence,
                     "result_kind": result_kind,
                     "bindcraft_design": design_name,
                     "input_target_chains": params.get("target_chains", []),
@@ -512,7 +529,7 @@ def _normalize_bindcraft_candidates(run_dir: Path, params: dict, target_artifact
                 },
             }
         )
-    return write_candidates(run_dir, "bindcraft", candidates)
+    return write_candidates(run_dir, tool, candidates)
 
 
 def _rel_path(run_dir: Path, path: Path | None) -> str | None:
@@ -3233,7 +3250,13 @@ def run_bindcraft(
     filter_settings: str = "default_filters.json",
     advanced_settings_file: str = "default_4stage_multimer_mpnn.json",
     gpu_device: object = "0",
+    *,
+    _runtime: str = "bindcraft",
 ) -> Path:
+    free = _runtime == "freebindcraft"
+    if free and any(Path(name).name != name or not name.endswith(".json")
+                    for name in (filter_settings, advanced_settings_file)):
+        raise ValueError("Select named FreeBindCraft JSON settings files.")
     if not target_chains:
         raise ValueError("At least one target chain is required.")
     hotspots = normalize_hotspots(hotspots) if hotspots else ""
@@ -3251,7 +3274,14 @@ def run_bindcraft(
     advanced_settings_path = _bindcraft_resource("settings_advanced", advanced_settings_file)
     if not advanced_settings_path.exists():
         raise ValueError(f"Unknown BindCraft advanced settings file: {advanced_settings_file}")
-    manifest = load_manifest("bindcraft")
+    manifest = load_manifest(_runtime)
+    if free:
+        models = reference_root() / "alphafold_models"
+        weight_names = [f"params_model_{index}{variant}.npz"
+                        for index in range(1, 6) for variant in ("", "_ptm", "_multimer_v3")]
+        missing = [name for name in weight_names if not (models / name).is_file()]
+        if missing:
+            raise FileNotFoundError(f"FreeBindCraft AlphaFold parameters are missing in {models}: {', '.join(missing)}")
     params = {
         "target_chains": target_chains,
         "binder_length": binder_length,
@@ -3267,10 +3297,12 @@ def run_bindcraft(
         "advanced_settings_file": advanced_settings_file,
         "gpu_device": normalize_gpu_device(gpu_device),
     }
+    if free:
+        params.update(engine_variant=_runtime, engine_image=manifest["image"], engine_source_commit=FREEBINDCRAFT_SOURCE_COMMIT)
     job = create_job(
         DESIGN_GROUP,
         job_type="design_campaign",
-        tool="bindcraft",
+        tool=_runtime,
         inputs={"target_pdb": str(target_pdb), "target_chains": target_chains},
         params=params,
     )
@@ -3279,7 +3311,7 @@ def run_bindcraft(
     target_artifact.write_text(filter_pdb_text(target_text, keep_chains=set(target_chains) or None))
     _copy_bindcraft_settings(job.run_dir, params)
 
-    bindcraft_command = "python /content/bindcraft/bindcraft.py"
+    bindcraft_command = "python /app/bindcraft.py" if free else "python /content/bindcraft/bindcraft.py"
     if time_limit_seconds is not None:
         bindcraft_command = f"timeout {int(time_limit_seconds)} {bindcraft_command}"
     script = (
@@ -3292,24 +3324,35 @@ def run_bindcraft(
         "--settings input.json --advanced advanced.json --filters settings_filters.json; "
         'test -n "$(find output -type f -name \"*.pdb\" -print -quit)"'
     )
+    if free:
+        raw = "/work/artifacts/raw/bindcraft"
+        native_filters = shlex.quote(f"/app/settings_filters/{filter_settings}")
+        script = (
+            "set -euo pipefail; "
+            f"cp {native_filters} {raw}/settings_filters.json; "
+            f"exec {bindcraft_command} --no-pyrosetta --backend tmol "
+            f"--settings {raw}/input.json --advanced {raw}/settings_advanced.json --filters {raw}/settings_filters.json"
+        )
+    mounts = (["-v", f"{models}:/af_reference/params:ro", "-e", "HOME=/work"] if free
+              else ["-v", "/mnt/db/reference_files/alphafold_models:/af_models:ro"])
     command = [
         "docker",
         "run",
         "--rm",
         *docker_gpu_args(gpu_device),
+        *(docker_host_user_args() if free else []),
         "--shm-size=64G",
         "-v",
         f"{job.run_dir}:/work",
-        "-v",
-        "/mnt/db/reference_files/alphafold_models:/af_models:ro",
+        *mounts,
         "-w",
         "/work",
         manifest["image"],
         "bash",
-        "-lc",
+        "-c" if free else "-lc",
         script,
     ]
-    rc = _run_shell_steps(job.run_dir, [{"name": "bindcraft", "command": command}])
+    rc = _run_shell_steps(job.run_dir, [{"name": _runtime, "command": command}])
     candidates = _normalize_bindcraft_candidates(job.run_dir, params, target_artifact)
     artifacts = _collect_artifacts(
         job.run_dir,
@@ -3322,12 +3365,17 @@ def run_bindcraft(
             ("raw/bindcraft/*.json", "bindcraft_input_settings"),
         ],
     )
+    pae_paths = {candidate["raw_metadata"]["pae_path"] for candidate in candidates
+                 if candidate.get("raw_metadata", {}).get("pae_path")}
+    artifacts.extend(Artifact(Path(path).name, job.run_dir / path, "pairwise_pae_matrix").to_json(job.run_dir)
+                     for path in sorted(pae_paths))
     finish_job(
         job.run_dir,
         bool(candidates),
         {
             "outputs": {"artifacts": artifacts, "candidates": candidates},
-            "metrics": {"return_code": rc, "artifact_count": len(artifacts), "candidate_count": len(candidates)},
+            "metrics": {"return_code": rc, "artifact_count": len(artifacts), "candidate_count": len(candidates),
+                        **({"candidates_with_pae": len(pae_paths), "engine_source_commit": FREEBINDCRAFT_SOURCE_COMMIT} if free else {})},
             "downstream_artifacts": {
                 "target_pdb": str(target_artifact.relative_to(job.run_dir)),
                 "candidates_jsonl": "artifacts/normalized_candidates/candidates.jsonl",
@@ -3336,6 +3384,11 @@ def run_bindcraft(
         },
     )
     return job.run_dir
+
+
+@wraps(run_bindcraft)
+def run_freebindcraft(**parameters) -> Path:
+    return run_bindcraft(**parameters, _runtime="freebindcraft")
 
 
 def run_rfdiffusion3_foundry(

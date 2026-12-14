@@ -394,15 +394,13 @@ def test_source_project_guard_applies_to_all_inverse_engines(engine, source, mon
 def test_tool_tile_routes_to_its_custom_form(engine, monkeypatch):
     """Exercise the real dispatcher without starting the whole Streamlit app."""
     import ast
-    import importlib
     from mn_molecular_design_studio import inverse_folding_ui
     source = Path(inverse_folding_ui.__file__).with_name("run_app.py").read_text()
     dispatch = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "_render_workflow_setup")
     calls = []
-    monkeypatch.setattr(importlib, "reload", lambda module: module)
     monkeypatch.setattr(inverse_folding_ui, "render_setup", lambda *args, **kwargs: calls.append((args, kwargs)))
     namespace = dict(st=SimpleNamespace(session_state=dict(selected_workflow=inputs.WORKFLOWS[engine])),
-        TOOL_CATALOG_GROUPS={}, importlib=importlib, CURRENT_USER=dict(id="test"), workflow_schema=lambda name: dict(workflow=name),
+        TOOL_CATALOG_GROUPS={}, reload_on_change=lambda module: module, CURRENT_USER=dict(id="test"), workflow_schema=lambda name: dict(workflow=name),
         _render_project_selector=lambda *a: None, _submit_cofolding_job=lambda *a: None, search_jobs=lambda *a: None)
     exec(compile(ast.Module(body=[dispatch], type_ignores=[]), "run_app.py", "exec"), namespace)
     namespace["_render_workflow_setup"]()

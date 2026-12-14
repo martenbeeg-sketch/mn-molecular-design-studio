@@ -16,6 +16,25 @@ available in the table and CSV. The existing Database page is unchanged.
 Construct labels use the calculation's recorded receptor/PDB context, so a shared
 sequence named under another PDB does not relabel the selected experiment.
 
+## Explore measurements across pages
+
+Select a folder and turn on **Explore measurements across pages**. Choose a
+method and version when several are available, then a measurement. The chart,
+minimum, median and maximum describe all matching pages for that method before
+you apply a numeric range. The last interval includes its upper limit.
+
+Use **Show** to find missing or nonnumeric entries, require a recorded value,
+or set an inclusive range. Either limit may be blank. Zero is a recorded
+value. **Order** sorts all matching rows and puts missing values last. The
+selected measurement stays visible in the table. Row details, selection and
+CSV export follow the filtered list. Turning exploration off restores the
+folder listing.
+
+The first request reads up to 250 results per batch. A session retains one
+set of numeric columns with at most one million finite values. Narrow the
+folder or search if it exceeds this limit. Only recorded values are used.
+The controls leave stored results, scores and admission decisions unchanged.
+
 ## Navigation performance
 
 Project/root outlines are precreated from the current accessible metadata, without

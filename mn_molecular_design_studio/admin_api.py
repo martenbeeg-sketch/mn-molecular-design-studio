@@ -170,13 +170,13 @@ def install(app, current_user, admin_user):
             updates["node_token"] = enrollment["node_token"]
         call(config.save, updates)
         restart_required = any(
-            key != "share_molecular_database" and value != previous.get(key)
+            key not in {"share_molecular_database", "accept_jobs"} and value != previous.get(key)
             for key, value in updates.items()
         )
         message = (
             "Restart the API and workstation agent after changing connection settings."
             if restart_required else
-            "Molecular Database sharing takes effect on the next peer sync."
+            "Local admission changes take effect immediately. Database sharing updates on the next peer sync."
         )
         return {**public_workstation(), "restart_required": restart_required, "message": message}
 

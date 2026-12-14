@@ -483,7 +483,6 @@ def _render_boltz_pocket(
     docking_engine: str = "AutoDock Vina",
     target_path: Path | None = None,
     compound_input: dict | None = None,
-    placement_options=None,
     prediction_state=None,
     active: bool = True,
 ) -> bool:
@@ -642,70 +641,11 @@ def _render_boltz_pocket(
             )
             schema = workflow_schema("refolding.optimized_prediction")
             idempotency_key = str(uuid.uuid4())
-            options = placement_options(schema, "refolding.optimized_prediction", parameters, str(project_id), idempotency_key) if placement_options else {}
-            candidates = options.get("candidates", []) if isinstance(options, dict) else []
-            if len(candidates) > 1:
-                st.session_state.pop("vina-pocket-placement-node", None)
-                st.session_state["vina-pending-placement"] = {
-                    "schema": schema, "workflow": "refolding.optimized_prediction",
-                    "parameters": parameters, "project_id": str(project_id),
-                    "idempotency_key": idempotency_key, "candidates": candidates,
-                    "prediction_context": prediction_context,
-                }
-            else:
-                previous = _submit_boltz_prediction(
-                    submit, schema, parameters, str(project_id),
-                    options.get("placement") if isinstance(options, dict) else None,
-                    idempotency_key,
-                )
-                _remember_boltz_prediction(prediction_context, previous=previous)
+            previous = _submit_boltz_prediction(submit, schema, parameters, str(project_id), idempotency_key)
+            _remember_boltz_prediction(prediction_context, previous=previous)
         except (ValueError, OSError) as exc:
             st.error(f"Could not start pocket prediction: {exc}")
 
-    pending_placement = st.session_state.get("vina-pending-placement")
-    if isinstance(pending_placement, dict):
-        pending_context = pending_placement.get("prediction_context", {})
-        current_signature = _boltz_request_signature(target_text, proteins, probes, distance, job_name, probe_identities)
-        if pending_context.get("request_signature") != current_signature:
-            st.warning("The protein, probe, or pocket settings changed. Start prediction again to refresh workstation availability.")
-            if st.button("Dismiss workstation choices", key="vina-dismiss-stale-placement"):
-                st.session_state.pop("vina-pending-placement", None)
-                st.session_state.pop("vina-pocket-placement-node", None)
-                st.rerun()
-        else:
-            candidates = pending_placement.get("candidates", [])
-
-            def _candidate_label(candidate):
-                gpus = candidate.get("free_gpus", [])
-                gpu_text = ", ".join(
-                    f"GPU {gpu.get('gpu_id')} · {float(gpu.get('free_vram_gb', 0)):.1f} GB VRAM"
-                    for gpu in gpus
-                ) or "CPU only"
-                return f"{candidate.get('name', 'Workstation')} · {gpu_text} · {float(candidate.get('cpu_free', 0)):g} CPU threads"
-
-            st.info("Automatic placement found more than one compatible workstation. Choose where this Boltz-2 prediction should run.")
-            selected_node = st.selectbox(
-                "Workstation", [candidate["node_id"] for candidate in candidates],
-                format_func=lambda node_id: _candidate_label(next(item for item in candidates if item["node_id"] == node_id)),
-                key="vina-pocket-placement-node",
-            )
-            st.caption("Availability is checked again on submission. If the selected workstation becomes busy, the job will wait there.")
-            confirm_col, cancel_col = st.columns([1, 1])
-            if confirm_col.button("Predict on selected workstation", type="primary", key="vina-confirm-pocket-placement"):
-                try:
-                    previous = st.session_state.get("last_submitted_job")
-                    _submit_boltz_prediction(
-                        submit, pending_placement["schema"], pending_placement["parameters"],
-                        pending_placement["project_id"], selected_node, pending_placement["idempotency_key"],
-                    )
-                    if st.session_state.get("last_submitted_job") != previous:
-                        _remember_boltz_prediction(pending_context, previous=previous)
-                        st.session_state.pop("vina-pending-placement", None)
-                except (ValueError, OSError) as exc:
-                    st.error(f"Could not start pocket prediction: {exc}")
-            if cancel_col.button("Cancel", key="vina-cancel-pocket-placement"):
-                st.session_state.pop("vina-pending-placement", None)
-                st.rerun()
     pending = st.session_state.get("vina-pending-prediction")
     if (pending and pending.get("target_hash") == prediction_context["target_hash"]
             and pending.get("project_id", str(project_id)) == str(project_id)):
@@ -786,9 +726,9 @@ def _boltz_request_signature(
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _submit_boltz_prediction(submit, schema, parameters, project_id, placement, idempotency_key):
+def _submit_boltz_prediction(submit, schema, parameters, project_id, idempotency_key):
     previous = st.session_state.get("last_submitted_job")
-    settings = {"_execution": {"placement": placement, "idempotency_key": idempotency_key}} if placement else {}
+    settings = {"_execution": {"idempotency_key": idempotency_key}}
     submit(
         schema, "refolding.optimized_prediction", parameters, project_id,
         settings,
@@ -941,7 +881,7 @@ def _render_ligand_input(owner_id: str, project_id: str | None, compound_sets: l
     return None
 
 
-def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, project_selector, submit, title, placement_options=None, prediction_state=None):
+def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, project_selector, submit, title, prediction_state=None):
     from mn_molecular_design_studio.ligand_tools_ui import (
         _vina_target_as_pdb, _vina_protein_atom_coordinates, _selected_vina_protein_residues,
         _vina_box_from_points, _set_vina_derived_box, _save_reference_ligand_upload,
@@ -1131,7 +1071,6 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                         target_text, project_id, job_name, submit,
                         docking_engine=page_title,
                         target_path=target_path, compound_input=_active_compound_input(compound_sets),
-                        placement_options=placement_options,
                         prediction_state=prediction_state,
                         active=mode == "Predict (Boltz)",
                     )

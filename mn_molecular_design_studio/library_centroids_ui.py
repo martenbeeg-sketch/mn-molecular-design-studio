@@ -15,7 +15,7 @@ from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 def render_setup(schema, *, user, project_selector, submit):
     st.title("Create centroids")
-    st.write("Cluster a prepared fingerprint library in random, balanced chunks. CPU workers on the selected computers select representative compounds; Studio stores the final compressed table externally and registers its metadata.")
+    st.write("Cluster a prepared fingerprint library in random, balanced chunks. CPU workers on permitted computers select representative compounds; Studio stores the final compressed table externally and registers its metadata.")
     project_id = project_selector("library-centroids")
     if user.get("role") != "admin":
         st.info("An administrator can select external library paths and create centroid preparations.")
@@ -32,18 +32,10 @@ def render_setup(schema, *, user, project_selector, submit):
         format_func=lambda key: choices[key]["name"] + " · " + key[-8:], key="library-centroid-library",
     )
     record = choices[library_id]
-    settings = cluster_config.load()
-    placement = st.session_state.get("cluster-placement", settings["default_placement"])
-    if not cluster_config.enabled():
-        placement = "local"
-    if placement == "auto":
-        placement = "local"
-        st.caption("Automatic placement stays on this workstation because the fingerprint files are stored on their owning workstation.")
-    remote_target = placement not in {"local", None, ""}
-    selected_node = placement if remote_target else cluster_config.identity()
-    wrong_owner = bool(record.get("owner_node_id") and record["owner_node_id"] != selected_node)
-    if wrong_owner:
-        st.info(f"This library's files are registered on workstation {record['owner_node_id']}. Select that workstation in the sidebar to use its local paths.")
+    selected_node = record.get("owner_node_id") or cluster_config.identity()
+    remote_target = selected_node != cluster_config.identity()
+    placement = selected_node if remote_target else "local"
+    st.caption("Studio uses the computer that owns the fingerprint files.")
     prepared = [item for item in record.get("preparations", [])
                 if item.get("schema_version") == FEATURE_SCHEMA
                 and item.get("owner_node_id") in {None, selected_node}]
@@ -58,7 +50,7 @@ def render_setup(schema, *, user, project_selector, submit):
     selected_manifest = prepared[manifest_index]
 
     if remote_target:
-        st.info("Centroid preparation reads the fingerprint files on the selected compute workstation. After completion, Studio copies the compressed centroid table and manifest to the organizer; the compute-side files remain in place.")
+        st.info("Centroid preparation reads the fingerprint files on the computer that owns the files. After completion, Studio copies the compressed centroid table and manifest to the organizer; the compute-side files remain in place.")
 
     threshold = st.number_input("Tanimoto threshold", min_value=0.01, max_value=1.0, value=0.6, step=0.01, key="library-centroid-threshold")
     methods = {
@@ -132,56 +124,23 @@ def render_setup(schema, *, user, project_selector, submit):
             st.info("Stop when either the reduction factor is reached or the plateau threshold holds for the configured consecutive rounds. Every local representative continues into the next round until then. Cluster sizes retain original compound populations, but the similarity threshold applies at each merge step; merging does not guarantee the same threshold between the final representative and every original compound.")
         seed = int(st.number_input("Random seed", min_value=0, max_value=2**53 - 1, value=42,
                                    key="library-centroid-seed"))
-        nodes = _worker_choices()
-        source_available = any(node["node_id"] == selected_node for node in nodes)
-        chosen = st.multiselect(
-            "Worker computers", options=[node["node_id"] for node in nodes],
-            default=[node["node_id"] for node in nodes],
-            format_func=lambda node_id: next(node["name"] for node in nodes if node["node_id"] == node_id)
-                + (" · source / coordinator" if node_id == selected_node else ""),
-            key="library-centroid-workers-" + selected_node,
-            help="One Studio job coordinates all workers. Enabled computers remain selectable if their peer heartbeat is stale; the job checks each scheduler and CPU allocation live before starting. Include the source workstation.",
-        )
-        workers_ready = source_available and selected_node in chosen
+        nodes = _worker_choices(user.get("id"))
+        workers_ready = any(node["node_id"] == selected_node for node in nodes)
         if not workers_ready:
-            st.warning("Include the source workstation among the workers.")
-        selected_nodes = [node for node in nodes if node["node_id"] in chosen]
-        if selected_nodes:
-            st.markdown("**CPU slots and chunk share per computer**")
-            columns = st.columns(min(3, len(selected_nodes)))
-            for index, node in enumerate(selected_nodes):
-                limit = node["cpu_available"]
-                default_cpus = min(limit, parallel_cpu_workers())
-                count = int(columns[index % len(columns)].number_input(
-                    node["name"], min_value=1, max_value=limit, value=default_cpus,
-                    help=f"The shared default requests {default_cpus} workers within this workstation's {limit} available CPU slots.",
-                    key="library-centroid-cpus-v3-" + node["node_id"],
-                ))
-                max_parallel_default = 1 if node["node_id"] == selected_node else count
-                max_parallel = int(columns[index % len(columns)].number_input(
-                    f"Concurrent chunks · {node['name']}", min_value=1, max_value=count,
-                    value=min(count, max_parallel_default),
-                    help=("Organizer default is one chunk at a time: the measured large-round throughput was better than running many 2-core chunk tasks concurrently. "
-                          "Remote defaults use all selected CPU slots, distributing them across simultaneous chunks."),
-                    key="library-centroid-max-parallel-v1-" + node["node_id"],
-                ))
-                chunk_weight = int(columns[index % len(columns)].number_input(
-                    f"Chunk share · {node['name']}", min_value=1, max_value=1000,
-                    value=1 if node["node_id"] == selected_node else 4,
-                    help="Relative number of chunks assigned to this computer. Defaults reflect the measured first-round aggregate throughput (organizer 1, each remote about 4); adjust after benchmarking.",
-                    key="library-centroid-chunk-weight-v2-" + node["node_id"],
-                ))
-                worker_nodes.append({"node_id": node["node_id"], "cpu_cores": count,
-                                     "chunk_weight": chunk_weight,
-                                     "max_parallel_chunks": max_parallel})
-                if node["node_id"] == selected_node:
-                    source_cpus = count
-        ssh_user = st.text_input("SSH account on worker computers", value="compute", key="library-centroid-ssh")
-        st.caption("Independent chunks run across computers. CPU slots are divided across the configured concurrent chunks; chunk shares set each computer's relative amount of work. Defaults use the measured throughput of these three computers. The selected schedulers and free CPU slots are checked live. Completed outputs return to the coordinator after all workers in the round finish. Temporary chunks are removed; the final Parquet table and manifest are retained.")
+            st.warning("The computer holding the source files is offline or restricted.")
+        for node in nodes:
+            count = min(node["cpu_available"], parallel_cpu_workers())
+            source = node["node_id"] == selected_node
+            worker_nodes.append({"node_id": node["node_id"], "cpu_cores": count,
+                                 "chunk_weight": 1 if source else 4,
+                                 "max_parallel_chunks": 1 if source else count})
+            if source:
+                source_cpus = count
+        st.caption(f"{len(worker_nodes)} available computers · Access is checked again on submission.")
     else:
         st.caption("This reference method runs on one CPU and uses a disk-backed index. Large diverse libraries can take substantial time.")
     output_directory = st.text_input(
-        "New centroid output directory on the selected workstation",
+        "New centroid output directory on the source computer",
         help="Use an absolute path outside the Studio workspace and choose a new folder.", key="library-centroid-output",
     )
     organizer_output = ""
@@ -192,7 +151,7 @@ def render_setup(schema, *, user, project_selector, submit):
             key="library-centroid-organizer-output",
         )
 
-    ready = bool(project_id and output_directory.strip() and selected_manifest.get("path") and not wrong_owner
+    ready = bool(project_id and output_directory.strip() and selected_manifest.get("path")
                  and workers_ready and ssh_user.strip()
                  and (not remote_target or organizer_output.strip()))
     if st.button("Queue centroid creation", type="primary", disabled=not ready, key="library-centroid-submit"):

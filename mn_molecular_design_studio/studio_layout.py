@@ -19,7 +19,8 @@ def render_page_layout(layout="workspace"):
         <style>
         [data-testid="stMainBlockContainer"] {{
             max-width: {width};
-            padding: 2rem clamp(1rem, 3vw, 2rem) 4rem;
+            /* Keep first-row controls clear of the fixed Streamlit toolbar. */
+            padding: 4rem clamp(1rem, 3vw, 2rem);
         }}
         </style>
     """)

@@ -1035,7 +1035,7 @@ def render_details(database, user, record, *, properties_outcome=None):
                             file_name=record["name"][:70] + "-complex.pdb", key=bundle_key + "-pdb")
                         st.download_button("Download matching ligand SDF", Path(prepared["ligand_sdf"]).read_bytes(),
                             file_name=record["name"][:70] + "-ligand.sdf", key=bundle_key + "-sdf")
-                    with st.popover("Use this bound pose in MD", use_container_width=True):
+                    with st.popover("Use this bound pose in MD", width="stretch"):
                         engine = st.selectbox("MD engine", ["OpenMM", "GROMACS"], key="database-bound-md-engine")
                         project = _projects(load_organization().get("projects", []), "database-bound-md-project",
                                             default=database.group(structure["group_id"], user)["project_id"], optional=True)
@@ -1064,7 +1064,7 @@ def render_details(database, user, record, *, properties_outcome=None):
                 "Other models": inventory.get(label, {}).get("other_structure", 0),
                 "Failed / unavailable": inventory.get(label, {}).get("failed", 0),
                 "Unknown status": inventory.get(label, {}).get("unknown", 0)} for label in tools],
-                hide_index=True, use_container_width=True)
+                hide_index=True, width="stretch")
             st.caption("— means no verified linked result in SQL, not proof that the analysis never ran. Other models keep separate scores.")
             if design_context is not None:
                 with st.expander("Analysis scores & provenance"):
@@ -1075,7 +1075,7 @@ def render_details(database, user, record, *, properties_outcome=None):
                 from mn_molecular_design_studio.cofolding_input import _smiles_preview
                 image = _smiles_preview(component["smiles"])
                 if image:
-                    st.image(image, use_container_width=True)
+                    st.image(image, width="stretch")
             st.code(component.get("sequence") or component.get("smiles") or "CCD: " + component["ccd"], language=None, wrap_lines=True)
         member_group = database.group(record["groups"][0]["id"], user)
         if not member_group["read_only"] and (user.get("role") == "admin" or member_group["owner_id"] == user["id"]):
@@ -1137,14 +1137,14 @@ def render_details(database, user, record, *, properties_outcome=None):
                         "Tool": info["source_tool"], "Original field": ", ".join(item["source_field"] for item in info["aliases"]),
                         "Method": info["method"], "Scope": info["scope"], "Run": observation["run_id"]})
             if common_rows:
-                st.dataframe(common_rows, hide_index=True, use_container_width=True)
+                st.dataframe(common_rows, hide_index=True, width="stretch")
                 st.caption("This history includes separate evaluations; each source run and original value is retained below.")
             rows = []
             for observation in record["observations"]:
                 for key, value in observation["metrics"].items():
                     rows.append({"Tool": observation["namespace"], "Metric": key, "Value": value, "Run": observation["run_id"], "Recorded": observation["created_at"][:19], "Units": observation["context"].get("units") or ""})
             with st.expander("Original tool scores", expanded=not bool(common_rows)):
-                st.dataframe(rows, hide_index=True, use_container_width=True)
+                st.dataframe(rows, hide_index=True, width="stretch")
             with st.expander("Calculation context"):
                 observation = st.selectbox("Run", range(len(record["observations"])), format_func=lambda index: record["observations"][index]["namespace"] + " · " + record["observations"][index]["run_id"], key="database-context-" + record["id"])
                 render_result_details(st, record["observations"][observation]["context"])
@@ -1185,13 +1185,18 @@ def _render_evaluation_measurements(result, *, compact=False):
     st.caption("Model / pose: " + (result["model"] or "not recorded") + " · version: "
                + (evaluation.get("engine_version") or evaluation.get("image_digest") or "not recorded"))
     if result["metrics"]:
-        st.dataframe([{"Metric": result_field_label(key), "Value": result_value_text(value, summarize_fields=True)}
-                      for key, value in sorted(result["metrics"].items())], hide_index=True, use_container_width=True,
-                     column_order=["Value", "Metric"] if compact else None,
-                     column_config={"Value": st.column_config.TextColumn(width="small")} if compact else None)
+        # Distinct native fields may have the same display label. Keep the
+        # source key with each observation for inspection and CSV downloads.
+        st.dataframe([{"Metric": result_field_label(key), "Value": result_value_text(value, summarize_fields=True),
+                       "Source field": key} for key, value in sorted(result["metrics"].items())],
+                     hide_index=True, width="stretch",
+                     column_order=["Value", "Metric", "Source field"] if compact else None,
+                     column_config={"Value": st.column_config.TextColumn(width="small"),
+                                    "Source field": st.column_config.TextColumn(
+                                        help="Original field name stored for this evaluation.")})
     else:
         st.caption("No scores were recorded for this source. Missing measurements are not zero.")
-    with st.popover("Scientific context", use_container_width=True):
+    with st.popover("Scientific context", width="stretch"):
         st.caption("Source structure: " + (evaluation.get("representation_id") or evaluation.get("source_structure_digest") or "not recorded"))
         st.caption("Calculation digest: " + (evaluation.get("calculation_structure_digest") or "not recorded")
                    + " · target: " + (evaluation.get("target_id") or "not recorded"))
@@ -1203,7 +1208,7 @@ def _render_evaluation_measurements(result, *, compact=False):
 
 
 @st.dialog("Create molecule group", width="small", on_dismiss=_dismiss_library_dialog)
-def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False, from_results=None):
+def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False, from_results=None, source_groups=None):
     database = database if database is not None else MolecularDatabase()
     if ids:
         st.caption(f"{len(ids):,} selected molecules")
@@ -1216,11 +1221,9 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
             if dataset_mode or from_results:
                 from mn_molecular_design_studio.datasets import create_dataset
                 group_id = create_dataset(database, user, name, molecule_ids=ids,
-                    project_ids=[project] if project else [], from_results=from_results)["id"]
+                    project_ids=[project] if project else [], from_results=from_results, source_groups=source_groups)["id"]
             else:
-                group_id = database.create_group(user, name, project_id=project)
-                if ids:
-                    database.add_to_group(user, group_id, ids)
+                group_id = database.create_group_with_members(user, name, ids, project_id=project, source_groups=source_groups)
         except (ValueError, PermissionError, OSError, sqlite3.Error) as exc:
             st.error(str(exc))
             return
@@ -1317,7 +1320,7 @@ def render_database(user, projects):
             st.markdown("### Collections")
             _database_view_selector("Collections")
             new, refresh = st.columns([4, 1])
-            if new.button("Import / new", icon=":material/add:", use_container_width=True, key="molecular-database-new"):
+            if new.button("Import / new", icon=":material/add:", width="stretch", key="molecular-database-new"):
                 st.session_state["molecular-import-open"] = True
                 st.session_state["molecular-import-step"] = 0
             if refresh.button("↻", key="molecular-database-refresh", help="Refresh molecules and job results"):
@@ -1325,7 +1328,7 @@ def render_database(user, projects):
                 st.rerun()
             group_query = st.text_input("Find a collection", placeholder="Find a library, campaign, project…", label_visibility="collapsed", key="molecular-group-search")
             molecule_controls = st.container()
-            with st.popover("Access & source filters", icon=":material/tune:", use_container_width=True):
+            with st.popover("Access & source filters", icon=":material/tune:", width="stretch"):
                 collection_label = st.segmented_control(
                     "Collection", ["Library", "All indexed"], default="Library", key="molecular-collection-view",
                     help="Library includes eligible imported and selected collections. All indexed also shows historical/unreviewed screening shortlists, evaluations, and intermediate job collections.",
@@ -1419,17 +1422,17 @@ def render_database(user, projects):
         with main:
             st.markdown("### Molecules")
             file_col, edit_col, view_col, export_col = st.columns(4)
-            with file_col.popover("File", use_container_width=True):
+            with file_col.popover("File", width="stretch"):
                 if st.button("Upload molecules…", key="molecular-database-upload"):
                     st.session_state["molecular-import-open"] = True
                     st.session_state["molecular-import-step"] = 0
                 group_from_filter = st.button("Group from filter", key="molecular-group-filter")
-            with edit_col.popover("Edit", use_container_width=True):
+            with edit_col.popover("Edit", width="stretch"):
                 editable_group = next((row for row in groups if row["id"] == group_id), None)
                 can_edit = editable_group and not editable_group["read_only"] and (user.get("role") == "admin" or editable_group["owner_id"] == user["id"])
                 if st.button("Add column…", disabled=not can_edit, key="molecular-add-column"):
                     st.session_state["molecular-column-open"] = True
-            with view_col.popover("View", use_container_width=True):
+            with view_col.popover("View", width="stretch"):
                 plot = st.checkbox("Compare candidates", key="molecular-plot")
             st.markdown(f'<div class="database-collection-heading">{html.escape(group_name)}</div>', unsafe_allow_html=True)
             if active_group:
@@ -1466,25 +1469,8 @@ def render_database(user, projects):
                                    " · SMILES: " + str(mapping.get("smiles_column") or "") +
                                    " · ID: " + str(mapping.get("id_column") or "not mapped"))
                         render_result_details(st, summary)
-                        saved_rows = database.import_batch_rows(user, selected_batch_id)
-                        history_frame = _import_report_frame(saved_rows)
-                        st.dataframe(history_frame[:1000], hide_index=True, use_container_width=True)
-                        if len(history_frame) > 1000:
-                            st.caption(f"Showing the first 1,000 of {len(history_frame):,} rows. Download the full report for all rows.")
-                        st.download_button(
-                            "Download saved validation report", _report_csv(saved_rows),
-                            file_name=Path(selected_batch["source_name"]).stem + "-validation.csv",
-                            mime="text/csv", key="molecular-import-history-report-" + selected_batch_id,
-                        )
-                        try:
-                            original = database.import_source_file(user, selected_batch_id)
-                            st.download_button(
-                                "Download original source file", original.read_bytes(),
-                                file_name=selected_batch["source_name"],
-                                key="molecular-import-history-source-" + selected_batch_id,
-                            )
-                        except (OSError, ValueError, PermissionError) as exc:
-                            st.caption(str(exc))
+                        from mn_molecular_design_studio.compound_import_history_ui import render_batch_report
+                        render_batch_report(database, user, selected_batch, prefix="molecular")
                 elif active_group.get("read_only") and _remote_source_workstation(active_group.get("origin")):
                     st.caption("Full import reports are stored on the source workstation. Per-molecule import row provenance is available under History and sources.")
             evaluation_options = database.evaluation_options(
@@ -1494,7 +1480,7 @@ def render_database(user, projects):
             evaluation_filters = {}
             with molecule_controls:
                 query = st.text_input("Search molecules", placeholder="Search name, sequence, SMILES, tag…", label_visibility="collapsed", key="molecular-query")
-                with st.popover("Molecule & score filters", use_container_width=True):
+                with st.popover("Molecule & score filters", width="stretch"):
                     sort_options = ["added", "name", *metric_fields]
                     if st.session_state.get("molecular-sort") not in sort_options:
                         st.session_state["molecular-sort"] = "added"
@@ -1607,7 +1593,7 @@ def render_database(user, projects):
                 render_use_selection(database, user, projects, selected_ids, project_id)
             if group_from_filter:
                 st.session_state["database-group-request"] = [row["id"] for row in database.list_molecules(user, **args, limit=100_000)["items"]]
-            with export_col.popover("Export", use_container_width=True):
+            with export_col.popover("Export", width="stretch"):
                 export_scope = st.radio("Molecules", (["Selected molecules"] if selected_ids else []) + ["Filtered molecules", "Current page"], key="molecular-export-scope")
                 export_format = st.selectbox("Format", ["CSV", "FASTA", "SMILES", "SDF", "Structures ZIP"], key="molecular-export-format")
                 export_signature = signature + json.dumps([selected_ids, page_number, export_scope, export_format])
@@ -1695,7 +1681,7 @@ def render_use_selection(database, user, projects, ids, project_id="", *, struct
     if not options:
         st.caption("Create a group or export the selected molecules for reuse.")
         return
-    with st.popover("Use in tool", use_container_width=True):
+    with st.popover("Use in tool", width="stretch"):
         tool = st.selectbox("Tool", list(options), key="database-use-tool")
         selected_project = _projects(projects, "database-use-project", default=project_id, optional=True)
         if st.button("Open inputs", type="primary", disabled=not selected_project, key="database-open-tool"):

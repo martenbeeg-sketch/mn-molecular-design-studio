@@ -188,6 +188,12 @@ def _http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=message)
 
 
+def _check_local_access(user, payload):
+    from mn_molecular_design_studio.cluster import workstation_access as access
+    _call(access.require_local, user["id"])
+    _call(access.require_workers, payload, user["id"])
+
+
 def _call(function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     try:
         return function(*args, **kwargs)
@@ -788,6 +794,7 @@ def submit_workflow(
     is_foldseek_collection = isinstance(request_payload.get("foldseek_collection"), dict)
     is_binderscope_collection = isinstance(request_payload.get("binderscope_collection"), dict)
     if is_binderscope_collection:
+        _check_local_access(user, request_payload)
         from mn_molecular_design_studio.binderscope_submission import queue_submission
         return _submit_once(request_payload, project_id, user, "workflow", idempotency_key,
                             lambda: _call(queue_submission, request_payload, user, project_id))
@@ -819,6 +826,7 @@ def submit_workflow(
         remote = None if is_database_source or saved_collection else _cluster_submission(request_payload, project_id, user, request_dir, credentials)
         if remote is not None:
             return remote
+        _check_local_access(user, request_payload)
         if is_database_source or saved_collection:
             # The existing scheduler request schema does not include the UI's
             # placement/idempotency envelope. _submit_once has already
@@ -1003,6 +1011,9 @@ def _submit_once(payload, project_id, user, kind, header_key, operation, *, disp
 
 def _cluster_submission(payload, project_id, user, request_dir, credentials, *, kind="workflow", validate_only=False, on_dispatch=None):
     from mn_molecular_design_studio.cluster.service import submit_from_api
+    if kind == "pipeline" and "graph" in payload:
+        from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
+        payload["graph"] = automatic_graph(payload["graph"])
     token = credentials.credentials if credentials else "development-mode" if is_development_mode() else ""
     response = _call(submit_from_api, dict(payload, project_id=project_id), user, request_dir=request_dir,
                      token=token, kind=kind, validate_only=validate_only, on_dispatch=on_dispatch,
@@ -1034,6 +1045,7 @@ def submit_campaign(
     request_dir = _request_directory(user, base_dir)
     _validate_user_path_values(request_payload, user, request_dir)
     def perform():
+        _check_local_access(user, request_payload)
         result = _with_request_file(request_payload, submit_design_campaign_request, base_dir=str(request_dir))
         return mark_studio_job(result, project_id=project_id, owner_id=str(user["id"]))
     return _submit_once(request_payload, project_id, user, "campaign", idempotency_key, perform)
@@ -1414,6 +1426,7 @@ def run_visual_pipeline(payload: dict[str, Any] = Body(...), user: dict[str, Any
                                      kind="pipeline", on_dispatch=on_dispatch)
         if remote is not None:
             return remote
+        _check_local_access(user, local_request)
         payload = dict(local_request, project_id=selected_project)
         graph, project_id, run_request = _pipeline_payload(payload, user, runnable=True)
         reuse, device = execution_options(run_request)

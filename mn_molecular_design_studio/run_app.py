@@ -24,13 +24,16 @@ import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
+from mn_molecular_design_studio.module_refresh import reload_on_change
 
 if os.environ.get("MDS_READ_ONLY_PREVIEW") == "1":
     for module in ("binderscope_view", "binderscope_inspector", "binderscope_table", "data_browser_analyses",
                    "data_browser_table", "binderscope_ui", "data_browser_ui"):
-        importlib.reload(importlib.import_module("mn_molecular_design_studio." + module))
+        reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
 
-from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
+from mn_molecular_design_studio.result_details_ui import (
+    job_failure_reason, render_result_details, result_field_label, result_value_text,
+)
 from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
 from mn_molecular_design_studio import cofolding_results
@@ -38,12 +41,12 @@ from mn_molecular_design_studio import ligand_compounds
 from mn_molecular_design_studio.cluster import config as cluster_config
 from mn_molecular_design_studio.cluster.ui import display_tool_label
 from mn_molecular_design_studio import pipeline_graph, complexa_input, generator_input
-importlib.reload(generator_input)
-importlib.reload(pipeline_graph)
-importlib.reload(complexa_input)
+reload_on_change(generator_input)
+reload_on_change(pipeline_graph)
+reload_on_change(complexa_input)
 from mn_molecular_design_studio.design_validation_ui import render_batch_controls, render_comparison
 from mn_molecular_design_studio.tool_catalog_history import tool_discovery_category
-from mn_molecular_design_studio.tool_catalog import AF2_TILE_WORKFLOW, TOOL_CATALOG_GROUPS, WORKFLOW_TITLES, catalog_rows
+from mn_molecular_design_studio.tool_catalog import AF2_TILE_WORKFLOW, TOOL_CATALOG_GROUPS, WORKFLOW_TITLES
 from mn_molecular_design_studio.quality_tools import WORKFLOWS as QUALITY_WORKFLOWS
 
 from mn_molecular_design_studio.workspace import (
@@ -101,8 +104,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.candidates import ST
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 from mn_molecular_design_studio.engine.workflow_engine.services import workflow_automation
 # Refresh catalog additions in an already running Streamlit session.
-importlib.reload(workflow_automation)
-workflow_catalog = workflow_automation.workflow_catalog
+reload_on_change(workflow_automation)
 workflow_schema = workflow_automation.workflow_schema
 from mn_molecular_design_studio.engine.workflow_engine.workflows import (
     af3_jax_cofolding,
@@ -118,7 +120,7 @@ from mn_molecular_design_studio.engine.workflow_engine.workflows.modules import 
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
 from mn_molecular_design_studio import target_editor
-importlib.reload(target_editor)
+reload_on_change(target_editor)
 from mn_molecular_design_studio.target_editor import (
     TargetDesignInput,
     TargetSource,
@@ -128,12 +130,11 @@ from mn_molecular_design_studio.target_editor import (
     render_target_source,
 )
 
-# Reload the Studio-owned BindCraft2 workflow on Streamlit reruns so workflow
-# edits take effect without dropping form state.
-importlib.reload(af3_jax_cofolding)
-importlib.reload(bindcraft2)
-importlib.reload(design)
-importlib.reload(generators)
+# Pick up local edits without dropping the current form state.
+reload_on_change(af3_jax_cofolding)
+reload_on_change(bindcraft2)
+reload_on_change(design)
+reload_on_change(generators)
 
 API_BASE_URL = (os.environ.get("MDS_API_BASE_URL") or load_settings(STUDIO_WORKSPACE)["api_base_url"]).rstrip("/")
 
@@ -381,7 +382,6 @@ def _job_access_scope():
     }
 
 
-
 def search_jobs(**kwargs):
     """Search only rows this signed-in user may access (admins can see all)."""
     return _catalog_search_jobs(**_job_access_scope(), **kwargs)
@@ -395,10 +395,11 @@ def job_list_facets() -> dict[str, list[str]]:
     )
 
 
-def _require_current_user_job_access(job: dict) -> None:
+def _require_current_user_job_access(job: dict) -> dict | None:
     record = get_job_access_record(str(job.get("task_group") or ""), str(job.get("run_id") or ""))
     if not can_access_job(CURRENT_USER, record):
         raise PermissionError("Job not found.")
+    return record
 
 
 def _inspect_current_user_job(
@@ -463,6 +464,7 @@ else:
         st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = pipeline_link[1]
 
 from mn_molecular_design_studio.navigation import open_workflow_tool, render_workspace_navigation
+from mn_molecular_design_studio import tool_presets_ui
 
 with st.sidebar:
     st.markdown("### 🧬 Molecular Design Studio")
@@ -491,9 +493,7 @@ with st.sidebar:
 
 if cluster_config.enabled():
     from mn_molecular_design_studio.cluster.ui import execution_selector
-    # Results and Complex Analysis are browsing workspaces. Do not make their
-    # page changes wait on a coordinator workstation-list request; keep the
-    # last known placement choices available and make refresh explicit.
+    # Refresh the sidebar independently to keep browsing responsive.
     execution_selector(
         CURRENT_USER,
         str(st.session_state.get("studio-session-token") or "development-mode"),
@@ -502,14 +502,20 @@ if cluster_config.enabled():
 
 
 def _render_tool_catalog() -> None:
-    st.title("All tools")
-    st.caption("Explore tools by modality, function, or input type.")
-    with st.expander("Design capabilities"):
-        if st.toggle("Show capability matrix", key="show-design-capability-matrix"):
-            from mn_molecular_design_studio.design_capabilities_ui import render_design_tasks
-            from mn_molecular_design_studio.pipeline_graph_ui import open_capability_graph
+    heading, picker, level_col = st.columns([1.3, 1.15, .95], vertical_alignment="center")
+    with picker:
+        preset = tool_presets_ui.selector(level_column=level_col)
+    heading.title("Tools" if preset else "All tools")
+    if preset and preset["level"] == "Beginner":
+        st.caption("Choose a tile to see its setup. To build a draft from several steps, open Pipelines. "
+                   "Change the experience level to see more choices.")
+    if not preset:
+        with st.expander("Design capabilities"):
+            if st.toggle("Show capability matrix", key="show-design-capability-matrix"):
+                from mn_molecular_design_studio.design_capabilities_ui import render_design_tasks
+                from mn_molecular_design_studio.pipeline_graph_ui import open_capability_graph
 
-            render_design_tasks("all-tools-capabilities", open_capability_graph)
+                render_design_tasks("all-tools-capabilities", open_capability_graph)
     st.markdown(
         """
         <style>
@@ -593,7 +599,7 @@ def _render_tool_catalog() -> None:
         unsafe_allow_html=True,
     )
 
-    tool_rows = catalog_rows(workflow_catalog())
+    tool_rows, total = tool_presets_ui.tile_rows(preset)
     settings = load_settings(STUDIO_WORKSPACE)
     highlight_days = settings.get("catalog_highlight_days", 30)
     for row in tool_rows:
@@ -602,23 +608,32 @@ def _render_tool_catalog() -> None:
     modalities = sorted({tag for row in tool_rows for tag in row["tags"]["modalities"]})
     functions = sorted({tag for row in tool_rows for tag in row["tags"]["functions"]})
     input_types = sorted({tag for row in tool_rows for tag in row["tags"]["input_types"]})
-    discovery_category = st.radio(
-        "Tool category",
+    categories, category_filter, reset = st.columns([2, 1.5, 1], vertical_alignment="center")
+    selected_categories = category_filter.multiselect(
+        "Category", sorted({row["category"] for row in tool_rows}, key=str.casefold),
+        placeholder="All categories", label_visibility="collapsed", key=tool_presets_ui.filter_key("category"),
+    )
+    reset.button("Clear filters", key="tools-clear", on_click=tool_presets_ui.clear_filters,
+                 help="Keep the current preset and clear search and category filters.")
+    discovery_category = categories.radio(
+        "Catalog updates",
         ["All", "New", "Modified"],
         horizontal=True,
         label_visibility="collapsed",
-        key="tools-discovery-category",
+        key=tool_presets_ui.filter_key("discovery-category"),
     )
-    search_col, modality_col, function_col, input_col = st.columns([2.2, 1, 1, 1])
-    query = search_col.text_input("Search tools", placeholder="Try BindCraft2, RFdiffusion, or structure prediction")
+    search_col, modality_col, function_col, input_col = st.columns([2.2, 1, 1, 1], vertical_alignment="bottom")
+    query = search_col.text_input("Search tools", placeholder="Name, function or input…", key=tool_presets_ui.filter_key("query"))
     with modality_col.popover("Modality", use_container_width=True):
-        selected_modalities = st.multiselect("Modality", modalities, key="tools-modality-filter", label_visibility="collapsed")
+        selected_modalities = st.multiselect("Modality", modalities, key=tool_presets_ui.filter_key("modality-filter"), label_visibility="collapsed")
     with function_col.popover("Function", use_container_width=True):
-        selected_functions = st.multiselect("Function", functions, key="tools-function-filter", label_visibility="collapsed")
+        selected_functions = st.multiselect("Function", functions, key=tool_presets_ui.filter_key("function-filter"), label_visibility="collapsed")
     with input_col.popover("Input type", use_container_width=True):
-        selected_input_types = st.multiselect("Input type", input_types, key="tools-input-type-filter", label_visibility="collapsed")
+        selected_input_types = st.multiselect("Input type", input_types, key=tool_presets_ui.filter_key("input-type-filter"), label_visibility="collapsed")
 
     rows = tool_rows
+    if selected_categories:
+        rows = [row for row in rows if row["category"] in selected_categories]
     if discovery_category != "All":
         rows = [row for row in rows if row["discovery_category"] == discovery_category]
     if selected_modalities:
@@ -634,8 +649,10 @@ def _render_tool_catalog() -> None:
             if normalized_query in " ".join(
                 [
                     row["key"],
-                    row["title"],
+                    row["display_title"],
                     row["description"],
+                    row["category"],
+                    *row["node_labels"],
                     *row["workflow_ids"],
                     *(member["description"] for member in row["workflow_rows"]),
                     *row["tags"]["functions"],
@@ -645,21 +662,31 @@ def _render_tool_catalog() -> None:
             ).lower()
         ]
 
-    st.caption(f"{len(rows)} tools · {discovery_category} · Added or materially changed within {highlight_days} days")
-    if not rows:
-        st.info("No tools match the selected category and filters.")
-        if discovery_category == "Modified":
-            st.caption("Material tool changes are tracked in the catalog history.")
+    summary = f"{len(rows)} of {len(tool_rows)} tools"
+    if preset:
+        summary += f" in this view · {len(preset['nodes'])} pipeline nodes"
+        if CURRENT_USER.get("role") == "admin":
+            summary += f" · {total} tools in the full catalog"
+    if discovery_category != "All":
+        summary += f" · {discovery_category} in the last {highlight_days} days"
+    st.caption(summary)
+    if not tool_rows and preset:
+        st.info("This preset has no tool tiles here. Choose another preset or open Pipelines to see its nodes.")
+    elif not rows:
+        st.info("No tools match. Clear filters or choose a different tool preset.")
     column_count = 3
     for row_start in range(0, len(rows), column_count):
         row_columns = st.columns(column_count, gap="medium")
         for column, row in zip(row_columns, rows[row_start : row_start + column_count]):
-            title = row["title"]
+            title = row["display_title"]
             description = row["description"]
             if len(description) > 118:
                 description = description[:115].rsplit(" ", 1)[0] + "…"
             tags = row["tags"]
-            function = tags["functions"][0].upper()
+            category = row["category"].upper()
+            node_note = ("Pipeline nodes" if len(row["node_labels"]) > 1 else "Pipeline node") + " · " + " · ".join(row["node_labels"])
+            if not row["node_labels"]:
+                node_note = "Tile only"
             modality_tags = " · ".join(tags["modalities"]).upper()
             input_tags = " · ".join(tags["input_types"]).upper()
             engine_version = row.get("engine_version")
@@ -698,12 +725,16 @@ def _render_tool_catalog() -> None:
                     if parameter["name"] not in hidden_analysis_inputs | hidden_tool_inputs
                 )
                 setup_note = f"{input_count} configurable inputs · Set up →"
+            if preset and preset["level"] == "Beginner":
+                version_line = ""
+                setup_note = "View setup →"
             label = (
-                f"**{function}**\n\n"
+                f"**{category}**\n\n"
                 f"**{title}**\n\n"
                 f"{version_line}"
                 f"{description}\n\n"
                 f"{modality_tags}  ·  INPUT: {input_tags}\n\n"
+                f"{node_note}\n\n"
                 f"{setup_note}"
             )
             with column:
@@ -972,6 +1003,8 @@ def _render_project_dialog(select_key: str | None = None) -> None:
 
 
 def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> None:
+    turbo = schema.get("workflow") == "design.turbocraft2"
+    title = "TurboCraft2" if turbo else "BindCraft2 Generator" if generator_only else "BindCraft2"
     if st.button("← Back to All tools", key=f"back-from-bindcraft2-{int(generator_only)}"):
         st.session_state["page"] = "All tools"
         st.session_state.pop("selected_workflow", None)
@@ -979,22 +1012,25 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
 
     with st.container():
         render_tool_header(
-            "BindCraft2 Generator" if generator_only else "BindCraft2",
+            title,
             "Design binders for your target as miniproteins, antibodies, peptides or scaffolds.",
             metadata=("Gradient generation only · ProteinMPNN sequence redesign is a separate step"
                       if generator_only else "Full design workflow"),
         )
         with st.expander("About this workflow", expanded=False):
             st.write(schema["description"])
-            st.markdown("[BindCraft2 source code](https://github.com/PacesaLab/BindCraft2)")
+            if turbo:
+                st.markdown("[TurboCraft2 source code](https://github.com/cytokineking/TurboCraft2)")
+            else:
+                st.markdown("[BindCraft2 source code](https://github.com/PacesaLab/BindCraft2)")
 
         job_name_col, project_col = st.columns([1.25, 1.25])
         with job_name_col:
             job_name = st.text_input(
                 "Job name",
-                value="bindcraft2",
+                value="turbocraft2" if turbo else "bindcraft2",
                 placeholder="For example, 7JZU binder design",
-                key=f"bindcraft2-job-name-{int(generator_only)}",
+                key=f"bindcraft2-job-name-{int(generator_only)}" if not turbo else "turbocraft2-job-name",
             ).strip()
         with project_col:
             project_id = _render_project_selector(f"bindcraft2-{int(generator_only)}")
@@ -1539,7 +1575,6 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                     ),
                 }
 
-            st.caption("Tamarind’s maximum run time is a service-side limit; this local BindCraft2 build does not expose a matching setting.")
             resource_cols = st.columns(3)
             with resource_cols[0]:
                 gpu_device = st.text_input("GPU device", value="0", key="bindcraft2-gpu-device", help="Use a device ID such as 0, or enter cpu.")
@@ -1561,10 +1596,9 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                 key="bindcraft2-campaign-seed",
             )
 
-            with st.expander("Advanced BindCraft2 settings", expanded=False):
+            with st.expander(f"Advanced {title} settings", expanded=False):
                 st.caption(
-                    "Optional JSON overrides for BindCraft2 campaign settings. Any setting accepted by the selected engine image can be supplied here; "
-                    "these values override the visible controls and modality presets."
+                    "JSON settings accepted by the selected image override the visible controls and modality presets."
                 )
                 engine_overrides_text = st.text_area(
                     "Engine settings JSON",
@@ -1576,10 +1610,10 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                     try:
                         decoded_overrides = json.loads(engine_overrides_text)
                         if not isinstance(decoded_overrides, dict):
-                            raise ValueError("Advanced BindCraft2 settings must be a JSON object.")
+                            raise ValueError(f"Advanced {title} settings must be a JSON object.")
                         engine_overrides = decoded_overrides
                     except (json.JSONDecodeError, ValueError) as exc:
-                        optional_error = f"Invalid advanced BindCraft2 settings: {exc}"
+                        optional_error = f"Invalid advanced {title} settings: {exc}"
 
         settings_preview = None
         settings_error = optional_error or target_error
@@ -1644,7 +1678,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             if settings_preview is not None and not settings_error:
                 render_result_details(st, settings_preview)
             else:
-                st.caption("Choose valid target inputs to preview the BindCraft2 settings.")
+                st.caption(f"Choose valid target inputs to preview the {title} settings.")
 
         ready = target_is_ready and bool(job_name) and bool(project_id) and not settings_error
         if binder_length and binder_min >= binder_max:
@@ -1737,7 +1771,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                     st.success(f"{queue_label} · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
                     st.session_state["last_submitted_job"] = result["job"]
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                st.error(f"Could not start BindCraft2: {exc}")
+                st.error(f"Could not start {title}: {exc}")
             finally:
                 if target_fasta_staging is not None:
                     target_fasta_staging.unlink(missing_ok=True)
@@ -2608,7 +2642,7 @@ def _post_local_api(path: str, payload: dict) -> dict:
         pending_key = "cluster-submission-" + fingerprint
         key = st.session_state.setdefault(pending_key, secrets.token_urlsafe(24))
         execution = dict(payload.get("execution") or {})
-        execution.setdefault("placement", st.session_state.get("cluster-placement", cluster_config.load()["default_placement"]))
+        execution.setdefault("placement", "auto")
         execution.setdefault("idempotency_key", key)
         payload["execution"] = execution
     request = Request(
@@ -2637,22 +2671,6 @@ def _post_local_api(path: str, payload: dict) -> dict:
         raise ValueError(error.get("detail", str(exc))) from exc
     except URLError as exc:
         raise ValueError(f"Could not reach the local workflow API at {API_BASE_URL}: {exc.reason}") from exc
-
-
-def _workflow_placement_options(schema, workflow_id: str, parameters: dict, project_id: str, idempotency_key: str) -> dict:
-    payload = {
-        "schema_version": schema["schema_version"],
-        "workflow": workflow_id,
-        "parameters": parameters,
-        "project_id": project_id,
-    }
-    if cluster_config.enabled():
-        settings = cluster_config.load()
-        payload["execution"] = {
-            "placement": st.session_state.get("cluster-placement", settings["default_placement"]),
-            "idempotency_key": idempotency_key,
-        }
-    return _post_local_api("/api/v1/workflows/placement-options", payload)
 
 
 def _docking_prediction_state(saved_job: dict) -> dict:
@@ -3606,13 +3624,13 @@ def _render_workflow_setup() -> None:
 
     if workflow_id == "design.peptide_trap":
         from mn_molecular_design_studio import peptide_trap_ui
-        importlib.reload(peptide_trap_ui)
+        reload_on_change(peptide_trap_ui)
         peptide_trap_ui.render_setup(workflow_schema(workflow_id), owner_id=str(CURRENT_USER["id"]),
                                     project_selector=_render_project_selector, submit=_submit_cofolding_job)
         return
     if workflow_id in {"prototype.kejia_idr", "design.kejia_idr"}:
         from mn_molecular_design_studio import kejia_idr_ui
-        importlib.reload(kejia_idr_ui)
+        reload_on_change(kejia_idr_ui)
         kejia_idr_ui.render_setup(workflow_schema("design.kejia_idr"), owner_id=str(CURRENT_USER["id"]),
                                   project_selector=_render_project_selector, submit=_submit_cofolding_job)
         return
@@ -3625,7 +3643,7 @@ def _render_workflow_setup() -> None:
         return
     if workflow_id in {"simulation.bioemu2", "simulation.bioemu2_cuda"}:
         from mn_molecular_design_studio import bioemu2_ui
-        importlib.reload(bioemu2_ui)
+        reload_on_change(bioemu2_ui)
         bioemu2_ui.render_setup(
             schema,
             owner_id=str(CURRENT_USER["id"]),
@@ -3639,12 +3657,15 @@ def _render_workflow_setup() -> None:
         from mn_molecular_design_studio.binderscope_ui import render_setup
         render_setup(schema, user=CURRENT_USER, project_selector=_render_project_selector, submit=_submit_cofolding_job)
         return
-    if workflow_id in {"design.rfd4_proteina", "refolding.rfd4_proteina"}:
+    if workflow_id in {"design.rfd4_proteina", "design.rfd4_proteina_cuda", "design.rfd4_proteina_engine_cuda",
+                       "refolding.rfd4_proteina", "refolding.rfd4_proteina_cuda"}:
         from mn_molecular_design_studio import rfd4_proteina_ui
-        importlib.reload(rfd4_proteina_ui)
+        reload_on_change(rfd4_proteina_ui)
         rfd4_proteina_ui.render_setup(
             schema,
-            folding=workflow_id == "refolding.rfd4_proteina",
+            folding=workflow_id.startswith("refolding."),
+            cuda=workflow_id.endswith("_cuda"),
+            generation_only=workflow_id == "design.rfd4_proteina_engine_cuda",
             owner_id=str(CURRENT_USER["id"]),
             project_selector=_render_project_selector,
             submit=_submit_cofolding_job,
@@ -3665,10 +3686,10 @@ def _render_workflow_setup() -> None:
         return
     if workflow_id.startswith("ligand."):
         from mn_molecular_design_studio import ligand_tools_ui
-        importlib.reload(ligand_tools_ui)
+        reload_on_change(ligand_tools_ui)
         if workflow_id in {"ligand.docking.vina", "ligand.docking.gnina", "ligand.docking.unidock_pro", "ligand.docking.rosetta_ligand"}:
             from mn_molecular_design_studio import vina_ui
-            importlib.reload(vina_ui)
+            reload_on_change(vina_ui)
         try:
             compound_sets = _database_compound_tool_options()
         except (OSError, ValueError) as exc:
@@ -3681,13 +3702,12 @@ def _render_workflow_setup() -> None:
             compound_sets=compound_sets,
             project_selector=_render_project_selector,
             submit=_submit_cofolding_job,
-            placement_options=_workflow_placement_options,
             prediction_state=_docking_prediction_state,
         )
         return
     if workflow_id == "design.rfdiffusion_beta_pairing":
         from mn_molecular_design_studio import rfdiffusion_beta_pairing_ui
-        importlib.reload(rfdiffusion_beta_pairing_ui)
+        reload_on_change(rfdiffusion_beta_pairing_ui)
         rfdiffusion_beta_pairing_ui.render_setup(
             schema,
             owner_id=str(CURRENT_USER["id"]),
@@ -3698,67 +3718,67 @@ def _render_workflow_setup() -> None:
     from mn_molecular_design_studio import inverse_folding_input
     if workflow_id in inverse_folding_input.WORKFLOWS.values():
         from mn_molecular_design_studio import inverse_folding_ui
-        importlib.reload(inverse_folding_ui)
+        reload_on_change(inverse_folding_ui)
         engine = next(k for k, v in inverse_folding_input.WORKFLOWS.items() if v == workflow_id)
         inverse_folding_ui.render_setup(engine, schema, owner_id=str(CURRENT_USER["id"]),
             project_selector=_render_project_selector, submit=_submit_cofolding_job, search_jobs=search_jobs)
         return
     if workflow_id in {"sequence.mpnn", "sequence.ligandmpnn", "sequence.foundry_mpnn"}:
         from mn_molecular_design_studio import mpnn_ui
-        importlib.reload(mpnn_ui)
+        reload_on_change(mpnn_ui)
         mpnn_ui.render_setup(workflow_schema("sequence.mpnn"), owner_id=str(CURRENT_USER["id"]),
             project_selector=_render_project_selector, submit=_submit_cofolding_job, search_jobs=search_jobs)
         return
     if workflow_id == "sequence.abmpnn":
         from mn_molecular_design_studio import mpnn_ui
-        importlib.reload(mpnn_ui)
+        reload_on_change(mpnn_ui)
         mpnn_ui.render_setup(schema, owner_id=str(CURRENT_USER["id"]),
             project_selector=_render_project_selector, submit=_submit_cofolding_job,
             search_jobs=search_jobs, abmpnn_only=True)
         return
     if workflow_id == "analysis.sabr":
         from mn_molecular_design_studio import sabr_ui
-        importlib.reload(sabr_ui)
+        reload_on_change(sabr_ui)
         sabr_ui.render_setup(schema, owner_id=str(CURRENT_USER["id"]),
             project_selector=_render_project_selector, submit=_submit_cofolding_job,
             search_jobs=search_jobs)
         return
     if workflow_id in generator_input.WORKFLOWS.values():
         from mn_molecular_design_studio import generator_ui
-        importlib.reload(generator_ui)
+        reload_on_change(generator_ui)
         generator_ui.render_setup(schema,owner_id=str(CURRENT_USER['id']),project_selector=_render_project_selector,submit=_submit_cofolding_job)
         return
     if workflow_id in {"design.rfdiffusion3", "design.rfdiffusion3_foundry"}:
         from mn_molecular_design_studio import rfdiffusion3_ui
-        importlib.reload(rfdiffusion3_ui)
+        reload_on_change(rfdiffusion3_ui)
         rfdiffusion3_ui.render_setup(workflow_schema("design.rfdiffusion3"), owner_id=str(CURRENT_USER["id"]),
                      header=_render_cofolding_header, project_selector=_render_project_selector,
                      submit=_submit_cofolding_job)
         return
     if workflow_id in {"design.rfantibody", "design.rfantibody_mimosa"}:
         from mn_molecular_design_studio import rfantibody_ui
-        importlib.reload(rfantibody_ui)
+        reload_on_change(rfantibody_ui)
         rfantibody_ui.render_setup(schema, owner_id=str(CURRENT_USER["id"]),
                                    project_selector=_render_project_selector, submit=_submit_cofolding_job,
                                    mimosa_only=workflow_id == "design.rfantibody_mimosa")
         return
     if workflow_id == "design.rfpeptides":
         from mn_molecular_design_studio import rfpeptides_ui
-        importlib.reload(rfpeptides_ui)
+        reload_on_change(rfpeptides_ui)
         rfpeptides_ui.render_setup(schema, owner_id=str(CURRENT_USER["id"]),
                                    project_selector=_render_project_selector, submit=_submit_cofolding_job)
         return
     if workflow_id in {"design.proteina_complexa", "design.proteina_complexa_generate"}:
         from mn_molecular_design_studio import complexa_ui
-        importlib.reload(complexa_ui)
+        reload_on_change(complexa_ui)
         complexa_ui.render_setup(schema,owner_id=str(CURRENT_USER["id"]),project_selector=_render_project_selector,submit=_submit_cofolding_job)
         return
     if workflow_id == "design.esmfold2_binder":
         from mn_molecular_design_studio import esmfold2_binder_ui
-        importlib.reload(esmfold2_binder_ui)
+        reload_on_change(esmfold2_binder_ui)
         esmfold2_binder_ui.render_setup(schema, project_selector=_render_project_selector, submit=_submit_cofolding_job)
         return
-    if workflow_id in {"design.bindcraft2", "design.bindcraft2_generator"}:
+    if workflow_id in {"design.bindcraft2", "design.bindcraft2_generator", "design.turbocraft2"}:
         _render_bindcraft2_setup(schema, generator_only=workflow_id.endswith("_generator"))
         return
     if workflow_id in {"design.boltzgen", "design.boltzgen_generator", "design.boltzgen_mimosa"}:
@@ -3786,7 +3806,7 @@ def _render_workflow_setup() -> None:
         "detection.surface_analysis",
     }:
         from mn_molecular_design_studio import surface_ui
-        importlib.reload(surface_ui)
+        reload_on_change(surface_ui)
         surface_ui.render_setup(
             schema,
             owner_id=str(CURRENT_USER["id"]),
@@ -4031,8 +4051,8 @@ def _render_workflow_setup() -> None:
 def _render_pipelines() -> None:
     from mn_molecular_design_studio import pipeline_node_ui, pipeline_graph_ui
     from mn_molecular_design_studio.cluster.service import shared_jobs
-    importlib.reload(pipeline_node_ui)
-    importlib.reload(pipeline_graph_ui)
+    reload_on_change(pipeline_node_ui)
+    reload_on_change(pipeline_graph_ui)
     from mn_molecular_design_studio.pipeline_graph import can_edit_shared_templates
     from mn_molecular_design_studio.project_lifecycle import project_writable
     read_only = {project["id"] for project in _studio_projects(include_archived=True) if not project_writable(project)}
@@ -4041,6 +4061,7 @@ def _render_pipelines() -> None:
         return shared_jobs(CURRENT_USER, token=str(st.session_state.get("studio-session-token") or ""), **filters)
 
     pipeline_graph_ui.render_pipeline_builder(owner_id=str(CURRENT_USER["id"]),
+        preset_selector=tool_presets_ui.selector,
         project_selector=lambda key: _render_project_selector(key, include_archived=True),
         save_project_selector=lambda key: _render_project_selector(key, allow_create=False),
         submit_api=_post_local_api, search_jobs=search_jobs, read_only_projects=read_only,
@@ -4200,6 +4221,8 @@ def _render_multi_engine_campaign() -> None:
             with tempfile.TemporaryDirectory(prefix="pipeline-request-", dir=app_home()) as request_dir:
                 request_path = Path(request_dir) / "campaign.json"
                 request_path.write_text(json.dumps(request_payload, indent=2), encoding="utf-8")
+                from mn_molecular_design_studio.cluster.workstation_access import require_local
+                require_local(CURRENT_USER["id"])
                 result = submit_design_campaign_request(request_path)
             mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
             job_reference = result.get("job_code") or result.get("run_id")
@@ -4350,6 +4373,10 @@ def _navigate_to_local_job_details(reference: str) -> None:
 
 
 def _render_runs() -> None:
+    from mn_molecular_design_studio.run_listing_ui import (
+        clear_filters, clear_selection, local_job_table, review_selection, status_summary,
+    )
+
     if cluster_config.enabled():
         from mn_molecular_design_studio.cluster.ui import render_runs
         render_runs(
@@ -4364,6 +4391,8 @@ def _render_runs() -> None:
     st.title("My results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
+    for error in st.session_state.pop("results-action-errors", []):
+        st.error(error)
     view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
                                 key="results-view", persist_state="session")
     try:
@@ -4405,9 +4434,14 @@ def _render_runs() -> None:
         "Status", facets["statuses"], key="results-status-filter", placeholder="All statuses",
         label_visibility="collapsed", persist_state="session",
     )
-    with filter_col.popover("Add filter", icon=":material/filter_alt:", use_container_width=True):
+    if not set(st.session_state.get("results-tool-filter", [])).issubset(facets["tools"]):
+        st.session_state["results-tool-filter"] = []
+    tool_count = len(st.session_state.get("results-tool-filter", []))
+    with filter_col.popover(f"Tools ({tool_count})" if tool_count else "Tools", icon=":material/filter_alt:", width="stretch"):
         chosen_tools = st.multiselect("Tool", facets["tools"], key="results-tool-filter", persist_state="session")
     selected_project_id = selected_project if selected_project else None
+    if query or chosen_tools or chosen_statuses or selected_project_id:
+        st.button("Clear filters", key="results-clear-filters", on_click=clear_filters)
 
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
@@ -4447,20 +4481,18 @@ def _render_runs() -> None:
             "status_asc": "Status (A–Z)",
         }[value],
         key="results-sort-by-v2",
+        persist_state="session",
     )
-    page_size = page_size_col.selectbox("Rows per page", [10, 25, 50], index=0, key="results-page-size")
-    scope = _job_access_scope()
-    filters_key = (scope["access_owner_id"], scope["access_admin"], tuple(sorted(scope["accessible_project_ids"])),
+    page_size = page_size_col.selectbox("Rows per page", [10, 25, 50], index=0, key="results-page-size",
+                                       persist_state="session")
+    filters_key = (CURRENT_USER["id"], CURRENT_USER.get("role"), tuple(sorted(accessible_project_ids(CURRENT_USER))),
                    query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), selected_project_id, page_size)
     if st.session_state.get("results-filter-state") != filters_key:
         st.session_state["results-filter-state"] = filters_key
         st.session_state["results-page"] = 0
         st.session_state.pop("results-export-data", None)
         st.session_state.pop("results-export-count", None)
-        st.session_state["results-selected-jobs"] = {}
-        for state_key in list(st.session_state):
-            if str(state_key).startswith("results-row-select-"):
-                st.session_state.pop(state_key, None)
+        clear_selection()
     if st.session_state.get("results-last-sort") != sort_by:
         st.session_state["results-last-sort"] = sort_by
         st.session_state["results-page"] = 0
@@ -4506,7 +4538,7 @@ def _render_runs() -> None:
         "Prepare CSV export",
         icon=":material/download:",
         disabled=not total_jobs,
-        use_container_width=True,
+        width="stretch",
         key="results-export-prepare",
     ):
         from mn_molecular_design_studio.job_catalog import iter_jobs_for_export
@@ -4516,7 +4548,7 @@ def _render_runs() -> None:
             with st.spinner("Preparing all matching jobs…"):
                 data, count = _jobs_csv(iter_jobs_for_export(
                     query=query, statuses=chosen_statuses, tools=chosen_tools, project_id=selected_project_id,
-                    sort_by=sort_by, **scope,
+                    sort_by=sort_by, **_job_access_scope(),
                 ))
             st.session_state["results-export-data"] = data
             st.session_state["results-export-count"] = count
@@ -4529,7 +4561,7 @@ def _render_runs() -> None:
             data=export_data,
             file_name="molecular-design-jobs.csv",
             mime="text/csv",
-            use_container_width=True,
+            width="stretch",
             key="results-export-download",
         )
     all_columns = ["Job name", "Project", "Tool", "Pipeline", "#", "Status", "Submitted", "Time elapsed", "Stage", "Run ID"]
@@ -4545,18 +4577,17 @@ def _render_runs() -> None:
         if isinstance(existing_columns, list) and "Time elapsed" not in existing_columns:
             st.session_state["results-visible-columns"] = [*existing_columns, "Time elapsed"]
         st.session_state["results-elapsed-column-default-applied"] = True
-    with columns_col.popover("Columns", icon=":material/view_column:", use_container_width=True):
+    with columns_col.popover("Columns", icon=":material/view_column:", width="stretch"):
         visible_columns = st.multiselect(
             "Choose columns",
             all_columns,
             default=default_columns,
             key="results-visible-columns",
+            persist_state="session",
             label_visibility="collapsed",
         )
-    count_col.caption(f"{total_jobs:,} job{'s' if total_jobs != 1 else ''}")
-    if counts := result_page.get("status_counts"):
-        st.caption(" · ".join(f"{status.replace('_', ' ').title()} {count:,}"
-                             for status, count in sorted(counts.items())))
+    count_col.caption(f"{total_jobs:,} job{'s' if total_jobs != 1 else ''} · Page {page_number + 1:,} of {page_count:,}")
+    status_summary(result_page.get("status_counts"))
 
     if not total_jobs:
         if facets["tools"]:
@@ -4569,13 +4600,14 @@ def _render_runs() -> None:
         return
 
     start_index = offset
+    project_names = {str(project["id"]): str(project["name"]) for project in projects}
     display_rows = [
         {
             "Job name": row.get("campaign_name") or row.get("tool") or row.get("job_type") or "Job",
-            "Project": next((str(project["name"]) for project in projects if project.get("id") == row.get("project_id")), "—"),
+            "Project": project_names.get(row.get("project_id"), "—"),
             "Tool": display_tool_label(row),
             "Pipeline": row.get("pipeline_name") or "—",
-            "#": row.get("job_code", ""),
+            "#": str(row.get("job_code") or ""),
             "Status": str(row.get("status", "unknown")).title(),
             "Submitted": _job_submitted_label(row.get("created_at")),
             "Time elapsed": _job_elapsed_label(row),
@@ -4584,66 +4616,7 @@ def _render_runs() -> None:
         }
         for row in page_rows
     ]
-    row_weights = [0.24]
-    row_weights.extend(
-        {
-            "Job name": 2.0,
-            "Project": 1.1,
-            "Tool": 1.5,
-            "Pipeline": 1.4,
-            "#": 0.45,
-            "Status": 0.8,
-            "Submitted": 1.2,
-            "Time elapsed": 0.9,
-            "Stage": 1.0,
-            "Run ID": 1.45,
-        }.get(column, 1.0)
-        for column in visible_columns
-    )
-    row_weights.append(0.5)
-
-    header_cols = st.columns(row_weights, vertical_alignment="center")
-    header_cols[0].markdown("**Select**")
-    for index, column_name in enumerate(visible_columns, start=1):
-        header_cols[index].markdown(f"**{escape(column_name)}**")
-    header_cols[-1].markdown("**View**")
-
-    selected_job_map = st.session_state.setdefault("results-selected-jobs", {})
-    for row, display_row in zip(page_rows, display_rows):
-        reference = f"{row['task_group']}/{row['run_id']}"
-        row_key = "results-row-select-" + hashlib.sha1(reference.encode("utf-8")).hexdigest()[:12]
-        with st.container(border=True):
-            row_cols = st.columns(row_weights, vertical_alignment="center")
-            is_selected = row_cols[0].checkbox(
-                "Select job",
-                value=reference in selected_job_map,
-                key=row_key,
-                label_visibility="collapsed",
-            )
-            if is_selected:
-                selected_job_map[reference] = row
-            else:
-                selected_job_map.pop(reference, None)
-
-            for index, column_name in enumerate(visible_columns, start=1):
-                value = display_row.get(column_name, "—")
-                if column_name == "Status":
-                    status_text = escape(str(value))
-                    status_color = "#1d6848" if str(value).casefold() in {"completed", "succeeded"} else "#48554e"
-                    row_cols[index].html(
-                        f'<span style="color:{status_color};font-weight:600">{status_text}</span>'
-                    )
-                else:
-                    row_cols[index].write(value)
-
-            row_cols[-1].button(
-                "View",
-                key="results-row-view-" + hashlib.sha1(reference.encode()).hexdigest()[:12],
-                type="tertiary",
-                on_click=_navigate_to_local_job_details,
-                args=(reference,),
-            )
-    st.session_state["results-selected-jobs"] = selected_job_map
+    selected_rows = local_job_table(page_rows, display_rows, visible_columns, _navigate_to_local_job_details)
 
     previous_col, range_col, next_col = st.columns([0.2, 0.6, 0.2], vertical_alignment="center")
     if previous_col.button("← Previous", disabled=page_number == 0, key="results-previous"):
@@ -4658,16 +4631,20 @@ def _render_runs() -> None:
         st.session_state["results-page"] = page_number + 1
         st.rerun()
 
-    selected_rows = list(selected_job_map.values())
     active_selected = [row for row in selected_rows if str(row.get("status", "")).lower() in ACTIVE_STATUSES]
     if selected_rows:
-        st.caption(f"{len(selected_rows)} job{'s' if len(selected_rows) != 1 else ''} selected")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(f"{len(selected_rows)} job{'s' if len(selected_rows) != 1 else ''} selected across pages")
+            st.button("Clear selection", key="results-clear-selection", on_click=clear_selection)
         pending_key = "results-pending-remove-and-purge"
-        if st.button("Remove and purge selected", key="results-remove-and-purge-request"):
+        if active_selected:
+            st.session_state.pop(pending_key, None)
+        if st.button("Remove and purge selected", key="results-remove-and-purge-request", disabled=bool(active_selected)):
             st.session_state[pending_key] = [dict(row) for row in selected_rows]
         pending = st.session_state.get(pending_key)
         if pending:
             st.warning("This removes the selected jobs from Results and removes their automatically indexed run records from Database. Run files and molecules explicitly saved to a user collection are kept.")
+            review_selection(pending)
             confirm, cancel = st.columns(2)
             if confirm.button("Confirm removal and purge", type="primary", key="results-remove-and-purge-confirm"):
                 from mn_molecular_design_studio.job_catalog import set_job_hidden
@@ -4676,7 +4653,10 @@ def _render_runs() -> None:
                 errors = []
                 for row in pending:
                     try:
-                        _require_current_user_job_access(row)
+                        current = _require_current_user_job_access(row)
+                        if (not current or current.get("hidden") or str(current.get("status") or "").lower() in ACTIVE_STATUSES
+                                or any(current.get(key) != row.get(key) for key in ("owner_id", "project_id"))):
+                            raise ValueError(f"{row['run_id']} changed. Refresh the list and review it again.")
                         result = remove_run_records(
                             row["task_group"], row["run_id"], CURRENT_USER,
                             owner_id=row.get("owner_id"), project_id=row.get("project_id"),
@@ -4687,18 +4667,14 @@ def _render_runs() -> None:
                         succeeded += 1
                     except (ValueError, FileNotFoundError, PermissionError, OSError, sqlite3.Error, KeyError) as exc:
                         errors.append(str(exc))
-                st.session_state.pop(pending_key, None)
-                st.session_state["results-selected-jobs"] = {}
-                for state_key in list(st.session_state):
-                    if str(state_key).startswith("results-row-select-"):
-                        st.session_state.pop(state_key, None)
+                clear_selection()
+                st.session_state.pop("results-export-data", None)
                 if succeeded:
                     st.session_state["results-flash"] = (
                         f"Removed and purged {succeeded} job{'s' if succeeded != 1 else ''} "
                         f"({removed_sources} Database source links, {removed_members} run records)."
                     )
-                for error in errors:
-                    st.error(error)
+                st.session_state["results-action-errors"] = errors
                 st.rerun()
             if cancel.button("Cancel", key="results-remove-and-purge-cancel"):
                 st.session_state.pop(pending_key, None)
@@ -4711,8 +4687,12 @@ def _render_runs() -> None:
                 ]
                 st.rerun()
     pending_stop = st.session_state.get("results-pending-stop", [])
+    if pending_stop and set(pending_stop) != {f"{row['task_group']}/{row['run_id']}" for row in active_selected}:
+        st.session_state.pop("results-pending-stop", None)
+        pending_stop = []
     if pending_stop:
         st.warning(f"Stop {len(pending_stop)} active job{'s' if len(pending_stop) != 1 else ''}? This will request cancellation.")
+        review_selection(active_selected)
         confirm_col, cancel_col = st.columns(2)
         if confirm_col.button("Confirm stop", type="primary", key="results-confirm-stop"):
             errors = []
@@ -4725,9 +4705,8 @@ def _render_runs() -> None:
                     errors.append(str(exc))
             st.session_state.pop("results-pending-stop", None)
             if stopped:
-                st.success(f"Cancellation requested for {stopped} job{'s' if stopped != 1 else ''}.")
-            for error in errors:
-                st.error(error)
+                st.session_state["results-flash"] = f"Cancellation requested for {stopped} job{'s' if stopped != 1 else ''}."
+            st.session_state["results-action-errors"] = errors
             st.rerun()
         if cancel_col.button("Keep running", key="results-cancel-stop"):
             st.session_state.pop("results-pending-stop", None)
@@ -5008,8 +4987,8 @@ def _bindcraft2_resubmit_parameters(details: dict) -> tuple[dict | None, str | N
     params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
     if metadata.get("demo_fixture"):
         return None, "This imported demo does not contain the original target FASTA or structure file."
-    if not str(job.get("job_type") or input_payload.get("job_type") or "").startswith("bindcraft2"):
-        return None, "Resubmission is available for reproducible BindCraft2 design jobs."
+    if not str(job.get("job_type") or input_payload.get("job_type") or "").startswith(("bindcraft2", "turbocraft2")):
+        return None, "Resubmission is available for reproducible BindCraft2 and TurboCraft2 design jobs."
 
     run_dir = Path(str(job.get("run_dir") or "")).expanduser().resolve()
     if not run_dir.is_dir():
@@ -7115,16 +7094,19 @@ def _render_job_details() -> None:
         f"{summary_items}</div>",
         unsafe_allow_html=True,
     )
+    failure = job_failure_reason(job.get("status"), metadata, result)
+    tool_presets_ui.result_guide(job.get("status"), failure)
     from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
     campaign_context = details.get("distributed_campaign_context")
     render_campaign_context(st, campaign_context)
     from mn_molecular_design_studio.distributed_campaign_controls_ui import render_campaign_lifecycle_controls
     render_campaign_lifecycle_controls(
         st, reference=reference, run_dir=run_dir, status=str(job.get("status") or ""),
-        context=campaign_context,
+        context=campaign_context, user_id=CURRENT_USER["id"], owner_id=job.get("owner_id"),
         cancel=lambda value: _cancel_current_user_job(value, reason="Campaign cancelled from Results"),
     )
     execution = {}
+    saved_inputs = []
     if is_pipeline:
         from mn_molecular_design_studio import logical_runs, pipeline_run_results
         from mn_molecular_design_studio.cluster import transport
@@ -7133,6 +7115,7 @@ def _render_job_details() -> None:
 
         saved_graph = foldseek_summary["graph"] if foldseek_summary else read_json_raw(run_dir / "graph_snapshot.json")
         execution = foldseek_summary["execution"] if foldseek_summary else read_json_raw(run_dir / "graph_execution.json")
+        saved_inputs = pipeline_run_results.saved_input_steps(saved_graph, execution)
         with st.expander("Pipeline steps & saved graph", expanded=True):
             states = execution.get("nodes") or {}
             cached_workers = st.session_state.get("job-linked-workers") or {}
@@ -7199,7 +7182,7 @@ def _render_job_details() -> None:
         key=f"job-download-zip-{run_id}",
     )
     job_type = str(job.get("job_type") or input_payload.get("job_type") or "")
-    is_bindcraft2 = job_type.startswith("bindcraft2") or bool(metadata.get("demo_fixture"))
+    is_bindcraft2 = job_type.startswith(("bindcraft2", "turbocraft2")) or bool(metadata.get("demo_fixture"))
     analysis_tool = str(metadata.get("tool") or job.get("tool") or input_payload.get("tool") or "").casefold()
     workflow_identity = " ".join(
         str(value or "")
@@ -7247,6 +7230,7 @@ def _render_job_details() -> None:
     ]
     is_ipsae = analysis_tool in {"ipsae", "analysis.ipsae"} or analysis_tool.endswith(".ipsae")
     if is_bindcraft2:
+        standalone_engine = "TurboCraft2" if job_type == "turbocraft2_design" else "BindCraft2"
         resubmit_parameters, resubmit_reason = _bindcraft2_resubmit_parameters(details)
         if not project_id:
             resubmit_reason = "Assign this job to a project before resubmitting it."
@@ -7254,13 +7238,14 @@ def _render_job_details() -> None:
             "Resubmit",
             type="secondary",
             disabled=resubmit_reason is not None,
-            help=resubmit_reason or "Queue another BindCraft2 run with the saved inputs and settings.",
+            help=resubmit_reason or f"Queue another {standalone_engine} run with the saved inputs and settings.",
             use_container_width=True,
             key=f"job-resubmit-{run_id}",
         ):
             request_payload = {
                 "schema_version": 1,
-                "workflow": "design.bindcraft2_generator" if resubmit_parameters.get("trajectory_only") else "design.bindcraft2",
+                "workflow": "design.turbocraft2" if job_type == "turbocraft2_design" else
+                            "design.bindcraft2_generator" if resubmit_parameters.get("trajectory_only") else "design.bindcraft2",
                 "parameters": {key: value for key, value in resubmit_parameters.items() if key != "trajectory_only"},
                 "project_id": project_id,
                 "priority": 0,
@@ -7268,7 +7253,7 @@ def _render_job_details() -> None:
             try:
                 validation = _post_local_api("/api/v1/workflows/validate", request_payload)
                 if not validation.get("valid"):
-                    st.error("The saved BindCraft2 inputs did not pass validation.")
+                    st.error(f"The saved {standalone_engine} inputs did not pass validation.")
                 else:
                     submission_result = _post_local_api("/api/v1/workflows", request_payload)
                     submitted_job = submission_result.get("job", {})
@@ -7281,7 +7266,7 @@ def _render_job_details() -> None:
                         st.rerun()
                     st.success(f"Resubmitted job {submitted_job.get('job_code') or 'successfully'}.")
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                st.error(f"Could not resubmit BindCraft2: {exc}")
+                st.error(f"Could not resubmit {standalone_engine}: {exc}")
         if resubmit_reason:
             action_cols[2].caption(resubmit_reason)
 
@@ -7308,7 +7293,7 @@ def _render_job_details() -> None:
                     }
                     for item, path in artifact_paths
                 ]
-                st.dataframe(file_rows, hide_index=True, use_container_width=True)
+                st.dataframe(file_rows, hide_index=True, width="stretch")
                 file_index = st.selectbox(
                     "Choose a file to download",
                     range(len(artifact_paths)),
@@ -7335,6 +7320,11 @@ def _render_job_details() -> None:
             if not logs:
                 st.info("No log files are indexed for this job.")
             else:
+                if failure:
+                    logs.sort(key=lambda pair: (
+                        not bool(pair[0].get("size_bytes")), "stderr" not in pair[1].name.casefold(),
+                        pair[1].parent != run_dir, pair[1].name,
+                    ))
                 log_index = st.selectbox(
                     "Log file",
                     range(len(logs)),
@@ -7480,7 +7470,7 @@ def _render_job_details() -> None:
                                     key_prefix=f"pipeline-md-{run_id}-{node_id}")
                                 continue
                             from mn_molecular_design_studio import surface_ui
-                            importlib.reload(surface_ui)
+                            reload_on_change(surface_ui)
                             child_tool = child_details["job"].get("tool")
                             args = (f"{run_id}-{node_id}", Path(child_details["job"]["run_dir"]).resolve(),
                                     _job_artifact_paths(child_details), child_details.get("input") or {})
@@ -7492,7 +7482,7 @@ def _render_job_details() -> None:
                             st.warning(f"Could not load the completed analysis step: {exc}")
         if surface_tool is not None:
             from mn_molecular_design_studio import surface_ui
-            importlib.reload(surface_ui)
+            reload_on_change(surface_ui)
             if surface_tool == "surface_analysis":
                 surface_ui.render_surface_analysis_results(run_id, run_dir, artifact_paths, input_payload, user=CURRENT_USER)
             else:
@@ -7855,6 +7845,8 @@ def _render_job_details() -> None:
         elif not candidates and not csv_loaded and shortlist_csv is None and not has_dedicated_prediction_results and not has_dedicated_surface_results:
             if ensemble_count:
                 st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
+            elif no_final_candidates and saved_inputs:
+                st.info("This run has no published candidates. Select an input step in Pipeline steps to inspect the saved rows.")
             elif no_final_candidates:
                 st.info("This pipeline has no published final candidates. Check Pipeline steps for completed and failed stages.")
             else:
@@ -7946,8 +7938,10 @@ def _render_job_details() -> None:
                                 )
                     except OSError as exc:
                         st.warning(f"Could not load this structure preview: {exc}")
-        elif not (is_docking_job or has_dedicated_prediction_results or has_dedicated_surface_results or ensemble_count):
-            st.info(f"No {design_scope.casefold()} structure files were found in this job's Results folder.")
+        elif not (is_docking_job or has_dedicated_prediction_results or has_dedicated_surface_results
+                  or ensemble_count or (no_final_candidates and saved_inputs) or failure):
+            scope_label = "" if design_scope.casefold() == "all" else design_scope.casefold() + " "
+            st.info(f"No {scope_label}structure files were found in this job's Results folder.")
 
         if str(metadata.get("tool") or "").casefold() == "boltzgen":
             _render_boltzgen_campaign_report(run_dir, details)
@@ -9135,9 +9129,13 @@ def _render_user_access() -> None:
             except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
                 st.error(f"Could not create account: {exc}")
             else:
+                st.session_state["assignment-user"] = str(created["id"])
+                st.session_state.pop("assignment-revision", None)
                 st.success(f"Account created for {created['username']}. Share the temporary password with them securely; they must change it at first sign-in.")
 
     users = list_users()
+    st.divider()
+    tool_presets_ui.account_settings(CURRENT_USER, users)
     projects = _studio_projects()
     project_options = {str(project["id"]): str(project["name"]) for project in projects}
     st.divider()
@@ -9241,6 +9239,7 @@ def _render_projects() -> None:
 
     from mn_molecular_design_studio.entity_names import rename_project
     render_projects(CURRENT_USER, _studio_projects(include_archived=True), load_inventory=load_inventory,
+                    preset_selector=tool_presets_ui.selector,
                     on_create=_render_project_dialog, on_results=results, on_database=database,
                     on_datasets=datasets,
                     physical_purge=True, on_archive=archive, coordinator=runtime_coordinator(),
@@ -9251,6 +9250,20 @@ def _render_projects() -> None:
 
 def _render_settings() -> None:
     st.title("Settings")
+    section = st.segmented_control(
+        "Settings section", ["General", "Tool presets", "Categories & links", "Workstations"], default="General",
+        key="settings-section", label_visibility="collapsed",
+    )
+    if section == "Tool presets":
+        tool_presets_ui.settings(CURRENT_USER)
+        return
+    if section == "Categories & links":
+        tool_presets_ui.category_settings(CURRENT_USER)
+        return
+    if section == "Workstations":
+        from mn_molecular_design_studio.cluster.ui import settings as cluster_settings
+        cluster_settings(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"))
+        return
     settings = load_settings(STUDIO_WORKSPACE)
     st.subheader("Tool catalog")
     from mn_molecular_design_studio.catalog_comparison import render as render_catalog_comparison
@@ -9357,9 +9370,6 @@ def _render_settings() -> None:
             st.caption(f"Molecular Design Studio workers online: {len(scheduler['workers'])}.")
         except Exception as exc:
             st.error(f"Could not connect to the scheduler: {exc}")
-
-    from mn_molecular_design_studio.cluster.ui import settings as cluster_settings
-    cluster_settings(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"))
 
 
 page = st.session_state["page"]

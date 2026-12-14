@@ -60,8 +60,11 @@ def test_design_capabilities_match_registered_workflows_and_picker_routes():
     assert {row["route_id"] for row in data["items"] if row["access"] == "pipeline"} == {route.id for route in ROUTES}
     assert {row["access"] for row in data["items"] if row["output"] in data["binder_formats"]} == {"pipeline"}
     assert all(NODE_CATALOG[row["canvas_node"]]["workflow"] == row["workflow"]
-               for row in data["items"] if row["access"] == "canvas")
-    assert {row["access"] for row in data["items"]} == {"pipeline", "canvas"}
+               for row in data["items"] if row["access"] in {"canvas", "tile"})
+    assert {row["access"] for row in data["items"]} == {"pipeline", "canvas", "tile"}
+    standalone = [row for row in data["items"] if row["access"] == "tile"]
+    assert all(row["output"] == "standalone" and not row["route_id"] for row in standalone)
+    assert {row["workflow"] for row in standalone} <= set(TOOL_CATALOG_WORKFLOW_IDS)
     assert {row["workflow"] for row in data["items"]} <= set(WORKFLOWS)
     assert {workflow for workflow in TOOL_CATALOG_WORKFLOW_IDS if workflow.startswith(("design.", "ligand.generation."))} <= {
         row["workflow"] for row in data["items"]}

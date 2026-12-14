@@ -1,7 +1,9 @@
 """Read-side projection of a pipeline's saved graph and worker receipts."""
 
+import hashlib
 import json
 import math
+import re
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
@@ -42,7 +44,7 @@ def _ordered_nodes(graph, states):
     order = dict.fromkeys([*nodes, *states])
     sorter = TopologicalSorter({node: [] for node in order})
     for edge in graph.get("edges") or []:
-        if not isinstance(edge, dict):
+        if not isinstance(edge, dict) or edge.get("loop_back"):
             continue
         source, target = edge.get("source"), edge.get("target")
         if source in order and target in order:
@@ -111,6 +113,66 @@ def _candidate_path(run_dir, state):
     except (OSError, ValueError):
         pass
     return None
+
+
+def saved_input_steps(graph, execution):
+    """Identify recorded input steps without opening any data files."""
+    states = execution.get("nodes") or {}
+    return [node["id"] for node in graph.get("nodes") or []
+            if isinstance(node, dict) and isinstance(node.get("id"), str)
+            and (node.get("data") or {}).get("kind") == "compound_set_input"
+            and ((states.get(node["id"]) or {}).get("output") or {}).get("tile_artifact")]
+
+
+def saved_input_rows(run_dir, execution, step_id):
+    """Read the content-addressed copy in this run, never the live database or a cached sibling."""
+    unavailable = "The saved input copy is unavailable for this run."
+    state = (execution.get("nodes") or {}).get(step_id) or {}
+    artifact = (state.get("output") or {}).get("tile_artifact")
+    recorded = artifact.get("path") if isinstance(artifact, dict) else None
+    if not isinstance(recorded, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", step_id):
+        raise ValueError(unavailable)
+    filename = Path(recorded).name
+    if not re.fullmatch(r"[0-9a-f]{64}[.]json", filename):
+        raise ValueError(unavailable)
+    try:
+        root = Path(run_dir).resolve(strict=True)
+        expected = root / "artifacts" / "pipeline_inputs" / step_id / filename
+        if root / recorded != expected or expected.resolve(strict=True) != expected or not expected.is_file():
+            raise ValueError(unavailable)
+        with expected.open("rb") as stream:
+            data = stream.read(PREVIEW_BYTES + 1)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(unavailable) from exc
+    if len(data) > PREVIEW_BYTES:
+        raise ValueError("This input exceeds the 8 MB preview limit. Download the original JSON from Files.")
+    if hashlib.sha256(data).hexdigest() != expected.stem:
+        raise ValueError("The saved input copy has changed since submission. Its checksum does not match.")
+    invalid = "The saved input copy has an invalid format."
+    try:
+        payload = json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(invalid) from exc
+    if not isinstance(payload, dict) or payload.get("record_type") != "compound_set":
+        raise ValueError(invalid)
+    compounds = payload.get("compounds")
+    if not isinstance(compounds, list) or payload.get("compound_count", len(compounds)) != len(compounds):
+        raise ValueError(invalid)
+    rows, fields = [], set()
+    for item in compounds:
+        if not isinstance(item, dict) or not isinstance(item.get("properties", {}), dict):
+            raise ValueError(invalid)
+        row = {"Compound ID": item.get("compound_id"), "Name": item.get("compound_name"), "SMILES": item.get("smiles")}
+        for field, value in item.get("properties", {}).items():
+            if field == "compound_id" and value == row["Compound ID"]:
+                continue
+            row[f"Property · {field}"] = json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value
+        fields.update(row)
+        # Sparse JSON can expand to a much larger rectangular table on export.
+        if len(fields) * len(compounds) > 500_000 or len(fields) > 500:
+            raise ValueError("This input is too large for a table. Download the original JSON from Files.")
+        rows.append(row)
+    return rows
 
 
 def candidate_preview(run_dir, execution, step_id):
@@ -184,7 +246,7 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
         return {"steps": steps, **({"target_groups": target_groups} if target_groups else {})}
     selected = next((step for step in steps if step["id"] == step_id), None)
     if selected is None:
-        return {"steps": steps}
+        return {"steps": steps, **({"target_groups": target_groups} if target_groups else {})}
     state = states.get(step_id) or {}
     output = state.get("output") or {}
     remote = parent_ref.startswith("cluster:")

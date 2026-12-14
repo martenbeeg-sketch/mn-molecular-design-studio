@@ -154,7 +154,8 @@ def test_construct_refinement_does_not_hide_md_when_switching_activity(database,
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: event.copy())
     monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
     rendered = []
-    monkeypatch.setattr(md_browser_ui, "render_md_study", lambda database, user, index, entry, selection: rendered.append(entry["outcome"]["id"]) or {})
+    monkeypatch.setattr(md_browser_ui, "render_md_study", lambda database, user, index, entry, selection,
+                        *, show_structure: rendered.append(entry["outcome"]["id"]) or {})
     monkeypatch.setattr(md_browser_ui, "render_md_structure", lambda *args: None)
     app = AppTest.from_string("import streamlit as st\n"
         "st.session_state.setdefault('data-browser-entry-v2', 'targets')\n"
