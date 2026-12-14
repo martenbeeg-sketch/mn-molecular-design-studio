@@ -7,7 +7,6 @@ import json
 import math
 import sqlite3
 import uuid
-import uuid
 from pathlib import Path
 
 import streamlit as st
@@ -111,7 +110,7 @@ def _dismiss_import_dialog():
 
 
 def _guess(columns, names):
-    return next((column for column in columns if column.lower().replace(" ", "_") in names), "")
+    return next((column for column in columns if column.strip().lower().replace(" ", "_") in names), "")
 
 
 @st.cache_data(ttl=180, max_entries=16, show_spinner=False)
@@ -207,6 +206,44 @@ def _archived_preparation_histories(candidates, roots):
     return recover_histories(digests, roots)
 
 
+@st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner=False)
+def _table_preview(content, filename, sheet_name, compounds):
+    return imports.read_table(content, filename, sheet_name=sheet_name, compounds=compounds, string_values=True).head(5)
+
+
+@st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner=False)
+def _sheet_names(content, filename):
+    return imports.table_sheets(content, filename)
+
+
+@st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner="Checking compounds…")
+def _compound_preview(content, filename, **mapping):
+    """Cache only source analysis. Destination access and identity checks stay live."""
+    if mapping:
+        return imports.analyze_small_molecule_table(content, filename, **mapping)
+    audit = imports.analyze_smiles_text(content.decode("utf-8-sig"))
+    audit.update(source_name=Path(filename).name, source_sha256=hashlib.sha256(content).hexdigest())
+    return audit
+
+
+@st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner=False)
+def _compound_fingerprints(smiles):
+    """Cache source identities only. Recheck destination membership on each render."""
+    return {
+        text: imports.canonical_components([{"chain": "L", "type": "small_molecule", "smiles": text}])[1]
+        for text in smiles
+    }
+
+
+@st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner="Checking corrections…")
+def _reviewed_preview(content, source_name, batch_id, reviews, manual, pasted, _original):
+    from mn_molecular_design_studio.compound_import_history import apply_reviews
+
+    # batch_id identifies the source mapping. Avoid hashing the entire derived
+    # descriptor report for every widget click.
+    return apply_reviews(content, _original, reviews, manual=manual, pasted=pasted)
+
+
 def _import_content(method, *, recover_preparation=False):
     records = []
     audit = None
@@ -230,11 +267,12 @@ def _import_content(method, *, recover_preparation=False):
             return [], None, None
         upload_content = upload.getvalue()
         signature = hashlib.sha256(upload_content).hexdigest()[:12]
-        sheets = imports.table_sheets(upload_content, upload.name)
+        sheets = _sheet_names(upload_content, upload.name)
         sheet_name = sheets[0] if sheets else ""
         if len(sheets) > 1:
             sheet_name = st.selectbox("Worksheet", list(sheets), key="molecular-import-sheet-" + signature)
-        table = imports.read_table(upload_content, upload.name, sheet_name=sheet_name, compounds=compounds)
+        signature += "-" + hashlib.sha256(sheet_name.encode()).hexdigest()[:12]
+        table = _table_preview(upload_content, upload.name, sheet_name, compounds)
         columns = list(table.columns)
         id_guess = _guess(columns, {"compound_id", "pubchem_cid", "catalog_id", "catalog_number", "catalog_no", "vendor_id", "zinc_id", "candidate_id", "design_id", "id"})
         name_guess = _guess(columns, {"compound_name", "preferred_name", "common_name", "molecule_name", "name", "molecule"})
@@ -246,22 +284,23 @@ def _import_content(method, *, recover_preparation=False):
             id_options,
             index=id_options.index(id_guess) if id_guess in id_options else 0,
             format_func=lambda value: value or "No separate ID",
-            key="molecular-import-id-column",
+            key="molecular-import-id-column-" + signature,
         )
         name_column = identity_columns[1].selectbox(
             "Display name column",
             name_options,
             index=name_options.index(name_guess) if name_guess in name_options else 0,
             format_func=lambda value: value or "Use ID as name, or generate a name",
-            key="molecular-import-name-column",
+            key="molecular-import-name-column-" + signature,
         )
         if compounds:
             guessed = _guess(columns, {"smiles", "canonical_smiles", "isomeric_smiles", "structure"})
             smiles_column = st.selectbox("SMILES column", ["", *columns], index=columns.index(guessed) + 1 if guessed else 0,
                 format_func=lambda value: value or "Choose a column", key="molecular-import-smiles-column-" + signature)
             if not smiles_column:
+                st.dataframe(table, hide_index=True, width="stretch")
                 return [], None, None
-            audit = imports.analyze_small_molecule_table(upload_content, upload.name, smiles_column=smiles_column,
+            audit = _compound_preview(upload_content, upload.name, smiles_column=smiles_column,
                 name_column=name_column, id_column=id_column, sheet_name=sheet_name)
             return audit.pop("records"), audit, upload_content
         defaults = [column for column in columns if column.lower().replace(" ", "_") in {"sequence", "protein_sequence", "binder_sequence", "target_sequence", "smiles", "canonical_smiles", "isomeric_smiles", "dna", "rna", "heavy", "light", "vh", "vl"}]
@@ -275,11 +314,11 @@ def _import_content(method, *, recover_preparation=False):
             chain = cols[2].text_input("Chain", value=chr(65+index) if index < 26 else f"C{index+1}", key=f"import-chain-{signature}-{column}")
             role = cols[3].selectbox("Role", ["", "lead", "target", "heavy", "light", "cofactor"], key=f"import-role-{signature}-{column}")
             mapping[column] = {"type": kind, "chain": chain, "role": role}
-        st.dataframe(table.head(5), hide_index=True, use_container_width=True)
+        st.dataframe(table.head(5), hide_index=True, width="stretch")
         if mapping:
             if len(mapping) == 1 and next(iter(mapping.values())).get("type") == "small_molecule":
                 smiles_column = next(iter(mapping))
-                analysis = imports.analyze_small_molecule_table(
+                analysis = _compound_preview(
                     upload_content, upload.name, smiles_column=smiles_column,
                     name_column=name_column, id_column=id_column, sheet_name=sheet_name,
                 )
@@ -336,12 +375,9 @@ def _import_content(method, *, recover_preparation=False):
         if source == "Paste SMILES":
             text = st.text_area("SMILES", placeholder="CCO ethanol\nCC(=O)Oc1ccccc1C(=O)O aspirin", key="molecular-import-smiles", height=150)
             if text.strip():
-                analysis = imports.analyze_smiles_text(text)
-                records = analysis.pop("records")
                 source_content = text.encode("utf-8")
-                audit = analysis
-                audit["source_name"] = "pasted-smiles.smi"
-                audit["source_sha256"] = hashlib.sha256(source_content).hexdigest()
+                audit = _compound_preview(source_content, "pasted-smiles.smi")
+                records = audit.pop("records")
         else:
             upload = st.file_uploader(source, type=["sdf", "mol"] if source == "SDF file" else ["smi", "smiles", "txt"], key="molecular-import-smiles-file-" + source)
             if upload:
@@ -349,11 +385,8 @@ def _import_content(method, *, recover_preparation=False):
                     records = imports.parse_sdf(upload.getvalue(), upload.name)
                 else:
                     source_content = upload.getvalue()
-                    analysis = imports.analyze_smiles_text(source_content.decode("utf-8-sig"))
-                    records = analysis.pop("records")
-                    audit = analysis
-                    audit["source_name"] = Path(upload.name).name
-                    audit["source_sha256"] = hashlib.sha256(source_content).hexdigest()
+                    audit = _compound_preview(source_content, upload.name)
+                    records = audit.pop("records")
     elif method == "Draw molecule":
         from mn_molecular_design_studio.molecule_sketcher import render_sketcher
         name = st.text_input("Molecule name", value="Drawn compound", key="molecular-import-drawn-name")
@@ -402,8 +435,6 @@ def _compound_review_state(method, audit, records, source_content, key, *, recov
     changes = st.session_state.setdefault(key + "-changes", {})
     if not invalid or source_content is None:
         return records, audit, invalid, changes
-    from mn_molecular_design_studio.compound_import_history import apply_reviews
-
     recovered = {}
     if recover_archive and method != "SMILES":
         from mn_molecular_design_studio.legacy_preparation_history import archive_roots
@@ -416,7 +447,10 @@ def _compound_review_state(method, audit, records, source_content, key, *, recov
             st.caption(f"Recovered {len(recovered):,} approved MN-Ligand reviews for this exact source file.")
     accepted = {number: review for number, review in changes.items() if review["method"] == "PubChem"}
     manual = {number: review["smiles"] for number, review in changes.items() if review["method"] == "Manual replacement"}
-    revised = apply_reviews(source_content, audit, {**recovered, **accepted}, manual=manual, pasted=method == "SMILES")
+    if not (recovered or accepted or manual):
+        return records, audit, invalid, changes
+    revised = _reviewed_preview(source_content, audit["source_name"], audit["batch_id"],
+                                {**recovered, **accepted}, manual, method == "SMILES", audit)
     if revised:
         return revised.pop("records"), revised, invalid, changes
     return records, audit, invalid, changes
@@ -426,6 +460,10 @@ def _render_import_validation(audit, invalid, changes, *, key):
     from mn_molecular_design_studio.compound_import_history_ui import render_compound_review
 
     filters = ["Rows to correct", "All rows", "Duplicates", "Reviewed"] if invalid else ["All rows", "Duplicates"]
+    if any(row.get("warnings") for row in audit["rows"]):
+        filters.append("Warnings")
+    if audit["summary"].get("existing_structure_matches"):
+        filters.append("Already saved")
     view = st.radio("Show rows", filters, horizontal=True, key=key + "-filter")
     rows = audit["rows"]
     active_key = key + "-active-row"
@@ -435,22 +473,46 @@ def _render_import_validation(audit, invalid, changes, *, key):
         rows = [row for row in rows if row["status"] == "duplicate"]
     elif view == "Reviewed":
         rows = [row for row in rows if row.get("review")]
+    elif view == "Warnings":
+        rows = [row for row in rows if row.get("warnings")]
+    elif view == "Already saved":
+        rows = [row for row in rows if row.get("matched_existing")]
+    query = st.text_input("Find a source row", placeholder="Name, ID, SMILES or #row number",
+                          key=key + "-search").strip().casefold()
+    if query:
+        if query.startswith("#") and query[1:].isdecimal():
+            rows = [row for row in rows if str(row["row_number"]) == query[1:]]
+        else:
+            rows = [row for row in rows if any(query in str(row.get(field, "")).casefold() for field in
+                    ("source_id", "compound_id", "name", "raw_smiles", "corrected_smiles", "canonical_smiles"))]
+    search_key = hashlib.sha256(query.encode()).hexdigest()[:12]
     size = 100
     if len(rows) > size:
-        page = st.number_input("Validation page", min_value=1, max_value=(len(rows) + size - 1)//size, step=1,
-                               key=key + "-page-" + view)
+        pages = (len(rows) + size - 1)//size
+        page_key = f"{key}-page-{view}-{search_key}"
+        if st.session_state.get(page_key, 1) > pages:
+            st.session_state[page_key] = pages
+        page = st.number_input(f"Validation page (1–{pages} · {len(rows):,} matches)", min_value=1,
+                               max_value=pages, step=1, key=page_key)
         offset = (int(page) - 1) * size
         rows = rows[offset:offset + size]
+    numbers = [row["row_number"] for row in rows]
+    if st.session_state.get(active_key) not in numbers:
+        st.session_state.pop(active_key, None)
     if rows:
         display = [{"Row": row["row_number"], "Status": "Reviewed · " + row["status"] if row.get("review") else row["status"],
+                    **({"Source ID": row["source_id"]} if audit["mapping"].get("id_column") else {}),
                     "Name": row["name"], "Original SMILES": row["raw_smiles"],
-                    "Replacement": row.get("corrected_smiles", ""), "Issue": (row.get("errors") or [""])[0]} for row in rows]
+                    "Replacement": row.get("corrected_smiles", ""),
+                    "Issue": " · ".join([
+                        *([f"Duplicate of row {row['duplicate_of_row']}"] if row.get("duplicate_of_row") else []),
+                        *row["errors"], *row["warnings"],
+                    ])} for row in rows]
         if not any(row["Replacement"] for row in display):
             for row in display:
                 row.pop("Replacement")
         if invalid:
             st.caption("Click an invalid or blank row to review and correct it.")
-        numbers = [row["row_number"] for row in rows]
         row_set = hashlib.sha256(json.dumps(numbers).encode()).hexdigest()[:12]
         active = st.session_state.get(active_key)
         selection = [(numbers.index(active), "Name")] if active in numbers else []
@@ -472,8 +534,8 @@ def _render_import_validation(audit, invalid, changes, *, key):
         st.caption("This row already has a validated structure. Select an invalid or blank row to correct it.")
 
 
-def _import_report_frame(rows):
-    return [{
+def _import_report_row(row):
+    return {
         "Row": row["row_number"],
         "Status": row["status"],
         "Source ID": row.get("source_id") or "",
@@ -489,32 +551,45 @@ def _import_report_frame(rows):
         "Original validation errors": "; ".join((row.get("review") or {}).get("original_errors") or []),
         "Annotation candidate (review only)": row.get("annotation_stripped_candidate") or "",
         "Candidate status": row.get("candidate_status") or "",
-        "Duplicate of row": row.get("duplicate_of_row") or "",
-        "Stereo variant of row": row.get("stereo_variant_of_row") or "",
+        "Duplicate of row": row.get("duplicate_of_row") or None,
+        "Stereo variant of row": row.get("stereo_variant_of_row") or None,
         "Destination match": "Yes" if row.get("matched_existing") else "",
         "Warnings": "; ".join(row.get("warnings") or []),
         "Errors": "; ".join(row.get("errors") or []),
         "Formula": (row.get("descriptors") or {}).get("formula", ""),
         "Molecular weight": (row.get("descriptors") or {}).get("molecular_weight"),
-        "Exact mass": (row.get("descriptors") or {}).get("exact_mass", ""),
+        "Exact mass": (row.get("descriptors") or {}).get("exact_mass"),
         "Heavy atoms": (row.get("descriptors") or {}).get("heavy_atoms"),
         "Formal charge": (row.get("descriptors") or {}).get("formal_charge"),
         "Fragments": (row.get("descriptors") or {}).get("fragment_count"),
         "Disconnected components": json.dumps((row.get("descriptors") or {}).get("components", []), ensure_ascii=False),
-        "HBD": (row.get("descriptors") or {}).get("hbd", ""),
-        "HBA": (row.get("descriptors") or {}).get("hba", ""),
-        "cLogP": (row.get("descriptors") or {}).get("clogp", ""),
-        "TPSA": (row.get("descriptors") or {}).get("tpsa", ""),
-        "QED": (row.get("descriptors") or {}).get("qed", ""),
+        "HBD": (row.get("descriptors") or {}).get("hbd"),
+        "HBA": (row.get("descriptors") or {}).get("hba"),
+        "cLogP": (row.get("descriptors") or {}).get("clogp"),
+        "TPSA": (row.get("descriptors") or {}).get("tpsa"),
+        "QED": (row.get("descriptors") or {}).get("qed"),
         "Other source columns": json.dumps(row.get("source_data") or {}, ensure_ascii=False, default=str),
-    } for row in rows]
+    }
+
+
+def _import_report_frame(rows):
+    return [_import_report_row(row) for row in rows]
 
 
 def _report_csv(rows):
-    import pandas as pd
-    frame = pd.DataFrame(_import_report_frame(rows))
-    frame["Review evidence"] = [json.dumps(row["review"], ensure_ascii=False) if row.get("review") else "" for row in rows]
-    return frame.to_csv(index=False).encode("utf-8-sig")
+    import csv
+    import io
+    from mn_molecular_design_studio.csv_export import spreadsheet_cell
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    for index, row in enumerate(rows):
+        record = _import_report_row(row)
+        record["Review evidence"] = json.dumps(row["review"], ensure_ascii=False) if row.get("review") else ""
+        if index == 0:
+            writer.writerow(record.keys())
+        writer.writerow(spreadsheet_cell(value) for value in record.values())
+    return output.getvalue().encode("utf-8-sig")
 
 
 @st.dialog("Import molecules", width="large", on_dismiss=_dismiss_import_dialog)
@@ -561,7 +636,11 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
         left, right = st.columns([1, 1])
         if left.button("Cancel", key="molecular-import-cancel-0"):
             _reset_import()
-        if right.button("Next", type="primary", disabled=not name.strip(), key="molecular-import-next"):
+        if right.button("Next", type="primary", key="molecular-import-next"):
+            if not name.strip():
+                st.error("Name the new dataset or select an existing one." if dataset_mode
+                         else "Name the new group or select an existing one.")
+                return
             st.session_state["molecular-import-destination"] = {"group_id": group_id or None, "name": name, "project_id": project}
             if dataset_mode:
                 from mn_molecular_design_studio.datasets import input_origin
@@ -595,36 +674,45 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
             records, prepare_index, coordinate_preview = _review_structure_chains(records,
                 f"import-structure-{import_instance}-{method}", dataset_mode=dataset_mode)
         if audit:
-            review_key = f"compound-import-{import_instance}-{audit['batch_id']}"
+            # SMI analysis normalizes comments and spacing into a temporary CSV.
+            # Bind corrections and confirmation to the original upload as well.
+            source_key = hashlib.sha256(
+                (audit["source_name"] + "\0" + audit["source_sha256"]).encode()
+            ).hexdigest()[:20]
+            review_key = f"compound-import-{import_instance}-{source_key}-{audit['batch_id']}"
             records, audit, invalid, changes = _compound_review_state(method, audit, records, source_content, review_key,
                 recover_archive=dataset_mode and user.get("role") == "admin")
             destination_group = destination.get("group_id")
-            existing = database.group_identity_map(user, destination_group) if destination_group else {}
-            existing_fingerprints = set(existing)
-            existing_ids = {}
-            for record in records:
-                _, fingerprint, _ = imports.canonical_components(record["components"])
-                if fingerprint in existing_fingerprints:
-                    existing_ids[fingerprint] = existing[fingerprint]
-            for row in audit["rows"]:
-                if not row.get("canonical_smiles"):
-                    continue
-                _, fingerprint, _ = imports.canonical_components([
-                    {"type": "small_molecule", "chain": "L", "smiles": row["canonical_smiles"]}
-                ])
-                row["matched_existing"] = fingerprint in existing_fingerprints
-                row["existing_molecule_id"] = existing.get(fingerprint, {}).get("id", "")
+            matches = {}
+            if destination_group:
+                fingerprints = _compound_fingerprints(tuple(record["components"][0]["smiles"] for record in records))
+                existing = database.group_identity_map(user, destination_group, fingerprints=fingerprints.values())
+                matches = {text: existing[identity]["id"] for text, identity in fingerprints.items() if identity in existing}
+                for row in audit["rows"]:
+                    row["existing_molecule_id"] = matches.get(row["canonical_smiles"], "")
+                    row["matched_existing"] = bool(row["existing_molecule_id"])
             summary = audit["summary"]
-            summary["existing_structure_matches"] = len(existing_ids)
+            summary["existing_structure_matches"] = len(matches)
             summary["reviewable_unique_structures"] = len(records)
             mapping = audit.get("mapping") or {}
             st.caption("Worksheet: " + (mapping.get("sheet_name") or "not applicable") +
                        " · SMILES: " + str(mapping.get("smiles_column") or "") +
                        " · ID: " + str(mapping.get("id_column") or "not mapped"))
-            label = (f"{summary['rows']:,} source rows · {summary['valid_rows']:,} valid rows · "
-                     f"{summary['unique_structures']:,} unique structures · {summary['invalid_rows']:,} invalid · "
-                     f"{summary['duplicate_rows']:,} exact duplicates · {summary['empty_rows']:,} blank")
-            st.caption(label)
+            totals = st.columns(4)
+            totals[0].metric("Source rows", f"{summary['rows']:,}")
+            totals[1].metric("Unique structures", f"{summary['unique_structures']:,}")
+            totals[2].metric("Duplicates", f"{summary['duplicate_rows']:,}")
+            totals[3].metric("Invalid or blank", f"{summary['invalid_rows'] + summary['empty_rows']:,}")
+            if summary["invalid_rows"] or summary["empty_rows"]:
+                st.caption(f"{summary['invalid_rows']:,} invalid and {summary['empty_rows']:,} blank rows will stay in the report only.")
+            if summary.get("numeric_columns"):
+                with st.expander("Check numeric source columns"):
+                    st.caption("Across all source rows, including duplicates. Blank and nonnumeric cells are excluded from the ranges.")
+                    st.dataframe([{"Column": item["column"], "Numeric": item["numeric_count"],
+                                   "Blank": item["missing_count"],
+                                   "Other": item["nonempty_count"] - item["numeric_count"],
+                                   "Min": item["minimum"], "Median": item["median"], "Max": item["maximum"]}
+                                  for item in summary["numeric_columns"]], hide_index=True, width="stretch")
             if summary["stereo_variants"]:
                 st.info(f"{summary['stereo_variants']:,} row(s) have the same connectivity as another row but different stereochemistry. They remain separate structures.")
             if summary["duplicate_id_rows"]:
@@ -637,21 +725,21 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
             st.download_button(
                 "Download validation report CSV", lambda: _report_csv(audit["rows"]),
                 file_name=Path(audit["source_name"]).stem + "-validation.csv", mime="text/csv",
-                key="molecular-import-report-download-" + import_instance + audit["batch_id"],
+                key="molecular-import-report-download-" + import_instance + source_key + audit["batch_id"],
             )
             st.caption("The source file and full report are saved on this workstation. Accepted replacements and their source rows are saved with the compounds.")
             review_confirmed = st.checkbox(
                 "I reviewed the report. Only valid unique structures will be imported; every source row will be retained in the import history.",
-                key="molecular-import-reviewed-" + import_instance + audit["batch_id"],
+                key="molecular-import-reviewed-" + import_instance + source_key + audit["batch_id"],
             )
             block_duplicates = st.checkbox(
                 "Require a duplicate-free source file",
                 value=False,
                 disabled=not summary["duplicate_rows"],
-                key="molecular-import-block-duplicates-" + import_instance + audit["batch_id"],
+                key="molecular-import-block-duplicates-" + import_instance + source_key + audit["batch_id"],
             )
-        fingerprints = {imports.canonical_components(row["components"])[1] for row in records}
         if records and not audit:
+            fingerprints = {imports.canonical_components(row["components"])[1] for row in records}
             st.caption(f"{len(records):,} rows · {len(fingerprints):,} unique molecules. Existing molecules retain their saved scores.")
             if not coordinate_preview or len(records) > 1:
                 st.dataframe([{"Name": row["name"], "Chains": ", ".join(component["chain"] for component in row["components"]), "Type": TYPE_LABELS[imports.canonical_components(row["components"])[2]]} for row in records[:10]], hide_index=True, width="stretch")

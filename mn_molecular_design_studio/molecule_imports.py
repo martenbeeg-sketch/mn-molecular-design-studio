@@ -116,17 +116,51 @@ def parse_smiles(text: str) -> list[dict]:
     return rows
 
 
-def read_table(data: bytes, filename: str, *, sheet_name: str = "", string_values=False, compounds=False):
+def _table_separator(data, suffix):
+    """Prefer the file convention, but recognize single-delimiter spreadsheet exports."""
+    preferred = "\t" if suffix in {".tsv", ".txt"} else ","
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig") as text:
+        header = next((line for line in text if line.strip()), "")
+    try:
+        candidates = [sep for sep in (preferred, ",", "\t", ";")
+                      if len(next(csv.reader([header], delimiter=sep))) > 1]
+    except csv.Error:
+        return preferred
+    return candidates[0] if candidates else preferred
+
+
+def read_table(data: bytes, filename: str, *, sheet_name: str = "", string_values=False, compounds=False,
+               text_columns=()):
     import pandas as pd
     if len(data) > MAX_BYTES:
         raise ValueError("The table exceeds 100 MB.")
     limit = MAX_COMPOUND_ROWS if compounds else MAX_ROWS
-    options = {"nrows": limit + 1, "keep_default_na": False, "dtype": str if string_values else None}
+    # Keep identifiers (including 0 and leading zeros) verbatim, but preserve
+    # numerical types for metadata such as measured values.
+    dtype = str if string_values else {column: str for column in text_columns if column}
+    options = {"nrows": limit + 1, "keep_default_na": False, "dtype": dtype or None}
+    header_options = {"nrows": 1, "header": None, "keep_default_na": False, "dtype": str}
     suffix = Path(filename).suffix.lower()
     if suffix in {".xlsx", ".xls", ".xlsm"}:
-        table = pd.read_excel(io.BytesIO(data), sheet_name=sheet_name or 0, **options)
+        try:
+            with pd.ExcelFile(io.BytesIO(data)) as book:
+                header = book.parse(sheet_name=sheet_name or 0, **header_options)
+                table = book.parse(sheet_name=sheet_name or 0, **options)
+        except (ImportError, OSError, ValueError, zipfile.BadZipFile) as exc:
+            raise ValueError(f"Excel workbook could not be read: {exc}") from exc
     else:
-        table = pd.read_csv(io.BytesIO(data), sep="\t" if suffix in {".tsv", ".txt"} else ",", **options)
+        sep = _table_separator(data, suffix)
+        header = pd.read_csv(io.BytesIO(data), sep=sep, **header_options)
+        table = pd.read_csv(io.BytesIO(data), sep=sep, **options)
+        if not isinstance(table.index, pd.RangeIndex):
+            raise ValueError("A data row has more fields than the header. Check the delimiter and quote text containing it.")
+    # Pandas automatically renames duplicate columns, which otherwise hides
+    # ambiguous mappings before the user has a chance to correct the file.
+    if header.empty:
+        raise ValueError("The table has no header row.")
+    names = [str(value).strip() for value in header.iloc[0] if str(value).strip()]
+    if len(set(names)) != len(names):
+        raise ValueError("Table columns must have unique names. Rename repeated headers before importing.")
     if compounds:
         check_compound_import_size(len(table))
     table.columns = [str(value) for value in table.columns]
@@ -160,7 +194,8 @@ def parse_table(
     sheet_name: str = "",
 ) -> list[dict]:
     compounds = bool(chain_columns) and all(spec.get("type") == "small_molecule" for spec in chain_columns.values())
-    table = read_table(data, filename, sheet_name=sheet_name, compounds=compounds)
+    table = read_table(data, filename, sheet_name=sheet_name, compounds=compounds,
+                       text_columns=(id_column, name_column, *chain_columns))
     if not chain_columns:
         raise ValueError("Map at least one chain column.")
     if (
@@ -341,7 +376,11 @@ def analyze_small_molecule_table(
     report_rows = []
     canonical_first = {}
     connectivity_first = {}
-    used_ids = {}
+    # Reserve literal IDs before allocating suffixes. A later source row may
+    # already be named e.g. A__2, or match a generated ID for a blank row.
+    reserved_ids = set(table[id_column].str.strip()) if id_column else set()
+    used_ids = set()
+    next_suffix = {}
     counts = {"rows": len(table), "valid_rows": 0, "unique_structures": 0, "invalid_rows": 0,
               "empty_rows": 0, "duplicate_rows": 0, "stereo_variants": 0,
               "multi_fragment_rows": 0, "charged_rows": 0, "charged_component_rows": 0,
@@ -354,10 +393,15 @@ def analyze_small_molecule_table(
         raw = corrections.get(row_number, original).strip()
         source_id = str(source.get(id_column, "") or "").strip() if id_column else ""
         base_id = source_id or f"compound_{row_number:07d}"
-        used_ids[base_id] = used_ids.get(base_id, 0) + 1
-        compound_id = base_id if used_ids[base_id] == 1 else f"{base_id}__{used_ids[base_id]}"
-        if used_ids[base_id] > 1:
+        compound_id = base_id
+        if base_id in used_ids or (not source_id and base_id in reserved_ids):
+            suffix = next_suffix.get(base_id, 2)
+            while f"{base_id}__{suffix}" in used_ids or f"{base_id}__{suffix}" in reserved_ids:
+                suffix += 1
+            compound_id = f"{base_id}__{suffix}"
+            next_suffix[base_id] = suffix + 1
             counts["duplicate_id_rows"] += 1
+        used_ids.add(compound_id)
         name = str(source.get(name_column, "") or "").strip() if name_column else ""
         name = name or compound_id
         row = {
@@ -406,7 +450,7 @@ def analyze_small_molecule_table(
             fragment_molecules = Chem.GetMolFrags(molecule, asMols=True)
             if any(Chem.GetFormalCharge(fragment) for fragment in fragment_molecules):
                 counts["charged_component_rows"] += 1
-            if used_ids[base_id] > 1:
+            if compound_id != base_id:
                 row["warnings"].append("Duplicate compound ID renamed for a unique source identity.")
             if canonical in canonical_first:
                 row["status"] = "duplicate"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 
 SOURCE_LABELS = {
@@ -125,11 +126,24 @@ def structure_accession(context, metadata):
     """Use recorded coordinate provenance, with member metadata as a fallback."""
     from mn_molecular_design_studio.target_registration import reference_context
 
-    for source in (context, {"pdb_id": (context.get("input_version") or {}).get("family")},
+    history = context.get("preparation_history")
+    steps = history.get("steps", []) if isinstance(history, dict) and history.get("imported_from_bundle") else []
+    source_steps = [(step.get("details") or {}) for step in reversed(steps) if isinstance(step, dict)]
+    for source in (context, {"pdb_id": (context.get("input_version") or {}).get("family")}, *source_steps,
                    {**metadata, "source_pdb_id": metadata.get("reference_pdb_id") or metadata.get("source_pdb_id")}):
+        if not isinstance(source, dict):
+            continue
         reference = reference_context(source)["target_reference"]
         if reference["status"] != "unspecified" or (source.get("target_reference") or {}).get("status") == "conflicting":
             return reference["pdb_id"]
+    return ""
+
+
+def imported_preparation_name(context):
+    history = context.get("preparation_history")
+    filename = context.get("source_filename")
+    if isinstance(history, dict) and history.get("imported_from_bundle") and isinstance(filename, str):
+        return Path(filename).stem
     return ""
 
 
@@ -142,6 +156,8 @@ def structure_name(name, accession):
 
 
 def structure_title(name, label, context, accession):
+    if prepared_name := imported_preparation_name(context):
+        return structure_name(prepared_name, accession)
     # Older recovered docking labels were based on collection names. Use the
     # actual target recorded for the exact coordinates when those labels differ.
     if (context.get("pdb_provenance") or {}).get("basis") == "recorded_target_checksum":

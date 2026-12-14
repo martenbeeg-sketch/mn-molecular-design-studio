@@ -272,7 +272,10 @@ class DatasetView:
                 if project_inputs and coordinate in seen_coordinates:
                     continue
                 seen_coordinates.add(coordinate)
-                records[structure["molecule_id"]]["structures"].append({**dict(structure), "context": context})
+                representation = {**dict(structure), "context": context}
+                if prepared_name := inventory.imported_preparation_name(context):
+                    representation["label"] = prepared_name
+                records[structure["molecule_id"]]["structures"].append(representation)
             for source in connection.execute("SELECT * FROM molecule_sources WHERE group_id=? "
                     "AND molecule_id IN (SELECT value FROM json_each(?))", (self.group_id, selected)):
                 records[source["molecule_id"]]["sources"].append({"source_key": source["source_key"], **json.loads(source["provenance"])})

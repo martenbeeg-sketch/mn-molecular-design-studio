@@ -114,8 +114,6 @@ def render_compound_review(original, effective, changes, *, key):
 
 
 def render_import_history(database, user, group, *, prefix):
-    from mn_molecular_design_studio.database_ui import _import_report_frame, _report_csv
-
     batches = database.import_batches(user, group["id"])
     if not batches:
         return
@@ -125,31 +123,69 @@ def render_import_history(database, user, group, *, prefix):
     batch_id = st.selectbox("Import batch", list(lookup), key=prefix + "-import-batch-" + group["id"],
                             format_func=lambda value: f"{lookup[value]['source_name']} · {lookup[value]['created_at'][:19]}")
     batch = lookup[batch_id]
+    render_batch_report(database, user, batch, prefix=prefix)
+
+
+def render_batch_report(database, user, batch, *, prefix):
+    """Keep the saved report searchable without materializing every source row on each rerun."""
+    from mn_molecular_design_studio.database_ui import _import_report_frame, _report_csv
+
+    batch_id = batch["id"]
+    key = f"{prefix}-history-{batch_id}"
     summary = batch["summary"]
-    rows = database.import_batch_rows(user, batch_id)
-    reviewed = sum(bool(row.get("review") or row["descriptors"].get("corrected_smiles")) for row in rows)
-    st.caption(f"{len(rows):,} source rows · {summary.get('unique_structures', 0):,} unique structures · {reviewed:,} reviewed replacements")
-    view = st.selectbox("Show", ["Reviewed replacements", "All rows"] if reviewed else ["All rows"],
-                        key=prefix + "-import-filter-" + batch_id)
-    visible = [row for row in rows if row.get("review") or row["descriptors"].get("corrected_smiles")] if view == "Reviewed replacements" else rows
-    table = _import_report_frame(visible[:1000])
-    if view == "Reviewed replacements":
-        columns = ("Row", "Compound ID", "Input SMILES", "Replacement SMILES", "Review method", "PubChem CID",
-                   "Component selection", "Status", "Review run")
-        table = [{key: row[key] for key in columns} for row in table]
-    st.dataframe(table, hide_index=True, width="stretch")
-    if len(visible) > 1000:
-        st.caption(f"Showing the first 1,000 of {len(visible):,} rows.")
-    st.download_button("Download validation report", lambda: _report_csv(rows),
-                       file_name=Path(batch["source_name"]).stem + "-validation.csv",
-                       mime="text/csv", key=prefix + "-import-download-" + batch_id)
-    try:
-        original = database.import_source_file(user, batch_id)
-    except OSError:
-        st.caption("Original upload is unavailable on this workstation.")
+    options = {"All rows": "all", "Invalid or blank": "issues", "Duplicates": "duplicates",
+               "Reviewed replacements": "reviewed"}
+    controls = st.columns([1, 2])
+    mode = controls[0].selectbox("Show rows", list(options), key=key + "-filter",
+                                index=3 if summary.get("reviewed_rows") else 0)
+    query = controls[1].text_input("Find a saved row", placeholder="Name, ID or #12", key=key + "-query").strip()
+    page_key = key + "-page"
+    signature = (mode, query)
+    if st.session_state.get(key + "-filter-state") != signature:
+        st.session_state[key + "-filter-state"] = signature
+        st.session_state[page_key] = 1
+    page = st.session_state.get(page_key, 1)
+    size = 100
+    result = database.import_batch_page(user, batch_id, view=options[mode], query=query,
+                                        offset=(page - 1) * size, limit=size)
+    total = result["total"]
+    pages = max(1, (total + size - 1) // size)
+    if page > pages:
+        st.session_state[page_key] = pages
+        st.rerun()
+    if pages > 1:
+        prev, select, nxt = st.columns([1, 2, 1], vertical_alignment="bottom")
+        prev.button("Previous rows", disabled=page == 1, key=key + "-prev", width="stretch",
+                    on_click=st.session_state.update, kwargs={page_key: page - 1})
+        select.number_input("Report page", min_value=1, max_value=pages, step=1, key=page_key)
+        nxt.button("Next rows", disabled=page == pages, key=key + "-next", width="stretch",
+                   on_click=st.session_state.update, kwargs={page_key: page + 1})
+    if total:
+        start = result["offset"] + 1
+        st.caption(f"{start:,}–{start + len(result['items']) - 1:,} of {total:,} matching rows · "
+                   f"{summary.get('unique_structures', 0):,} unique structures in the batch")
+        table = _import_report_frame(result["items"])
+        if mode == "Reviewed replacements":
+            columns = ("Row", "Compound ID", "Input SMILES", "Replacement SMILES", "Review method", "PubChem CID",
+                       "Component selection", "Status", "Review run")
+            table = [{column: row[column] for column in columns} for row in table]
+        st.dataframe(table, hide_index=True, width="stretch")
     else:
-        st.download_button("Download original upload", original.read_bytes, file_name=batch["source_name"],
-                           key=prefix + "-import-upload-" + batch_id)
+        st.info("No source rows match these filters.")
+    st.download_button("Download full validation report", lambda: _report_csv(database.iter_import_batch_rows(user, batch_id)),
+                       file_name=Path(batch["source_name"]).stem + "-validation.csv", on_click="ignore",
+                       mime="text/csv", key=key + "-download")
+    if batch.get("source_path") and st.button("Verify original upload", key=key + "-verify"):
+        try:
+            _, content = database.verified_import_source(user, batch_id)
+        except (OSError, ValueError) as exc:
+            st.warning(str(exc))
+        else:
+            st.caption(f"Verified SHA-256 · {batch['source_sha256']}")
+            st.download_button("Download original upload", content, file_name=batch["source_name"],
+                               on_click="ignore", key=key + "-upload")
+    elif not batch.get("source_path"):
+        st.caption("The original upload was not retained with this report.")
 
 
 def render_member_reviews(record):

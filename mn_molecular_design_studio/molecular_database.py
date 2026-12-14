@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from mn_molecular_design_studio import molecule_imports as imports
-from mn_molecular_design_studio.preparation_history import validate_history
+from mn_molecular_design_studio.preparation_history import COORDINATE_SUFFIXES, validate_history
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.output_vocabulary import PREFIX, normalize_metrics, sql_common_metrics
 
@@ -431,7 +431,14 @@ class MolecularDatabase:
 
     def group(self, group_id: str, user: dict, *, write=False) -> dict:
         with self.connection() as connection:
-            row = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
+            result = self._group(connection, group_id, user, write=write)
+            from mn_molecular_design_studio.entity_names import records
+            from mn_molecular_design_studio.entity_properties import project_groups
+            project_groups([result], records(connection))
+            return result
+
+    def _group(self, connection, group_id, user, *, write=False):
+        row = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
         if not row or not self._can_read(row, user):
             raise PermissionError("This molecule group is not accessible.")
         if write and row["project_id"]:
@@ -445,10 +452,6 @@ class MolecularDatabase:
         result["origin"] = json.loads(result["origin"])
         result["read_only"] = bool(result["origin"].get("_replica_node"))
         result["schema"] = json.loads(result.pop("schema_json"))
-        from mn_molecular_design_studio.entity_names import records
-        from mn_molecular_design_studio.entity_properties import project_groups
-        with self.connection() as connection:
-            project_groups([result], records(connection))
         return result
 
     @staticmethod
@@ -549,6 +552,11 @@ class MolecularDatabase:
         return found
 
     def create_group(self, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
+        with self.connection() as connection:
+            return self._create_group(connection, user, name, project_id=project_id, import_method=import_method,
+                                      origin=origin, group_id=group_id, schema=schema)
+
+    def _create_group(self, connection, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
         from mn_molecular_design_studio.molecule_schema import validate_schema
         validate_schema(schema or {})
         from mn_molecular_design_studio.auth import require_project_access
@@ -561,15 +569,14 @@ class MolecularDatabase:
         if len(group_id) > 160:
             raise ValueError("Invalid group ID.")
         stamp = _now()
-        with self.connection() as connection:
-            existing = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
-            if existing:
-                if not self._can_read(existing, user) or (existing["owner_id"] != user["id"] and user.get("role") != "admin"):
-                    raise PermissionError("The group ID belongs to another owner.")
-                return group_id
-            connection.execute("INSERT INTO molecule_groups VALUES (?,?,?,?,?,?,?,?,?)", (
-                group_id, str(name).strip()[:250], str(user["id"]), str(project_id or ""), import_method,
-                _json(origin or {"type": "user", "user_id": user["id"]}), _json(schema or {}), stamp, stamp))
+        existing = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
+        if existing:
+            if not self._can_read(existing, user) or (existing["owner_id"] != user["id"] and user.get("role") != "admin"):
+                raise PermissionError("The group ID belongs to another owner.")
+            return group_id
+        connection.execute("INSERT INTO molecule_groups VALUES (?,?,?,?,?,?,?,?,?)", (
+            group_id, str(name).strip()[:250], str(user["id"]), str(project_id or ""), import_method,
+            _json(origin or {"type": "user", "user_id": user["id"]}), _json(schema or {}), stamp, stamp))
         return group_id
 
     def set_group_project(self, user: dict, group_id: str, project_id: str) -> dict:
@@ -590,7 +597,8 @@ class MolecularDatabase:
             )
         return self.group(group_id, user)
 
-    def _put(self, connection, group_id: str, record: dict, *, source_key="", origin=None, stamp=None, preserve_existing=False):
+    def _put(self, connection, group_id: str, record: dict, *, source_key="", origin=None, stamp=None,
+             preserve_existing=False, portable_upload=False):
         components, fingerprint, kind = imports.canonical_components(record["components"])
         if record.get("identity_context"):
             fingerprint = hashlib.sha256((fingerprint + _json(record["identity_context"])).encode()).hexdigest()
@@ -626,7 +634,8 @@ class MolecularDatabase:
                                "molecule_id=excluded.molecule_id,group_id=excluded.group_id,provenance=excluded.provenance",
                                (source_key, molecule_id, group_id, _json(origin or {})))
         for item in record.get("files") or []:
-            path = Path(item["path"]) if item.get("path") else self._store_file(item["name"], item["content"])
+            source_path = item.get("path")
+            path = Path(source_path) if source_path else self._store_file(item["name"], item["content"])
             context = {**(origin or {}), **{key: value for key, value in item.items() if key not in {"path", "content", "name", "label"}}}
             content_digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
             if content_digest:
@@ -635,9 +644,19 @@ class MolecularDatabase:
             if history:
                 validate_history(history, content_digest)
             structure_id = _id("structure-", _json([molecule_id, group_id, str(path), context]))
-            connection.execute("INSERT OR IGNORE INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
+            portable = portable_upload and not source_path and path.suffix.lower() in COORDINATE_SUFFIXES
+            if portable:
+                expected = context.get("portable_sha256") or context.get("sha256") or context.get("content_sha256")
+                if expected != content_digest:
+                    raise ValueError("The uploaded structure does not match its recorded checksum.")
+                context.update(portable=True, portable_sha256=content_digest)
+            inserted = connection.execute("INSERT OR IGNORE INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
                 structure_id, molecule_id, group_id, str(path), str(item.get("label") or path.name),
                 path.suffix.lower().lstrip("."), _json(context), stamp))
+            if portable and not inserted.rowcount:
+                # Reimports keep the existing structure ID and any saved annotations.
+                connection.execute("UPDATE molecule_structures SET context=json_set(context, '$.portable', json('true'), "
+                                   "'$.portable_sha256', ?) WHERE id=?", (content_digest, structure_id))
             if history:
                 _set_preparation_history(connection, structure_id, history)
         connection.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (stamp, group_id))
@@ -664,29 +683,50 @@ class MolecularDatabase:
             os.replace(temporary_path, path)
         return path
 
-    def _store_import_source(self, name: str, content: bytes) -> Path:
-        """Store the original tabular/SMILES source by content hash."""
+    def _import_source_path(self, name, digest):
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Invalid source checksum.")
         suffix = Path(name).suffix.lower()
         if suffix not in {".csv", ".tsv", ".txt", ".xlsx", ".xlsm", ".xls", ".smi", ".smiles"}:
             suffix = ".bin"
-        digest = hashlib.sha256(content).hexdigest()
-        directory = self.root / "molecular_import_sources" / digest[:2]
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / (digest + suffix)
-        if not path.exists():
-            with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temporary:
-                temporary.write(content)
-                temporary_path = Path(temporary.name)
-            os.replace(temporary_path, path)
+        path = self.root.resolve() / "molecular_import_sources" / digest[:2] / (digest + suffix)
+        if path.resolve() != path:
+            raise ValueError("The saved upload is outside its original storage location.")
         return path
 
-    def group_identity_map(self, user, group_id):
+    def _store_import_source(self, name: str, content: bytes) -> Path:
+        """Atomically store verified bytes, repairing any damaged copy of the same upload."""
+        digest = hashlib.sha256(content).hexdigest()
+        path = self._import_source_path(name, digest)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size == len(content):
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
+                    return path
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            try:
+                temporary.write(content)
+                temporary.flush()
+                os.replace(temporary_path, path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+        return path
+
+    def group_identity_map(self, user, group_id, *, fingerprints=None):
         """Return canonical structure fingerprints already present in a group."""
         self.group(group_id, user)
+        # Drive small append previews from the source IDs and use the unique
+        # fingerprint index. The destination may contain many more entries.
+        source = "molecules m"
+        parameters = [group_id]
+        if fingerprints is not None:
+            source = "json_each(?) incoming CROSS JOIN molecules m ON m.fingerprint=incoming.value"
+            parameters.insert(0, _json(list(fingerprints)))
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT m.fingerprint,m.id,mm.name FROM molecules m JOIN molecule_members mm ON mm.molecule_id=m.id WHERE mm.group_id=?",
-                (group_id,),
+                f"SELECT m.fingerprint,m.id,mm.name FROM {source} "
+                "JOIN molecule_members mm ON mm.molecule_id=m.id WHERE mm.group_id=?", parameters,
             ).fetchall()
         return {row["fingerprint"]: {"id": row["id"], "name": row["name"]} for row in rows}
 
@@ -741,7 +781,7 @@ class MolecularDatabase:
             raise ValueError("An import report can contain at most 100,000 rows.")
         source_path = ""
         if source_content is not None:
-            source_path = str(self._store_import_source(source_name, source_content))
+            source_path = str(self._import_source_path(source_name, source_sha256))
         molecule_by_smiles = {}
         for record, molecule_id in zip(records, molecule_ids):
             smiles = next((component.get("smiles") for component in record.get("components", [])
@@ -782,6 +822,10 @@ class MolecularDatabase:
                  _json(row.get("warnings") or []), _json(row.get("errors") or []), _json(descriptors),
                  _json(source_data), molecule_id, int(bool(row.get("matched_existing")))),
             )
+
+        # Do not publish a file for a malformed audit row or a failed insert.
+        if source_content is not None:
+            self._store_import_source(source_name, source_content)
 
     def restore_compound_reviews(self, user, group_id, batch_id, revised):
         """Resolve rejected rows in place using verified and revalidated review evidence."""
@@ -846,49 +890,98 @@ class MolecularDatabase:
         return {"restored_rows": restored, "added_molecules": added}
 
     def import_batches(self, user, group_id):
-        self.group(group_id, user)
         with self.connection() as connection:
+            self._group(connection, group_id, user)
             rows = connection.execute(
                 "SELECT * FROM molecule_import_batches WHERE group_id=? ORDER BY created_at DESC,id DESC", (group_id,)
             ).fetchall()
         return [{**dict(row), "mapping": json.loads(row["mapping_json"]),
                  "summary": json.loads(row["summary_json"])} for row in rows]
 
-    def import_batch_rows(self, user, batch_id):
+    def _checked_batch(self, connection, user, batch_id):
+        batch = connection.execute("SELECT * FROM molecule_import_batches WHERE id=?", (batch_id,)).fetchone()
+        if not batch:
+            raise ValueError("Import report not found.")
+        self._group(connection, batch["group_id"], user)
+        return batch
+
+    @staticmethod
+    def _decode_import_row(row):
+        descriptors = json.loads(row["descriptors_json"])
+        return {
+            **dict(row),
+            "warnings": json.loads(row["warnings_json"]),
+            "errors": json.loads(row["errors_json"]),
+            "compound_id": descriptors.get("normalized_compound_id", ""),
+            "annotation_stripped_candidate": descriptors.get("annotation_stripped_candidate", ""),
+            "candidate_status": descriptors.get("candidate_status", ""),
+            "review": descriptors.get("compound_review"),
+            "descriptors": descriptors,
+            "source_data": json.loads(row["source_data_json"]),
+        }
+
+    def iter_import_batch_rows(self, user, batch_id):
+        """Export a stable report without retaining a second in-memory copy of every row."""
         with self.connection() as connection:
-            batch = connection.execute("SELECT group_id FROM molecule_import_batches WHERE id=?", (batch_id,)).fetchone()
-            if not batch:
-                raise ValueError("Import report not found.")
-            self.group(batch["group_id"], user)
-            rows = connection.execute(
+            connection.execute("BEGIN")
+            self._checked_batch(connection, user, batch_id)
+            for row in connection.execute(
                 "SELECT * FROM molecule_import_rows WHERE batch_id=? ORDER BY row_number", (batch_id,)
+            ):
+                yield self._decode_import_row(row)
+
+    def import_batch_rows(self, user, batch_id):
+        return list(self.iter_import_batch_rows(user, batch_id))
+
+    def import_batch_page(self, user, batch_id, *, limit=100, offset=0, view="all", query=""):
+        """Read only one authorized page. Keep totals and rows in one SQLite snapshot."""
+        if not 1 <= limit <= imports.MAX_ROWS or offset < 0:
+            raise ValueError("Invalid import report page.")
+        filters = {
+            "all": "1",
+            "issues": "status IN ('invalid','empty')",
+            "duplicates": "status='duplicate'",
+            "reviewed": """(json_extract(descriptors_json,'$.compound_review') IS NOT NULL
+                            OR coalesce(json_extract(descriptors_json,'$.corrected_smiles'),'') <> '')""",
+        }
+        if view not in filters:
+            raise ValueError("Unknown report filter.")
+        where = "batch_id=? AND " + filters[view]
+        args = [batch_id]
+        query = query.strip()
+        if query.startswith("#") and query[1:].isascii() and query[1:].isdigit():
+            where += " AND row_number=?"
+            args.append(query[1:])
+        elif query:
+            where += (" AND (instr(lower(name),lower(?)) OR instr(lower(source_id),lower(?))"
+                      " OR instr(lower(json_extract(descriptors_json,'$.normalized_compound_id')),lower(?)))")
+            args.extend([query] * 3)
+        with self.connection() as connection:
+            connection.execute("BEGIN")
+            self._checked_batch(connection, user, batch_id)
+            total = connection.execute("SELECT count(*) FROM molecule_import_rows WHERE " + where, args).fetchone()[0]
+            rows = connection.execute(
+                "SELECT * FROM molecule_import_rows WHERE " + where + " ORDER BY row_number LIMIT ? OFFSET ?",
+                (*args, limit, offset),
             ).fetchall()
-        result = []
-        for row in rows:
-            descriptors = json.loads(row["descriptors_json"])
-            result.append({
-                **dict(row),
-                "warnings": json.loads(row["warnings_json"]),
-                "errors": json.loads(row["errors_json"]),
-                "compound_id": descriptors.get("normalized_compound_id", ""),
-                "annotation_stripped_candidate": descriptors.get("annotation_stripped_candidate", ""),
-                "candidate_status": descriptors.get("candidate_status", ""),
-                "review": descriptors.get("compound_review"),
-                "descriptors": descriptors,
-                "source_data": json.loads(row["source_data_json"]),
-            })
-        return result
+        return {"items": [self._decode_import_row(row) for row in rows], "total": total,
+                "offset": offset, "limit": limit}
+
+    def verified_import_source(self, user, batch_id):
+        """Return the exact bytes that passed validation, independent of stored absolute paths."""
+        with self.connection() as connection:
+            batch = self._checked_batch(connection, user, batch_id)
+        path = self._import_source_path(batch["source_name"], batch["source_sha256"])
+        if Path(batch["source_path"]).name != path.name or not path.is_file():
+            raise FileNotFoundError("The original import file is unavailable on this workstation.")
+        with path.open("rb") as stream:
+            content = stream.read(imports.MAX_BYTES + 1)
+        if len(content) > imports.MAX_BYTES or hashlib.sha256(content).hexdigest() != batch["source_sha256"]:
+            raise ValueError("The saved upload no longer matches its checksum. The validation report is still available.")
+        return path, content
 
     def import_source_file(self, user, batch_id):
-        with self.connection() as connection:
-            batch = connection.execute("SELECT group_id,source_path FROM molecule_import_batches WHERE id=?", (batch_id,)).fetchone()
-        if not batch:
-            raise ValueError("Import source not found.")
-        self.group(batch["group_id"], user)
-        path = Path(batch["source_path"])
-        if not path.is_file():
-            raise FileNotFoundError("The original import file is unavailable on this workstation.")
-        return path
+        return self.verified_import_source(user, batch_id)[0]
 
     def import_records(self, user: dict, records: list[dict], *, name="Imported molecules", project_id="", group_id=None, import_method="user_uploads", origin=None, import_audit=None, source_content=None) -> dict:
         from mn_molecular_design_studio.molecule_schema import validate_record
@@ -902,15 +995,16 @@ class MolecularDatabase:
             ))
         for record in records:
             imports.canonical_components(record["components"])
-        if group_id:
-            group = self.group(group_id, user, write=True)
+        audit_batch_id = uuid.uuid4().hex if import_audit else None
+        # The group, members and validation report must commit together.
+        with self.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if not group_id:
+                group_id = self._create_group(connection, user, name, project_id=project_id,
+                                              import_method=import_method, origin=origin)
+            group = self._group(connection, group_id, user, write=True)
             for record in records:
                 validate_record(record, group["schema"])
-        else:
-            group_id = self.create_group(user, name, project_id=project_id, import_method=import_method, origin=origin)
-            group = self.group(group_id, user, write=True)
-        audit_batch_id = uuid.uuid4().hex if import_audit else None
-        with self.connection() as connection:
             origin = dict(origin or {"type": "user", "user_id": user["id"]})
             if self._collection_kind(group) == "curated" and origin.get("run_id") and origin.get("task_group"):
                 # Explicit imports into a curated collection are saved selections,
@@ -922,7 +1016,7 @@ class MolecularDatabase:
                 if audit_batch_id and record.get("source_row_number"):
                     source_key = f"import-row:{audit_batch_id}:{int(record['source_row_number'])}"
                 ids.append(self._put(connection, group_id, record, source_key=source_key, origin=origin,
-                                     preserve_existing=bool(import_audit)))
+                                     preserve_existing=bool(import_audit), portable_upload=True))
             self._save_import_audit(connection, user, group_id, import_audit, records, ids,
                                     source_content=source_content, batch_id=audit_batch_id)
         return {"group_id": group_id, "molecule_ids": list(dict.fromkeys(ids)), "imported_count": len(records), "unique_count": len(set(ids)),

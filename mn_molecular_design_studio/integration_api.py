@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -363,13 +363,13 @@ def install(app, current_user, admin_user, *, validate_paths):
 
     @router.get("/molecules/imports/{batch_id}/rows")
     def import_rows(batch_id: str, limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0), user=Depends(current_user)):
-        rows = call(MolecularDatabase().import_batch_rows, user, batch_id)
-        return {"items": rows[offset:offset + limit], "total": len(rows), "offset": offset, "limit": limit}
+        return call(MolecularDatabase().import_batch_page, user, batch_id, limit=limit, offset=offset)
 
     @router.get("/molecules/imports/{batch_id}/source")
     def import_source(batch_id: str, user=Depends(current_user)):
-        path = call(MolecularDatabase().import_source_file, user, batch_id)
-        return FileResponse(path, filename=path.name)
+        path, content = call(MolecularDatabase().verified_import_source, user, batch_id)
+        return Response(content, media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
     @router.get("/docking/preparations")
     def docking_preparations(project_id: str, workflow: str, user=Depends(current_user)):

@@ -2,20 +2,104 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import streamlit as st
 
 from mn_molecular_design_studio import datasets, molecule_imports
+from mn_molecular_design_studio.coordinate_coverage import expected_sequence_coverage, inspect_coordinate_coverage
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
-from mn_molecular_design_studio.molecular_preparation import coordinate_chain_ranges, prepare_coordinate_subset
+from mn_molecular_design_studio.molecular_preparation import (
+    coordinate_chain_ranges, parse_residue_ranges, prepare_coordinate_subset,
+)
 from mn_molecular_design_studio.navigation import open_datasets, request_dataset_import
 from mn_molecular_design_studio.preparation_history import extend_history, report_steps, sha256
 
 
 COORDINATE_FORMATS = {"pdb", "ent", "cif", "mmcif"}
 MAX_INLINE_COORDINATE_BYTES = 50_000_000
+
+
+def _annotation_source(view, user, selected, history):
+    hashes = [history.get("source_sha256")]
+    for step in history.get("steps", []):
+        details = step.get("details")
+        if isinstance(details, dict):
+            hashes.append(details.get("original_deposition_sha256"))
+    digests = {digest for digest in hashes if isinstance(digest, str) and len(digest) == 64}
+    if not digests:
+        return None
+    with view.database.connection() as connection:
+        rows = connection.execute("""
+            SELECT id FROM molecule_structures WHERE group_id=? AND id<>?
+            AND coalesce(json_extract(context,'$.portable_sha256'), json_extract(context,'$.content_sha256'),
+                         json_extract(context,'$.sha256')) IN (SELECT value FROM json_each(?))
+            ORDER BY json_extract(context,'$.preparation_history') IS NOT NULL, created_at
+        """, (view.group_id, selected, json.dumps(sorted(digests)))).fetchall()
+    for (structure_id,) in rows:
+        try:
+            original = view.structure_file(user, structure_id)
+            if original.stat().st_size <= MAX_INLINE_COORDINATE_BYTES:
+                content = original.read_bytes()
+                if sha256(content) in digests:
+                    return content, original.name
+        except ERRORS:
+            continue
+    return None
+
+
+def _coverage_ranges(chosen, observed, history):
+    prior = next((details["ranges"] for step in reversed(history.get("steps", []))
+                  if isinstance(details := step.get("details"), dict) and isinstance(details.get("ranges"), dict)), {})
+    scope = {}
+    for chain, bounds in chosen.items():
+        if bounds == observed[chain]:
+            bounds = prior.get(chain)
+        scope[chain] = (bounds,) if bounds and isinstance(bounds[0], int) else bounds
+    return scope
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def _selected_coverage(data, filename, annotation_source, ranges):
+    return inspect_coordinate_coverage(data, filename, annotation_source=annotation_source, ranges=ranges)
+
+
+def _render_missing_coordinates(report):
+    if not report["segments"]:
+        return
+    st.warning("Missing or uncertain residue coordinates in the selected structure.")
+    positions = {"internal": "Internal", "before_observed": "Before observed region",
+                 "after_observed": "After observed region", "undetermined": "Undetermined"}
+    kinds = {"unobserved": "Unobserved", "zero_occupancy": "Zero occupancy", "numbering_jump": "Numbering jump"}
+    st.dataframe([{"Chain": gap["chain"], "Author residues": gap["first"] if gap["first"] == gap["last"]
+                   else f"{gap['first']}–{gap['last']}", "Location": positions[gap["position"]],
+                   "Finding": kinds[gap["kind"]], "Missing sequence": gap.get("sequence") or "",
+                   "Evidence": gap["source"]} for gap in report["segments"]], hide_index=True)
+
+
+
+def _render_expected_sequence_check(data, filename, components, chosen, metadata, key):
+    chains = [row["chain"] for row in components if row["type"] == "protein" and row["chain"] in chosen]
+    if not chains:
+        return
+    expected = {}
+    defaults = metadata.get("expected_protein_sequences") or {}
+    with st.expander("Compare with expected protein sequence", expanded=bool(defaults)):
+        for chain in chains:
+            sequence = st.text_area(f"Expected sequence for chain {chain}", value=defaults.get(chain, ""),
+                                    key=f"{key}-{chain}-expected-sequence")
+            if sequence.strip():
+                expected[chain] = "".join(sequence.upper().split())
+        for result in expected_sequence_coverage(data, filename, expected):
+            missing = result["expected"] - result["mapped"]
+            message = (f"Chain {result['chain']} · {result['mapped']}/{result['expected']} sequence positions mapped"
+                       f" · {missing} without coordinates")
+            if missing:
+                st.warning(message)
+            else:
+                st.caption(message)
 
 
 def render_coordinate_preview(data, *, key, height=350, show_ligands=False, pick_residue=False, highlights=None):
@@ -58,15 +142,25 @@ def render_preparation(view, user, record, *, projects=(), preferred_projects=()
 def _render_preparation_options(view, user, record, structures, projects, preferred_projects, submit, *,
                                 preferred_structure, preview):
     structure_ids = list(structures)
+    label_counts = Counter(structure["label"] for structure in structures.values())
+    labels = {}
+    for identifier, structure in structures.items():
+        label = structure["label"]
+        if label_counts[label] > 1:
+            filename = (structure.get("context") or {}).get("source_filename") or label
+            label = f"{filename} · {identifier.rsplit('-', 1)[-1][:8]}"
+        labels[identifier] = label
     selected = st.selectbox("Source structure", structure_ids, index=structure_ids.index(preferred_structure)
                             if preferred_structure in structures else 0,
-                            format_func=lambda identifier: structures[identifier]["label"],
+                            format_func=labels.__getitem__,
                             key=f"dataset-prepare-source-{view.group_id}-{record['id']}-{preferred_structure}")
     key = "dataset-prepare-" + selected
     try:
         path = view.structure_file(user, selected)
         pdb = path.suffix.lower() in {".pdb", ".ent"}
         data = path.read_bytes()
+        source_context = structures[selected].get("context") or {}
+        parent_history = source_context.get("preparation_history") or {}
         ranges = coordinate_chain_ranges(data, path.name)
         keep = st.multiselect("Keep chains", list(ranges), default=list(ranges), key=key + "-chains",
                               format_func=lambda chain: chain if ranges[chain] is not None else f"{chain} · non-polymer only")
@@ -77,18 +171,41 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                 bounds = tuple(st.slider(f"Chain {chain} residue range", min_value=bounds[0], max_value=bounds[1],
                                          value=bounds, key=key + "-" + chain))
             chosen[chain] = bounds
+        if any(bounds is not None for bounds in chosen.values()):
+            with st.expander("Keep separate residue ranges"):
+                for chain, bounds in chosen.items():
+                    if bounds is None:
+                        continue
+                    selection = st.text_input(f"Chain {chain} ranges", placeholder="12-30, 45-60",
+                                              help="Leave blank to use the range slider.",
+                                              key=f"{key}-{chain}-ranges")
+                    if selection.strip():
+                        segments = parse_residue_ranges(selection)
+                        minimum, maximum = ranges[chain]
+                        if any(not minimum <= start <= end <= maximum for start, end in segments):
+                            raise ValueError(f"Chain {chain} ranges must be within {minimum} to {maximum}.")
+                        chosen[chain] = segments
         remove_waters = st.checkbox("Remove waters", value=True, key=key + "-waters")
         remove_nonpolymer = st.checkbox("Remove ligands and other non-polymer residues", key=key + "-ligands")
         has_polymer = any(bounds is not None for bounds in chosen.values())
         save = st.button("Save prepared variant", disabled=not has_polymer, key=key + "-save")
         changed = prepare_coordinate_subset(data, path.name, chosen, remove_waters=remove_waters,
                                             remove_nonpolymer=remove_nonpolymer) if has_polymer else b""
+        coordinate_report = {"segments": []}
+        annotations = None
+        if has_polymer and len(changed) <= MAX_INLINE_COORDINATE_BYTES:
+            annotations = _annotation_source(view, user, selected, parent_history) or (data, path.name)
+            coordinate_report = _selected_coverage(changed, path.name, annotations, _coverage_ranges(chosen, ranges, parent_history))
+            _render_missing_coordinates(coordinate_report)
+            _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key)
         run_tools = submit and pdb and has_polymer and any(
             component["type"] == "protein" and component["chain"] in chosen for component in record["components"])
         if save or run_tools:
             changed_sha = sha256(changed)
             settings = {"ranges": chosen, "remove_waters": remove_waters, "remove_nonpolymer": remove_nonpolymer}
-            history = extend_history((structures[selected].get("context") or {}).get("preparation_history"),
+            if annotations:
+                settings["original_deposition_sha256"] = sha256(annotations[0])
+            history = extend_history(parent_history,
                 sha256(data), changed_sha, [{"label": "Trim structure", "details": settings}])
         if save:
             from mn_molecular_design_studio.dataset_inventory import structure_accession
@@ -97,7 +214,6 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             prepared, = molecule_imports.parse_structure(changed, filename)
             prepared["files"][0].update(label="Prepared structure", derived_from_structure_id=selected,
                                         preparation=settings, preparation_history=history)
-            source_context = structures[selected].get("context") or {}
             if accession := structure_accession(source_context, record["metadata"]):
                 prepared["files"][0]["pdb_id"] = accession
             source_version = source_context.get("input_version")
@@ -110,7 +226,8 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             writable = MolecularDatabase(view.root)
             writable.group(view.group_id, user, write=True)
             if molecule_imports.canonical_components(record["components"])[1] == molecule_imports.canonical_components(prepared["components"])[1]:
-                writable.attach_structure(view.group_id, record["id"], prepared["files"][0])
+                structure_id = writable.attach_structure(view.group_id, record["id"], prepared["files"][0])
+                writable.make_structure_portable(user, structure_id)
                 molecule_id = record["id"]
             else:
                 prepared["metadata"]["derived_from_structure_id"] = selected

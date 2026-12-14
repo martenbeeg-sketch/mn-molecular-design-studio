@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 from Bio.PDB.Polypeptide import is_aa, is_nucleic
@@ -72,7 +73,19 @@ def cropped_record(record, chains):
             "metadata": record.get("metadata") or {}, "files": files}
 
 
-def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, remove_nonpolymer=False):
+def parse_residue_ranges(text):
+    """Parse author-numbered inclusion ranges such as '12-30, 45-60'."""
+    ranges = []
+    for part in text.split(","):
+        match = re.fullmatch(r"\s*(-?\d+)\s*(?:[-–]\s*(-?\d+))?\s*", part)
+        if not match:
+            raise ValueError("Enter comma-separated residue numbers or ranges, such as 12–30, 45–60.")
+        start, end = match.groups()
+        ranges.append((int(start), int(end or start)))
+    return tuple(ranges)
+
+
+def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, remove_nonpolymer=False, output_format=None):
     """Trim polymer ranges and apply water and ligand choices independently."""
     from Bio.PDB import MMCIFIO, PDBIO, Select
 
@@ -80,7 +93,11 @@ def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, rem
 
     cif = Path(filename).suffix.lower() in {".cif", ".mmcif"}
     structure = read_coordinate_structure(data, filename)
-    if not ranges or any(bounds is not None and bounds[0] > bounds[1] for bounds in ranges.values()):
+    segments = {
+        chain: () if bounds is None else (bounds,) if bounds and isinstance(bounds[0], int) else bounds
+        for chain, bounds in ranges.items()
+    }
+    if not segments or any(start > end for spans in segments.values() for start, end in spans):
         raise ValueError("Select at least one chain with a valid residue range.")
 
     class Subset(Select):
@@ -89,16 +106,15 @@ def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, rem
 
         def accept_residue(self, residue):
             chain = residue.parent.id.strip() or "_"
-            if chain not in ranges:
+            if chain not in segments:
                 return False
             if residue.resname.strip().upper() in {"HOH", "WAT", "DOD"}:
                 return not remove_waters
             if _polymer_residue(residue):
-                bounds = ranges[chain]
-                return bounds is not None and bounds[0] <= residue.id[1] <= bounds[1]
+                return any(start <= residue.id[1] <= end for start, end in segments[chain])
             return not remove_nonpolymer
 
-    writer = MMCIFIO() if cif else PDBIO()
+    writer = MMCIFIO() if (output_format == "cif" or (output_format is None and cif)) else PDBIO()
     writer.set_structure(structure)
     buffer = io.StringIO()
     writer.save(buffer, Subset())

@@ -1,3 +1,4 @@
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from mn_molecular_design_studio import datasets, molecule_imports, workspace
@@ -365,7 +366,12 @@ def test_pdb_import_opens_preparation_for_the_selected_chain(database, monkeypat
     assert structure["context"]["preparation_history"]["steps"][0]["details"]["chains"] == ["A"]
 
 
-def test_preparation_saves_a_separate_trim_with_original_residue_numbers(database):
+@pytest.mark.parametrize("separate_ranges, expected_sequence, expected_ranges", [
+    ("", "CD", [2, 3]),
+    ("1, 3", "AD", [[1, 1], [3, 3]]),
+])
+def test_preparation_saves_a_separate_trim_with_original_residue_numbers(
+        database, separate_ranges, expected_sequence, expected_ranges):
     import json
     from pathlib import Path
 
@@ -396,6 +402,8 @@ def test_preparation_saves_a_separate_trim_with_original_residue_numbers(databas
     assert app.slider[0].proto.max == 3
     assert len(app.slider) == 1
     app.slider[0].set_value((2, 3)).run()
+    if separate_ranges:
+        next(item for item in app.text_input if item.label == "Chain A ranges").set_value(separate_ranges).run()
     next(item for item in app.checkbox if item.label == "Remove waters").set_value(False).run()
     next(item for item in app.checkbox if item.label == "Refine rebuilt atoms with OpenMM").set_value(False).run()
     next(item for item in app.button if item.label == "Run preparation").click().run()
@@ -403,9 +411,11 @@ def test_preparation_saves_a_separate_trim_with_original_residue_numbers(databas
     queued = app.session_state["queued"]
     assert queued["repair"] and queued["refine_rebuilt_positions"] is False
     pending = Path(queued["source_pdb"]).read_text()
-    assert "CYS A   2" in pending and "ALA A   1" not in pending and "HOH A 230" in pending
+    assert ("ALA A   1" in pending) == ("A" in expected_sequence)
+    assert ("CYS A   2" in pending) == ("C" in expected_sequence)
+    assert "HOH A 230" in pending
     history = json.loads(queued["input_preparation_history_text"])
-    assert history["steps"][0]["details"]["ranges"]["A"] == [2, 3]
+    assert history["steps"][0]["details"]["ranges"]["A"] == expected_ranges
     assert len(datasets.DatasetView(database, group_id).list_molecules(USER)["items"]) == 1
     next(button for button in app.button if button.label == "Save prepared variant").click().run()
     assert not app.exception
@@ -414,11 +424,85 @@ def test_preparation_saves_a_separate_trim_with_original_residue_numbers(databas
     source = original["structures"][0]
     prepared = cropped["structures"][0]
     assert view.structure_file(USER, source["id"]).read_bytes() == content
-    assert cropped["components"][0]["sequence"] == "CD"
+    assert cropped["components"][0]["sequence"] == expected_sequence
     assert prepared["context"]["derived_from_structure_id"] == source["id"]
+    assert prepared["context"]["portable"] is True
     changed = view.structure_file(USER, prepared["id"]).read_text()
-    assert "CYS A   2" in changed and "ALA A   1" not in changed
+    assert ("ALA A   1" in changed) == ("A" in expected_sequence)
+    assert ("CYS A   2" in changed) == ("C" in expected_sequence)
     assert "HOH A 230" in changed and "LIG B 300" in changed
+
+
+def test_preparation_bundles_keep_each_source_accession_and_variant_name(database):
+    from mn_molecular_design_studio import dataset_inventory
+    from mn_molecular_design_studio.preparation_history import extend_history, portable_bundle, sha256
+    from test_molecular_database_policy import _pdb_acd
+
+    source = _pdb_acd().encode()
+    records = []
+    for accession in ("1ABC", "2DEF"):
+        content = f"REMARK    {accession} variant\n".encode() + source
+        history = extend_history(None, sha256(source), sha256(content), [
+            {"label": "Trim structure", "details": {"source_pdb_id": accession}},
+        ])
+        records.extend(molecule_imports.parse_archive(portable_bundle(f"{accession} variant.pdb", content, history)))
+    imported = database.import_records(USER, datasets.input_records(records), name="Prepared inputs",
+                                       origin=datasets.input_origin(USER))
+    view = datasets.DatasetView(database, imported["group_id"])
+    record, = view.list_molecules(USER)["items"]
+    assert {structure["label"] for structure in record["structures"]} == {"1ABC variant", "2DEF variant"}
+    entries = dataset_inventory.structure_entries(database, datasets.catalog(database, USER))
+    assert {(entry["accession"], entry["name"]) for entry in entries} == {
+        ("1ABC", "1ABC · variant"), ("2DEF", "2DEF · variant"),
+    }
+
+
+def test_saved_mmcif_trim_flags_deposited_sequence(database):
+    from mn_molecular_design_studio.molecular_preparation import prepare_coordinate_subset
+    from mn_molecular_design_studio.preparation_history import extend_history, sha256
+    from test_molecular_database_policy import _pdb_acd
+
+    source = b"\n".join(line for line in _pdb_acd().encode().splitlines() if b"CYS A   2" not in line) + b"\n"
+    trim = prepare_coordinate_subset(source, "source.pdb", {"A": (1, 3)}, output_format="cif")
+    original = trim + b"""\nloop_
+_pdbx_unobs_or_zero_occ_residues.id
+_pdbx_unobs_or_zero_occ_residues.auth_asym_id
+_pdbx_unobs_or_zero_occ_residues.auth_seq_id
+_pdbx_unobs_or_zero_occ_residues.PDB_ins_code
+_pdbx_unobs_or_zero_occ_residues.PDB_model_num
+_pdbx_unobs_or_zero_occ_residues.polymer_flag
+_pdbx_unobs_or_zero_occ_residues.occupancy_flag
+_pdbx_unobs_or_zero_occ_residues.auth_comp_id
+1 A 2 . 1 Y 1 CYS
+#
+"""
+    records = molecule_imports.parse_structure(original, "source.cif") + molecule_imports.parse_structure(trim, "trim.cif")
+    records[1]["files"][0]["preparation_history"] = extend_history(None, sha256(original), sha256(trim), [
+        {"label": "Trim structure", "details": {"ranges": {"A": [1, 3]}}},
+    ])
+    records[1]["metadata"]["expected_protein_sequences"] = {"A": "ACD"}
+    imported = database.import_records(USER, datasets.input_records(records), name="Coverage inputs", origin=datasets.input_origin(USER))
+    group_id = imported["group_id"]
+    row, = datasets.DatasetView(database, group_id).list_molecules(USER)["items"]
+    selected = next(item["id"] for item in row["structures"] if item["context"].get("preparation_history"))
+    app = AppTest.from_string(
+        "import streamlit as st\nfrom pathlib import Path\n"
+        "from mn_molecular_design_studio.data_browser import ReadOnlyLibrary\n"
+        "from mn_molecular_design_studio.datasets import DatasetView\n"
+        "from mn_molecular_design_studio.dataset_preparation_ui import render_preparation\n"
+        f"user = {USER!r}\n"
+        f"view = DatasetView(ReadOnlyLibrary(Path({str(database.root)!r})), {group_id!r})\n"
+        "def capture(schema, workflow, parameters, project, settings, label):\n"
+        "    st.session_state['queued'] = parameters\n"
+        "    return {'job':{'run_id':'mmcif-repair-test'}}\n"
+        f"render_preparation(view, user, view.list_molecules(user)['items'][0], preferred_structure={selected!r},"
+        " projects=[{'id':'p1','name':'Project'}], preferred_projects=['p1'], submit=capture)\n"
+    ).run()
+    assert not app.exception and not app.error
+    gap_table = next(frame.value for frame in app.dataframe if "Missing sequence" in frame.value.columns)
+    assert gap_table.iloc[0]["Missing sequence"] == "C"
+    assert gap_table.iloc[0]["Evidence"] == "mmCIF deposition"
+    assert any("2/3 sequence positions mapped" in warning.value for warning in app.warning)
 
 
 def test_import_records_explicit_smiles_replacement_and_original(database, monkeypatch):

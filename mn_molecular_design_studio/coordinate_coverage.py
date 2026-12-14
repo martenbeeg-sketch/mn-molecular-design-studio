@@ -7,16 +7,22 @@ from itertools import pairwise
 from pathlib import Path
 
 from Bio.PDB.Polypeptide import is_aa, is_nucleic
+from Bio.SeqUtils import seq1
 
 
 MAX_PREVIEW_BYTES = 50_000_000
 
 
+def _residue_code(name):
+    code = seq1(name)
+    return code if len(code) == 1 else "X"
+
+
 def _cif_annotations(metadata, model_number):
     prefix = "_pdbx_unobs_or_zero_occ_residues."
     count = len(metadata.get(prefix + "id", ()))
-    columns = ("auth_asym_id", "auth_seq_id", "PDB_ins_code", "PDB_model_num", "polymer_flag", "occupancy_flag")
-    for chain, number, insertion, model, polymer, occupancy in zip(
+    columns = ("auth_asym_id", "auth_seq_id", "PDB_ins_code", "PDB_model_num", "polymer_flag", "occupancy_flag", "auth_comp_id")
+    for chain, number, insertion, model, polymer, occupancy, residue in zip(
         *(metadata.get(prefix + column, ["?"] * count) for column in columns), strict=True
     ):
         if polymer != "Y" or model not in {str(model_number), ".", "?"} or occupancy not in {"0", "1"}:
@@ -25,13 +31,14 @@ def _cif_annotations(metadata, model_number):
             position = (int(number), "" if insertion in {".", "?"} else insertion)
         except ValueError:
             continue
-        yield "_" if chain in {".", "?"} else chain, position, "unobserved" if occupancy == "1" else "zero_occupancy"
+        yield "_" if chain in {".", "?"} else chain, position, (
+            "unobserved" if occupancy == "1" else "zero_occupancy"), _residue_code(residue)
 
 
 def _pdb_annotations(metadata, model_number):
     for row in metadata.get("missing_residues", ()):
         if row["model"] in {None, model_number}:
-            yield row["chain"], (row["ssseq"], row["insertion"] or ""), "unobserved"
+            yield row["chain"], (row["ssseq"], row["insertion"] or ""), "unobserved", _residue_code(row["res_name"])
 
 
 def _position(first, last, bounds):
@@ -52,18 +59,19 @@ def _segment(chain, first, last, count, kind, position, source):
 def _annotated_segments(chain, records, observed):
     bounds = (min(observed), max(observed)) if observed else None
     groups = []
-    for site, (kind, source) in sorted(records.items()):
+    for site, (kind, source, code) in sorted(records.items()):
         if groups:
-            first, last, count, previous_kind, previous_source = groups[-1]
+            first, last, previous_kind, previous_source, sequence = groups[-1]
             if (kind, source) == (previous_kind, previous_source) and not (site[1] or last[1]) and site[0] == last[0] + 1:
-                groups[-1] = (first, site, count + 1, kind, source)
+                groups[-1] = (first, site, kind, source, sequence + code)
                 continue
-        groups.append((site, site, 1, kind, source))
-    return [_segment(chain, first, last, count, kind, _position(first, last, bounds), source)
-            for first, last, count, kind, source in groups]
+        groups.append((site, site, kind, source, code))
+    return [{**_segment(chain, first, last, len(sequence), kind, _position(first, last, bounds), source),
+             "sequence": sequence if "X" not in sequence else ""}
+            for first, last, kind, source, sequence in groups]
 
 
-def inspect_coordinate_coverage(data: bytes, filename: str):
+def inspect_coordinate_coverage(data: bytes, filename: str, *, annotation_source=None, ranges=None):
     """Report first-model coverage by author residue number using the original file."""
     from mn_molecular_design_studio.molecule_imports import read_coordinate_file
 
@@ -81,15 +89,27 @@ def inspect_coordinate_coverage(data: bytes, filename: str):
                 continue
             site = (residue.id[1], residue.id[2].strip())
             if all(atom.occupancy == 0 for atom in residue.get_unpacked_list()):
-                records[chain_id][site] = ("zero_occupancy", "Atom occupancies")
+                records[chain_id][site] = ("zero_occupancy", "Atom occupancies", _residue_code(residue.resname))
             else:
                 observed[chain_id].add(site)
 
-    annotations = _cif_annotations(metadata, number) if cif else _pdb_annotations(metadata, number)
+    annotation_number = number
+    if annotation_source is not None:
+        source_data, source_name = annotation_source
+        source_structure, metadata = read_coordinate_file(source_data, source_name)
+        annotation_number = next(source_structure.get_models()).serial_num or 1
+        cif = Path(source_name).suffix.lower() in {".cif", ".mmcif"}
+    annotations = _cif_annotations(metadata, annotation_number) if cif else _pdb_annotations(metadata, annotation_number)
     source = "mmCIF deposition" if cif else "PDB REMARK 465"
-    for chain, site, kind in annotations:
+    for chain, site, kind, code in annotations:
+        if ranges is not None:
+            if chain not in ranges:
+                continue
+            intervals = ranges[chain]
+            if intervals is not None and not any(first <= site[0] <= last for first, last in intervals):
+                continue
         if site not in observed.get(chain, ()):
-            records[chain][site] = (kind, source)
+            records[chain][site] = (kind, source, code)
 
     result = {"model_number": number, "chains": [], "segments": []}
     for chain in sorted(observed.keys() | records.keys()):
@@ -114,3 +134,26 @@ def select_coverage_chains(report, chains):
     keep = set(chains)
     return {**report, "chains": [row for row in report["chains"] if row["chain"] in keep],
             "segments": [row for row in report["segments"] if row["chain"] in keep]}
+
+
+def expected_sequence_coverage(data, filename, expected_sequences):
+    """Count aligned positions in the intended sequence, independent of author numbering."""
+    from mn_molecular_design_studio.design_validation import protein_chains, residue_pairs, sequence
+    from mn_molecular_design_studio.molecule_imports import read_coordinate_structure
+
+    if not expected_sequences:
+        return []
+    chains = protein_chains(read_coordinate_structure(data, filename))
+    coverage = []
+    for chain, expected in expected_sequences.items():
+        residues = chains.get(chain) or chains.get(" " if chain == "_" else chain)
+        if not residues:
+            continue
+        observed = sequence(residues)
+        pairs = residue_pairs(expected, observed)
+        identical = sum(expected[i] == observed[j] for i, j in pairs)
+        aligned = len(pairs)
+        if not aligned or identical / aligned < 0.8:
+            raise ValueError(f"The expected sequence for chain {chain} does not match the selected coordinates.")
+        coverage.append({"chain": chain, "expected": len(expected), "mapped": aligned, "identical": identical})
+    return coverage

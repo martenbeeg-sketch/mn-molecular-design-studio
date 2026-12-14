@@ -129,25 +129,29 @@ def test_composed_comparison_preserves_subject_and_sources_across_peer_sync(root
     assert actual.iloc[0]["Comparison rank"] == 1
 
 
-def test_portable_structure_is_copied_to_peer_database_and_survives_source_offline(roots, monkeypatch):
+def test_imported_structure_is_copied_to_peer_database_and_survives_source_offline(roots, monkeypatch):
+    from mn_molecular_design_studio.preparation_history import extend_history, sha256
+
     source = MolecularDatabase(roots / "portable-source")
     target = MolecularDatabase(roots / "portable-target")
     content = b"HEADER    portable protein structure\nEND\n"
+    history = extend_history(None, sha256(b"original"), sha256(content), [{"label": "Trim structure"}])
     imported = source.import_records(
         OWNER,
         [{"name": "portable", "components": [{"chain": "A", "type": "protein", "sequence": "ACDE"}],
-          "files": [{"name": "model.pdb", "content": content}]}],
+          "files": [{"name": "model.pdb", "content": content, "preparation_history": history}]}],
         name="Portable structures", project_id="project-current",
     )
     molecule_id = imported["molecule_ids"][0]
     with source.connection() as connection:
-        source_structure_id = connection.execute(
-            "SELECT id FROM molecule_structures WHERE group_id=? AND molecule_id=?",
+        source_structure = connection.execute(
+            "SELECT path, context FROM molecule_structures WHERE group_id=? AND molecule_id=?",
             (imported["group_id"], molecule_id),
-        ).fetchone()[0]
-    portable = source.make_structure_portable(OWNER, source_structure_id)
-    assert Path(portable["path"]).is_file()
-    assert portable["sha256"] == hashlib.sha256(content).hexdigest()
+        ).fetchone()
+    context = json.loads(source_structure["context"])
+    assert Path(source_structure["path"]).read_bytes() == content
+    assert context["portable"] is True
+    assert context["portable_sha256"] == hashlib.sha256(content).hexdigest()
 
     replica = Replica()
     _sync_all(replica, source, target)
@@ -166,7 +170,7 @@ def test_portable_structure_is_copied_to_peer_database_and_survives_source_offli
         target_structure = dict(connection.execute(
             "SELECT * FROM molecule_structures WHERE id=?", (target_structure["id"],)
         ).fetchone())
-    assert not target_structure["path"].startswith("cluster-library://")
+    assert Path(target_structure["path"]).is_relative_to(target.root / "molecular_files")
     assert target.structure_file(OWNER, target_structure["id"]).read_bytes() == content
 
     # A later metadata refresh must not replace the local portable copy with a
@@ -174,12 +178,14 @@ def test_portable_structure_is_copied_to_peer_database_and_survives_source_offli
     with source.connection() as connection:
         connection.execute("UPDATE molecule_groups SET name=? WHERE id=?", ("Renamed portable structures", imported["group_id"]))
     _sync_all(replica, source, target)
+    monkeypatch.setattr(transport, "node_request", lambda *args, **kwargs: pytest.fail("Expected a local structure file"))
     with target.connection() as connection:
         refreshed = dict(connection.execute(
             "SELECT * FROM molecule_structures WHERE id=?", (target_structure["id"],)
         ).fetchone())
     assert not refreshed["path"].startswith("cluster-library://")
     assert target.structure_file(OWNER, refreshed["id"]).read_bytes() == content
+    assert json.loads(refreshed["context"])["preparation_history"] == history
 
 
 def _make_source_with_entry(root):
