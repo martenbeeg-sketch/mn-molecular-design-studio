@@ -75,8 +75,9 @@ def test_design_capabilities_match_registered_workflows_and_picker_routes():
     by_route = {(row["route_id"], row["target_input"]): row["native_verification"]
                 for row in data["items"] if row["route_id"]}
     assert Counter(row["status"] for row in by_route.values()) == {
-        "archived_downstream": 19, "archived_results": 7, "unverified": 56,
+        "archived_downstream": 19, "archived_results": 7, "unverified": 57,
     }
+    assert by_route["freebindcraft", "structure"]["status"] == "unverified"
     assert by_route["rfd4-idr", "idr"]["status"] == "archived_downstream"
     assert by_route["rfpeptides", "structure"]["status"] == "archived_results"
     assert by_route["rfd4-internal", "structure"]["status"] == "archived_downstream"
