@@ -996,7 +996,7 @@ def test_adapters_disable_hidden_downstream_pipelines_and_bind_existing_signatur
                                                 target_pdb=source["target"]["target_pdb"])
             elif spec["workflow"] == "design.bindcraft":
                 p["workflow_parameters"]["target_pdb"] = source["target"]["target_pdb"]
-            elif spec["workflow"] in {"structure.tmol", "simulation.bioemu2"}:
+            elif spec["workflow"] in {"structure.tmol", "simulation.bioemu2", "simulation.bioemu2_cuda"}:
                 p["workflow_parameters"]["structure_paths"] = [source["target"]["target_pdb"]]
         request=runner.node_request(kind,p,source_for_step,"test")
         inspect.signature(_get_function(WORKFLOWS[request["workflow"]])).bind(**request["parameters"])

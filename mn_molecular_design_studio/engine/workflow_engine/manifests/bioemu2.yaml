@@ -2,7 +2,7 @@ tool: bioemu2
 group: structure-sampling
 image: mn-bioemu2:0.1.0rc0-f99e0d8-cu130
 gpu: true
-description: BioEmu-2 protein conformational ensemble sampling and time-lagged propagation.
+description: BioEmu-2 sequence-based protein sampling and time-lagged propagation of protein–ligand complexes.
 inputs:
   structure_paths:
     type: structure_list
@@ -14,6 +14,7 @@ params:
   mode: {type: enum, values: [propagate, sample-equilibrium, predict-structure], default: propagate}
   num_samples: {type: int, default: 8}
   lag_time_ns: {type: float, default: 1.0}
+  ligand_ccd_overrides: {type: string, default: ""}
   sampler: {type: enum, values: [edm, edm_gd, edm_fk, edm_fkc], default: edm}
   physicality_filter: {type: enum, values: [high_quality, high_quality_per_residue, no_violations, no_filter], default: high_quality}
   precision: {type: enum, values: [bf16-mixed, 32-true], default: bf16-mixed}

@@ -3619,7 +3619,7 @@ def _render_workflow_setup() -> None:
         render_setup(schema, owner_id=str(CURRENT_USER["id"]), project_selector=_render_project_selector,
                      submit=_submit_cofolding_job, source_job_options=_analysis_source_job_options)
         return
-    if workflow_id == "simulation.bioemu2":
+    if workflow_id in {"simulation.bioemu2", "simulation.bioemu2_cuda"}:
         from mn_molecular_design_studio import bioemu2_ui
         importlib.reload(bioemu2_ui)
         bioemu2_ui.render_setup(

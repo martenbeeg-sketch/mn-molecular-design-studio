@@ -5,6 +5,8 @@ from html import escape
 
 import streamlit as st
 
+from mn_molecular_design_studio.bioemu2_results import BIOEMU2_NODES
+
 from mn_molecular_design_studio.binder_pipeline import (
     RFD4_MODULAR_ROUTES, RFD4_REFOLD_ENGINES, SEPARATE_REFOLD_ROUTES, compatible_routes, new_binder_pipeline, supported_interface_constraints,
 )
@@ -427,19 +429,22 @@ def _render_small_molecule_design(key, open_pipeline):
 def _render_bioemu2_modes(key, open_pipeline):
     from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import BIOEMU2_MODES
 
+    st.caption("Propagate Structure preserves explicit CCD ligands from the starting complex.")
     modes = {mode: label for mode, (label, _) in BIOEMU2_MODES.items()}
-    matrix = {"BioEmu-2": {mode: {"canvas"} for mode in modes}}
+    engines = {NODE_CATALOG[kind]["label"]: kind for kind in ("tile_bioemu2", "tile_bioemu2_cuda")}
+    matrix = {label: {mode: {"canvas"} for mode in modes} for label in engines}
     choice = _matrix(data=_matrix_markup(matrix, modes, ACCESS, primary_access="canvas"), key=key + "-bioemu2-modes",
                      on_choose_change=lambda: None).get("choose")
-    if not choice or choice[0] != "BioEmu-2" or choice[1] not in modes:
+    if not choice or choice[0] not in engines or choice[1] not in modes:
         return
-    mode = choice[1]
+    label, mode = choice[:2]
+    kind = engines[label]
 
-    @st.dialog(f"BioEmu-2 · {modes[mode]}", width="large")
+    @st.dialog(f"{label} · {modes[mode]}", width="large")
     def details():
         try:
             st.write(BIOEMU2_MODES[mode][1])
-            _operation_setup("tile_bioemu2", f"{key}-bioemu2-{mode}", open_pipeline, bioemu2_mode=mode)
+            _operation_setup(kind, f"{key}-{kind}-{mode}", open_pipeline, bioemu2_mode=mode)
         except ValueError as exc:
             st.error(str(exc))
 
@@ -459,7 +464,7 @@ def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affi
     source = ""
     prepare = False
     sources = source_choices(kind, database_available=bool(database_user and project_id)) if not mode else {}
-    if kind == "tile_bioemu2" and bioemu2_mode == "propagate":
+    if kind in BIOEMU2_NODES and bioemu2_mode == "propagate":
         sources = {"": "Upload structures", **SAVED_SOURCES}
     if kind == "tile_tmol":
         sources = {"": "Upload structures", **sources}

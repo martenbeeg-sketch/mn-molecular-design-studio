@@ -92,6 +92,7 @@ WORKFLOW_REFERENCES = {
     "library.prepare": ["morgan"],
     "library.centroids": ["butina"],
     "simulation.bioemu2": ["bioemu"],
+    "simulation.bioemu2_cuda": ["bioemu"],
     "detection.scannet": ["scannet"],
     "detection.pesto": ["pesto"],
     "detection.surf2spot": ["surf2spot"],

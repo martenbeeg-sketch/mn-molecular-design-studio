@@ -192,6 +192,10 @@ def requirements(payload, *, references=(), installed_images=None):
                     needed_images.add(manifest["image"])
                 cpu_only = cpu_only and not manifest.get("gpu", False)
             needed_refs.update(SURFACE_REQUIRED_REFERENCES.get(tool, ()))
+        if workflow == "simulation.bioemu2_cuda":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2_cuda import required_references
+
+            needed_refs.update(required_references(p.get("sampler", "edm")))
         if workflow == "refolding.optimized_prediction":
             engine = p.get("engine", "boltz2")
             profile = ENGINE_PROFILES[engine]

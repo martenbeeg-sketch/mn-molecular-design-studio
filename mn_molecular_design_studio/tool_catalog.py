@@ -10,6 +10,7 @@ from mn_molecular_design_studio.tool_references import references_for_tool
 
 WORKFLOW_TITLES = {
     "Bioemu2": "BioEmu-2",
+    "Bioemu2 Cuda": "BioEmu-2 (CUDA)",
     "Esm If1": "ESM-IF1",
     "Caliby": "Caliby",
     "Boltzgen Inverse": "BoltzGen Inverse Folding",
@@ -148,6 +149,7 @@ TOOL_CATALOG_WORKFLOW_IDS = {
     "ligand.md.openmm",
     "ligand.md.analysis",
     "simulation.bioemu2",
+    "simulation.bioemu2_cuda",
     "structure.tmol",
 }
 
@@ -159,6 +161,7 @@ TOOL_WORKFLOW_CODE_VERSIONS = {
     "library.centroids": ("Studio · library centroid preparation v1", False),
     "structure.tmol": ("TMol 0.2.0 · CUDA 13", False),
     "simulation.bioemu2": ("BioEmu-2 · 0.1.0rc0 · Microsoft source f99e0d8", False),
+    "simulation.bioemu2_cuda": ("BioEmu-2 · colabfold-cuda 1063c96 · CUDA 12.8", True),
     "ligand.complex.prepare": ("Complex Preparation · Studio bundled runtime", False),
     "ligand.docking.vina": ("AutoDock Vina · 1.2.7", False),
     "ligand.docking.autodock_gpu": ("AutoDock-GPU · 1.6", False),
@@ -280,6 +283,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
     }
     function_by_workflow = {
         "simulation.bioemu2": "Conformational Ensemble Sampling",
+        "simulation.bioemu2_cuda": "Conformational Ensemble Sampling",
         "structure.tmol": "Structure Scoring & Relaxation",
         "ligand.complex.prepare": "Complex Preparation",
         "target.prepare": "Structure Preparation",
@@ -397,7 +401,8 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.md.gromacs": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.openmm": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.analysis": ["MD Trajectory", "Matching Topology"],
-        "simulation.bioemu2": ["Target–Design Complexes (PDB/mmCIF)", "Protein Sequences"],
+        "simulation.bioemu2": ["Target–Design Complexes (PDB/mmCIF)", "Protein–Ligand Complexes (PDB/mmCIF)", "Protein Sequences"],
+        "simulation.bioemu2_cuda": ["Target–Design Complexes (PDB/mmCIF)", "Protein–Ligand Complexes (PDB/mmCIF)", "Protein Sequences"],
         "import.bindcraft": ["Result Folder"],
         "import.table": ["CSV / Table", "Structure (PDB)", "Sequence"],
         "benchmark.dataset": ["CSV / Table", "Result Folder", "Structure (PDB)", "Existing Results"],

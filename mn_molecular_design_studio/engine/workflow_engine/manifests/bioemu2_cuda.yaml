@@ -1,0 +1,13 @@
+tool: bioemu2_cuda
+group: structure-sampling
+image: mn-localfold-cuda:bioemu2-1063c96-cu128
+gpu: true
+description: Native CUDA protein sampling and time-lagged propagation of protein–ligand complexes.
+inputs:
+  structure_paths: {type: structure_list, required: false}
+  protein_sequences: {type: sequence_list, required: false}
+params:
+  ligand_ccd_overrides: {type: string, default: ""}
+outputs:
+  ensemble: {path: artifacts/bioemu2, type: structure_ensemble}
+  summary: {path: artifacts/bioemu2/studio_summary.json, type: bioemu2_summary}

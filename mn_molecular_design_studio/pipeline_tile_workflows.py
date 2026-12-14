@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.md_amber_system import (
     AMBERTOOLS_BACKEND, ORIGINAL_INPUTS, PREPARATION_SETTINGS,
 )
@@ -95,6 +96,7 @@ TILES = {
                                     MD_INPUTS + AMBER_SYSTEM),
     "tile_tmol": TileWorkflow("TMol", "structure.tmol", "Structure preparation", "candidates", CANDIDATES + LIGAND),
     "tile_bioemu2": TileWorkflow("BioEmu-2", "simulation.bioemu2", "Conformational sampling", inputs=CANDIDATES),
+    "tile_bioemu2_cuda": TileWorkflow("BioEmu-2 (CUDA)", "simulation.bioemu2_cuda", "Conformational sampling", inputs=CANDIDATES),
     "tile_af3_jax": TileWorkflow("ColabFold 2.0 preview", "refolding.af3_jax_cofolding", "Structure prediction",
                                  "prediction"),
     "tile_binderscope": TileWorkflow("BinderScope", "analysis.binderscope", "Analysis", cpu=True),
@@ -204,8 +206,9 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         if {"candidates", "ligand"} <= connected_ports:
             raise ValueError("Connect a structure collection or one standalone ligand SDF.")
         validate_inputs(settings, connected=bool(connected_ports & {"candidates", "ligand"}))
-    if runnable and tile.workflow == "simulation.bioemu2":
+    if runnable and tile.workflow in BIOEMU2_WORKFLOWS:
         from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import validate_mode_inputs
+        from mn_molecular_design_studio.bioemu2_structures import parse_ligand_ccd_overrides
 
         structures = bool(settings.get("structure_paths"))
         source_dir = bool(settings.get("source_run_dir"))
@@ -219,6 +222,11 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         validate_mode_inputs(settings.get("mode", "propagate"),
                              has_structures=structures or candidates_connected or source_dir,
                              protein_count=sum(bool(str(sequence).strip()) for sequence in sequences))
+        parse_ligand_ccd_overrides(settings.get("ligand_ccd_overrides", ""), settings.get("mode", "propagate"))
+        if tile.workflow == "simulation.bioemu2_cuda":
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2_cuda import validate_sampling
+
+            validate_sampling(settings.get("mode", "propagate"), settings.get("sampler", "edm"), settings.get("num_steps", 200))
     if runnable and tile.workflow == "analysis.binderscope":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.binderscope import validate_request
 

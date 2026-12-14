@@ -1,5 +1,6 @@
 """Assemble editable pipeline drafts from the Capabilities table."""
 
+from mn_molecular_design_studio.bioemu2_results import BIOEMU2_NODES
 from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, connection_compatibility, new_graph, validate_graph
 
@@ -62,7 +63,7 @@ def build_capability_graph(kind, *, prediction_mode=None, ligand_design_mode="",
         graph = new_graph("abmpnn_cdr_redesign")
     else:
         graph = blank_program()
-        if kind == "tile_bioemu2":
+        if kind in BIOEMU2_NODES:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import BIOEMU2_MODES
 
             mode = bioemu2_mode or "propagate"
@@ -70,7 +71,7 @@ def build_capability_graph(kind, *, prediction_mode=None, ligand_design_mode="",
                 raise ValueError("Choose starting inputs compatible with this BioEmu-2 mode.")
             title = f"{title} · {BIOEMU2_MODES[mode][0]}"
 
-        if kind == "tile_bioemu2":
+        if kind in BIOEMU2_NODES:
             allowed = SAVED_SOURCES if mode == "propagate" else {}
         else:
             allowed = source_choices(kind, database_available=True)
@@ -111,7 +112,7 @@ def build_capability_graph(kind, *, prediction_mode=None, ligand_design_mode="",
             params["ligand_design_mode"] = ligand_design_mode
         if kind == "complex_analysis":
             params["entry_mode"] = "manual_selection"
-        if kind == "tile_bioemu2":
+        if kind in BIOEMU2_NODES:
             params["workflow_parameters"]["mode"] = mode
         if design_task:
             _set_design_task(kind, params, design_task)

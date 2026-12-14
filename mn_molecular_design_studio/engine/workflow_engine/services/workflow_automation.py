@@ -209,7 +209,8 @@ _SPECS = (
     _spec("refolding.esmfold2_cofolding", "esmfold2_cofolding", "run_esmfold2_cofolding", "refolding-validation", "esmfold2_cofolding", "complex_refolding", "Cofold protein sequences with the optimized ESMFold2 image."),
     _spec("refolding.af3_jax_cofolding", "af3_jax_cofolding", "run_af3_jax_cofolding", "refolding-validation", "af3_jax_cofolding", "complex_refolding", "Cofold protein and biomolecular inputs with selectable AF3-family JAX models in MN Cofolding's optimized image."),
     _spec("refolding.optimized_prediction", "optimized_prediction", "run_optimized_prediction", "refolding-validation", "optimized_prediction", "complex_refolding", "Run cofolding engines through the shared molecule input and prediction result format."),
-    _spec("simulation.bioemu2", "bioemu2", "run_bioemu2", "simulation", "bioemu2", "bioemu2_sampling", "Sample BioEmu-2 conformational ensembles from uploaded target–design complexes or sequence-defined protein systems."),
+    _spec("simulation.bioemu2", "bioemu2", "run_bioemu2", "simulation", "bioemu2", "bioemu2_sampling", "Sample sequence-defined protein ensembles and propagate starting proteins or CCD-defined protein–ligand complexes."),
+    _spec("simulation.bioemu2_cuda", "bioemu2_cuda", "run_bioemu2_cuda", "simulation", "bioemu2_cuda", "bioemu2_cuda_sampling", "Sample sequence-defined protein ensembles and propagate proteins or CCD-defined protein–ligand complexes with native CUDA."),
     _spec("refolding.esmfold_monomer", "refolding", "run_esmfold_monomer_refolding", "refolding-validation", "esmfold", "monomer_refolding", "Refold candidate sequences with ESMFold."),
     _spec("refolding.boltz2_monomer", "refolding", "run_boltz2_monomer_refolding", "refolding-validation", "boltz2_monomer", "monomer_refolding", "Refold candidate sequences with Boltz-2 monomer mode."),
     _spec("refolding.complex", "refolding", "run_complex_refolding_contract", "refolding-validation", "af2_initial_guess", "complex_refolding", "Run a configured complex refolding backend."),
@@ -880,6 +881,24 @@ def _apply_resource_parameters(
 
 
 def _validate_workflow_inputs(spec: WorkflowSpec, parameters: dict[str, Any]) -> None:
+    if spec.workflow_id in {"simulation.bioemu2", "simulation.bioemu2_cuda"}:
+        from mn_molecular_design_studio.bioemu2_structures import parse_ligand_ccd_overrides
+
+        try:
+            parse_ligand_ccd_overrides(parameters.get("ligand_ccd_overrides", ""), parameters.get("mode", "propagate"))
+        except ValueError as exc:
+            raise AutomationError(str(exc)) from exc
+    if spec.workflow_id == "simulation.bioemu2_cuda":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import validate_mode_inputs
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2_cuda import validate_sampling
+
+        mode = parameters.get("mode", "propagate")
+        try:
+            validate_sampling(mode, parameters.get("sampler", "edm"), parameters.get("num_steps", 200))
+            validate_mode_inputs(mode, has_structures=bool(parameters.get("structure_paths") or parameters.get("source_run_dir")),
+                                 protein_count=sum(bool(sequence.strip()) for sequence in parameters.get("protein_sequences") or []))
+        except ValueError as exc:
+            raise AutomationError(str(exc)) from exc
     if spec.workflow_id == "structure.tmol":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.tmol import validate_inputs
         try:

@@ -12,6 +12,7 @@ from mn_molecular_design_studio.dataset_structure_input import select_dataset_fi
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import BIOEMU2_MODES, validate_mode_inputs
+from mn_molecular_design_studio.bioemu2_structures import LIGAND_CCD_HELP, parse_ligand_ccd_overrides
 
 
 BIOEMU2_EXAMPLES = {
@@ -106,8 +107,15 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
                     st.caption(", ".join(Path(path).name for path in paths))
                 elif values.get("source_run_dir") and values.get("candidates_jsonl"):
                     st.caption("Using the saved starting structure collection.")
+            aliases = st.text_input("Ligand CCD overrides", value=settings.get("ligand_ccd_overrides", ""),
+                                    placeholder="LIG=T3", help=LIGAND_CCD_HELP, key=key + "-bioemu2-ligand-ccd").strip()
+            parse_ligand_ccd_overrides(aliases, mode)
+            if aliases:
+                values["ligand_ccd_overrides"] = aliases
+            else:
+                values.pop("ligand_ccd_overrides", None)
         else:
-            for field in ("structure_paths", "source_run_dir", "candidates_jsonl", "lag_time_ns"):
+            for field in ("structure_paths", "source_run_dir", "candidates_jsonl", "lag_time_ns", "ligand_ccd_overrides"):
                 values.pop(field, None)
             sequences = st.text_area("Protein chain sequences", value="\n".join(settings.get("protein_sequences") or []),
                                      help="Use one sequence per line or paste FASTA records. The chains form one system.",
@@ -177,6 +185,9 @@ def _remove_sequence_component(component_id: int) -> None:
 
 
 def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, submit, source_job_options) -> None:
+    cuda = schema["workflow"] == "simulation.bioemu2_cuda"
+    title = "BioEmu-2 (CUDA)" if cuda else "BioEmu-2"
+    default_job_name = "bioemu2-cuda-sampling" if cuda else "bioemu2-sampling"
     if st.button("← Back to All tools", key="back-to-bioemu2-tools"):
         st.session_state["page"] = "All tools"
         st.session_state.pop("selected_workflow", None)
@@ -184,34 +195,36 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         st.rerun()
 
     render_tool_header(
-        "BioEmu 2", "Predict structures, sample ensembles, and propagate complexes in time.",
-        metadata="Conformational sampling · BioEmu-2 0.1.0rc0",
-        links=(("Source code", "https://github.com/microsoft/bioemu2/"),
+        title, "Predict structures, sample ensembles, and propagate complexes in time.",
+        metadata="Conformational sampling · colabfold-cuda 1063c96" if cuda else "Conformational sampling · BioEmu-2 0.1.0rc0",
+        links=(("Source code", "https://github.com/sokrypton/colabfold-cuda" if cuda else "https://github.com/microsoft/bioemu2/"),
                ("Model card", "https://github.com/microsoft/bioemu2/blob/main/MODEL_CARD.md")),
     )
     action_cols = st.columns([1, 1, 1, .8])
     with action_cols[0]:
         with st.popover("▤ Show Outputs"):
             st.markdown("**Propagation**")
-            st.write("Produces sampled trajectory frames, a topology structure, and a physicality summary for each starting complex.")
+            st.write("Produces sampled endpoints and a topology for each starting complex." if cuda else
+                     "Produces sampled trajectory frames, a topology structure, and a physicality summary for each starting complex.")
             st.markdown("**Sequence modes**")
             st.write("Produce predicted or sampled structures and a run summary. Full files remain available from the job results page.")
     with action_cols[1]:
         with st.popover("⚙ Show Settings"):
-            st.write("Choose the sample count and sampler below. Advanced controls include GPU batch size, precision, seed, denoising steps, and physicality profile.")
+            st.write("Choose the sample count and sampler below. Advanced controls include precision, seed, denoising steps, and reuse of cached sequence alignments." if cuda else
+                     "Choose the sample count and sampler below. Advanced controls include GPU batch size, precision, seed, denoising steps, and physicality profile.")
     with action_cols[2]:
         with st.popover("↗ API Docs"):
             st.markdown("[BioEmu-2 GitHub](https://github.com/microsoft/bioemu2/) · [Model card](https://github.com/microsoft/bioemu2/blob/main/MODEL_CARD.md)")
     with action_cols[3]:
         with st.popover("⌄ Details"):
             st.write(
-                "This tile supports equilibrium sampling and structure prediction from protein chain sequences, plus time-lagged propagation from saved or uploaded structures. "
-                "The current workflow accepts protein chains only; ligand/cofactor components and contact restraints shown in some upstream examples are not submitted."
+                "Propagate starting proteins and CCD-defined protein–ligand complexes. Equilibrium Sampling and Structure Prediction take protein chain sequences."
             )
     st.divider()
     name_col, project_col = st.columns([1.2, 1.2])
     with name_col:
-        job_name = st.text_input("Job Name", value="bioemu2-sampling", key="bioemu2-job-name").strip()
+        job_name = st.text_input("Job Name", value=default_job_name,
+                                 key="bioemu2-cuda-job-name" if cuda else "bioemu2-job-name").strip()
     with project_col:
         project_id = project_selector("bioemu2-project")
     st.caption("Keep related design, prediction, and analysis jobs in the same project to see their inputs and results together.")
@@ -223,12 +236,12 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         selection_mode="single",
         default="Propagate Structure",
         key="bioemu2-task-mode-v2",
-        help="Select saved target–design complexes to propagate, or enter protein chain sequences for equilibrium sampling or structure prediction.",
+        help="Select starting proteins or protein–ligand complexes for propagation. Enter protein chain sequences for equilibrium sampling or structure prediction.",
         label_visibility="collapsed",
     ) or "Propagate Structure"
     mode = mode_labels[mode_label]
     st.caption(BIOEMU2_MODES[mode][1])
-    st.markdown("**Examples**")
+    st.markdown("**Protein sequence examples**")
     example_columns = st.columns(len(BIOEMU2_EXAMPLES))
     for column, example_name in zip(example_columns, BIOEMU2_EXAMPLES):
         with column:
@@ -239,9 +252,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                 on_click=_load_sequence_example,
                 args=(example_name,),
             )
-    st.caption(
-        "Examples fill protein sequences. Any ligand, cofactor, or contact restraint named in an example is not included by this protein-only input."
-    )
     uploads = []
     sequences: list[str] = []
     selected_paths: list[str] = []
@@ -249,6 +259,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
     selected_database_ids: list[str] = []
     database = None
     database_structures: dict[str, dict] = {}
+    ligand_ccd_overrides = ""
     if mode == "propagate":
         source = st.pills(
             "Starting structures",
@@ -258,12 +269,12 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
             key="bioemu2-starting-structure-source",
         ) or "Project designs"
         with st.container(border=True):
-            st.subheader("Target–design complexes")
+            st.subheader("Starting proteins and complexes")
             if source == "Saved structures":
                 uploads = select_dataset_files(
                     "Starting complexes", multiple=True, project_id=project_id,
                     key="bioemu2-starting-structures",
-                    help="Select one target–design complex per file. Each is sampled independently within this job.",
+                    help="Select one starting structure per file. Each structure is sampled independently within this job.",
                 )
                 has_structures = bool(uploads)
                 if uploads:
@@ -326,7 +337,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                                 f"{database_structures[structure_id]['structure']['label']}"
                             ),
                             key="bioemu2-database-structures",
-                            help="Select saved target–design complexes. Portable Database structures can be used from any connected workstation.",
+                            help="Select saved proteins or protein–ligand complexes from the Database.",
                         )
                         has_structures = bool(selected_database_ids)
                         if len(selected_database_ids) > 32:
@@ -427,6 +438,16 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
             else:
                 st.info("BioEmu-2 predicts a folded structure for the supplied sequence-defined protein system.")
 
+    if mode == "propagate":
+        ligand_ccd_overrides = st.text_input("Ligand CCD overrides", placeholder="LIG=T3", help=LIGAND_CCD_HELP,
+                                             key=f"{default_job_name}-ligand-ccd").strip()
+    valid_ligand_input = True
+    try:
+        parse_ligand_ccd_overrides(ligand_ccd_overrides, mode)
+    except ValueError as exc:
+        st.error(str(exc))
+        valid_ligand_input = False
+
     with st.container(border=True):
         st.subheader("Sampling")
         left, middle, right = st.columns(3)
@@ -439,42 +460,52 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                 help="Propagation endpoints at this lag are model-based samples, not atomistic MD frames.",
             )
         with right:
-            sampler = st.selectbox("Sampler", ["edm", "edm_gd", "edm_fk", "edm_fkc"], key="bioemu2-sampler", help="EDM is the unsteered default sampler.")
+            samplers = ["edm"] if cuda and mode == "propagate" else ["edm", "edm_gd", "edm_fk", "edm_fkc"]
+            sampler = st.selectbox("Sampler", samplers, key="bioemu2-cuda-sampler" if cuda else "bioemu2-sampler",
+                                   help="EDM is the unsteered default sampler.")
         with st.expander("Advanced settings", expanded=False):
             col1, col2, col3 = st.columns(3)
             with col1:
-                batch_size = st.number_input("GPU batch size", min_value=1, max_value=256, value=8, step=1, key="bioemu2-batch-size")
+                if not cuda:
+                    batch_size = st.number_input("GPU batch size", min_value=1, max_value=256, value=8, step=1, key="bioemu2-batch-size")
                 seed = st.number_input("Random seed", min_value=0, max_value=2_147_483_647, value=0, step=1, key="bioemu2-seed", help="Zero uses a generated deterministic seed recorded with the job.")
             with col2:
-                precision = st.selectbox("Trunk precision", ["bf16-mixed", "32-true"], key="bioemu2-precision")
-                matmul_precision = st.selectbox("Denoiser matmul precision", ["high", "highest", "medium"], key="bioemu2-matmul-precision")
+                if cuda:
+                    precision = st.selectbox("CUDA precision", ["fast", "exact"], format_func={"fast": "Fast mixed precision", "exact": "Float32"}.get, key="bioemu2-cuda-precision")
+                    use_cached_msa = st.checkbox("Use cached sequence alignments", value=True, key="bioemu2-cuda-use-msa")
+                else:
+                    precision = st.selectbox("Trunk precision", ["bf16-mixed", "32-true"], key="bioemu2-precision")
+                    matmul_precision = st.selectbox("Denoiser matmul precision", ["high", "highest", "medium"], key="bioemu2-matmul-precision")
             with col3:
-                num_steps = st.number_input("Denoising steps (optional)", min_value=0, max_value=2000, value=0, step=10, key="bioemu2-num-steps", help="Zero uses the sampler's configured default.")
-                physicality_filter = st.selectbox(
-                    "Physicality report profile",
-                    ["high_quality", "high_quality_per_residue", "no_violations", "no_filter"],
-                    format_func=lambda value: {
-                        "high_quality": "High quality",
-                        "high_quality_per_residue": "High quality per residue",
-                        "no_violations": "No violations",
-                        "no_filter": "No filter",
-                    }[value],
-                    key="bioemu2-physicality",
-                    help="Controls the per-frame physicality report. All sampled structures are retained.",
-                )
-                compile_denoiser = st.checkbox("Compile denoiser", value=False, key="bioemu2-compile", help="Can add substantial startup time; generally useful only for large sample batches.")
+                if cuda:
+                    num_steps = st.number_input("Denoising steps", min_value=2, max_value=2000, value=200, step=1, key="bioemu2-cuda-num-steps")
+                else:
+                    num_steps = st.number_input("Denoising steps (optional)", min_value=0, max_value=2000, value=0, step=10, key="bioemu2-num-steps", help="Zero uses the sampler's configured default.")
+                    physicality_filter = st.selectbox(
+                        "Physicality report profile",
+                        ["high_quality", "high_quality_per_residue", "no_violations", "no_filter"],
+                        format_func=lambda value: {
+                            "high_quality": "High quality",
+                            "high_quality_per_residue": "High quality per residue",
+                            "no_violations": "No violations",
+                            "no_filter": "No filter",
+                        }[value],
+                        key="bioemu2-physicality",
+                        help="Controls the per-frame physicality report. All sampled structures are retained.",
+                    )
+                    compile_denoiser = st.checkbox("Compile denoiser", value=False, key="bioemu2-compile", help="Can add substantial startup time; generally useful only for large sample batches.")
 
     prioritize = st.checkbox("Prioritize in scheduler queue", key="bioemu2-prioritize", help="The scheduler places this GPU job on an available workstation/GPU.")
-    has_input = has_structures if mode == "propagate" else bool(sequences)
+    has_input = (has_structures if mode == "propagate" else bool(sequences)) and valid_ligand_input
     with st.container(border=True):
         st.subheader("Estimated Runtime")
-        st.caption("Runtime depends on the selected workstation and GPU, input length, sample count, and current queue. Follow queued and running status in My Results.")
+        st.caption("Runtime depends on the assigned workstation and GPU, input length, sample count, and current queue. Follow queued and running status in My Results.")
     run_columns = st.columns([1, 1, 1])
     with run_columns[1]:
         run = st.button("Submit", type="primary", disabled=not project_id or not has_input, key="bioemu2-run")
     if not project_id:
         st.markdown('<div style="text-align:center;color:#748087;font-size:.82rem;font-style:italic">Select a project to submit.</div>', unsafe_allow_html=True)
-    elif not has_input:
+    elif not has_input and valid_ligand_input:
         missing_text = "Select at least one starting structure." if mode == "propagate" else "Enter at least one protein sequence."
         st.markdown(f'<div style="text-align:center;color:#748087;font-size:.82rem;font-style:italic">{missing_text}</div>', unsafe_allow_html=True)
     if run:
@@ -492,26 +523,29 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                 "num_samples": int(num_samples),
                 "lag_time_ns": float(lag_time_ns),
                 "sampler": sampler,
-                "physicality_filter": physicality_filter,
                 "precision": precision,
-                "matmul_precision": matmul_precision,
-                "batch_size": int(batch_size),
                 "num_steps": int(num_steps) if num_steps else None,
                 "seed": int(seed),
-                "compile_denoiser": bool(compile_denoiser),
-                "job_name": job_name or "bioemu2-sampling",
-                "gpu_device": "all",
+                "job_name": job_name or default_job_name,
+                "gpu_device": "auto" if cuda else "all",
             }
+            if ligand_ccd_overrides:
+                parameters["ligand_ccd_overrides"] = ligand_ccd_overrides
+            if cuda:
+                parameters["use_cached_msa"] = bool(use_cached_msa)
+            else:
+                parameters.update(physicality_filter=physicality_filter, matmul_precision=matmul_precision,
+                                  batch_size=int(batch_size), compile_denoiser=bool(compile_denoiser))
             if source_run_reference:
                 parameters["source_job"] = source_run_reference
                 parameters.pop("structure_paths", None)
             submit(
                 schema,
-                "simulation.bioemu2",
+                schema["workflow"],
                 parameters,
                 project_id,
                 {"prioritize": prioritize},
-                "BioEmu-2",
+                title,
             )
         except (OSError, ValueError, TypeError) as exc:
-            st.error(f"Could not queue BioEmu-2: {exc}")
+            st.error(f"Could not queue {title}: {exc}")

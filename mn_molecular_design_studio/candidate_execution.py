@@ -15,6 +15,8 @@ from functools import cache
 from itertools import islice
 from pathlib import Path
 
+from mn_molecular_design_studio.bioemu2_results import BIOEMU2_NODES
+
 from mn_molecular_design_studio.cache_provenance import file_digest, referenced_files
 from mn_molecular_design_studio.cluster.config import atomic_json
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json, utc_now
@@ -481,7 +483,7 @@ def aggregate(batches, *, stream=False):
     return rows() if stream else list(rows())
 
 
-def collect_ensemble(batch, result, result_path, artifact_paths, job_reference):
+def collect_ensemble(batch, result, result_path, artifact_paths, job_reference, *, workflow="simulation.bioemu2"):
     from mn_molecular_design_studio.bioemu2_results import ensemble_trajectories
 
     trajectories = ensemble_trajectories(artifact_paths)
@@ -490,7 +492,8 @@ def collect_ensemble(batch, result, result_path, artifact_paths, job_reference):
     if type(systems) is not int or systems < 1 or len(trajectories) != systems:
         raise ValueError("BioEmu-2 did not publish one paired trajectory and topology per system.")
     batch["tile_run"] = {
-        "job_reference": job_reference, "workflow": "simulation.bioemu2", "label": "BioEmu-2",
+        "job_reference": job_reference, "workflow": workflow,
+        "label": "BioEmu-2 (CUDA)" if workflow == "simulation.bioemu2_cuda" else "BioEmu-2",
         "metrics": metrics, "trajectory_paths": [path.as_posix() for path in trajectories],
     }
     batch["output_hashes"] = {str(result_path): file_digest(result_path)}
@@ -536,7 +539,9 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
     import time
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import submission_tags
     allow_development = bool(read_json(Path(parent) / 'metadata.json').get('studio_development_mode'))
-    collects_ensembles = node['data']['kind'] == 'tile_bioemu2' and bool(source.get('run_sources'))
+    kind = node['data']['kind']
+    collects_ensembles = kind in BIOEMU2_NODES and bool(source.get('run_sources'))
+    ensemble_workflow = "simulation.bioemu2_cuda" if kind == "tile_bioemu2_cuda" else "simulation.bioemu2"
     if 'batches' not in current:
         current['batches'] = initialize(parent, node, source, params, key, settings,
             make_source=graph._local_source, make_request=graph.node_request, read_rows=graph._absolute_candidates)

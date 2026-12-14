@@ -10,6 +10,9 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
+from mn_molecular_design_studio.bioemu2_structures import (
+    annotate_ligand_entities, parse_ligand_ccd_overrides, read_coordinate_cif, rename_ligand_residues,
+)
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import (
     create_job,
     finish_job,
@@ -25,7 +28,7 @@ Mode = Literal["propagate", "sample-equilibrium", "predict-structure"]
 BIOEMU2_MODES = {
     "sample-equilibrium": ("Equilibrium Sampling", "Sample an ensemble of conformations from protein chain sequences."),
     "predict-structure": ("Structure Prediction", "Predict folded structures from protein chain sequences."),
-    "propagate": ("Propagate Structure", "Sample endpoints at a chosen time lag from a starting structure."),
+    "propagate": ("Propagate Structure", "Sample time-lagged endpoints from a starting protein or protein–ligand complex."),
 }
 Sampler = Literal["edm", "edm_gd", "edm_fk", "edm_fkc"]
 PhysicalityFilter = Literal["high_quality", "high_quality_per_residue", "no_violations", "no_filter"]
@@ -50,13 +53,18 @@ def validate_mode_inputs(mode: str, *, has_structures: bool, protein_count: int)
             raise ValueError("A sequence-defined system can contain at most 26 protein chains.")
 
 
-def _write_propagation_cif(source: Path, destination: Path) -> None:
+def _write_propagation_cif(source: Path, destination: Path, ligand_overrides: dict[str, str] | None = None) -> None:
     import gemmi
 
-    structure = gemmi.read_structure(str(source))
+    if source.suffix.lower() in {".cif", ".mmcif"}:
+        structure = gemmi.make_structure_from_block(read_coordinate_cif(source).sole_block())
+    else:
+        structure = gemmi.read_structure(str(source))
     if len(structure) != 1 or not len(structure[0]):
         raise ValueError("A BioEmu-2 starting structure must contain one coordinate model.")
+    structure.remove_waters()
     structure.setup_entities()
+    rename_ligand_residues(structure, ligand_overrides or {})
     for index, entity in enumerate(structure.entities, start=1):
         entity.name = str(index)
         if entity.entity_type == gemmi.EntityType.Polymer and not entity.full_sequence:
@@ -71,6 +79,7 @@ def _write_propagation_cif(source: Path, destination: Path) -> None:
         sequences = {entity.name: gemmi.one_letter_code(entity.full_sequence) for entity in structure.entities}
         polymers["pdbx_seq_one_letter_code_can"] = [sequences[entity_id] for entity_id in polymers["entity_id"]]
         block.set_mmcif_category("_entity_poly.", polymers)
+    annotate_ligand_entities(structure, block)
     document.write_file(str(destination))
 
 
@@ -168,6 +177,32 @@ def _seed_bioemu2_unpaired_msa_cache(
     }
 
 
+def starting_structures(structure_paths, source_run_dir, candidates_jsonl) -> list[Path]:
+    if source_run_dir is not None or candidates_jsonl is not None:
+        if source_run_dir is None or candidates_jsonl is None or structure_paths:
+            raise ValueError("Select a Run output or explicit structures, with both source paths supplied together.")
+        from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
+        from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+        source_candidates = read_candidates(Path(candidates_jsonl))
+        structure_paths = [resolve_stored_path(c.get("complex_pdb") or c.get("binder_pdb"),
+                                               run_dir=Path(source_run_dir), must_exist=True)
+                           for c in source_candidates]
+        if not structure_paths or any(path is None for path in structure_paths):
+            raise ValueError("Every candidate in the selected Run output must have an available structure for BioEmu-2 propagation.")
+    return [Path(path).expanduser().resolve() for path in structure_paths or []]
+
+
+def _needs_ligand_metadata(source: Path) -> bool:
+    import gemmi
+
+    block = gemmi.cif.read_file(str(source)).sole_block()
+    entity_ids = block.find_values("_entity.id")
+    entity_types = block.find_values("_entity.type")
+    ligands = {entity for entity, kind in zip(entity_ids, entity_types) if kind == "non-polymer"}
+    declared = set(block.find_values("_pdbx_entity_nonpoly.entity_id"))
+    return bool(ligands - declared or (not entity_ids and "HETATM" in block.find_values("_atom_site.group_PDB")))
+
+
 def run_bioemu2(
     mode: Mode = "propagate",
     structure_paths: list[Path] | None = None,
@@ -187,26 +222,17 @@ def run_bioemu2(
     gpu_device: str = "all",
     source_run_dir: Path | None = None,
     candidates_jsonl: Path | None = None,
+    ligand_ccd_overrides: str = "",
 ) -> Path:
     """Sample one or more starting complexes, or a sequence-defined system."""
-    if source_run_dir is not None or candidates_jsonl is not None:
-        if source_run_dir is None or candidates_jsonl is None or structure_paths:
-            raise ValueError("Select a Run output or explicit structures, with both source paths supplied together.")
-        from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
-        from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
-        source_candidates = read_candidates(Path(candidates_jsonl))
-        structure_paths = [resolve_stored_path(c.get("complex_pdb") or c.get("binder_pdb"),
-                                               run_dir=Path(source_run_dir), must_exist=True)
-                           for c in source_candidates]
-        if not structure_paths or any(path is None for path in structure_paths):
-            raise ValueError("Every candidate in the selected Run output must have an available structure for BioEmu-2 propagation.")
-    structures = [Path(path).expanduser().resolve() for path in structure_paths or []]
+    structures = starting_structures(structure_paths, source_run_dir, candidates_jsonl)
     sequences = [str(sequence).strip() for sequence in protein_sequences or [] if str(sequence).strip()]
     if num_samples < 1:
         raise ValueError("Number of samples must be at least one.")
     if cpu_cores < 1:
         raise ValueError("CPU cores must be at least one.")
     validate_mode_inputs(mode, has_structures=bool(structures), protein_count=len(sequences))
+    ligand_overrides = parse_ligand_ccd_overrides(ligand_ccd_overrides, mode)
     if mode == "propagate":
         if not 0 < lag_time_ns <= 1000:
             raise ValueError("BioEmu-2 recommends a propagation lag from above 0 to 1000 ns.")
@@ -226,6 +252,7 @@ def run_bioemu2(
         "protein_sequences": sequences,
         "num_samples": num_samples,
         "lag_time_ns": lag_time_ns,
+        "ligand_ccd_overrides": ligand_ccd_overrides,
         "sampler": sampler,
         "physicality_filter": physicality_filter,
         "precision": precision,
@@ -257,9 +284,10 @@ def run_bioemu2(
             safe_name = "".join(char if char.isalnum() or char in "._-" else "_" for char in source.name)
             destination = input_root / f"complex_{index:03d}_{digest}_{safe_name}"
             shutil.copy2(source, destination)
-            if source.suffix.lower() in {".pdb", ".ent"}:
-                prepared = destination.with_suffix(".cif")
-                _write_propagation_cif(destination, prepared)
+            pdb_input = source.suffix.lower() in {".pdb", ".ent"}
+            if pdb_input or ligand_overrides or _needs_ligand_metadata(destination):
+                prepared = destination.with_suffix(".cif") if pdb_input else destination.with_name(destination.stem + "_prepared.cif")
+                _write_propagation_cif(destination, prepared, ligand_overrides)
                 destination = prepared
             staged_structures.append(destination.relative_to(job.run_dir).as_posix())
 
@@ -287,6 +315,8 @@ def run_bioemu2(
         cache_dir.mkdir(parents=True, exist_ok=True)
         bioemu_msa_cache_dir = reference_root() / "bioemu2" / "colabfold_msa"
         bioemu_msa_cache_dir.mkdir(parents=True, exist_ok=True)
+        ccd_cache = reference_root() / "bioemu2" / "ccd"
+        ccd_cache.mkdir(parents=True, exist_ok=True)
         msa_cache_summary = _seed_bioemu2_unpaired_msa_cache(
             sequences if mode in {"sample-equilibrium", "predict-structure"} else [],
             cache_dir=bioemu_msa_cache_dir,
@@ -312,10 +342,12 @@ def run_bioemu2(
             extra_mounts=[
                 (cache_dir, "/cache/huggingface", False),
                 (bioemu_msa_cache_dir, "/cache/bioemu2_msa", False),
+                (ccd_cache, "/cache/bioemu2_ccd", False),
             ],
             environment={
                 "HF_HOME": "/cache/huggingface",
                 "HF_HUB_CACHE": "/cache/huggingface/hub",
+                "BIOEMU2_CCD_CACHE": "/cache/bioemu2_ccd",
                 "BIOEMU2_MSA_CACHE": "/cache/bioemu2_msa",
                 "OMP_NUM_THREADS": str(cpu_cores),
             },
@@ -324,6 +356,12 @@ def run_bioemu2(
         success = return_code == 0 and summary_path.is_file()
         if success:
             summary = json.loads(summary_path.read_text())
+            if structures:
+                for topology in output_root.glob("*/topology.cif"):
+                    document = read_coordinate_cif(topology)
+                    staged_topology = topology.with_suffix(".cif.tmp")
+                    document.write_file(str(staged_topology))
+                    staged_topology.replace(topology)
             total_systems = len(summary.get("records", []))
             finish_job(
                 job.run_dir,

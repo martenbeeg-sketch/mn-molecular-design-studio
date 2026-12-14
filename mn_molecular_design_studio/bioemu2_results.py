@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import Any
 
 
-BIOEMU2_JOB_TOOLS = {"bioemu2", "bioemu2_sampling"}
+BIOEMU2_JOB_TOOLS = {"bioemu2", "bioemu2_sampling", "bioemu2_cuda", "bioemu2_cuda_sampling"}
+BIOEMU2_WORKFLOWS = {"simulation.bioemu2", "simulation.bioemu2_cuda"}
+BIOEMU2_NODES = {"tile_bioemu2", "tile_bioemu2_cuda"}
 
 
 def ensemble_trajectories(artifact_paths):

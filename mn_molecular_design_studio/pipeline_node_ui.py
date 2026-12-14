@@ -8,6 +8,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
+
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
@@ -687,7 +689,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         managed = {"mode", "structure_paths", "source_run_dir", "candidates_jsonl", "prepare_ligands",
                    "ligand_params_files", "repeats"}
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
-    if tile.workflow == "simulation.bioemu2":
+    if tile.workflow in BIOEMU2_WORKFLOWS:
         from mn_molecular_design_studio.bioemu2_ui import render_pipeline_inputs
 
         values, ready = render_pipeline_inputs(settings, connected="candidates_jsonl" in sources,

@@ -126,7 +126,7 @@ render_capabilities('cap', lambda _: None)
     assert "Build Amber topology and coordinates" in app.text[0].value
     assert 'data-engine="tile_md_openmm"' not in app.text[0].value
     app.selectbox(key="cap-capability").set_value("Conformational sampling").run()
-    assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == ["BioEmu-2"] * 3
+    assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == ["BioEmu-2"] * 3 + ["BioEmu-2 (CUDA)"] * 3
     app.selectbox(key="cap-capability").set_value("Analysis & validation").run()
     assert app.selectbox(key="cap-analysis-task").value == "Protein design evaluation"
     assert 'data-engine="tile_binderscope"' in app.text[0].value
@@ -141,7 +141,7 @@ render_capabilities('cap', lambda _: None)
     assert "radius of gyration" in app.text[0].value
     app.selectbox(key="cap-analysis-task").set_value("Combine, filter & rank candidates").run()
     assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == [
-        "candidate_merge", "candidate_analyzer", "filter", "shared_filter", "candidate_rank",
+        "refold_select", "candidate_merge", "candidate_analyzer", "filter", "shared_filter", "candidate_rank",
     ]
     assert "Pass, Fail, or Unresolved" in app.text[0].value
     assert "binder acceptance profile" in app.text[0].value
@@ -165,13 +165,14 @@ def test_amber_preparation_can_feed_simulation_and_trajectory_analysis(kind):
 @pytest.mark.parametrize("mode,project_designs", [
     ("sample-equilibrium", False), ("predict-structure", False), ("propagate", True), ("propagate", False),
 ])
-def test_bioemu2_mode_cells_open_mode_specific_drafts(monkeypatch, mode, project_designs):
+@pytest.mark.parametrize("engine, kind", [("BioEmu-2", "tile_bioemu2"), ("BioEmu-2 (CUDA)", "tile_bioemu2_cuda")])
+def test_bioemu2_mode_cells_open_mode_specific_drafts(monkeypatch, mode, project_designs, engine, kind):
     from streamlit.testing.v1 import AppTest
     from mn_molecular_design_studio import design_capabilities_ui
 
     def click_mode(*, data, **_):
         assert all(f'data-output="{value}"' in data for value in ("sample-equilibrium", "predict-structure", "propagate"))
-        return {"choose": ["BioEmu-2", mode]}
+        return {"choose": [engine, mode]}
 
     monkeypatch.setattr(design_capabilities_ui, "_matrix", click_mode)
     app = AppTest.from_string("""
@@ -184,11 +185,11 @@ if 'cap-graph' not in st.session_state:
     app.session_state["cap-capability"] = "Conformational sampling"
     app.run()
     if project_designs:
-        app.selectbox(key=f"cap-bioemu2-{mode}-source").set_value("project_design_source").run()
-    app.button(key=f"cap-bioemu2-{mode}-create-pipeline").click().run()
+        app.selectbox(key=f"cap-{kind}-{mode}-source").set_value("project_design_source").run()
+    app.button(key=f"cap-{kind}-{mode}-create-pipeline").click().run()
     assert not app.exception
     draft = app.session_state["cap-graph"]
-    expected = ["project_design_source", "tile_bioemu2", "results"] if project_designs else ["tile_bioemu2", "results"]
+    expected = ["project_design_source", kind, "results"] if project_designs else [kind, "results"]
     assert [node["data"]["kind"] for node in draft["nodes"]] == expected
     assert draft["nodes"][-2]["data"]["params"]["workflow_parameters"]["mode"] == mode
     graph.validate_graph(draft)

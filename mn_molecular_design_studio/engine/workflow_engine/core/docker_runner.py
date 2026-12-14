@@ -88,6 +88,7 @@ def run_docker_job(
     environment: Mapping[str, str] | None = None,
     use_host_user: bool = False,
     working_dir: str | None = None,
+    append_logs: bool = False,
 ) -> int:
     command = build_docker_command(
         manifest,
@@ -101,7 +102,8 @@ def run_docker_job(
     )
     write_json(run_dir / "command.json", {"mode": "docker", "command": command, "image": manifest.get("image")})
     update_status(run_dir, "running")
-    with (run_dir / "stdout.log").open("w") as stdout, (run_dir / "stderr.log").open("w") as stderr:
+    mode = "a" if append_logs else "w"
+    with (run_dir / "stdout.log").open(mode) as stdout, (run_dir / "stderr.log").open(mode) as stderr:
         with execution_phase(run_dir, "docker_command") as timing:
             from mn_molecular_design_studio.native_execution import record_process
             proc = record_process(run_dir, command, native_invocations=None,
