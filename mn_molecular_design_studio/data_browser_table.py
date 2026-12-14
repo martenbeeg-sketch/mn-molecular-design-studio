@@ -262,11 +262,8 @@ def table_csv(rows):
     columns = table_columns(rows)
     writer = csv.writer(output)
 
-    def safe(value):
-        if isinstance(value, str) and (value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n"))):
-            return "'" + value
-        return value
+    from mn_molecular_design_studio.csv_export import spreadsheet_cell
 
-    writer.writerow([safe(column) for column in columns])
-    writer.writerows([safe(row.get(column)) for column in columns] for row in rows)
+    writer.writerow([spreadsheet_cell(column) for column in columns])
+    writer.writerows([spreadsheet_cell(row.get(column)) for column in columns] for row in rows)
     return output.getvalue().encode("utf-8-sig")

@@ -15,7 +15,7 @@ import os
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -722,6 +722,40 @@ def update_job_project(run_dir: str | Path) -> None:
     _upsert(selected_root, selected_run, refresh_artifacts=False)
 
 
+def publish_job_status(run_dir: Path, metadata: dict) -> None:
+    """Make a worker transition visible without waiting for the next tree scan.
+
+    Only touch an existing Studio entry. Leave file timestamps alone so the
+    scanner still picks up new results, artifacts and changes to ownership.
+    """
+    try:
+        if not (run_dir / "molecular_design_studio.json").is_file():
+            return
+        root = _results_root()
+        run = run_dir.resolve()
+        path = catalog_path()
+        if run.parent.parent != root or not path.is_file():
+            return
+        status = metadata["status"]
+        success = False if status in {"failed", "cancelled"} else None
+        if status == "completed":
+            success, _ = _read_result_index_fields(run / "result.json")
+            if success is False:
+                status = "failed"
+        # A busy index must never hold a worker up for the normal 20 s timeout.
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0.1)) as db, db:
+            db.execute(
+                "UPDATE jobs SET status=?, success=?, updated_at=?, completed_at=?, "
+                "current_phase=?, warning=?, warning_level=? "
+                "WHERE storage_root_id=? AND task_group=? AND run_id=?",
+                (status, success, metadata.get("updated_at") or "", metadata.get("completed_at") or "",
+                 metadata.get("current_phase") or "", metadata.get("warning") or "",
+                 metadata.get("warning_level") or "", _root_id(root), run.parent.name, run.name),
+            )
+    except (OSError, sqlite3.Error):
+        _LOG.warning("Could not publish job status for %s. The next scan will retry.", run_dir, exc_info=True)
+
+
 def _search_expression(query: str) -> str | None:
     tokens = re.findall(r"[\w]+", query, flags=re.UNICODE)
     return " AND ".join(f'"{token}"*' for token in tokens) or None
@@ -774,6 +808,7 @@ def search_jobs(
     sort_by: str = "created_desc",
     cursor: str | None = None,
     include_hidden: bool = False,
+    include_status_counts: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(query, str):
         raise ValueError("query must be a string")
@@ -781,6 +816,50 @@ def search_jobs(
         raise ValueError("limit must be between 1 and 1000")
     if type(offset) is not int or offset < 0:
         raise ValueError("offset must be a non-negative integer")
+    if cursor is not None:
+        try:
+            cursor_offset = int(cursor)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("cursor must be a non-negative offset returned by this endpoint") from exc
+        if cursor_offset < 0:
+            raise ValueError("cursor must be a non-negative offset returned by this endpoint")
+        offset = cursor_offset
+    with _job_selection(
+        query=query, statuses=statuses, tools=tools, task_group=task_group, owner_id=owner_id,
+        project_id=project_id, access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids,
+        access_admin=access_admin, upstream_task_group=upstream_task_group, upstream_run_id=upstream_run_id,
+        sort_by=sort_by, include_hidden=include_hidden, include_status_counts=include_status_counts,
+        limit=limit, offset=offset,
+    ) as (root, selected, total, counts):
+        rows = selected.fetchall()
+    items = [_catalog_item(row, root) for row in rows]
+    return {
+        "items": items,
+        "total": total,
+        "next_cursor": str(offset + limit) if offset + limit < total else None,
+        **({"status_counts": counts} if include_status_counts else {}),
+    }
+
+
+def iter_jobs_for_export(
+    *, query="", statuses=None, tools=None, project_id=None, sort_by="created_desc",
+    access_owner_id=None, accessible_project_ids=None, access_admin=False,
+) -> Iterator[dict[str, Any]]:
+    """Stream matching jobs in one SQLite snapshot, even during concurrent updates."""
+    with _job_selection(
+        query=query, statuses=statuses, tools=tools, project_id=project_id, sort_by=sort_by,
+        access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids, access_admin=access_admin,
+    ) as (root, selected, _, _):
+        for row in selected:
+            yield _catalog_item(row, root)
+
+
+@contextmanager
+def _job_selection(
+    *, query, statuses, tools, project_id, sort_by, access_owner_id, accessible_project_ids, access_admin,
+    task_group=None, owner_id=None, upstream_task_group=None, upstream_run_id=None,
+    include_hidden=False, include_status_counts=False, limit=None, offset=0,
+):
     order_by = {
         "created_desc": "j.created_at DESC, j.run_id DESC",
         "active_desc": (
@@ -803,14 +882,6 @@ def search_jobs(
     }.get(sort_by)
     if order_by is None:
         raise ValueError("sort_by must be created_desc, active_desc, finished_desc, name_asc, or status_asc")
-    if cursor is not None:
-        try:
-            cursor_offset = int(cursor)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("cursor must be a non-negative offset returned by this endpoint") from exc
-        if cursor_offset < 0:
-            raise ValueError("cursor must be a non-negative offset returned by this endpoint")
-        offset = cursor_offset
     root = _results_root()
     _reconcile_for_read(root)
     clauses = ["j.storage_root_id=?"]
@@ -855,63 +926,64 @@ def search_jobs(
         clauses.append("j.id IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)")
         params.append(expression)
     where = " AND ".join(clauses)
-    try:
-        with _connection() as connection:
-            total = int(connection.execute("SELECT count(*) FROM jobs j WHERE " + where, params).fetchone()[0])
-            rows = connection.execute(
-                "SELECT j.* FROM jobs j WHERE " + where
-                + " ORDER BY " + order_by + " LIMIT ? OFFSET ?",
-                [*params, limit, offset],
-            ).fetchall()
-    except sqlite3.OperationalError as exc:
-        if "jobs_fts" not in str(exc):
-            raise
-        like_clauses = clauses[:-1] + [
-            "lower(j.campaign_name || ' ' || j.tool || ' ' || j.job_type || ' ' || j.job_code || ' ' "
-            "|| j.run_id || ' ' || j.task_group || ' ' || j.status) LIKE ?"
-        ]
-        like_params = params[:-1] + [f"%{query.casefold()}%"]
-        where = " AND ".join(like_clauses)
-        with _connection() as connection:
-            total = int(connection.execute("SELECT count(*) FROM jobs j WHERE " + where, like_params).fetchone()[0])
-            rows = connection.execute(
-                "SELECT j.* FROM jobs j WHERE " + where
-                + " ORDER BY " + order_by + " LIMIT ? OFFSET ?",
-                [*like_params, limit, offset],
-            ).fetchall()
-    items = []
-    for row in rows:
-        item = dict(row)
-        item.update(json.loads(item.pop("run_identity_json", "{}")))
-        item["run_dir"] = str((root / item.pop("run_relative_path")).resolve())
-        item["success"] = None if item["success"] is None else bool(item["success"])
-        item["hidden"] = bool(item["hidden"])
-        item["capacity_parent"] = bool(item["capacity_parent"])
-        if item.get("job_type") in {"library_preparation", "library_centroids"}:
-            # Keep the distributed-library worker details in the compact
-            # catalog response without adding their operational metrics to
-            # the SQLite index schema.
-            run_dir = Path(item["run_dir"])
-            metadata = _read_json(run_dir / "metadata.json")
-            input_payload = _read_json(run_dir / "input.json")
-            input_params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
-            result_payload = _read_json(run_dir / "result.json")
-            result_metrics = result_payload.get("metrics") if isinstance(result_payload.get("metrics"), dict) else {}
-            worker_metrics = result_metrics.get("workers") if isinstance(result_metrics.get("workers"), list) else []
-            item["campaign_name"] = item.get("campaign_name") or str(input_params.get("library_name") or "")
-            item["worker_plan"] = metadata.get("worker_plan") if isinstance(metadata.get("worker_plan"), list) else []
-            item["metrics"] = {"workers": worker_metrics} if worker_metrics else {}
-        display_tool_params = {}
-        if item["tool"] == "ligandmpnn":
-            input_payload = _read_json(Path(item["run_dir"]) / "input.json")
-            display_tool_params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
-        item["display_tool"] = job_display_tool(item["tool"], display_tool_params)
-        items.append(item)
-    return {
-        "items": items,
-        "total": total,
-        "next_cursor": str(offset + limit) if offset + limit < total else None,
-    }
+
+    def select(condition, parameters):
+        counts, total = {}, None
+        if include_status_counts:
+            counts = dict(connection.execute(
+                "SELECT coalesce(nullif(lower(j.status),''),'unknown') AS state, count(*) FROM jobs j WHERE "
+                + condition + " GROUP BY state", parameters))
+            total = sum(counts.values())
+        elif limit is not None:
+            total = int(connection.execute("SELECT count(*) FROM jobs j WHERE " + condition, parameters).fetchone()[0])
+        sql = "SELECT j.* FROM jobs j WHERE " + condition + " ORDER BY " + order_by + ", j.id DESC"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            parameters = [*parameters, limit, offset]
+        return root, connection.execute(sql, parameters), total, counts
+
+    with _connection() as connection:
+        connection.execute("BEGIN")
+        try:
+            selection = select(where, params)
+        except sqlite3.OperationalError as exc:
+            if not expression or "jobs_fts" not in str(exc):
+                raise
+            like_clauses = clauses[:-1] + [
+                "lower(j.campaign_name || ' ' || j.tool || ' ' || j.job_type || ' ' || j.job_code || ' ' "
+                "|| j.run_id || ' ' || j.task_group || ' ' || j.status) LIKE ?"
+            ]
+            selection = select(" AND ".join(like_clauses), params[:-1] + [f"%{query.casefold()}%"])
+        yield selection
+
+
+def _catalog_item(row, root):
+    item = dict(row)
+    item.update(json.loads(item.pop("run_identity_json", "{}")))
+    item["run_dir"] = str((root / item.pop("run_relative_path")).resolve())
+    item["success"] = None if item["success"] is None else bool(item["success"])
+    item["hidden"] = bool(item["hidden"])
+    item["capacity_parent"] = bool(item["capacity_parent"])
+    if item.get("job_type") in {"library_preparation", "library_centroids"}:
+        # Keep the distributed-library worker details in the compact
+        # catalog response without adding their operational metrics to
+        # the SQLite index schema.
+        run_dir = Path(item["run_dir"])
+        metadata = _read_json(run_dir / "metadata.json")
+        input_payload = _read_json(run_dir / "input.json")
+        input_params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
+        result_payload = _read_json(run_dir / "result.json")
+        result_metrics = result_payload.get("metrics") if isinstance(result_payload.get("metrics"), dict) else {}
+        worker_metrics = result_metrics.get("workers") if isinstance(result_metrics.get("workers"), list) else []
+        item["campaign_name"] = item.get("campaign_name") or str(input_params.get("library_name") or "")
+        item["worker_plan"] = metadata.get("worker_plan") if isinstance(metadata.get("worker_plan"), list) else []
+        item["metrics"] = {"workers": worker_metrics} if worker_metrics else {}
+    display_tool_params = {}
+    if item["tool"] == "ligandmpnn":
+        input_payload = _read_json(Path(item["run_dir"]) / "input.json")
+        display_tool_params = input_payload.get("params") if isinstance(input_payload.get("params"), dict) else {}
+    item["display_tool"] = job_display_tool(item["tool"], display_tool_params)
+    return item
 
 
 def job_list_facets(
@@ -1018,19 +1090,18 @@ def job_artifacts(task_group: str, run_id: str) -> list[dict[str, Any]]:
             (_root_id(root), task_group, run_id),
         ).fetchall()
         job = connection.execute(
-            "SELECT run_relative_path FROM jobs WHERE storage_root_id=? AND task_group=? AND run_id=?",
+            "SELECT run_relative_path, result_mtime_ns FROM jobs WHERE storage_root_id=? AND task_group=? AND run_id=?",
             (_root_id(root), task_group, run_id),
         ).fetchone()
-    # Runs imported from archives or copied into the results directory after
-    # their first catalog scan can have a job row but no artifact rows. Rebuild
-    # that run's artifact index lazily so its files remain discoverable.
-    if not rows and job:
+    # A worker may have finished since the last scan. Refresh this run only
+    # when opening its files, including runs indexed before any files existed.
+    if job:
         run_dir = (root / str(job["run_relative_path"])).resolve()
         try:
             run_dir.relative_to(root)
         except ValueError:
             return []
-        if run_dir.is_dir():
+        if run_dir.is_dir() and (not rows or _mtime(run_dir / "result.json") != job["result_mtime_ns"]):
             _upsert(root, run_dir, refresh_artifacts=True)
             with _connection() as connection:
                 rows = connection.execute(

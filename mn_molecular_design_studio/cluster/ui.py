@@ -329,6 +329,38 @@ def _campaign_group_status(members):
     return status, progress
 
 
+def _entry_status(entry):
+    if entry["kind"] == "campaign":
+        members = entry["members"]
+        return _campaign_group_status(_grouped_pipeline_roots(members) or members)[0]
+    row = entry.get("root") or entry["row"]
+    return str(row.get("status") or "unknown").replace("_", " ").title()
+
+
+
+def _run_summary_csv(entries, projects, *, stale):
+    """Keep the same grouping and ordering as the listing, across all pages."""
+    from mn_molecular_design_studio.data_browser_table import table_csv
+
+    records = []
+    for entry in entries:
+        row = entry.get("root") or entry["row"]
+        members = entry.get("members") or [row]
+        records.append({
+            "Run": config.display_text(entry.get("label") or row.get("campaign_name") or row.get("tool") or "Job"),
+            "Project": projects.get(row.get("project_id"), ""),
+            "Status": _entry_status(entry),
+            "Created": row.get("created_at"),
+            "Kind": entry["kind"],
+            "Jobs": len(members),
+            "Job references": " | ".join(_results_job_reference(member) for member in members),
+            "Workstations": " | ".join(sorted({str(member["node_id"]) for member in members if member.get("node_id")})),
+            "Snapshot": "Last synchronized" if stale else "Loaded",
+        })
+    return table_csv(records)
+
+
+
 def _campaign_wall_elapsed(members, *, now=None):
     """Return wall-clock duration for grouped jobs, never a sum of parallel runtimes."""
     def parse(value):
@@ -2462,6 +2494,10 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if campaign_count:
         caption += f" {campaign_count} result collection{'s' if campaign_count != 1 else ''}."
     st.caption(caption)
+    if display_entries:
+        st.download_button("Run summary CSV", lambda: _run_summary_csv(display_entries, project_names, stale=stale),
+                           file_name="run-summary.csv", mime="text/csv", key="cluster-results-summary-csv",
+                           on_click="ignore", help="Download all matching runs across pages, including job references.")
     page_size_col, page_col, range_col = st.columns([0.24, 0.24, 0.52], vertical_alignment="bottom")
     page_size = page_size_col.selectbox("Entries per page", [25, 50, 100], index=1, key="cluster-results-page-size")
     page_size_key = "cluster-results-page-size-last"

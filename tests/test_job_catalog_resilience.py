@@ -157,3 +157,61 @@ def test_indexed_search_returns_while_catalog_refresh_runs_in_background(tmp_pat
                 if root_key not in job_catalog._RECONCILE_SCHEDULED:
                     break
             time.sleep(0.01)
+
+
+def test_worker_transitions_visible_before_scan_without_hiding_new_artifacts(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+
+    root = tmp_path / "runs"
+    run = root / "campaign" / "sample"
+    _write_json(run / "metadata.json", {"status": "queued", "task_group": "campaign"})
+    _write_json(run / "molecular_design_studio.json", {"studio_owner_id": "owner"})
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(root))
+    monkeypatch.setattr(job_catalog, "catalog_path", lambda: tmp_path / "catalog.sqlite3")
+    monkeypatch.setattr(job_catalog, "_SCHEMA_READY_PATH", None)
+    monkeypatch.setattr(job_catalog, "_reconcile_for_read", lambda root: None)
+    job_catalog._upsert(root, run, refresh_artifacts=True)
+
+    def state():
+        page = job_catalog.search_jobs(access_owner_id="owner", include_status_counts=True)
+        assert page["status_counts"] == {page["items"][0]["status"]: 1}
+        return page["items"][0]["status"]
+
+    assert state() == "queued"
+    jobs.update_status(run, "running")
+    assert state() == "running"
+    _write_json(run / "result.json", {"success": False})
+    jobs.update_status(run, "failed")
+    assert state() == "failed"
+    # A worker reporting completion cannot override a failed result.
+    jobs.update_status(run, "completed", artifact_validation={"status": "complete"})
+    assert state() == "failed"
+    jobs.prepare_job_for_resume(run)
+    assert state() == "queued"
+    _write_json(run / "artifacts" / "saved.json", {"rows": [0]})
+    _write_json(run / "result.json", {"success": True})
+    jobs.update_status(run, "completed", artifact_validation={"status": "complete"})
+    assert state() == "completed"
+    assert job_catalog.search_jobs(access_owner_id="outsider")["total"] == 0
+    assert "saved.json" in {item["name"] for item in job_catalog.job_artifacts("campaign", run.name)}
+
+
+def test_publishing_status_is_optional_and_cannot_update_a_different_root(tmp_path, monkeypatch):
+    run = tmp_path / "runs" / "sample" / "local"
+    _write_json(run / "metadata.json", {"status": "queued"})
+    _write_json(run / "molecular_design_studio.json", {})
+    monkeypatch.setattr(job_catalog, "_results_root", lambda: tmp_path / "runs")
+    path = tmp_path / "catalog.sqlite3"
+    monkeypatch.setattr(job_catalog, "catalog_path", lambda: path)
+    monkeypatch.setattr(job_catalog, "_SCHEMA_READY_PATH", None)
+    job_catalog.publish_job_status(run, {"status": "failed"})
+    assert not path.exists()
+    job_catalog._upsert(tmp_path / "runs", run, refresh_artifacts=False)
+    other = tmp_path / "other" / "sample" / "local"
+    _write_json(other / "molecular_design_studio.json", {})
+    job_catalog.publish_job_status(other, {"status": "failed"})
+    with job_catalog._connection() as db:
+        assert db.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
+        db.execute("BEGIN IMMEDIATE")
+        job_catalog.publish_job_status(run, {"status": "failed"})
+        assert db.execute("SELECT status FROM jobs").fetchone()[0] == "queued"

@@ -373,14 +373,18 @@ if os.environ.get("MDS_ANALYSIS_WORKSPACE") == "1":
     st.session_state.setdefault("page", "Data Browser")
 
 
+def _job_access_scope():
+    return {
+        "access_owner_id": str(CURRENT_USER["id"]),
+        "accessible_project_ids": accessible_project_ids(CURRENT_USER),
+        "access_admin": CURRENT_USER.get("role") == "admin",
+    }
+
+
+
 def search_jobs(**kwargs):
     """Search only rows this signed-in user may access (admins can see all)."""
-    return _catalog_search_jobs(
-        access_owner_id=str(CURRENT_USER["id"]),
-        accessible_project_ids=accessible_project_ids(CURRENT_USER),
-        access_admin=CURRENT_USER.get("role") == "admin",
-        **kwargs,
-    )
+    return _catalog_search_jobs(**_job_access_scope(), **kwargs)
 
 
 def job_list_facets() -> dict[str, list[str]]:
@@ -4228,7 +4232,9 @@ def _job_runtime_timestamps(row: dict) -> dict[str, object]:
         key: row.get(key)
         for key in ("worker_started_at", "queue_wait_started_at", "completed_at")
     }
-    if all(value for value in timestamps.values()):
+    # The catalog indexes all three fields together. A missing phase is
+    # normal for a completed run. Only read files for legacy or partial rows.
+    if all(timestamps.values()) or (row.get("metadata_mtime_ns") and timestamps.keys() <= row.keys()):
         return timestamps
 
     raw_run_dir = row.get("run_dir")
@@ -4313,28 +4319,29 @@ def _job_elapsed_since(row: dict) -> str:
     return f"{prefix} {parsed.astimezone().strftime('%d %b %H:%M')}"
 
 
-def _jobs_csv(rows: list[dict]) -> bytes:
+def _jobs_csv(rows) -> tuple[bytes, int]:
+    from mn_molecular_design_studio.csv_export import spreadsheet_cell
     stream = io.StringIO(newline="")
     fields = ("Job name", "Project", "Tool", "Pipeline", "Job code", "Status", "Submitted", "Time elapsed", "Stage", "Run ID")
     writer = csv.DictWriter(stream, fieldnames=fields)
     writer.writeheader()
     project_names = {str(project["id"]): str(project["name"]) for project in _studio_projects()}
-    for row in rows:
-        writer.writerow(
-            {
-                "Job name": row.get("campaign_name") or row.get("tool") or row.get("job_type") or "Job",
-                "Project": project_names.get(str(row.get("project_id") or ""), ""),
-                "Tool": display_tool_label(row),
-                "Pipeline": row.get("pipeline_name") or "—",
-                "Job code": row.get("job_code", ""),
-                "Status": row.get("status", "unknown").title(),
-                "Submitted": _job_submitted_label(row.get("created_at")),
-                "Time elapsed": _job_elapsed_label(row),
-                "Stage": row.get("current_phase") or row.get("current_engine") or "—",
-                "Run ID": row.get("run_id", ""),
-            }
-        )
-    return stream.getvalue().encode("utf-8-sig")
+    count = 0
+    for count, row in enumerate(rows, start=1):
+        values = {
+            "Job name": row.get("campaign_name") or row.get("tool") or row.get("job_type") or "Job",
+            "Project": project_names.get(str(row.get("project_id") or ""), ""),
+            "Tool": display_tool_label(row),
+            "Pipeline": row.get("pipeline_name") or "—",
+            "Job code": row.get("job_code", ""),
+            "Status": row.get("status", "unknown").title(),
+            "Submitted": _job_submitted_label(row.get("created_at")),
+            "Time elapsed": _job_elapsed_label(row),
+            "Stage": row.get("current_phase") or row.get("current_engine") or "—",
+            "Run ID": row.get("run_id", ""),
+        }
+        writer.writerow({key: spreadsheet_cell(value) for key, value in values.items()})
+    return stream.getvalue().encode("utf-8-sig"), count
 
 
 def _navigate_to_local_job_details(reference: str) -> None:
@@ -4367,7 +4374,8 @@ def _render_runs() -> None:
 
     refresh_col, search_col, project_col, status_col, filter_col = st.columns([0.06, 0.34, 0.22, 0.2, 0.18], vertical_alignment="bottom")
     if refresh_col.button("", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
-        st.rerun()
+        st.session_state.pop("results-export-data", None)
+        st.session_state.pop("results-export-count", None)
     query = search_col.text_input(
         "Search jobs",
         placeholder="Search job name, workflow, or job ID…",
@@ -4441,7 +4449,9 @@ def _render_runs() -> None:
         key="results-sort-by-v2",
     )
     page_size = page_size_col.selectbox("Rows per page", [10, 25, 50], index=0, key="results-page-size")
-    filters_key = (query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), selected_project_id, page_size)
+    scope = _job_access_scope()
+    filters_key = (scope["access_owner_id"], scope["access_admin"], tuple(sorted(scope["accessible_project_ids"])),
+                   query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), selected_project_id, page_size)
     if st.session_state.get("results-filter-state") != filters_key:
         st.session_state["results-filter-state"] = filters_key
         st.session_state["results-page"] = 0
@@ -4467,6 +4477,7 @@ def _render_runs() -> None:
             limit=page_size,
             offset=offset,
             sort_by=sort_by,
+            include_status_counts=True,
         )
     except Exception as exc:
         st.error(f"Could not search jobs: {exc}")
@@ -4486,6 +4497,7 @@ def _render_runs() -> None:
             limit=page_size,
             offset=offset,
             sort_by=sort_by,
+            include_status_counts=True,
         )
         page_rows = result_page["items"]
 
@@ -4497,24 +4509,19 @@ def _render_runs() -> None:
         use_container_width=True,
         key="results-export-prepare",
     ):
-        export_rows: list[dict] = []
-        export_offset = 0
-        while export_offset < total_jobs:
-            export_page = search_jobs(
-                query=query,
-                statuses=chosen_statuses,
-                tools=chosen_tools,
-                project_id=selected_project_id,
-                limit=1000,
-                offset=export_offset,
-                sort_by=sort_by,
-            )
-            if not export_page["items"]:
-                break
-            export_rows.extend(export_page["items"])
-            export_offset += len(export_page["items"])
-        st.session_state["results-export-data"] = _jobs_csv(export_rows)
-        st.session_state["results-export-count"] = len(export_rows)
+        from mn_molecular_design_studio.job_catalog import iter_jobs_for_export
+        st.session_state.pop("results-export-data", None)
+        st.session_state.pop("results-export-count", None)
+        try:
+            with st.spinner("Preparing all matching jobs…"):
+                data, count = _jobs_csv(iter_jobs_for_export(
+                    query=query, statuses=chosen_statuses, tools=chosen_tools, project_id=selected_project_id,
+                    sort_by=sort_by, **scope,
+                ))
+            st.session_state["results-export-data"] = data
+            st.session_state["results-export-count"] = count
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            st.error(f"Could not prepare job export. {exc}")
     export_data = st.session_state.get("results-export-data")
     if export_data:
         action_col.download_button(
@@ -4546,7 +4553,10 @@ def _render_runs() -> None:
             key="results-visible-columns",
             label_visibility="collapsed",
         )
-    count_col.caption(f"{total_jobs} job{'s' if total_jobs != 1 else ''}")
+    count_col.caption(f"{total_jobs:,} job{'s' if total_jobs != 1 else ''}")
+    if counts := result_page.get("status_counts"):
+        st.caption(" · ".join(f"{status.replace('_', ' ').title()} {count:,}"
+                             for status, count in sorted(counts.items())))
 
     if not total_jobs:
         if facets["tools"]:

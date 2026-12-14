@@ -17,6 +17,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.gpu import gpu_queue
 from mn_molecular_design_studio.engine.workflow_engine.core.job_identity import job_display_tool, job_name, job_tool
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_managed_paths, store_managed_paths
 from mn_molecular_design_studio.engine.workflow_engine.runtime import runs_root
+from mn_molecular_design_studio.job_catalog import publish_job_status
 
 
 ACTIVE_STATUSES = {"queued", "running", "preparing"}
@@ -639,6 +640,7 @@ def update_status(run_dir: Path, status: str, *, artifact_validation: dict | Non
     write_json(run_dir / "metadata.json", metadata)
     if status in {"completed", "failed", "cancelled", *PAUSED_STATUSES}:
         _release_resource_lock(run_dir)
+    publish_job_status(run_dir, metadata)
 
 
 def finish_job(run_dir: Path, success: bool, result: dict) -> None:
@@ -853,6 +855,7 @@ def _stop_single_job(run_dir: Path, reason: str) -> None:
         }
     )
     write_json(run_dir / "result.json", result)
+    publish_job_status(run_dir, metadata)
 
 
 def pause_job(run_dir: Path, reason: str = "") -> None:
@@ -881,6 +884,7 @@ def pause_job(run_dir: Path, reason: str = "") -> None:
         if reason:
             result["pause_reason"] = reason
         write_json(run_dir / "result.json", result)
+    publish_job_status(run_dir, metadata)
 
 
 def prepare_job_for_resume(run_dir: Path) -> None:
@@ -906,6 +910,7 @@ def prepare_job_for_resume(run_dir: Path) -> None:
         result.pop("worker_error", None)
         result.pop("worker_exception_type", None)
         write_json(run_dir / "result.json", result)
+    publish_job_status(run_dir, metadata)
 
 
 def set_job_resume_gpu(run_dir: Path, gpu_device: object | None) -> None:
