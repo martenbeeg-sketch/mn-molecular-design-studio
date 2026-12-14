@@ -9243,6 +9243,8 @@ def _render_settings() -> None:
     st.title("Settings")
     settings = load_settings(STUDIO_WORKSPACE)
     st.subheader("Tool catalog")
+    from mn_molecular_design_studio.catalog_comparison import render as render_catalog_comparison
+    render_catalog_comparison(CURRENT_USER)
     st.caption(
         "New and Modified include tools added or materially changed within this period. "
         "This duration preference is stored on this computer."
