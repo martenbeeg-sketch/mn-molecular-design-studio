@@ -1818,7 +1818,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph)
         return
     if not opened_template:
-        migrated_graph = migrate_template_graph(current_graph)
+        from mn_molecular_design_studio.pipeline_graph import upgrade_benchmark_refold_selection
+
+        migrated_graph = upgrade_benchmark_refold_selection(migrate_template_graph(current_graph))
         if migrated_graph is not current_graph:
             _activate_graph(prefix, migrated_graph, _draft_revision(prefix, current_graph))
 

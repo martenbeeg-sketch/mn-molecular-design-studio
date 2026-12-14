@@ -81,6 +81,7 @@ _ANALYSIS_TASKS = {
         "md_analysis": "Measure motion, radius of gyration, and protein–ligand interactions across trajectory frames",
     },
     _CANDIDATE_SELECTION_TASK: {
+        "refold_select": "Send the best-ranked structure per prediction input to analysis and acceptance.",
         "candidate_merge": "Combine design lists for the same target and keep each design's source.",
         "candidate_analyzer": "Put predictions and measurements for the same design variant side by side.",
         "filter": "Use your own cutoffs to route designs to Pass, Fail, or Unresolved.",

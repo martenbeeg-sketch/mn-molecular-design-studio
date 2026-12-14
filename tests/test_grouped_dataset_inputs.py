@@ -165,7 +165,8 @@ def test_oversized_target_switches_to_native_batches(library, tmp_path, monkeypa
 @pytest.mark.parametrize("fail_one_target", [False, True])
 def test_grouped_refolds_keep_templates_results_and_publication_separate(library, tmp_path, monkeypatch, fail_one_target):
     database, selector, targets, designs = library
-    graph = pipeline(selector)
+    graph = pipeline_graph.upgrade_benchmark_refold_selection(pipeline(selector))
+    assert pipeline_graph.upgrade_benchmark_refold_selection(graph) is graph
     if not fail_one_target:
         predictor = next(node for node in graph["nodes"] if node["id"] == "refold")
         predictor["data"]["execution"] = {"mode": "sharded", "batch_size": 1}
@@ -183,6 +184,7 @@ def test_grouped_refolds_keep_templates_results_and_publication_separate(library
     publication = benchmark_refolds.publish
     monkeypatch.setattr(benchmark_refolds, "publish", lambda *args, **kwargs: publication(*args, **kwargs, database=database))
     calls = []
+    analyzed = {"ipsae": set(), "rosetta_metrics": set()}
 
     def submit(request, _parent, node, **kwargs):
         kind = node["data"]["kind"]
@@ -202,17 +204,21 @@ def test_grouped_refolds_keep_templates_results_and_publication_separate(library
             calls.append(original_id)
             if fail_one_target and target_metadata == "example-2":
                 raise ValueError("Simulated prediction failure")
-            row = {**original, "candidate_id": node["id"] + "-model", "parents": [original_id],
-                   "source_tool": "optimized_prediction_af3_cuda", "stage": "complex_refolding",
-                   "metrics": {"ranking_score": 0.5}, "raw_metadata": {"source_candidate": original}}
+            model = {**original, "parents": [original_id], "source_tool": "optimized_prediction_af3_cuda",
+                     "stage": "complex_refolding", "raw_metadata": {"source_candidate": original}}
+            rows = [{**model, "candidate_id": node["id"] + suffix, "metrics": {"ranking_score": score, "iptm": iptm}}
+                    for suffix, score, iptm in [("-alternate", 0.4, 0.9), ("-best", 0.8, 0.6)]]
         else:
             [model] = runner._absolute_candidates({"run_dir": params["source_run_dir"], "candidates_jsonl": params["candidates_jsonl"]})
+            assert model["metrics"]["ranking_score"] == 0.8
+            analyzed[kind].add(model["candidate_id"])
             if kind == "ipsae":
                 assert model["raw_metadata"]["analysis_design_pairing"]["status"] == "matched"
             row = {**model, "candidate_id": node["id"] + "-analysis", "parents": [model["candidate_id"]],
                    "source_tool": kind, "stage": "analysis",
                    "metrics": {"ipsae_min": 0.7} if kind == "ipsae" else {"rosetta_interface_dG": -5.0}}
-        child = Path(runner._local_source(tmp_path, node["id"], [row])["run_dir"])
+            rows = [row]
+        child = Path(runner._local_source(tmp_path, node["id"], rows)["run_dir"])
         write_json(child / "metadata.json", {"tool": kind, "status": "completed", "pipeline_parent_run_dir": str(parent)})
         return child
 
@@ -229,12 +235,14 @@ def test_grouped_refolds_keep_templates_results_and_publication_separate(library
     assert {row["experimental_binding"] for row in rows} == {"True", "False"}
     assert {row["ipsae_min"] for row in rows if row["status"] != "prediction missing"} == {"0.7"}
     assert {row["rosetta_interface_dG"] for row in rows if row["status"] != "prediction missing"} == {"-5.0"}
+    assert {row["model_count"] for row in rows if row["status"] != "prediction missing"} == {"2"}
+    assert {row["candidate_id"] for row in rows if row["status"] != "prediction missing"} == analyzed["ipsae"] == analyzed["rosetta_metrics"]
     assert sum(row["status"] == "prediction missing" for row in rows) == int(fail_one_target)
     authored = read_json(run / "graph_snapshot.json")
-    assert len(authored["nodes"]) == 6 and len(authored["edges"]) == 9
+    assert len(authored["nodes"]) == 7 and len(authored["edges"]) == 10
     state = read_json(run / "graph_execution.json")
     view = project_steps("campaign/grouped-test", {"task_group": "campaign", "run_id": "grouped-test"}, authored, state)
-    assert len(view["steps"]) == 12 and len(view["target_groups"]) == 2
+    assert len(view["steps"]) == 14 and len(view["target_groups"]) == 2
     saved = [group for group in database.groups(USER, project_id=PROJECT) if group["origin"].get("benchmark_refold")]
     assert {group["origin"]["target_molecule_id"] for group in saved} == {
         target_id for target_id, row in targets.items() if not fail_one_target or row["name"] == "example-1"

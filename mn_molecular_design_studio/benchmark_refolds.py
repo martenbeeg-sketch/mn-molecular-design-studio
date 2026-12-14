@@ -9,6 +9,7 @@ from mn_molecular_design_studio.cofolding_results import number
 
 
 BENCHMARK_INPUTS = ("molecule_source", "prediction_af3_cuda", "ipsae", "rosetta_metrics")
+BENCHMARK_SELECTION_INPUTS = ("molecule_source", "refold_select", "ipsae", "rosetta_metrics")
 FEATURES = {
     "prediction_af3_cuda": ("iptm", "binder_structure_ca_plddt"),
     "ipsae": ("ipsae_min", "ipae_bidirectional", "structure_target_aligned_binder_pose_ca_rmsd"),
@@ -94,6 +95,9 @@ def summarize(sources):
                   "model_count": len(by_original[key]), "status": "prediction missing"}
         if key in representatives:
             row = deepcopy(representatives[key])
+            selection = (row.get("raw_metadata") or {}).get("refold_selection")
+            if selection:
+                record["model_count"] = selection["model_count"]
             candidate_id = row["candidate_id"]
             prediction = row.get("metrics") or {}
             metrics_by_stage = (prediction, ipsae.get(candidate_id, {}), rosetta.get(candidate_id, {}))

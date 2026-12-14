@@ -206,5 +206,6 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
                 direct = logical_runs.source_reference(recorded[0])
     return {"steps": steps, **({"target_groups": target_groups} if target_groups else {}), "step": {
         **selected, "error": state.get("error"), "result_reference": direct, "batches": batches,
+        **({"refold_selection": output["refold_selection"]} if output.get("refold_selection") else {}),
         "candidate_preview_available": not remote and _candidate_path(run_dir, state) is not None,
     }}

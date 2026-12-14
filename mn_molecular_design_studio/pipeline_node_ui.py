@@ -1780,12 +1780,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 ):
                     values["attach_surface_predictions"] = _render_field(spec["fields"][0], values, key)
                     st.caption("Attach predictions to the exact saved PDB for each connected surface-analysis step. The reports stay in My results.")
-                from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS
+                from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS, BENCHMARK_SELECTION_INPUTS
 
-                if values["publish_benchmark_refolds"] or {parent["data"]["kind"] for parent in parents} == set(BENCHMARK_INPUTS):
+                parent_kinds = {parent["data"]["kind"] for parent in parents}
+                if values["publish_benchmark_refolds"] or parent_kinds in (set(BENCHMARK_INPUTS), set(BENCHMARK_SELECTION_INPUTS)):
                     setting = next(field for field in spec["fields"] if field["name"] == "publish_benchmark_refolds")
                     values["publish_benchmark_refolds"] = _render_field(setting, values, key)
-                    st.caption("Save the highest-ranked AF3 CUDA model per original design. The feature table includes every input and its experimental label.")
+                    st.caption("Save the selected AF3 CUDA refold per original design. The feature table includes every input and its experimental label.")
                 if any(port["type"] in {"md_analysis", "md_trajectory"}
                        for parent in parents for port in NODE_CATALOG[parent["data"]["kind"]]["outputs"]):
                     st.info("Collect trajectories and analysis from the connected MD steps. Review each replica in the pipeline run’s Results.")

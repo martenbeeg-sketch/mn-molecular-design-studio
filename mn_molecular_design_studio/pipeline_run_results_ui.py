@@ -186,6 +186,12 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     elif step["candidate_count"] is not None:
         caption += f" · {step['candidate_count']:,} collected candidate outputs"
     st.caption(caption)
+    if selection := step.get("refold_selection"):
+        st.caption(f"{selection['selected_models']:,} of {selection['input_models']:,} models sent downstream.")
+        if selection["unranked_inputs"]:
+            st.warning(f"{selection['unranked_inputs']:,} inputs had several models with no rank or confidence score.")
+        if selection["missing_structure_inputs"]:
+            st.warning(f"{selection['missing_structure_inputs']:,} inputs had no available structure.")
     if step["error"]:
         st.error(str(step["error"]))
     if direct:

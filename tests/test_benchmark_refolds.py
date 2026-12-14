@@ -1,7 +1,34 @@
-from mn_molecular_design_studio import auth, benchmark_refolds
+from mn_molecular_design_studio import auth, benchmark_refolds, refold_selection
 from mn_molecular_design_studio.data_browser import saved_results
 from mn_molecular_design_studio.database_browser import build_browser_index, subject_results
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+
+def test_refold_selection_keeps_inputs_separate_and_holds_unranked_models(tmp_path):
+    structure = tmp_path / "model.cif"
+    structure.write_text("data_refold\n")
+
+    def row(candidate_id, parent, metrics, producer="job-1", path=structure):
+        return {"candidate_id": candidate_id, "parents": [parent] if parent else [],
+                "complex_pdb": str(path), "metrics": metrics,
+                "raw_metadata": {"batch_item_id": "input-1", "input_provenance": producer, "pae_path": candidate_id + ".json"}}
+
+    models = [
+        row("lower", "first", {"ranking_score": 0.5, "iptm": 0.9}),
+        row("higher", "first", {"ranking_score": 0.8, "iptm": 0.7}),
+        row("missing", "first", {"ranking_score": 1.0}, path=tmp_path / "missing.cif"),
+        row("only", "second", {}),
+        row("unranked-1", "third", {}),
+        row("unranked-2", "third", {}),
+        row("other-job", "", {"native_rank": 1}, producer="job-2"),
+    ]
+    selected, summary = refold_selection.select_best(models)
+
+    assert [row["candidate_id"] for row in selected] == ["higher", "only", "other-job"]
+    assert selected[0]["raw_metadata"]["pae_path"] == "higher.json"
+    assert selected[0]["raw_metadata"]["refold_selection"] == {"model_count": 3, "metric": "ranking_score", "value": 0.8}
+    assert summary == {"input_models": 7, "selected_models": 3, "unranked_inputs": 1, "missing_structure_inputs": 0}
+    assert "refold_selection" not in models[1]["raw_metadata"]
 
 
 def test_choose_native_rank_join_exact_model_and_keep_unmeasured_labels(tmp_path, monkeypatch):

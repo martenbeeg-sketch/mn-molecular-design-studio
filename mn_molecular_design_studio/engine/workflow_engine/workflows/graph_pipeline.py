@@ -1417,8 +1417,14 @@ def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, pr
     from mn_molecular_design_studio.collection_policy import collection_scope
     from mn_molecular_design_studio import grouped_dataset_inputs
     from mn_molecular_design_studio.md_repetition import expand
+    from mn_molecular_design_studio.pipeline_graph import upgrade_benchmark_refold_selection
+
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
+    upgraded = upgrade_benchmark_refold_selection(graph)
+    if upgraded is not graph:
+        plan = validate_graph(upgraded, require_inputs=True)
+        graph = plan["graph"]
     expanded = expand(graph)
     if expanded is not graph:
         plan = validate_graph(expanded, require_inputs=True)
@@ -1765,7 +1771,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         joined = {source_identity(row): row for item in upstream for row in item["run_sources"]}
                         source = {"run_sources": list(joined.values()), "target": {}}
                     if kind == "ipsae" and len(upstream) > 1:
-                        source = _ipsae_design_cofold_inputs(parent, node_id, parents, upstream, nodes) or source
+                        selected_refolds = next((item for item in upstream if "refold_selection" in item), None)
+                        if selected_refolds is not None and selected_refolds["candidate_count"] == 0:
+                            source = selected_refolds
+                        else:
+                            source = _ipsae_design_cofold_inputs(parent, node_id, parents, upstream, nodes) or selected_refolds or source
                     from mn_molecular_design_studio import candidate_sets, candidate_pipeline
                     if node["data"].get("enabled") is False:
                         key = fingerprint(kind, {"enabled": False}, [o["fingerprint"] for o in upstream])
@@ -1881,6 +1891,24 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         from mn_molecular_design_studio.md_pipeline import source_output
                         output = source_output(params, owner_id=owner_id, project_id=project_id)
                         complete(node_id, output, fingerprint(kind, output, [])); progressed = True; continue
+                    if kind == "refold_select":
+                        from mn_molecular_design_studio import refold_selection
+
+                        if not source.get("candidates_jsonl"):
+                            raise ValueError("The connected prediction did not provide a collection of model structures.")
+                        key = fingerprint(kind, {"implementation": file_digest(Path(refold_selection.__file__))},
+                                          [source["fingerprint"]])
+                        cached = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
+                        if cached and _cache_valid(cached):
+                            complete(node_id, cached, key, "cached"); progressed = True; continue
+                        rows, summary = refold_selection.select_best(_absolute_candidates(source))
+                        target = source.get("target") or {}
+                        if source.get("candidate_set_manifest"):
+                            output = candidate_sets.write_collection(parent, node_id, rows, target)
+                        else:
+                            output = _local_source(parent, node_id, rows, target)
+                        output["refold_selection"] = summary
+                        complete(node_id, output, key); progressed = True; continue
                     if source.get("run_sources"):
                         from mn_molecular_design_studio.candidate_execution import policy as execution_policy
                         settings = execution_policy({**settings, "mode": "sharded", "placement": "auto"})
@@ -1959,7 +1987,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         if prediction_source is not source:
                             source = prediction_source
                             handoff_sources[node_id] = source
-                    if source.get("candidate_set_manifest") and source.get("candidate_count") == 0:
+                    if (source.get("candidate_set_manifest") or source.get("refold_selection")) and source.get("candidate_count") == 0:
                         key = fingerprint(kind, {**params, "empty_collection": True}, [o["fingerprint"] for o in upstream])
                         output = candidate_sets.write_collection(parent, node_id + "_empty", [], source["target"])
                         if settings["mode"] == "sharded":
@@ -2387,7 +2415,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             review_source = {**output, "candidates_jsonl": output["review_candidates_jsonl"]} if kind == "results" and output.get("review_candidates_jsonl") else output
                             source_rows = _absolute_candidates(review_source) if review_source.get("candidates_jsonl") else []
                             if benchmark_results:
-                                benchmark_sources[nodes[source_id]["data"]["kind"]] = source_rows
+                                input_kind = nodes[source_id]["data"]["kind"]
+                                benchmark_sources["prediction_af3_cuda" if input_kind == "refold_select" else input_kind] = source_rows
                                 continue
                             for row in source_rows:
                                 if kind == "results":
@@ -2408,7 +2437,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             if not rows:
                                 raise ValueError("No benchmark refolds were available. The feature table records every missing prediction.")
                             prediction = next((item for parent_id, item in zip(parents, upstream)
-                                               if nodes[parent_id]["data"]["kind"] == "prediction_af3_cuda"), {})
+                                               if nodes[parent_id]["data"]["kind"] in {"prediction_af3_cuda", "refold_select"}), {})
                             current["benchmark_publication"] = publish(
                                 parent, rows, benchmark_sources["molecule_source"], prediction.get("target") or {},
                                 owner_id=owner_id, project_id=project_id, group_namespace=node_id if run_groups else "",

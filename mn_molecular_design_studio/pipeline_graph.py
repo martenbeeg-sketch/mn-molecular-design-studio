@@ -217,6 +217,9 @@ NODE_CATALOG = {
         field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean")]),
     "ipsae": _spec("ipsae", "ipSAE & Structure Analysis", "Analysis", "Analyze saved candidate structures and any saved PAE matrices, then pass measured evidence forward with candidate identity and provenance intact. Pairwise PAE enables ipSAE, directional i_pAE, and i_pDAE. Separate design and cofold complexes enable both binder-fitted shape RMSD and target-aligned binder-pose RMSD. RFD4 native target-aligned refold RMSD remains separately attributed to RFD4. No prediction is launched.", accepts=["backbone", "sequence", "prediction", "candidates"], output="candidates", workflow="analysis.ipsae", color="#9a7854", fields=[field("pae_cutoff", "ipSAE PAE cutoff (Å)", 10., minimum=0., maximum=100., help="Used only for candidates with a saved pairwise PAE matrix."), field("dist_cutoff", "Directional i_pAE contact distance (Å)", 10., minimum=0., maximum=100., help="Cα contact distance for PAE-derived i_pAE measurements."), field("ipdae_contact_cutoff", "i_pDAE contact cutoff (Å)", 8., minimum=0., maximum=100., help="Cα contact cutoff used by the BindCraft2-definition i_pDAE recalculation."), field("structure_contact_cutoff", "Interface contact distance (Å)", 4., minimum=0., maximum=100., help="Heavy-atom distance for structure contacts and designed-interface preservation."), field("hotspot_contact_cutoff", "Hotspot contact distance (Å)", 5., minimum=0., maximum=100., help="Heavy-atom distance used only when target hotspot residues are annotated." )]),
     "rosetta_metrics": _spec("rosetta_metrics", "Rosetta Interface Analysis", "Analysis", "Calculate PyRosetta interface, packing, SASA, hydrogen-bond, and binder surface metrics.", accepts=["prediction"], output="prediction", workflow="analysis.rosetta", color="#9a7854", fields=[]),
+    "refold_select": _spec("refold_select", "Select best refold", "Collection",
+        "Forward one structure per prediction input using the engine's rank or confidence. Connect its output to analysis and acceptance.",
+        accepts=["prediction"], output="prediction", color="#6b806e"),
 }
 
 # Active-learning docking is represented as ordinary editable canvas nodes.
@@ -1530,6 +1533,50 @@ def new_graph(template="foundry") -> dict[str, Any]:
     return result
 
 
+def upgrade_benchmark_refold_selection(graph: dict[str, Any]) -> dict[str, Any]:
+    """Insert a visible selection step in drafts with the original benchmark wiring."""
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    edges = graph["edges"]
+    rewires = {}
+    for result in nodes.values():
+        if result["data"]["kind"] != "results" or not result["data"]["params"].get("publish_benchmark_refolds"):
+            continue
+        inputs = {nodes[edge["source"]]["data"]["kind"]: edge["source"] for edge in edges
+                  if edge["target"] == result["id"] and edge["source"] in nodes}
+        if not {"prediction_af3_cuda", "molecule_source", "ipsae", "rosetta_metrics"} <= inputs.keys():
+            continue
+        predictor = inputs["prediction_af3_cuda"]
+        destinations = {result["id"], inputs["ipsae"], inputs["rosetta_metrics"]}
+        direct = [edge for edge in edges if edge["source"] == predictor and edge["target"] in destinations]
+        if len(direct) == len(destinations):
+            rewires.setdefault(predictor, set()).update(edge["id"] for edge in direct)
+    if not rewires:
+        return graph
+
+    graph = copy.deepcopy(graph)
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    edge_ids = {edge["id"] for edge in graph["edges"]}
+    for predictor, branches in rewires.items():
+        selection_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{graph['id']}/{predictor}/refold_select").hex
+        edge_id = f"edge-{selection_id}"
+        if selection_id in nodes or edge_id in edge_ids:
+            raise ValueError("The benchmark selection step already exists. Connect it to ipSAE, Rosetta and Results.")
+        position = nodes[predictor].get("position") or {}
+        x, y = position.get("x", 0), position.get("y", 0)
+        for node in graph["nodes"]:
+            layout = node.get("position") or {}
+            if layout.get("x", 0) > x:
+                layout["x"] += 300
+        graph["nodes"].append({"id": selection_id, "type": "studio", "position": {"x": x + 300, "y": y},
+                               "data": {"kind": "refold_select", "label": "Select best refold", "params": {}}})
+        for edge in graph["edges"]:
+            if edge["id"] in branches:
+                edge["source"] = selection_id
+        graph["edges"].append({"id": edge_id, "source": predictor, "sourceHandle": "out",
+                               "target": selection_id, "targetHandle": "in"})
+    return graph
+
+
 def migrate_template_graph(graph: dict[str, Any]) -> dict[str, Any]:
     """Migrate supported starter drafts while retaining explicit user settings."""
     kinds = {node.get("id"): node.get("data", {}).get("kind") for node in graph.get("nodes", [])}
@@ -2621,17 +2668,24 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                            for source in incoming[step]):
                     raise PipelineInputError(node_id, "Connect a Target with a structure selected from Datasets to each surface prediction.")
         if require_inputs and kind == "results" and node["data"]["params"].get("publish_benchmark_refolds"):
-            from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS
+            from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS, BENCHMARK_SELECTION_INPUTS
 
             connected = {nodes[source]["data"]["kind"]: source for source in incoming[node_id]}
-            if set(connected) != set(BENCHMARK_INPUTS) or len(incoming[node_id]) != len(BENCHMARK_INPUTS):
-                raise PipelineInputError(node_id, "Connect the original Database selection, AF3 CUDA, ipSAE and Rosetta to these benchmark Results.")
+            if set(connected) not in (set(BENCHMARK_INPUTS), set(BENCHMARK_SELECTION_INPUTS)) or len(incoming[node_id]) != len(BENCHMARK_INPUTS):
+                raise PipelineInputError(node_id, "Connect the original Database selection, Select best refold, ipSAE and Rosetta to these benchmark Results.")
             cohort = connected["molecule_source"]
-            refold = connected["prediction_af3_cuda"]
+            selection = connected.get("refold_select")
+            if selection:
+                upstream = incoming[selection]
+                if len(upstream) != 1 or nodes[upstream[0]]["data"]["kind"] != "prediction_af3_cuda":
+                    raise PipelineInputError(selection, "Connect the benchmark AF3 CUDA step to Select best refold.")
+                refold = upstream[0]
+            else:
+                refold = connected["prediction_af3_cuda"]
             if (not any(edge["source"] == cohort and edge["targetHandle"] == "in" for edge in incoming_edges[refold])
-                    or set(incoming[connected["ipsae"]]) != {cohort, refold}
-                    or incoming[connected["rosetta_metrics"]] != [refold]):
-                raise PipelineInputError(node_id, "Connect the same Database selection and AF3 CUDA step to ipSAE, and that AF3 CUDA step to Rosetta.")
+                    or set(incoming[connected["ipsae"]]) != {cohort, selection or refold}
+                    or incoming[connected["rosetta_metrics"]] != [selection or refold]):
+                raise PipelineInputError(node_id, "Connect the original Database selection to ipSAE and send the same refold output to both ipSAE and Rosetta.")
         if kind in TEMPLATE_IDR_STEPS:
             from mn_molecular_design_studio import kejia_idr_input, peptide_trap_input
 
