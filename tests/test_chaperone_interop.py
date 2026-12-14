@@ -66,6 +66,7 @@ def candidates(tmp_path):
 
 def test_real_chaperone_handler_roundtrip_preserves_studio_payload_and_models(tmp_path):
     source = candidates(tmp_path)
+    source[0]["model_index"] = source[0]["raw_metadata"].pop("model_index")
     handler, sidecar = to_pipeline_data_handler(source)
     assert len(handler) == 2
     assert handler._df["design_id"].to_list() == [row["candidate_id"] for row in source]
@@ -173,3 +174,12 @@ def test_chaperone_handler_is_used_at_generic_prediction_tool_handoff(tmp_path, 
     assert all(task["source_candidate_id"] == row["candidate_id"]
                for task, row in zip(tasks, records))
     assert all(task["binder_sequence"] == row["binder_sequence"] for task, row in zip(tasks, records))
+
+def test_preflight_handles_empty_collections_without_starting_a_chaperone_worker(monkeypatch):
+    from mn_molecular_design_studio import chaperone_adapter
+
+    def should_not_run():
+        pytest.fail("Zero rows do not require a native worker.")
+
+    monkeypatch.setattr(chaperone_adapter, "worker_configuration", should_not_run)
+    assert chaperone_adapter.roundtrip_candidates(iter(())) == []

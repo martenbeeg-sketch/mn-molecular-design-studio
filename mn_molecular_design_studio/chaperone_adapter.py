@@ -131,7 +131,9 @@ def to_pipeline_data_handler(candidates: Iterable[dict], *, filter_values: dict[
             "source_tool": record.get("source_tool") or record.get("tool") or "",
             "target_chains": list(record.get("target_chains") or []),
             "binder_chains": list(record.get("binder_chains") or []),
-            "model_id": record.get("model_id") or record.get("model_index") or raw.get("model_id") or raw.get("model_index"),
+            "model_id": next((value for value in (
+                record.get("model_id"), record.get("model_index"), raw.get("model_id"), raw.get("model_index"),
+            ) if value is not None and value != ""), None),
             "method": record.get("source_tool") or record.get("tool") or "",
         }
         metrics = {"studio": copy.deepcopy(record.get("metrics") or {}),
@@ -226,6 +228,8 @@ def roundtrip_candidates(candidates: Iterable[dict], *, filter_expression: str |
     every candidate is retained. They do not alter Studio acceptance or routing.
     """
     records = list(candidates)
+    if not records:
+        return []
     worker = worker_configuration()["python"]
     if worker and Path(worker).resolve() != Path(sys.executable).resolve():
         return _roundtrip_in_worker(records, filter_expression, filter_values, filter_authority, worker)

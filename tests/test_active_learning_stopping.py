@@ -57,7 +57,7 @@ def test_top_n_stability_uses_ranked_identity_and_configured_score_tolerance():
 
 
 @pytest.mark.parametrize(("saved_import_limit", "retained_limit", "resume_failure"), [
-    (0, 2, None), (1000, 2, "transfer"), (0, 0, "cleanup"),
+    (0, 0, "cleanup"), (0, 2, None), (1000, 2, "transfer"), (0, 2, "cleanup"),
 ])
 @pytest.mark.parametrize(
     ("scenario", "expected_stop", "expected_docking_rounds", "expected_model_steps"),
@@ -259,6 +259,16 @@ def test_campaign_persists_stop_reason_and_does_not_queue_another_round(
             controller.run_active_learning_pipeline(study, "Stop smoke", "test-owner", "test-project")
         assert docking_rounds == [1]
         assert (campaign / "ligand-docking/worker-1/artifacts/poses/fixture.dat").is_file()
+        if resume_failure == "cleanup" and retained_limit:
+            manifest = data_root / "retained_poses.json"
+            original = manifest.read_bytes()
+            pose = campaign / json.loads(original)["poses"][0]["path"]
+            manifest.unlink()
+            with pytest.raises(RuntimeError, match="manifest is missing"):
+                controller.run_active_learning_pipeline(study, "Stop smoke", "test-owner", "test-project")
+            assert pose.is_file()
+            assert not cleaned_worker_runs
+            manifest.write_bytes(original)
     result = controller.run_active_learning_pipeline(
         study, "Stop smoke", "test-owner", "test-project",
     )

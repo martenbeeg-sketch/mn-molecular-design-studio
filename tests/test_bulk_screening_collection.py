@@ -121,6 +121,23 @@ def test_only_final_selected_rows_import_and_external_table_is_unchanged(bulk):
         assert c.execute("SELECT count(*) FROM molecule_observations").fetchone()[0] == 2
 
 
+def test_shortlist_refuses_changed_pose_when_the_score_table_pins_its_digest(bulk):
+    from hashlib import sha256
+
+    run, db = bulk
+    data = run / "artifacts/active_learning"
+    score_table = data / "docking_scores.parquet"
+    rows = pq.read_table(score_table).to_pylist()
+    pose = Path(rows[0]["pose_path"])
+    rows[0]["pose_sha256"] = sha256(pose.read_bytes()).hexdigest()
+    pq.write_table(pa.Table.from_pylist(rows), score_table)
+    pose.write_text("unrelated pose")
+    with pytest.raises(ValueError, match="checksum does not match"):
+        publish_final_selection(run, USER, 1, database=db, explicit_selection=True)
+    with db.connection() as connection:
+        assert connection.execute("SELECT count(*) FROM molecule_observations").fetchone()[0] == 0
+
+
 def test_import_can_be_disabled_completely_and_limit_is_hard(bulk):
     run, db = bulk
     assert publish_final_selection(run, USER, 0, database=db)["imported_count"] == 0

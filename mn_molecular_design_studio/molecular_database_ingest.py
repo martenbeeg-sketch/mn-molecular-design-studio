@@ -1762,7 +1762,7 @@ def _enrich_prediction_candidates(run_dir, candidates):
     return [enrich_candidate(run_dir, candidate) for candidate in candidates]
 
 
-def _best_docking_pose_indices(rows, pose_paths):
+def _best_docking_pose_indices(rows, pose_paths, *, metric=None, direction=None):
     """Choose one pose per compound, preferring explicit pose rank then score."""
     def number(value):
         try:
@@ -1774,19 +1774,17 @@ def _best_docking_pose_indices(rows, pose_paths):
     def sort_key(index):
         row = rows[index]
         rank = next((number(row.get(key)) for key in ("pose_rank", "rank") if number(row.get(key)) is not None), None)
-        score = None
-        score_direction = 1
-        for key in ("estimated_dg_reu", "best_score_kcal_mol", "score", "total_score_reu", "cnn_score", "cnn_affinity"):
-            value = number(row.get(key))
-            if value is not None:
-                score = value
-                score_direction = -1 if key in {"cnn_score", "cnn_affinity"} else 1
-                break
-        # Engine-provided pose rank is the primary ordering. A score resolves
-        # replicate ties; without a rank, use the tool's score direction.
-        if rank is not None:
-            return (0, rank, score * score_direction if score is not None else 0.0, index)
-        return (1, score * score_direction if score is not None else 0.0, index)
+        score = number(row.get(metric)) if metric else None
+        descending = direction == "higher" or (not direction and metric in {"cnn_score", "cnn_affinity"})
+        if not metric:
+            # Legacy receipts predate the declared primary metric.
+            for field in ("estimated_dg_reu", "best_score_kcal_mol", "score", "total_score_reu", "cnn_score", "cnn_affinity"):
+                score = number(row.get(field))
+                if score is not None:
+                    descending = field in {"cnn_score", "cnn_affinity"}
+                    break
+        ranked_score = (False, -score if descending else score) if score is not None else (True, 0)
+        return (rank is None, rank if rank is not None else 0, ranked_score, index)
 
     candidates = {}
     for index, path in enumerate(pose_paths):
@@ -2664,10 +2662,15 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
         seen_molecules.add(target_id)
     params = inputs.get("params") or {}
     from mn_molecular_design_studio.database_outcomes import workflow_role
+    result_metrics = result.get("metrics") or {}
+    primary_metric = result_metrics.get("primary_ranking_metric")
+    ranking_direction = result_metrics.get("primary_ranking_direction") or result_metrics.get("ranking_direction")
+    score_units = result_metrics.get("score_units") or {
+        "best_score_kcal_mol": "kcal/mol", "cnn_score": "dimensionless", "estimated_dg_reu": "REU",
+    }.get(primary_metric)
     context = {**origin, **native_reference, "target_molecule_id": target_id, "target_path": str(target_path) if target_path else None,
-               "settings": params, "units": (result.get("metrics") or {}).get("score_units"),
-               "primary_ranking_metric": (result.get("metrics") or {}).get("primary_ranking_metric"),
-               "ranking_direction": (result.get("metrics") or {}).get("ranking_direction"),
+               "settings": params, "units": score_units, "primary_ranking_metric": primary_metric,
+               "ranking_direction": ranking_direction,
                "workflow_role": workflow_role(metadata, inputs, {}, mode=mode, prediction=prediction_run)}
     if target_path and (run_dir / "artifacts/docking_scores.csv").is_file():
         from mn_molecular_design_studio.bound_docking import register_receptor
@@ -2698,7 +2701,9 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
         if filename == "docking_scores.csv" and admit_scored_docking:
             run_root = run_dir.resolve()
             eligible_paths = [_scored_docking_pose(row, pose, run_root) for row, pose in zip(rows, pose_paths)]
-        best_pose_indices = _best_docking_pose_indices(rows, eligible_paths) if filename == "docking_scores.csv" else set()
+        best_pose_indices = (_best_docking_pose_indices(rows, eligible_paths, metric=primary_metric,
+                                                       direction=ranking_direction)
+                             if filename == "docking_scores.csv" else set())
         if filename == "docking_scores.csv":
             has_docking_scores = True
         for index, row in enumerate(rows):

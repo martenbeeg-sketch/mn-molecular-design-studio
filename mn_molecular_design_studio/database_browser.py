@@ -369,9 +369,15 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
     index["unreferenced_targets"] = unreferenced_targets
     index["pdb_md_contexts"] = pdb_md_contexts
     if hide_pipeline_batches and runs:
-        from mn_molecular_design_studio.logical_runs import pipeline_batch_references
+        from mn_molecular_design_studio.cluster.transport import ClusterUnavailable
+        from mn_molecular_design_studio.logical_runs import pipeline_batch_references, recorded_pipeline_batch_references
 
-        batches = pipeline_batch_references(user, project_id=project_id)
+        scopes = {(row["owner_id"], row["project_id"]) for row in runs.values()}
+        batches = recorded_pipeline_batch_references(database, scopes)
+        try:
+            batches.update(pipeline_batch_references(user, project_id=project_id))
+        except ClusterUnavailable:
+            pass
         index["pipeline_batch_run_keys"] = {key for key, row in runs.items() if row["reference"] in batches}
     from mn_molecular_design_studio.entity_names import component_id, target_names as canonical_target_names
     for molecule in molecules.values():

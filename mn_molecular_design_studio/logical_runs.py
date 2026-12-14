@@ -170,6 +170,37 @@ def _graph_batch_parents(rows):
     return links
 
 
+def recorded_pipeline_batch_references(database, scopes):
+    """Recover exact batch links from local controller receipts and SQL job identities."""
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
+    from mn_molecular_design_studio.runtime import runs_root
+
+    parents = {}
+    for receipt in (runs_root() / "campaign").glob("*/graph_execution.json"):
+        run = receipt.parent
+        if run.is_symlink() or not is_visual_pipeline(read_json_raw(run / "metadata.json")):
+            continue
+        marker = read_json_raw(run / "molecular_design_studio.json")
+        scope = (str(marker.get("owner_id") or marker.get("studio_owner_id") or ""), str(marker.get("project_id") or ""))
+        if scope not in scopes:
+            continue
+        for job_id in graph_batch_jobs(run, *graph_execution_stamp(run)):
+            key = (*scope, job_id)
+            parents[key] = run.name if key not in parents else None
+    if not parents:
+        return set()
+    with database.connection() as connection:
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scientific_jobs'").fetchone():
+            return set()
+        workers = connection.execute(
+            "SELECT node_id,task_group,run_id,owner_id,project_id,cluster_id FROM scientific_jobs "
+            "WHERE cluster_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted({key[2] for key in parents})),),
+        )
+        return {(row["node_id"], row["task_group"], row["run_id"], row["owner_id"], row["project_id"])
+                for row in workers if parents.get((row["owner_id"], row["project_id"], row["cluster_id"]))}
+
+
 def pipeline_batch_references(user, *, project_id=None):
     """Qualified worker identities for batches recorded by visual pipelines."""
     from mn_molecular_design_studio.cluster import config, service

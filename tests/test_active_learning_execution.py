@@ -55,6 +55,29 @@ def test_retained_winners_survive_worker_cleanup_and_are_pruned_when_overtaken(t
     assert not (campaign / kept[0]).exists()
 
 
+def test_retention_reuses_only_verified_bytes_and_keeps_files_on_failure(tmp_path):
+    campaign = tmp_path / "campaign"
+    worker = tmp_path / "worker"
+    source = worker / "artifacts/poses/winner.pdbqt"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"winner coordinates")
+    winner = {"library_id": "lib", "compound_key": 1, "compound_id": "winner", "best_score": -8,
+              "worker_run_dir": str(worker), "pose_path": "artifacts/poses/winner.pdbqt"}
+
+    kept = controller._collect_best_poses(campaign, [winner], 1, ssh_user="", require_complete=True)
+    retained = campaign / kept[0]
+    retained.write_bytes(b"bad cache")
+    assert controller._collect_best_poses(campaign, [winner], 1, ssh_user="", require_complete=True) == kept
+    assert retained.read_bytes() == b"winner coordinates"
+
+    retained.write_bytes(b"bad cache")
+    source.write_bytes(b"wrong source")
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        controller._collect_best_poses(campaign, [winner], 1, ssh_user="", require_complete=True)
+    assert retained.read_bytes() == b"bad cache"
+    assert source.read_bytes() == b"wrong source"
+
+
 def test_batch_runner_accepts_partial_output_without_any_rescue(tmp_path, monkeypatch):
     from rdkit import Chem
     from mn_molecular_design_studio.docking_batch_preparation import PREPARATION_RUNNER

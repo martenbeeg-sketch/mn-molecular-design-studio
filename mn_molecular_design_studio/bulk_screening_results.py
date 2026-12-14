@@ -158,6 +158,14 @@ def publish_final_selection(run_dir, user, limit, *, database=None, selected_com
     stamp = _now()
     group_id, imported = None, 0
     if rows:
+        retained_manifest = data / "retained_poses.json"
+        retained = None
+        if retained_manifest.exists() and any(row.get("pose_path") and not row.get("pose_sha256") for row in rows):
+            manifest = read_json(retained_manifest)
+            poses = manifest.get("poses")
+            if not isinstance(poses, list) or manifest.get("retained_count") != len(poses):
+                raise ValueError("The retained-pose manifest is incomplete.")
+            retained = {(str(row["library_id"]), row["compound_key"]): row for row in poses}
         # Validate the bounded selection before writing any Database metadata.
         records = []
         origin = {"type": "job", "collection_kind": "curated", "saved_selection": True,
@@ -177,13 +185,26 @@ def publish_final_selection(run_dir, user, limit, *, database=None, selected_com
                       "components": [{"type": "small_molecule", "chain": "L", "smiles": row["smiles"]}],
                       "metadata": metadata, "files": []}
             if row.get("pose_path"):
-                pose = (run_dir / row["pose_path"]).resolve()
-                # Only the verified, retained organizer poses can enter this snapshot.
-                if pose.is_relative_to((data / "retained_poses").resolve()) and pose.is_file():
+                pose_input = run_dir / row["pose_path"]
+                pose = pose_input.resolve()
+                expected_digest = row.get("pose_sha256")
+                if not expected_digest and retained is not None:
+                    evidence = retained.get((str(row.get("library_id")), row.get("compound_key")))
+                    if not evidence or (run_dir / evidence["path"]).resolve() != pose or evidence.get("score") != score:
+                        raise ValueError(f"The retained pose does not match the winning row for {row['compound_id']}.")
+                    expected_digest = evidence.get("sha256")
+                    if not expected_digest:
+                        raise ValueError(f"The retained pose has no checksum for {row['compound_id']}.")
+                if not pose_input.is_symlink() and pose.is_relative_to((data / "retained_poses").resolve()) and pose.is_file():
                     content = pose.read_bytes()
+                    digest = hashlib.sha256(content).hexdigest()
+                    if expected_digest and digest != expected_digest:
+                        raise ValueError(f"The retained pose checksum does not match for {row['compound_id']}.")
                     record["files"] = [{"name": pose.name, "content": content, "label": "Final retained docking pose",
-                                        "portable": True, "portable_sha256": hashlib.sha256(content).hexdigest(),
+                                        "portable": True, "portable_sha256": digest,
                                         "external_path": str(pose), "dimensions": 3}]
+                elif expected_digest:
+                    raise ValueError(f"The verified retained pose is unavailable for {row['compound_id']}.")
             records.append((row, rank, score, record))
         database = database or MolecularDatabase()
         from mn_molecular_design_studio.bound_docking import screening_receptor, register_receptor

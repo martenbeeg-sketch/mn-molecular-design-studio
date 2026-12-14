@@ -139,3 +139,18 @@ def test_ligand_only_cif_stays_native_when_combined_with_a_verified_receptor():
     assert len(structures) == 2
     assert structures[0].representation_type == "cartoon"
     assert structures[1].pdb == text and structures[1].representation_type == "ball-and-stick"
+
+def test_representative_pose_uses_the_declared_metric_for_fallback_and_ties():
+    from mn_molecular_design_studio.molecular_database_ingest import _best_docking_pose_indices
+
+    rows = [{"compound_id": "ligand", "best_score_kcal_mol": -9, "cnn_score": 0.1},
+            {"compound_id": "ligand", "best_score_kcal_mol": -7, "cnn_score": 0.9}]
+    paths = ["a.pdbqt", "b.pdbqt"]
+    assert _best_docking_pose_indices(rows, paths, metric="cnn_score", direction="higher") == {1}
+    assert _best_docking_pose_indices(rows, paths, metric="best_score_kcal_mol", direction="lower") == {0}
+    rows[0]["pose_rank"] = rows[1]["pose_rank"] = 1
+    assert _best_docking_pose_indices(rows, paths, metric="cnn_score", direction="higher") == {1}
+    rows[1]["pose_rank"] = 2
+    assert _best_docking_pose_indices(rows, paths, metric="cnn_score", direction="higher") == {0}
+    rows[1].update(pose_rank=1, cnn_score=float("nan"))
+    assert _best_docking_pose_indices(rows, paths, metric="cnn_score", direction="higher") == {0}

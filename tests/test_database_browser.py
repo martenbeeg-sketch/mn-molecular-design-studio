@@ -64,6 +64,38 @@ def test_saved_view_excludes_automatic_graph_batch_evidence(database, monkeypatc
     assert {row["group_id"] for row in results} == {standalone["group_id"], selected["group_id"]}
 
 
+def test_saved_view_can_resolve_pipeline_children_without_federated_catalog(database, monkeypatch):
+    from mn_molecular_design_studio.cluster.transport import ClusterUnavailable
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
+    from mn_molecular_design_studio.runtime import runs_root
+
+    batch = _import(database, run_id="batch", origin={"type": "job", "source_node": "worker"})
+    standalone = _import(database, run_id="standalone", origin={"type": "job", "source_node": "worker"})
+    for imported, run_id in ((batch, "batch"), (standalone, "standalone")):
+        database.add_observation(imported["group_id"], imported["molecule_ids"][0], "tool", run_id, {"score": 1},
+                                 context={"task_group": "design", "run_id": run_id, "source_node": "worker"})
+    with database.connection() as connection:
+        connection.execute(
+            "INSERT INTO scientific_jobs(ref,node_id,owner_id,project_id,task_group,run_id,cluster_id,snapshot) "
+            "VALUES ('child','worker',?,'','design','batch','dispatch','{}')", (USER["id"],))
+        connection.execute(
+            "INSERT INTO scientific_jobs(ref,node_id,owner_id,project_id,task_group,run_id,cluster_id,snapshot) "
+            "VALUES ('other-child','worker',?,'','design','standalone','dispatch','{}')", (OTHER["id"],))
+    run = runs_root() / "campaign" / "parent"
+    write_json(run / "metadata.json", {"tool": "visual_pipeline"})
+    write_json(run / "molecular_design_studio.json", {"studio_owner_id": USER["id"], "project_id": ""})
+    write_json(run / "graph_execution.json", {"nodes": {"refold": {"batches": [{"cluster_job_id": "dispatch"}]}}})
+
+    def unreachable(*args, **kwargs):
+        raise ClusterUnavailable("offline")
+
+    monkeypatch.setattr("mn_molecular_design_studio.logical_runs.pipeline_batch_references", unreachable)
+    index = build_browser_index(database, USER, hide_pipeline_batches=True)
+    [subject] = molecular_subjects(index)
+    assert index["pipeline_batch_run_keys"], [(r["reference"], r["group_ids"]) for r in index["runs"].values()]
+    assert {row["group_id"] for row in subject_results(database, index, subject)} == {standalone["group_id"]}
+
+
 def test_exact_molecule_collects_different_jobs_without_mutating_scientific_evidence(database, monkeypatch):
     first = _import(database, name="First design", run_id="first")
     second = _import(database, name="Second design", run_id="second")

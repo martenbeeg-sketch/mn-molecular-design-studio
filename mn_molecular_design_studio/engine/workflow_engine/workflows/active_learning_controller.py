@@ -24,6 +24,7 @@ from pathlib import Path
 from mn_molecular_design_studio.active_learning_settings import (
     ActiveLearningSettings, next_round_selection_counts as _next_round_selection_counts,
 )
+from mn_molecular_design_studio.cache_provenance import file_digest
 from mn_molecular_design_studio.collection_policy import collection_scope, set_run_policy
 from mn_molecular_design_studio.pipeline_jobs import link_pipeline_child
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import (
@@ -525,7 +526,8 @@ def _save_score_table(path: Path, scores: list[dict]) -> None:
         ("compound_name", pa.string()), ("smiles", pa.string()), ("score", pa.float64()),
         ("score_field", pa.string()), ("score_units", pa.string()), ("rank", pa.uint64()),
         ("first_round", pa.uint32()), ("best_round", pa.uint32()),
-        ("pose_path", pa.string()), ("worker_node_id", pa.string()), ("worker_node_name", pa.string()),
+        ("pose_path", pa.string()), ("pose_sha256", pa.string()),
+        ("worker_node_id", pa.string()), ("worker_node_name", pa.string()),
         ("worker_host", pa.string()), ("worker_job_code", pa.string()),
         ("retained_pose_rank", pa.uint64()), ("canonical_isomeric_smiles", pa.string()),
     ])
@@ -570,6 +572,8 @@ def _collect_best_poses(campaign: Path, scores: list[dict], count: int, *, ssh_u
         raise ValueError("A top-ranked compound has no recorded pose. Worker outputs were preserved.")
     destination = campaign / "artifacts" / "active_learning" / "retained_poses"
     destination.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink():
+        raise RuntimeError("The retained-pose directory is a symlink; docking files were preserved.")
     manifest_path = destination.parent / "retained_poses.json"
     previous = {(item["library_id"], int(item["compound_key"])): item
                 for item in read_json_raw(manifest_path).get("poses", [])}
@@ -594,21 +598,28 @@ def _collect_best_poses(campaign: Path, scores: list[dict], count: int, *, ssh_u
                 "score": row["best_score"], "worker_node_id": row.get("worker_node_id"),
                 "worker_job_code": row.get("worker_job_code"), "source_pose_id": source_id,
                 "canonical_isomeric_smiles": row.get("canonical_isomeric_smiles")}
-        if same_source and old_path.parent == destination.resolve() and old_path.is_file():
+        expected_digest = row.get("pose_sha256") or (old.get("sha256") if same_source else None)
+        stored_path = campaign / str(old.get("path") or "")
+        if (same_source and expected_digest and not stored_path.is_symlink()
+                and old_path.parent == destination.resolve() and old_path.is_file()
+                and file_digest(old_path) == expected_digest):
             local_path = old_path
-            item["sha256"] = old.get("sha256") or hashlib.sha256(local_path.read_bytes()).hexdigest()
+            item["sha256"] = expected_digest
         elif host:
-            groups.setdefault((host, str(source.parent)), []).append((source.name, local_path, item))
+            groups.setdefault((host, str(source.parent)), []).append((source.name, local_path, item, expected_digest))
         else:
             if not source.is_file() or source.is_symlink():
-                raise RuntimeError(f"A selected best pose is missing: {source}")
+                raise RuntimeError(f"A selected best pose is missing or unverified: {source}")
             pending = local_path.with_suffix(".pending")
-            shutil.copy2(source, pending)
-            checksum = hashlib.sha256(pending.read_bytes()).hexdigest()
-            if checksum != hashlib.sha256(source.read_bytes()).hexdigest():
-                raise RuntimeError("Retained-pose checksum mismatch; worker output was preserved.")
-            pending.replace(local_path)
-            item["sha256"] = checksum
+            try:
+                shutil.copy2(source, pending)
+                checksum = file_digest(pending)
+                if checksum != file_digest(source) or (expected_digest and checksum != expected_digest):
+                    raise RuntimeError("Retained-pose checksum mismatch; worker output was preserved.")
+                pending.replace(local_path)
+                item["sha256"] = checksum
+            finally:
+                pending.unlink(missing_ok=True)
         item["path"] = str(local_path.relative_to(campaign))
         manifest.append(item)
     for (host, source_directory), files in groups.items():
@@ -618,7 +629,7 @@ def _collect_best_poses(campaign: Path, scores: list[dict], count: int, *, ssh_u
         ssh = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", f"{ssh_user}@{host}"]
         for offset in range(0, len(files), 1024):
             batch = files[offset:offset + 1024]
-            wanted = {name: (path, item) for name, path, item in batch}
+            wanted = {name: (path, item, digest) for name, path, item, digest in batch}
             if len(wanted) != len(batch):
                 raise RuntimeError("A worker reported the same pose for multiple winners.")
             checksum_command = "cd " + shlex.quote(source_directory) + " && " + shlex.join(["sha256sum", "--", *wanted])
@@ -634,12 +645,12 @@ def _collect_best_poses(campaign: Path, scores: list[dict], count: int, *, ssh_u
                     for member in stream:
                         if member.name not in wanted or not member.isfile():
                             raise RuntimeError("Unexpected file in the retained-pose transfer.")
-                        output, item = wanted.pop(member.name)
+                        output, item, previous_digest = wanted.pop(member.name)
                         pending = output.with_suffix(".pending")
                         with stream.extractfile(member) as incoming, pending.open("wb") as handle:
                             shutil.copyfileobj(incoming, handle)
                         checksum = hashlib.sha256(pending.read_bytes()).hexdigest()
-                        if checksum != expected.get(member.name):
+                        if checksum != expected.get(member.name) or (previous_digest and checksum != previous_digest):
                             raise RuntimeError("Retained-pose checksum mismatch; worker output was preserved.")
                         pending.replace(output)
                         item["sha256"] = checksum
@@ -649,20 +660,60 @@ def _collect_best_poses(campaign: Path, scores: list[dict], count: int, *, ssh_u
     return [str(item["path"]) for item in manifest]
 
 
+def _retention_manifest(data_root: Path) -> list[dict]:
+    manifest = read_json_raw(data_root / "retained_poses.json")
+    poses = manifest.get("poses")
+    if not isinstance(poses, list) or manifest.get("retained_count") != len(poses):
+        raise RuntimeError("The retained-pose manifest is missing or incomplete; docking files were preserved.")
+    names = set()
+    for pose in poses:
+        if not isinstance(pose, dict) or not all(field in pose for field in ("path", "sha256", "library_id", "compound_key")):
+            raise RuntimeError("The retained-pose manifest is invalid; docking files were preserved.")
+        path = Path(str(pose["path"]))
+        if (path.parent != Path("artifacts/active_learning/retained_poses") or path.suffix != ".pdbqt"
+                or path.name in names or not isinstance(pose["sha256"], str) or len(pose["sha256"]) != 64):
+            raise RuntimeError("The retained-pose manifest is invalid; docking files were preserved.")
+        names.add(path.name)
+    return poses
+
+
+def _verify_retention_checkpoint(data_root: Path, checkpoint: dict, winners: list[dict]) -> list[str]:
+    manifest = _retention_manifest(data_root)
+    expected = [(row["library_id"], int(row["compound_key"]), row["best_score"])
+                for row in winners if row.get("pose_path") and row.get("worker_run_dir")]
+    actual = [(row["library_id"], int(row["compound_key"]), row.get("score")) for row in manifest]
+    manifest_digest = checkpoint.get("retained_pose_manifest_sha256")
+    if (expected != actual or len(manifest) != checkpoint.get("retained_pose_count")
+            or (manifest_digest and manifest_digest != file_digest(data_root / "retained_poses.json"))):
+        raise RuntimeError("The retained poses do not match the completed round; docking files were preserved.")
+    for row in manifest:
+        pose = data_root / "retained_poses" / Path(row["path"]).name
+        if pose.is_symlink() or not pose.is_file() or file_digest(pose) != row["sha256"]:
+            raise RuntimeError("A retained pose failed verification; docking files were preserved.")
+    return [row["path"] for row in manifest]
+
+
 def _prune_superseded_poses(data_root: Path, pose_paths: list[str]) -> None:
+    manifest = _retention_manifest(data_root)
+    if pose_paths != [row["path"] for row in manifest]:
+        raise RuntimeError("The requested cleanup does not match the retained poses; docking files were preserved.")
     keep = {Path(path).name for path in pose_paths}
     destination = data_root / "retained_poses"
+    if destination.is_symlink():
+        raise RuntimeError("The retained-pose directory is a symlink; docking files were preserved.")
+    if any((destination / name).is_symlink() or not (destination / name).is_file() for name in keep):
+        raise RuntimeError("A retained pose is missing; docking files were preserved.")
     for pattern in ("*.pdbqt", "*.pending"):
         for path in destination.glob(pattern):
             if path.name not in keep:
                 path.unlink()
 
 def _publish_ranked_scores(data_root: Path, ranked: list[dict], score_field: str, score_units: str) -> None:
-    manifest = read_json_raw(data_root / "retained_poses.json")
+    manifest = _retention_manifest(data_root)
     retained = {(str(item["library_id"]), int(item["compound_key"])): {
-        "pose_path": str(item["path"]), "retained_pose_rank": rank,
+        "pose_path": str(item["path"]), "pose_sha256": item["sha256"], "retained_pose_rank": rank,
         "canonical_isomeric_smiles": item.get("canonical_isomeric_smiles"),
-    } for rank, item in enumerate(manifest.get("poses", []), start=1)}
+    } for rank, item in enumerate(manifest, start=1)}
     final_path = data_root / "docking_scores.parquet"
     pending = final_path.with_suffix(".pending")
     try:
@@ -973,8 +1024,8 @@ def run_active_learning_pipeline(graph: dict, pipeline_name: str, owner_id: str,
                 checkpoint()
             ranked = _ranked_rows(score_db, direction)
             history_item = state["rounds"][-1] if state["rounds"] else {}
+            winners = _chemical_pose_winners(ranked, retain_poses, canonicalize) if chemical_poses else ranked[:retain_poses]
             if history_item.get("round") != round_number:
-                winners = _chemical_pose_winners(ranked, retain_poses, canonicalize) if chemical_poses else ranked[:retain_poses]
                 pose_paths = _collect_best_poses(campaign, winners, retain_poses, ssh_user=ssh_user,
                                                  require_complete=compact)
                 _publish_ranked_scores(data_root, ranked, score_field, score_units)
@@ -997,6 +1048,7 @@ def run_active_learning_pipeline(graph: dict, pipeline_name: str, owner_id: str,
                     "successful_count": pending["scores"]["docked_count"],
                     "failed_count": pending["scores"]["failed_count"],
                     "retained_pose_count": len(pose_paths), "retained_pose_limit": retain_poses,
+                    "retained_pose_manifest_sha256": file_digest(data_root / "retained_poses.json"),
                     "retained_cutoff_score": winners[-1]["best_score"] if pose_paths and len(pose_paths) == len(winners) else None,
                     "unique_tested_count": len(ranked), "best_score": ranked[0]["best_score"] if ranked else None,
                     "binder_percent": settings.percentile(round_number), "top_n": top_n,
@@ -1009,8 +1061,9 @@ def run_active_learning_pipeline(graph: dict, pipeline_name: str, owner_id: str,
                 state["previous_top_scores"] = current_top
                 state["previous_convergence_scores"] = plot_vector
                 checkpoint()
-            _prune_superseded_poses(data_root, [item["path"] for item in
-                                             read_json_raw(data_root / "retained_poses.json").get("poses", [])])
+            else:
+                pose_paths = _verify_retention_checkpoint(data_root, history_item, winners)
+            _prune_superseded_poses(data_root, pose_paths)
             if compact and not history_item.get("worker_cleanup_completed"):
                 _cleanup_docking_artifacts(history_item["workers"], ssh_user=ssh_user,
                                            campaign_id=campaign.name, parent_node=parent_node,
@@ -1108,12 +1161,9 @@ def run_active_learning_pipeline(graph: dict, pipeline_name: str, owner_id: str,
                   worker_nodes=[model_worker])
 
         ranked = _ranked_rows(score_db, direction)
-        if not (data_root / "docking_scores.parquet").is_file() or not chemical_poses:
-            winners = _chemical_pose_winners(ranked, retain_poses, canonicalize) if chemical_poses else ranked[:retain_poses]
-            _collect_best_poses(campaign, winners, retain_poses, ssh_user=ssh_user, require_complete=compact)
+        winners = _chemical_pose_winners(ranked, retain_poses, canonicalize) if chemical_poses else ranked[:retain_poses]
+        pose_paths = _verify_retention_checkpoint(data_root, state["rounds"][-1], winners)
         _publish_ranked_scores(data_root, ranked, score_field, score_units)
-        pose_paths = [str(item["path"]) for item in read_json_raw(data_root / "retained_poses.json").get("poses", [])]
-        _prune_superseded_poses(data_root, pose_paths)
         failures = [dict(zip([column[1] for column in score_db.execute("PRAGMA table_info(failed_compounds)").fetchall()], row))
                     for row in score_db.execute("SELECT * FROM failed_compounds ORDER BY library_id,compound_key")]
         failed_path = data_root / "failed_compounds.parquet"
