@@ -250,6 +250,8 @@ def _residues(title,path,chains,key):
 
 
 def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sampling_steps, render_seed
+
     antibody=task in ('nanobody','antibody','tcr')
     design_type=o.get('score_design_type',task)
     if task=='score_structures':
@@ -297,12 +299,12 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
             if o.get('operation')=='diversify':
                 for key,title in [('helix_residues','Helix Residues'),('strand_residues','Strand Residues'),('loop_residues','Loop Residues')]:o[key]=_residues(title,path,chains,'rfd4-'+key)
         o['sampling_effort']=_pills('Sampling Effort',['Fast','Balanced','Thorough'],'Balanced',key='rfd4-effort-'+task)
-        p['nsteps']=st.number_input('Sampling Steps',60,120,60,key='rfd4-steps-'+task)
+        p['nsteps']=render_sampling_steps(60, key='rfd4-steps-'+task)
         if task!='rna_design' and not folding and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
         o['deterministic']=st.checkbox('Deterministic Sampling',key='rfd4-deterministic-'+task)
         o['backbone_noise']=st.number_input('Backbone Noise',.01,1.5,1.,key='rfd4-bbnoise-'+task)
         o['latent_noise']=st.number_input('Latent Noise',.01,5.,1.,key='rfd4-latnoise-'+task)
-        p['seed']=st.number_input('Random Seed',min_value=0,max_value=4294967295,value=None,placeholder='Automatic',key='rfd4-seed-'+task)
+        p['seed']=render_seed(None, key='rfd4-seed-'+task)
         for name,default,minimum in [('backbone_tsr_k',16.,1.),('backbone_tsr_sigma',3.,.01),('latent_tsr_k',4.,1.),('latent_tsr_sigma',12.,.01)]:
             label=name.replace('_',' ').title().replace('Tsr','TSR').replace(' K',' k')
             o[name]=st.number_input(label,min_value=minimum,value=default,key='rfd4-'+name+'-'+task)
@@ -476,14 +478,10 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         if o['operation']=='sidechain_packing':o['ligand_pose']=_pills('Ligand Pose',['generated','fixed'],'generated',key='rfd4-ligand-pose-'+task,labels={'generated':'Generated','fixed':'Held as uploaded'})
         if o['operation']=='diversify' and st.session_state.get('rfd4-noise-mode','fraction')=='fraction':o['noise_fraction']=st.number_input('Noise Fraction',.05,1.,.3)
         if o['operation'] in ('diversify','inverse_folding'):o['keep_residues']=_residues('Residues To Keep',path,chains,'rfd4-keep')
-    p['num_designs']=1 if task=='score_structures' else st.number_input(
-        'Predictions per input (Studio count)' if folding else 'Number of Designs (Studio count)',
-        1, 500000, 1 if folding else 8, key='rfd4-count',
-        help=(
-            'Studio count of independent designs/predictions per input record. For RFD4 generation this maps to '
-            'num_replicates; with multiple input records, each receives this many replicates. It is not RFD4’s '
-            'internal GPU dataloader batch size.'
-        ),
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sample_count
+
+    p['num_designs'] = 1 if task == 'score_structures' else render_sample_count(
+        1 if folding else 8, key='rfd4-count', folding=folding, maximum=500000,
     )
     if task=='protein_binder' and not cuda:
         p['avoid_structures']=_source(owner_id,key='rfd4-avoid',label='Structures to Avoid',multiple=True)

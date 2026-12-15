@@ -14,7 +14,9 @@ from mn_molecular_design_studio.dataset_structure_input import select_dataset_fi
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 
-from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, RFD4_ORIGINAL_DESIGN_NODES
+from mn_molecular_design_studio.pipeline_graph import (
+    NODE_CATALOG, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES,
+)
 from mn_molecular_design_studio.studio_layout import render_tool_header
 
 
@@ -365,23 +367,6 @@ def _analysis_input_profile(graph, node_id):
     return label, has_design, has_cofold, has_saved_run
 
 
-def _render_ipsae_settings(spec, values, key):
-    fields = {item["name"]: item for item in spec["fields"]}
-    with st.expander("Measurement cutoffs", expanded=False):
-        st.markdown("**PAE based scores**")
-        st.caption("Applied only to candidates with a saved pairwise PAE matrix.")
-        columns = st.columns(3)
-        for index, name in enumerate(("pae_cutoff", "dist_cutoff", "ipdae_contact_cutoff")):
-            with columns[index]:
-                values[name] = _render_field(fields[name], values, key)
-        st.markdown("**Structure contacts**")
-        st.caption("Applied to saved complexes; hotspot measurements also need target hotspot annotations.")
-        columns = st.columns(2)
-        for index, name in enumerate(("structure_contact_cutoff", "hotspot_contact_cutoff")):
-            with columns[index]:
-                values[name] = _render_field(fields[name], values, key)
-
-
 def _render_connection_card(node, graph):
     parents, inputs = _connected_inputs(graph, node["id"])
     with st.container(border=True):
@@ -624,40 +609,14 @@ def _render_filter_options(values, spec, graph, node_id, observed_candidates, *,
 
 
 def _render_workflow_parameter(parameter, value, key):
-    from mn_molecular_design_studio.workflow_json_schema import type_schema
+    from mn_molecular_design_studio.workflow_settings_ui import read_workflow_input, render_workflow_input
 
-    name = parameter["name"]
-    label = parameter.get("label", name.replace("_", " ").capitalize()) + (" *" if parameter["required"] else "")
-    schema = type_schema(parameter["type"])
-    variants = [item for item in schema.get("anyOf", [schema]) if item.get("type") != "null"]
-    schema = variants[0] if len(variants) == 1 else {}
-    kwargs = {"key": key + "-" + name, "help": parameter.get("help", f"Workflow field: {name} ({parameter['type']})")}
-    if options := schema.get("enum"):
-        return st.selectbox(label, options, index=options.index(value) if value in options else None,
-                            format_func=str, **kwargs)
-    kind = schema.get("type")
-    if kind == "boolean":
-        return st.checkbox(label, value=value if type(value) is bool else False, **kwargs)
-    if kind == "integer":
-        return st.number_input(label, value=value if type(value) is int else None, step=1, **kwargs)
-    if kind == "number":
-        initial = float(value) if type(value) in {int, float} else None
-        return st.number_input(label, value=initial, step=0.1, **kwargs)
-    if kind == "string":
-        widget = st.text_area if name.endswith(("_text", "_json", "_sequences")) else st.text_input
-        return widget(label, value="" if value is None else str(value), **kwargs)
-    initial = "" if value is None else json.dumps(value, indent=2)
-    text = st.text_area(label, value=initial, placeholder="JSON value", **kwargs)
-    if not text.strip():
-        return None
-    parsed = json.loads(text)
-    expected = {"array": list, "object": dict}.get(kind)
-    if expected is not None and not isinstance(parsed, expected):
-        raise ValueError(f"Enter a JSON {kind} for {label.rstrip(' *')}.")
-    return parsed
+    raw = render_workflow_input(parameter, value, key=f"{key}-{parameter['name']}")
+    return read_workflow_input(parameter, raw)
 
 
 def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id=""):
+    from mn_molecular_design_studio import docking_settings_ui
     from mn_molecular_design_studio.pipeline_tile_workflows import (
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
     )
@@ -790,6 +749,13 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     parameter["default"] = "auto"
             if tile.workflow in OPENMM_MD_WORKFLOWS and not amber_source:
                 st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
+    shared = {}
+    if tile.workflow == "analysis.binderscope":
+        from mn_molecular_design_studio.binderscope_ui import render_native_settings
+
+        with st.container(border=True):
+            st.markdown("**Native campaign settings**")
+            shared.update(render_native_settings(values, key=key + "-binderscope"))
     if tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.tmol_ui import render_pipeline_inputs
 
@@ -801,10 +767,12 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                    "ligand_params_files", "repeats"}
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
     if tile.workflow in BIOEMU2_WORKFLOWS:
-        from mn_molecular_design_studio.bioemu2_ui import render_pipeline_inputs
+        from mn_molecular_design_studio.bioemu2_ui import render_pipeline_inputs, render_sampling_settings
 
         values, ready = render_pipeline_inputs(settings, connected="candidates_jsonl" in sources,
                                                owner_id=owner_id, key=key)
+        shared.update(render_sampling_settings(values, mode=values["mode"], cuda=tile.workflow.endswith("_cuda"),
+                                               key=key + "-bioemu2"))
         managed = {"mode", "structure_paths", "protein_sequences", "source_run_dir", "candidates_jsonl", "ligand_ccd_overrides"}
         if values["mode"] != "propagate":
             managed.add("lag_time_ns")
@@ -897,7 +865,6 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 values.pop(name, None)
             managed.update(motif_inputs)
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
-    shared = {}
     if tile.workflow == "design.rfdiffusion3":
         from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
 
@@ -954,6 +921,23 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
         with st.expander("Nesso settings"):
             shared.update(render_nesso_settings(values, key=key))
+    if tile.workflow in docking_settings_ui.DOCKING_WORKFLOWS:
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import MAX_COMPOUNDS_PER_LAUNCH
+
+        rosetta = tile.workflow == "ligand.docking.rosetta_ligand"
+        cpu_workers = default_cpu_workers(tile.workflow)
+        initial = {"cpu_cores": min(128, cpu_workers) if rosetta else cpu_workers, **values}
+        with st.expander("Docking settings"):
+            if not rosetta:
+                st.markdown("**Ligand preparation**")
+                shared.update(docking_settings_ui.render_scrub_settings(initial, key=key))
+            st.markdown("**Search settings**")
+            shared.update(docking_settings_ui.render_search_settings(
+                tile.workflow, initial, key=key, max_compounds=MAX_COMPOUNDS_PER_LAUNCH,
+            ))
+            shared["import_to_database"] = docking_settings_ui.render_results_import(
+                initial.get("import_to_database", False), key=key,
+            )
     if tile.workflow.startswith("ligand.generation."):
         from mn_molecular_design_studio.ligand_tools_ui import render_ligand_generation_settings
 
@@ -1419,7 +1403,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     st.caption("Design and cofold stages are connected. Comparisons still run only for candidates that retain both structures.")
                 if has_saved_run:
                     st.caption("Run outputs can contain a mix of these per-candidate inputs; the execution inspects each candidate rather than assigning one mode to the whole Run.")
-                _render_ipsae_settings(spec, values, key)
+                from mn_molecular_design_studio.ipsae_settings_ui import render_analysis_cutoffs
+
+                values.update(render_analysis_cutoffs(values, key=key, maximum=100.0))
                 st.caption("For pass/reject decisions, connect Validation & Acceptance after this analysis.")
             else:
                 st.caption("Adds PyRosetta interface energy, shape complementarity, buried surface area, and related metrics to each connected predicted complex.")
@@ -1793,6 +1779,27 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
                 primary = [field for field in primary if field["name"] != "template_structure"]
                 optional = [field for field in optional if field["name"] not in {"binder_chain", "peptide_chain"}]
+            if kind in RFD4_DESIGN_NODES or kind in RFD4_FOLDING_NODES:
+                from mn_molecular_design_studio import rfd4_settings_ui
+
+                fields = {field["name"]: field for field in spec["fields"]}
+                sampling_fields = {"num_designs", "nsteps", "seed"}
+                primary = [field for field in primary if field["name"] not in sampling_fields]
+                optional = [field for field in optional if field["name"] not in sampling_fields]
+                with st.container(border=True):
+                    st.markdown("**Sampling**")
+                    count, steps, seed = st.columns(3)
+                    with count:
+                        values["num_designs"] = rfd4_settings_ui.render_sample_count(
+                            values["num_designs"], key=key + "-num_designs",
+                            folding=kind in RFD4_FOLDING_NODES, maximum=fields["num_designs"]["max"],
+                        )
+                    with steps:
+                        values["nsteps"] = rfd4_settings_ui.render_sampling_steps(values["nsteps"], key=key + "-nsteps")
+                    with seed:
+                        values["seed"] = rfd4_settings_ui.render_seed(
+                            int(values["seed"]), key=key + "-seed", maximum=fields["seed"]["max"],
+                        )
             if primary:
                 with st.container(border=True):
                     st.markdown("**Design settings**" if spec["category"].startswith("Design") else "**Prediction settings**" if spec["category"]=="Structure prediction" else "**Step settings**")

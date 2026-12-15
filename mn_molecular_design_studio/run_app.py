@@ -35,6 +35,7 @@ from mn_molecular_design_studio.result_details_ui import (
     job_failure_reason, render_result_details, result_field_label, result_value_text,
 )
 from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
+from mn_molecular_design_studio.workflow_settings_ui import read_workflow_input, render_workflow_input
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
 from mn_molecular_design_studio import cofolding_results
 from mn_molecular_design_studio import ligand_compounds
@@ -735,97 +736,13 @@ def _render_tool_catalog() -> None:
                         )
 
 
-def _parameter_label(parameter: dict) -> str:
-    return parameter["name"].replace("_", " ").strip().capitalize()
-
-
 def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
     name = parameter["name"]
-    annotation = parameter["type"].lower()
-    default = parameter.get("default")
-    required = parameter.get("required", False)
-    label = _parameter_label(parameter) + (" *" if required else "")
-    help_text = f"Input name: `{name}` · Type: `{parameter['type']}`"
     widget_key = f"setup-{workflow_id}-{group}-{name}"
     if workflow_id == "analysis.pharmit_pose_match" and name == "pharmacophore_query":
         return st.file_uploader("Pharmit query", type=["json"], key=widget_key,
                                 help="Use a positional pharmacophore saved in the selected poses’ receptor coordinates.")
-
-    choices = parameter.get("choices")
-    if isinstance(choices, list) and choices:
-        index = choices.index(default) if default in choices else 0
-        return st.selectbox(label, choices, index=index, help=help_text, key=widget_key)
-
-    if "bool" in annotation:
-        return st.checkbox(label, value=bool(default) if default is not None else False, help=help_text, key=widget_key)
-
-    if any(type_name in annotation for type_name in ("list[", "tuple[", "set[")):
-        if isinstance(default, (list, tuple, set)):
-            initial = ", ".join(str(item) for item in default)
-        else:
-            initial = "" if default is None else str(default)
-        return st.text_input(
-            label,
-            value=initial,
-            placeholder="Separate values with commas",
-            help=help_text,
-            key=widget_key,
-        )
-
-    if "dict[" in annotation or annotation == "object":
-        initial = "" if default is None else json.dumps(default, indent=2)
-        return st.text_area(label, value=initial, height=110, help=help_text, key=widget_key)
-
-    numeric = annotation in {"int", "float"} or annotation in {"int | none", "float | none"}
-    if numeric and default is not None:
-        value = float(default) if "float" in annotation else int(default)
-        return st.number_input(
-            label,
-            value=value,
-            step=0.1 if "float" in annotation else 1,
-            help=help_text,
-            key=widget_key,
-        )
-
-    if isinstance(default, str) and ("sequence" in name or "text" in name or "json" in name):
-        return st.text_area(label, value=default, height=110, help=help_text, key=widget_key)
-
-    return st.text_input(
-        label,
-        value="" if default is None else str(default),
-        help=help_text,
-        key=widget_key,
-    )
-
-
-def _parameter_value(raw_value, parameter: dict):
-    annotation = parameter["type"].lower()
-    default = parameter.get("default")
-    required = parameter.get("required", False)
-
-    if "bool" in annotation:
-        return bool(raw_value)
-    if isinstance(raw_value, (int, float)):
-        return raw_value
-
-    text = str(raw_value).strip()
-    if text == "":
-        if "none" in annotation:
-            return None
-        if required:
-            return ""
-        return default
-
-    if any(type_name in annotation for type_name in ("list[", "tuple[", "set[")):
-        values = [part.strip() for part in text.replace("\n", ",").split(",") if part.strip()]
-        return values
-    if "dict[" in annotation or annotation == "object":
-        return json.loads(text)
-    if annotation in {"int", "int | none"}:
-        return int(text)
-    if annotation in {"float", "float | none"}:
-        return float(text)
-    return text
+    return render_workflow_input(parameter, parameter.get("default"), key=widget_key, standalone=True)
 
 
 def _parse_amino_acid_bias(text: str) -> dict[str, float]:
@@ -2614,41 +2531,6 @@ def _source_job_structure_analysis_profile(source_job: dict, candidate_ids: list
     }
 
 
-def _render_ipsae_analysis_cutoffs(parameters: list[dict]) -> dict:
-    """Render the five settings by the evidence they affect."""
-    names = {
-        "pae_cutoff": ("ipSAE PAE cutoff (Å)", "Used only when that candidate has a saved pairwise PAE matrix."),
-        "dist_cutoff": ("Directional i_pAE contact distance (Å)", "Cα contact distance for directional PAE measurements."),
-        "ipdae_contact_cutoff": ("i_pDAE contact cutoff (Å)", "Contact cutoff for the BindCraft2-definition i_pDAE recalculation."),
-        "structure_contact_cutoff": ("Structure contact distance (Å)", "Heavy-atom distance for interface contacts and designed-contact preservation."),
-        "hotspot_contact_cutoff": ("Hotspot contact distance (Å)", "Used only when target hotspot residues are annotated."),
-    }
-    by_name = {parameter["name"]: parameter for parameter in parameters}
-    raw_values = {}
-    with st.expander("Analysis cutoffs", expanded=False):
-        st.markdown("**PAE-based scores**")
-        st.caption("Only candidates with a saved pairwise PAE matrix receive ipSAE, directional i_pAE, or i_pDAE measurements.")
-        columns = st.columns(3)
-        for index, name in enumerate(("pae_cutoff", "dist_cutoff", "ipdae_contact_cutoff")):
-            parameter = by_name[name]
-            label, help_text = names[name]
-            with columns[index]:
-                raw_values[name] = st.number_input(label, min_value=0.0,
-                    value=float(parameter.get("default") or 0.0), step=0.5,
-                    help=help_text, key=f"setup-analysis.ipsae-cutoff-{name}")
-        st.markdown("**Structure measurements**")
-        st.caption("These use the saved complex directly. Hotspot contacts additionally need hotspot annotations.")
-        columns = st.columns(2)
-        for index, name in enumerate(("structure_contact_cutoff", "hotspot_contact_cutoff")):
-            parameter = by_name[name]
-            label, help_text = names[name]
-            with columns[index]:
-                raw_values[name] = st.number_input(label, min_value=0.0,
-                    value=float(parameter.get("default") or 0.0), step=0.5,
-                    help=help_text, key=f"setup-analysis.ipsae-cutoff-{name}")
-    return raw_values
-
-
 def _render_esmfold2_cofolding_setup(schema: dict) -> None:
     _render_family_cofolding_setup(schema, family="esmfold2")
 
@@ -3744,7 +3626,10 @@ def _render_workflow_setup() -> None:
         if workflow_id == "analysis.ipsae":
             st.subheader("Measurements")
             st.caption("This step analyzes saved complexes; it does not launch a predictor or apply acceptance filters. Candidate-level files determine which measurements are available.")
-            raw_values = _render_ipsae_analysis_cutoffs(optional)
+            from mn_molecular_design_studio.ipsae_settings_ui import render_analysis_cutoffs
+
+            raw_values = render_analysis_cutoffs({item["name"]: item.get("default") for item in optional},
+                                                 key="setup-analysis.ipsae-cutoff")
             raw_options = {}
         elif optional or options:
             with st.expander(f"Advanced settings · {len(optional) + len(options)} options"):
@@ -3777,7 +3662,7 @@ def _render_workflow_setup() -> None:
     if submitted:
         try:
             values = {
-                parameter["name"]: _parameter_value(raw_values.get(parameter["name"]), parameter)
+                parameter["name"]: read_workflow_input(parameter, raw_values.get(parameter["name"]), standalone=True)
                 for parameter in parameters
                 if workflow_id != "analysis.pharmit_pose_match" or parameter["name"] != "pharmacophore_query"
             }
@@ -3790,7 +3675,7 @@ def _render_workflow_setup() -> None:
                 values["pharmacophore_query"] = str(stage_reference(CURRENT_USER["id"], query.getvalue()))
             if options:
                 values["options"] = {
-                    parameter["name"]: _parameter_value(raw_options.get(parameter["name"]), parameter)
+                    parameter["name"]: read_workflow_input(parameter, raw_options.get(parameter["name"]), standalone=True)
                     for parameter in options
                 }
             payload = {

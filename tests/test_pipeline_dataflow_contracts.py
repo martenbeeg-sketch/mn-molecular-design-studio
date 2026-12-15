@@ -99,6 +99,37 @@ else:
     ]
 
 
+def test_generic_workflow_form_round_trips_values_on_both_surfaces():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.workflow_settings_ui import read_workflow_input, render_workflow_input
+
+parameters = [
+    {"name": "paths", "type": "list[pathlib.Path] | None", "default": None},
+    {"name": "count", "type": "int | None", "default": None},
+    {"name": "mode", "type": "one of 'fast', 'exact'", "default": "fast"},
+]
+for surface in ("tile", "canvas"):
+    values = {}
+    for parameter in parameters:
+        name = parameter["name"]
+        standalone = surface == "tile"
+        raw = render_workflow_input(parameter, parameter["default"], key=f"{surface}-{name}", standalone=standalone)
+        values[name] = read_workflow_input(parameter, raw, standalone=standalone)
+    st.session_state[surface] = values
+""").run()
+    assert not app.exception
+    app.text_input(key="tile-paths").set_value("one.csv, two.csv").run()
+    app.text_area(key="canvas-paths").set_value('["one.csv", "two.csv"]').run()
+    for surface in ("tile", "canvas"):
+        app.number_input(key=f"{surface}-count").set_value(7).run()
+        app.selectbox(key=f"{surface}-mode").select("exact").run()
+        assert not app.exception
+        assert app.session_state[surface] == {"paths": ["one.csv", "two.csv"], "count": 7, "mode": "exact"}
+
+
 def test_localfold_canvas_form_preserves_numeric_choices():
     from streamlit.testing.v1 import AppTest
 

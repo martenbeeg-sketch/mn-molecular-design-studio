@@ -14,7 +14,7 @@ import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
-from mn_molecular_design_studio import docking_preparations, vina_inputs
+from mn_molecular_design_studio import docking_preparations, docking_settings_ui, vina_inputs
 from mn_molecular_design_studio.docking_preparation_protocols import (
     DEFAULT_SCRUB_PROTOCOL, SCRUB_PROTOCOLS,
 )
@@ -1127,14 +1127,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
         scrub_protocol = DEFAULT_SCRUB_PROTOCOL
         if not is_rosetta:
             st.markdown("**Ligand preparation protocol**")
-            scrub_protocol = st.selectbox(
-                "MolScrub route",
-                list(SCRUB_PROTOCOLS),
-                index=list(SCRUB_PROTOCOLS).index(DEFAULT_SCRUB_PROTOCOL),
-                format_func=lambda value: SCRUB_PROTOCOLS[value]["label"],
-                key=f"ligand-{tool_key}-scrub-protocol",
-                help="Choose one of the three measured routes. MolScrub 0.1.0 is the default because it was fastest in the 10,000-compound comparison.",
-            )
+            scrub_protocol = docking_settings_ui.render_scrub_protocol(DEFAULT_SCRUB_PROTOCOL, key=f"ligand-{tool_key}")
             st.caption(
                 "SMILES → RDKit 3D starting structure → MolScrub applies pH-dependent acid/base preparation "
                 "and the selected conformer/minimization settings → Meeko converts the result to PDBQT → docking. "
@@ -1143,190 +1136,57 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             st.caption(SCRUB_PROTOCOLS[scrub_protocol]["benchmark"])
         with st.container(key="vina-optional"):
             with st.expander("View Optional Settings"):
-                alignment_upload = None
+                settings_key = f"ligand-{tool_key}"
+                alignment_upload = reference_upload = None
                 if is_rosetta:
-                    reference_mode = st.selectbox(
-                        "Placement mode", ["pocket_center", "reference_guided"],
-                        format_func=lambda value: "Pocket-centered global search" if value == "pocket_center" else "Reference-guided search",
-                        key="ligand-rosetta-reference-mode",
+                    search = docking_settings_ui.render_search_settings(
+                        workflow_id, {"cpu_cores": min(128, parallel_cpu_workers())},
+                        key=settings_key, max_compounds=compound_limit_max, standalone=True,
                     )
-                    protocol = st.selectbox(
-                        "Protocol", ["vsh", "vsx", "convergence"],
-                        format_func=lambda value: {"vsh": "VSH", "vsx": "VSX", "convergence": "Convergence"}[value],
-                        key="ligand-rosetta-protocol",
-                    )
+                    reference_mode = search["reference_mode"]
                     reference_upload = st.file_uploader(
                         "Reference ligand coordinates (SDF) *" if reference_mode == "reference_guided" else "Reference ligand coordinates (SDF, optional)",
                         type=["sdf"], key="ligand-rosetta-reference-ligand",
                     )
-                    cols = st.columns(3)
-                    limit = int(cols[0].number_input("Compound limit (0 = all selected)", value=0, min_value=0, max_value=5000, step=1, key="ligand-rosetta-limit"))
-                    cores = int(cols[1].number_input("CPU workers", value=min(128, parallel_cpu_workers()), min_value=1, max_value=128, key="ligand-rosetta-cpu"))
-                    replicates = int(cols[2].number_input("Replicates", value=1, min_value=1, max_value=100, key="ligand-rosetta-replicates"))
-                    cols = st.columns(3)
-                    ph = float(cols[0].number_input("Ligand protonation pH", value=7.4, min_value=0.0, max_value=14.0, step=0.1, key="ligand-rosetta-ph"))
-                    conformers = int(cols[1].number_input("Input conformers", value=20, min_value=1, max_value=1000, key="ligand-rosetta-conformers"))
-                    minimization_steps = int(cols[2].number_input("Minimization steps", value=2000, min_value=1, max_value=100000, step=100, key="ligand-rosetta-min-steps"))
-                    cols = st.columns(2)
-                    padding = float(cols[0].number_input("Search padding (Å)", value=4.0, min_value=1.0, max_value=30.0, step=0.5, key="ligand-rosetta-padding"))
-                    seed_start = int(cols[1].number_input("Seed start", value=1001, min_value=1, max_value=2_147_483_646, key="ligand-rosetta-seed-start"))
                     st.caption("RosettaLigand scores are reported in REU. Compare scores within the same protocol.")
-                    parameters = {
-                        **{f"center_{axis}": center[f"center_{axis}"] for axis in "xyz"},
-                        "reference_mode": reference_mode, "protocol": protocol,
-                        "compound_limit": limit, "cpu_cores": cores,
-                        "replicates": replicates, "seed_start": seed_start,
-                        "ph": ph, "conformers": conformers,
-                        "minimization_steps": minimization_steps, "padding": padding,
-                        "job_name": job_name,
-                    }
+                    parameters = {**center, **search, "job_name": job_name}
                 else:
                     st.markdown("**Ligand preparation**")
-                    prep_cols = st.columns(2)
-                    scrub_ph = float(prep_cols[0].number_input(
-                        "Scrub pH",
-                        min_value=0.0,
-                        max_value=14.0,
-                        value=7.4,
-                        step=0.1,
-                        key=f"ligand-{tool_key}-scrub-ph",
-                    ))
-                    scrub_skip_tautomer = prep_cols[1].checkbox(
-                        "Skip tautomer enumeration",
-                        value=True,
-                        key=f"ligand-{tool_key}-skip-tautomer",
-                        help="When selected, Scrub keeps acid/base preparation enabled but does not enumerate tautomers. This was the setting used in the route benchmark.",
-                    )
+                    preparation = docking_settings_ui.render_scrub_settings({}, key=settings_key, standalone=True)
                     scrub_settings = SCRUB_PROTOCOLS[scrub_protocol]
-                    if is_unidock:
-                        cleanup_preparation = st.checkbox("Remove preparation intermediates after docking", value=True,
-                            key="ligand-unidock-cleanup-preparation")
-                        retained_pose_count = int(st.number_input("Best poses retained (0 = all)", min_value=0,
-                            value=0, step=100, key="ligand-unidock-retained-poses"))
-                        st.caption("MolScrub processes the full batch with the allocated CPU workers, followed by parallel Meeko chunks. Failed molecules are recorded without rescue attempts. Temporary scratch is removed after scores and retained poses are saved.")
+                    tautomer_text = "skipped" if preparation["scrub_skip_tautomer"] else "enabled"
                     st.caption(
-                        f"Common settings: pH {scrub_ph:g}, acid/base preparation enabled, tautomer enumeration "
-                        f"{'skipped' if scrub_skip_tautomer else 'enabled'}, MMFF94s; "
+                        f"pH {preparation['scrub_ph']:g}, tautomer enumeration {tautomer_text}, "
                         f"{scrub_settings['conformers']} conformer(s), up to {scrub_settings['ff_iterations']} force-field iterations."
                     )
                     st.markdown("**Search settings**")
-                    cols = st.columns(4)
-                    if is_autodock_gpu:
-                        nrun = int(cols[0].number_input(
-                            "LGA runs per compound", value=20, min_value=1, max_value=500,
-                            key="ligand-autodock-gpu-nrun",
-                            help="Number of AutoDock4 genetic-algorithm runs per ligand. AutoDock-GPU returns its best pose.",
-                        ))
-                        limit = int(cols[1].number_input(
-                            "Compound limit (0 = all selected)", value=0, min_value=0, max_value=5000,
-                            key="ligand-autodock-gpu-compound-limit",
-                        ))
-                        cores = int(cols[2].number_input(
-                            "CPU cores", value=parallel_cpu_workers(), min_value=1, max_value=256,
-                            key="ligand-autodock-gpu-cpu-cores",
-                        ))
-                        gpu_device = cols[3].text_input(
-                            "GPU device", value="0", key="ligand-autodock-gpu-gpu",
-                            help="Use a device ID such as 0.",
-                        )
-                    elif is_unidock:
-                        search_mode = cols[0].selectbox(
-                            "Search effort", ["fast", "balance", "detail"], index=1,
-                            format_func=lambda value: {"fast": "Fast", "balance": "Balanced", "detail": "Detailed"}[value],
-                            key="ligand-unidock-pro-search-mode",
-                            help="Search effort is independent of docking mode. Balanced is the default for this study.",
-                        )
-                    else:
-                        exhaustiveness = int(cols[0].number_input(
-                            "Exhaustiveness", value=32 if is_vina else 8, min_value=1, max_value=1024,
-                            key=f"ligand-{tool_key}-exhaustiveness",
-                            help=(
-                                "32 is a thorough starting point for pose-focused docking; expect longer runtimes."
-                                if is_vina else "Increasing this to 32 spends more search effort and can give more consistent results."
-                            ),
-                        ))
-                    if not is_autodock_gpu:
-                        modes = int(cols[1].number_input(
-                            "Poses per compound", value=10 if is_vina else 9, min_value=1, max_value=100,
-                            key=f"ligand-{tool_key}-num-modes",
-                            help="Maximum binding modes to return. This does not increase search effort, and the engine may return fewer.",
-                        ))
-                        limit = int(cols[2].number_input("Compound limit (0 = all selected)", value=0, min_value=0,
-                                                         max_value=compound_limit_max, key=f"ligand-{tool_key}-compound-limit"))
-                        cores = int(cols[3].number_input("CPU cores", value=parallel_cpu_workers(), min_value=1, max_value=256, key=f"ligand-{tool_key}-cpu-cores"))
-                        gpu_device = st.text_input("GPU device", value="0", key=f"ligand-{tool_key}-gpu", help="Use a device ID such as 0.") if (is_gnina or is_unidock) else "none"
-                    unidock_mode = "classic"
-                    if is_unidock:
-                        unidock_mode = st.selectbox(
-                            "UniDock Pro docking mode", ["classic", "ligand_based", "hybrid"],
-                            index=0, format_func=lambda value: {
-                                "classic": "Structure-based (classic)",
-                                "ligand_based": "Ligand-based",
-                                "hybrid": "Hybrid (receptor + reference ligand)",
-                            }[value], key="ligand-unidock-pro-mode",
-                            help="Docking mode controls which target information UniDock Pro uses. Search effort is a separate setting.",
-                        )
-                    seed = int(st.number_input("Random seed", value=42, min_value=1, max_value=2_147_483_646, key=f"ligand-{tool_key}-seed"))
-                    cnn_scoring = "rescore"
-                    if is_gnina:
-                        cnn_scoring = st.selectbox(
-                            "CNN scoring", ["rescore", "refinement", "all", "none"],
-                            format_func=lambda value: {
-                                "rescore": "Rescore poses (recommended)",
-                                "refinement": "Refine and rescore",
-                                "all": "CNN throughout docking",
-                                "none": "Empirical scoring only",
-                            }[value],
-                            key="ligand-gnina-cnn-scoring",
-                            help="Refinement uses more GPU time; CNN scoring throughout docking is the slowest option.",
-                        )
-                        compound_workers = int(st.number_input(
-                            "Concurrent compounds", min_value=1, max_value=max(1, min(4, cores, limit)),
-                            value=max(1, min(2, cores, limit)), step=1,
-                            key="ligand-gnina-compound-workers",
-                            help="Run independent compounds concurrently on the assigned GPU. CPU threads are divided across workers; use 1 if GPU memory is tight.",
-                        ))
-                    align = st.checkbox("Align a reference ligand's longest axis with global X", key=f"ligand-{tool_key}-align-axis-x")
+                    search = docking_settings_ui.render_search_settings(
+                        workflow_id, {"cpu_cores": parallel_cpu_workers()},
+                        key=settings_key, max_compounds=compound_limit_max, standalone=True,
+                    )
+                    unidock_mode = search.get("mode", "classic")
+                    align = search["align_longest_axis_to_x"]
                     needs_reference_ligand = is_unidock and unidock_mode in {"hybrid", "ligand_based"}
                     alignment_label = ("Reference ligand SDF for UniDock Pro docking and coordinate alignment *"
                                        if needs_reference_ligand and align else
                                        "Reference ligand SDF for UniDock Pro docking *"
-                                       if needs_reference_ligand else "Coordinate-bearing alignment ligand (SDF) *" if align else "")
-                    alignment_upload = st.file_uploader(
-                        alignment_label, type=["sdf"], key=f"ligand-{tool_key}-alignment-ligand",
-                        help="Hybrid uses both the receptor and this ligand. Ligand-based mode uses the ligand as its reference. If axis alignment is enabled, the same rigid transform is applied to the reference ligand.",
-                    ) if align or needs_reference_ligand else None
+                                       if needs_reference_ligand else "Coordinate-bearing alignment ligand (SDF) *")
+                    if align or needs_reference_ligand:
+                        alignment_upload = st.file_uploader(
+                            alignment_label, type=["sdf"], key=f"ligand-{tool_key}-alignment-ligand",
+                            help="Use coordinate-bearing SDF. Axis alignment rotates the receptor, box, and returned poses together.",
+                        )
                     if is_gnina:
-                        st.caption("CNN scoring changes both runtime and result ranking. GNINA can process independent compounds concurrently in one job; each worker shares the assigned GPU and receives a portion of the CPU allocation.")
+                        st.caption("Concurrent compounds share the assigned GPU and split the CPU allocation.")
                     if is_unidock:
-                        st.caption("Uni-Dock Pro requires a CUDA GPU. Structure-based (classic) uses the receptor, ligand-based uses the reference ligand, and Hybrid uses both. Search effort (fast, balance, detail) is independent.")
+                        st.caption("Uni-Dock Pro uses CUDA. In ligand-based and hybrid modes, supply the reference ligand.")
                     if is_autodock_gpu:
-                        st.caption("AutoDock-GPU uses AutoGrid maps and AutoDock4 scoring. The selected GPU runs compounds one at a time; LGA runs control per-compound search effort.")
-                    st.caption("Alignment rotates the receptor, box, and returned poses together. Scores and poses remain available to downstream pipelines.")
+                        st.caption("AutoDock-GPU uses AutoGrid maps and reports the best pose per compound.")
                     parameters = {
-                        **center, **size,
-                        **({"nrun": nrun} if is_autodock_gpu else {"search_mode": search_mode, "mode": unidock_mode} if is_unidock else {"exhaustiveness": exhaustiveness}),
-                        **({} if is_autodock_gpu else {"num_modes": modes}),
-                        "compound_limit": limit, "cpu_cores": cores,
-                        "seed": seed, "gpu_device": gpu_device,
-                        "align_longest_axis_to_x": align,
-                        "use_scrub": True,
-                        "scrub_protocol": scrub_protocol,
-                        "scrub_ph": scrub_ph,
-                        "scrub_skip_tautomer": scrub_skip_tautomer,
-                        "job_name": job_name,
+                        **center, **size, "gpu_device": "none", **search, **preparation,
+                        "use_scrub": True, "scrub_protocol": scrub_protocol, "job_name": job_name,
                     }
-                    if is_gnina:
-                        parameters["cnn_scoring"] = cnn_scoring
-                        parameters["compound_workers"] = compound_workers
-                    if is_unidock:
-                        parameters.update(cleanup_preparation=cleanup_preparation, retained_pose_count=retained_pose_count)
-                import_to_database = st.checkbox(
-                    "Automatically import compounds and results into Database", value=False,
-                    key=f"ligand-{tool_key}-import-to-database",
-                    help="Off by default for screening. Turn on to import compounds and docking results; the complete run and its files remain available in Results.",
-                )
-                parameters["import_to_database"] = import_to_database
+                parameters["import_to_database"] = docking_settings_ui.render_results_import(False, key=settings_key)
         with st.container(key="vina-example"):
             st.button("Load example inputs", on_click=_load_example,
                 kwargs={"owner_id": owner_id, "project_id": str(project_id or ""), "job_name_key": job_name_key, "example_job_name": example_names[tool_key]},
@@ -1344,7 +1204,9 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             reference_required = is_rosetta and reference_mode == "reference_guided"
             unidock_reference_required = is_unidock and unidock_mode in {"hybrid", "ligand_based"}
             run = st.button("Submit", type="primary", disabled=(not project_id or not target_path or not coordinates or not compounds or not pocket_ready or not rosetta_ready or (reference_required and reference_upload is None) or (not is_rosetta and align and alignment_upload is None) or (unidock_reference_required and alignment_upload is None)), key=f"ligand-{tool_key}-run", use_container_width=True)
-            st.caption(f"Submit 1 job · {min(compounds['compound_count'], limit) if compounds else 0} ligand(s)")
+            compound_count = compounds["compound_count"] if compounds else 0
+            limit = parameters["compound_limit"]
+            st.caption(f"Submit 1 job · {min(compound_count, limit) if limit else compound_count} ligand(s)")
         if run:
             try:
                 parameters.update({"compound_set_file": str(compounds["path"]), "target_pdb": str(target_path)})

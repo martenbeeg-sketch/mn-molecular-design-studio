@@ -325,26 +325,35 @@ def render_setup(schema, *, user, project_selector, submit):
         _render_native_setup(schema, project_selector=project_selector, submit=submit)
 
 
-def _render_native_setup(schema, *, project_selector, submit):
-    parameters = {}
-    st.caption("For original campaign funnels, rejected attempts and scaffold/reference evidence. This is not a second set of admitted designs, "
-               "and running it does not import outputs into SQL.")
-    project_id = project_selector("binderscope")
-    directories = st.text_area("Native campaign folders · one absolute path per line", key="binderscope-native-folders")
-    parameters["native_run_dirs"] = [value.strip() for value in directories.splitlines() if value.strip()]
-    target = st.text_input("Original input target PDB / mmCIF", key="binderscope-native-target")
-    if target:
-        parameters["target_pdb"] = target
+def render_native_settings(initial, *, key):
+    """Render the saved campaign and reference controls in both editors."""
+    directories = st.text_area("Native campaign folders · one absolute path per line",
+                               value="\n".join(initial.get("native_run_dirs") or []), key=key + "-native-folders")
+    values = {"native_run_dirs": [value.strip() for value in directories.splitlines() if value.strip()]}
+    target = st.text_input("Original input target PDB / mmCIF", value=initial.get("target_pdb") or "",
+                           key=key + "-native-target")
+    values["target_pdb"] = target.strip() or None
     for name, label in (("reference_cif", "Full-reference structure"), ("reference_chain", "Reference target chain"),
                         ("profile_path", "BinderScope profile JSON"), ("uniprot", "Target UniProt accession"),
                         ("reference_data_dir", "Offline BinderScope reference-data folder")):
-        value = st.text_input(label, key="binderscope-native-" + name)
-        if value:
-            parameters[name] = value
-    parameters["partner_chains"] = st.text_input("Reference partner chains (explicit comma-separated IDs, or none)", value="none", key="binderscope-partners")
+        value = st.text_input(label, value=initial.get(name) or "", key=f"{key}-native-{name}")
+        values[name] = value.strip() or None
+    values["partner_chains"] = st.text_input("Reference partner chains (explicit comma-separated IDs, or none)",
+                                             value=initial.get("partner_chains", "none"), key=key + "-partners")
+    values["cpu_cores"] = st.number_input("CPU workers", min_value=1, max_value=64,
+                                          value=initial.get("cpu_cores", default_cpu_workers("analysis.binderscope")),
+                                          step=1, key=key + "-cpu")
+    return values
+
+
+def _render_native_setup(schema, *, project_selector, submit):
+    st.caption("For original campaign funnels, rejected attempts and scaffold/reference evidence. This is not a second set of admitted designs, "
+               "and running it does not import outputs into SQL.")
+    project_id = project_selector("binderscope")
+    parameters = {name: value for name, value in render_native_settings({}, key="binderscope").items()
+                  if value is not None}
     st.caption("The runtime is offline. Specificity requires supplied/cached records. ConSurf is not enabled.")
-    ready = bool(project_id and parameters["native_run_dirs"] and target)
-    parameters["cpu_cores"] = st.number_input("CPU workers", min_value=1, max_value=64, value=default_cpu_workers("analysis.binderscope"), step=1, key="binderscope-cpu")
+    ready = bool(project_id and parameters["native_run_dirs"] and parameters.get("target_pdb"))
     st.warning("These are computational screens, not experimental binding or developability verdicts. "
                "This action does not admit, reject, delete or rename designs.")
     repeat = st.checkbox("Create a new assessment instead of reusing this submission", key="binderscope-repeat",

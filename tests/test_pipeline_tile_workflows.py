@@ -176,6 +176,69 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
     assert app.session_state["values"]["center_y"] == 2.5
 
 
+@pytest.mark.parametrize(("engine", "parameter", "widget", "initial"), [
+    ("vina", "exhaustiveness", "exhaustiveness", 48),
+    ("autodock_gpu", "nrun", "nrun", 22),
+    ("gnina", "compound_workers", "compound-workers", 3),
+    ("unidock_pro", "retained_pose_count", "retained-poses", 12),
+    ("rosetta_ligand", "replicates", "replicates", 2),
+])
+def test_docking_nodes_use_shared_settings_with_connected_sources(engine, parameter, widget, initial):
+    from streamlit.testing.v1 import AppTest
+
+    kind = f"tile_docking_{engine}"
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+nodes = [{{"id": "target", "data": {{"label": "Saved receptor"}}}},
+         {{"id": "compounds", "data": {{"label": "Saved compounds"}}}}]
+node = {{"id": "docking", "data": {{"kind": {kind!r}, "label": "Docking"}}}}
+graph = {{"nodes": [*nodes, node], "edges": [
+    {{"source": source, "target": "docking", "targetHandle": source}} for source in ("target", "compounds")
+]}}
+st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_settings(
+    TILES[{kind!r}], {{{parameter!r}: {initial}}}, node, graph, "tool",
+)
+""").run()
+    assert not app.exception
+    assert not any(field.key in {"tool-target_pdb", "tool-compound_set_file"} for field in app.text_input)
+    assert app.number_input(key=f"tool-{widget}").value == initial
+    app.number_input(key=f"tool-{widget}").set_value(initial + 1).run()
+    assert not app.exception
+    assert app.session_state["values"] == {parameter: initial + 1}
+    assert app.session_state["ready"]
+
+
+@pytest.mark.parametrize("kind", ["tile_bioemu2", "tile_bioemu2_cuda"])
+def test_bioemu2_nodes_share_sampling_controls_for_connected_runs(kind):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+source = {{"id": "source", "data": {{"label": "Saved structures"}}}}
+node = {{"id": "tool", "data": {{"kind": {kind!r}, "label": "BioEmu-2"}}}}
+graph = {{"nodes": [source, node], "edges": [{{"source": "source", "target": "tool", "targetHandle": "candidates"}}]}}
+st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_settings(
+    TILES[{kind!r}], {{"num_samples": 3, "lag_time_ns": 1.5, "num_steps": 80}}, node, graph, "tool",
+)
+""").run()
+    assert not app.exception
+    assert app.session_state["ready"]
+    assert app.number_input(key="tool-bioemu2-lag-time").value == 1.5
+    steps = "tool-bioemu2-cuda-num-steps" if kind.endswith("_cuda") else "tool-bioemu2-num-steps"
+    assert app.number_input(key=steps).value == 80
+    app.number_input(key="tool-bioemu2-num-samples").set_value(7).run()
+    assert not app.exception
+    assert app.session_state["values"]["num_samples"] == 7
+    assert "structure_paths" not in app.session_state["values"]
+    assert "candidates_jsonl" not in app.session_state["values"]
+
+
 @pytest.mark.parametrize(("kind", "saved", "widget_key", "setting", "value"), [
     ("tile_affinity_nesso", {"recycling_steps": 8, "gpu_device": "2"}, "tool-recycles", "recycling_steps", 12),
     ("tile_generation_omtra", {"requested_count": 24, "engine_settings": {"integration_steps": 150}},
@@ -748,6 +811,31 @@ def test_binderscope_requires_an_explicit_native_campaign_on_canvas():
     assert tiles.workflow_request(tile, settings, {}, "Native campaign")["parameters"] == settings
 
 
+def test_binderscope_canvas_uses_the_native_campaign_form():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+kind = "tile_binderscope"
+node = {"id": "tool", "data": {"kind": kind, "label": "BinderScope"}}
+settings = {"native_run_dirs": ["/saved/campaign"], "target_pdb": "/saved/target.pdb", "cpu_cores": 3}
+st.session_state["values"], _ = _render_tile_workflow_settings(
+    TILES[kind], settings, node, {"nodes": [node], "edges": []}, "tool",
+)
+""").run()
+    assert not app.exception
+    dirs = app.text_area(key="tool-binderscope-native-folders")
+    assert dirs.value == "/saved/campaign"
+    dirs.set_value("/saved/campaign\n\n/saved/other").run()
+    assert not app.exception
+    assert app.session_state["values"] == {
+        "native_run_dirs": ["/saved/campaign", "/saved/other"], "target_pdb": "/saved/target.pdb", "cpu_cores": 3,
+    }
+
+
 def test_tmol_catalog_connects_saved_structures_and_ligands():
     kind = "tile_tmol"
     configuration = {"workflow_parameters": {"mode": "score"}}
@@ -757,7 +845,8 @@ def test_tmol_catalog_connects_saved_structures_and_ligands():
     assert connection_compatibility(kind, "results")["compatible"]
     result = connection_catalog(view="tiles", query="TMol", operation="", direction="both",
                                 artifact_type="", offset=0, limit=10)
-    assert result["total"] == 1
+    tmol_tiles = [tile for tile in result["items"] if tile["id"] == "structure.tmol"]
+    assert [tile["pipeline_operations"] for tile in tmol_tiles] == [[kind]]
     request = node_request(kind, configuration, {"workflow_inputs": {
         "candidates": {"run_dir": "/test/source", "candidates_jsonl": "/test/source/candidates.jsonl"}
     }}, "Score collection")

@@ -130,6 +130,78 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
     return values, True
 
 
+def render_sampling_settings(initial, *, mode, cuda, key):
+    """Render the sampler controls for a prepared input in either surface."""
+    with st.container(border=True):
+        st.subheader("Sampling")
+        samples, lag, sampler_column = st.columns(3)
+        values = {
+            "num_samples": samples.number_input("Samples per complex", 1, 256, initial.get("num_samples", 8),
+                                                key=key + "-num-samples"),
+        }
+        if mode == "propagate":
+            # Saved graphs can use positive lags below the tile's original UI minimum.
+            saved_lag = float(initial.get("lag_time_ns", 1.0))
+            values["lag_time_ns"] = lag.number_input(
+                "Time lag (ns)", min_value=min(0.001, saved_lag) if saved_lag > 0 else 0.001,
+                max_value=1000.0, value=saved_lag, step=1.0, key=key + "-lag-time",
+                help="Propagation samples endpoints at the selected time lag.",
+            )
+        samplers = ["edm"] if cuda and mode == "propagate" else ["edm", "edm_gd", "edm_fk", "edm_fkc"]
+        initial_sampler = initial.get("sampler", "edm")
+        values["sampler"] = sampler_column.selectbox(
+            "Sampler", samplers, index=samplers.index(initial_sampler) if initial_sampler in samplers else 0,
+            key=key + ("-cuda-sampler" if cuda else "-sampler"), help="EDM is the unsteered default sampler.",
+        )
+        with st.expander("Advanced settings"):
+            batch, precision, steps = st.columns(3)
+            values["seed"] = batch.number_input("Random seed", 0, 2_147_483_647, initial.get("seed", 0),
+                                                 key=key + "-seed", help="Zero uses a generated seed recorded with the job.")
+            if cuda:
+                options = ["fast", "exact"]
+                values["precision"] = precision.selectbox(
+                    "CUDA precision", options, index=options.index(initial.get("precision", "fast")),
+                    format_func={"fast": "Fast mixed precision", "exact": "Float32"}.get, key=key + "-cuda-precision",
+                )
+                values["use_cached_msa"] = precision.checkbox(
+                    "Use cached sequence alignments", value=initial.get("use_cached_msa", True), key=key + "-cuda-use-msa",
+                )
+                values["num_steps"] = steps.number_input("Denoising steps", 2, 2000, initial.get("num_steps", 200),
+                                                          key=key + "-cuda-num-steps")
+            else:
+                values["batch_size"] = batch.number_input(
+                    "GPU batch size", 1, 256, initial.get("batch_size"), placeholder="Use sampler default",
+                    key=key + "-batch-size",
+                )
+                options = ["bf16-mixed", "32-true"]
+                values["precision"] = precision.selectbox(
+                    "Trunk precision", options, index=options.index(initial.get("precision", "bf16-mixed")),
+                    key=key + "-precision",
+                )
+                matmul = ["high", "highest", "medium"]
+                values["matmul_precision"] = precision.selectbox(
+                    "Denoiser matmul precision", matmul, index=matmul.index(initial.get("matmul_precision", "high")),
+                    key=key + "-matmul-precision",
+                )
+                values["num_steps"] = steps.number_input(
+                    "Denoising steps (optional)", 0, 2000, initial.get("num_steps") or 0, step=10,
+                    key=key + "-num-steps", help="Zero uses the sampler's configured default.",
+                ) or None
+                profiles = {"high_quality": "High quality", "high_quality_per_residue": "High quality per residue",
+                            "no_violations": "No violations", "no_filter": "No filter"}
+                values["physicality_filter"] = steps.selectbox(
+                    "Physicality report profile", list(profiles),
+                    index=list(profiles).index(initial.get("physicality_filter", "high_quality")),
+                    format_func=profiles.get, key=key + "-physicality",
+                    help="Controls the per-frame report. Every sampled structure is retained.",
+                )
+                values["compile_denoiser"] = steps.checkbox(
+                    "Compile denoiser", value=initial.get("compile_denoiser", False), key=key + "-compile",
+                    help="Compilation can add startup time.",
+                )
+    return values
+
+
 def _new_component_id() -> int:
     component_id = int(st.session_state.get("bioemu2-next-component-id", 1))
     st.session_state["bioemu2-next-component-id"] = component_id + 1
@@ -448,52 +520,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         st.error(str(exc))
         valid_ligand_input = False
 
-    with st.container(border=True):
-        st.subheader("Sampling")
-        left, middle, right = st.columns(3)
-        with left:
-            num_samples = st.number_input("Samples per complex", min_value=1, max_value=256, value=8, step=1, key="bioemu2-num-samples")
-        with middle:
-            lag_time_ns = st.number_input(
-                "Time lag (ns)", min_value=0.001, max_value=1000.0, value=1.0, step=1.0,
-                disabled=mode != "propagate", key="bioemu2-lag-time",
-                help="Propagation endpoints at this lag are model-based samples, not atomistic MD frames.",
-            )
-        with right:
-            samplers = ["edm"] if cuda and mode == "propagate" else ["edm", "edm_gd", "edm_fk", "edm_fkc"]
-            sampler = st.selectbox("Sampler", samplers, key="bioemu2-cuda-sampler" if cuda else "bioemu2-sampler",
-                                   help="EDM is the unsteered default sampler.")
-        with st.expander("Advanced settings", expanded=False):
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                if not cuda:
-                    batch_size = st.number_input("GPU batch size", min_value=1, max_value=256, value=8, step=1, key="bioemu2-batch-size")
-                seed = st.number_input("Random seed", min_value=0, max_value=2_147_483_647, value=0, step=1, key="bioemu2-seed", help="Zero uses a generated deterministic seed recorded with the job.")
-            with col2:
-                if cuda:
-                    precision = st.selectbox("CUDA precision", ["fast", "exact"], format_func={"fast": "Fast mixed precision", "exact": "Float32"}.get, key="bioemu2-cuda-precision")
-                    use_cached_msa = st.checkbox("Use cached sequence alignments", value=True, key="bioemu2-cuda-use-msa")
-                else:
-                    precision = st.selectbox("Trunk precision", ["bf16-mixed", "32-true"], key="bioemu2-precision")
-                    matmul_precision = st.selectbox("Denoiser matmul precision", ["high", "highest", "medium"], key="bioemu2-matmul-precision")
-            with col3:
-                if cuda:
-                    num_steps = st.number_input("Denoising steps", min_value=2, max_value=2000, value=200, step=1, key="bioemu2-cuda-num-steps")
-                else:
-                    num_steps = st.number_input("Denoising steps (optional)", min_value=0, max_value=2000, value=0, step=10, key="bioemu2-num-steps", help="Zero uses the sampler's configured default.")
-                    physicality_filter = st.selectbox(
-                        "Physicality report profile",
-                        ["high_quality", "high_quality_per_residue", "no_violations", "no_filter"],
-                        format_func=lambda value: {
-                            "high_quality": "High quality",
-                            "high_quality_per_residue": "High quality per residue",
-                            "no_violations": "No violations",
-                            "no_filter": "No filter",
-                        }[value],
-                        key="bioemu2-physicality",
-                        help="Controls the per-frame physicality report. All sampled structures are retained.",
-                    )
-                    compile_denoiser = st.checkbox("Compile denoiser", value=False, key="bioemu2-compile", help="Can add substantial startup time; generally useful only for large sample batches.")
+    sampling = render_sampling_settings({"batch_size": 8}, mode=mode, cuda=cuda, key="bioemu2")
 
     prioritize = st.checkbox("Prioritize in scheduler queue", key="bioemu2-prioritize", help="The scheduler places this GPU job on an available workstation/GPU.")
     has_input = (has_structures if mode == "propagate" else bool(sequences)) and valid_ligand_input
@@ -520,22 +547,13 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                 "mode": mode,
                 "structure_paths": structure_paths,
                 "protein_sequences": sequences,
-                "num_samples": int(num_samples),
-                "lag_time_ns": float(lag_time_ns),
-                "sampler": sampler,
-                "precision": precision,
-                "num_steps": int(num_steps) if num_steps else None,
-                "seed": int(seed),
+                "lag_time_ns": 1.0,
+                **sampling,
                 "job_name": job_name or default_job_name,
                 "gpu_device": "auto" if cuda else "all",
             }
             if ligand_ccd_overrides:
                 parameters["ligand_ccd_overrides"] = ligand_ccd_overrides
-            if cuda:
-                parameters["use_cached_msa"] = bool(use_cached_msa)
-            else:
-                parameters.update(physicality_filter=physicality_filter, matmul_precision=matmul_precision,
-                                  batch_size=int(batch_size), compile_denoiser=bool(compile_denoiser))
             if source_run_reference:
                 parameters["source_job"] = source_run_reference
                 parameters.pop("structure_paths", None)

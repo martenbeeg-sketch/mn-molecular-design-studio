@@ -153,6 +153,28 @@ def test_folding_page_switches_between_sequence_and_structure():
     assert not app.button(key="rfd4-submit").disabled
 
 
+@pytest.mark.parametrize("kind", ["rfd4_full", "rfd4_engine_cuda", "rfd4_fold", "rfd4_fold_cuda"])
+def test_canvas_variants_use_the_shared_rfd4_sampling_controls(kind):
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+kind = {kind!r}
+node = {{"id": "test", "data": {{"kind": kind, "label": NODE_CATALOG[kind]["label"],
+                                  "params": {{"num_designs": 2, "nsteps": 90, "seed": 17}}}}}}
+st.session_state["values"] = render_node_form(
+    node, {{"nodes": [node], "edges": []}}, key="tool", render_input=None, owner_id="qa"
+)[0]
+""").run()
+    assert not app.exception
+    assert app.number_input(key="tool-num_designs").value == 2
+    assert app.number_input(key="tool-seed").value == 17
+    app.number_input(key="tool-nsteps").set_value(100).run()
+    assert not app.exception
+    assert app.session_state["values"]["nsteps"] == 100
+
+
 def test_load_example_button_populates_page_inputs(tmp_path):
     source = f'''from pathlib import Path
 from mn_molecular_design_studio import rfd4_proteina_ui as ui
