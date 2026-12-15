@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 
 from mn_molecular_design_studio.rfd4_representations import recorded_oracle_metrics, refolded_representation, recover_saved_refold
 from mn_molecular_design_studio.engine.workflow_engine.workflows import rfd4_proteina as workflow
+from mn_molecular_design_studio.engine.workflow_engine.workflows import rfd4_proteina_cuda as cuda_workflow
 from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_refold_evidence import capture_refolds
 from mn_molecular_design_studio.database_browser import build_browser_index, subject_results
 from mn_molecular_design_studio.data_browser import listed_results, load_saved_record, saved_results
@@ -46,6 +48,42 @@ def test_exact_oracle_receipt_and_composition_are_required(models):
     structure.make_mmcif_document().write_file(str(predicted))
     with pytest.raises(ValueError, match="identities"):
         refolded_representation(generated, metrics)
+
+
+def test_cuda_openfold3_input_replaces_nonfinite_b_factors(models, tmp_path, monkeypatch):
+    generated, _, _ = models
+    document = gemmi.cif.read_file(str(generated))
+    block = document.sole_block()
+    factors = block.find_loop("_atom_site.B_iso_or_equiv")
+    factors[0], factors[1], factors[2] = "nan", "inf", "83.5"
+    document.write_file(str(generated))
+    original_bytes = generated.read_bytes()
+    original_positions = [site.atom.pos.tolist() for site in gemmi.read_structure(str(generated))[0].all()]
+
+    def fold(manifest_path):
+        [entry] = json.loads(cuda_workflow.local_path(tmp_path, manifest_path).read_text())
+        staged = cuda_workflow.local_path(tmp_path, entry["cif"])
+        [model] = gemmi.read_structure(str(staged))
+        assert [site.atom.b_iso for site in model.all()][:3] == [50.0, 50.0, 83.5]
+        assert [site.atom.pos.tolist() for site in model.all()] == original_positions
+        folder = staged.parent
+        shutil.copyfile(staged, folder / "design_model.cif")
+        (folder / "design_confidences.json").write_text(json.dumps({
+            "pae": [[2] * 6 for _ in range(6)], "token_chain_ids": ["A"] * 3 + ["B"] * 3,
+        }))
+        (folder / "design_summary_confidences.json").write_text("{}")
+
+    @contextmanager
+    def oracle(*args):
+        yield SimpleNamespace(fold=fold)
+
+    monkeypatch.setattr(cuda_workflow, "OpenFold3Bridge", oracle)
+    candidate = {"candidate_id": "design", "complex_pdb": str(generated), "metrics": {}, "raw_metadata": {}}
+    root = tmp_path / "artifacts/rfd4_proteina"
+    cuda_workflow._refold(tmp_path, root, [candidate], [{"seed": 3}], {"gpu_device": "0", "cpu_cores": 1, "options": {}})
+
+    assert generated.read_bytes() == original_bytes
+    assert Path(candidate["raw_metadata"]["pae_path"]).is_file()
 
 
 def test_curated_receipt_recovers_only_candidate_specific_native_measurements():

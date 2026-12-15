@@ -111,6 +111,12 @@ def _refold(run_dir, root, candidates, designs, parameters):
         folder.mkdir(parents=True)
         structure = gemmi.read_structure(str(source))
         structure.setup_entities()
+        # OpenFold3 requires finite B-factors. Use the same placeholder that
+        # older Gemmi releases wrote for missing values in CUDA output.
+        for model in structure:
+            for site in model.all():
+                if not math.isfinite(site.atom.b_iso):
+                    site.atom.b_iso = 50.0
         oracle_input = folder / "input.cif"
         structure.make_mmcif_document().write_file(str(oracle_input))
         chains = [row["chain"] for row in _components(source) if row["type"] == "protein"]
