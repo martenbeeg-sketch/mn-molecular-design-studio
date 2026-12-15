@@ -9,6 +9,8 @@ from mn_molecular_design_studio.rfd4_proteina_input import (
     FOLDING_SAMPLING_DEFAULTS, MAX_MODEL_BATCH_SIZE, MAX_SEED, SAMPLING_EFFORTS, SAMPLING_RANGES, parse_task_options,
 )
 
+DEFAULT_FOLDING_RECYCLES = 5
+
 
 def _retain_pill_choice(key, default, on_change=None, args=()):
     if st.session_state.get(key) is None:
@@ -60,6 +62,11 @@ def render_sample_count(initial, *, key, folding, maximum):
 
 def render_sampling_steps(initial, *, key):
     return st.number_input("Sampling steps", 60, 120, int(initial), key=key)
+
+
+def render_folding_recycles(initial=DEFAULT_FOLDING_RECYCLES, *, key, cuda=False, on_change=None, args=()):
+    label = "OpenFold3 Recycles" if cuda else "Folding Recycles"
+    return st.number_input(label, 1, 100, initial, key=key, on_change=on_change, args=args)
 
 
 def render_seed(initial, *, key):
@@ -148,4 +155,14 @@ def render_design_run_options(options, *, key, cuda, suffix="", json_key=None):
             widget_key = f"{key}-{option}-{allowed.index(initial)}"
             values[option] = render(initial, key=widget_key, on_change=_update_json_option,
                                     args=(json_key, option, widget_key))
+    if json_key is not None and options.get("refold"):
+        recycles = options.get("folding_recycles", DEFAULT_FOLDING_RECYCLES)
+        if type(recycles) is not int or not 1 <= recycles <= 100:
+            st.error("Folding recycles must be an integer from 1 to 100.")
+            return {}, False
+        widget_key = f"{key}-folding_recycles-{recycles}"
+        values["folding_recycles"] = render_folding_recycles(
+            recycles, key=widget_key, cuda=cuda, on_change=_update_json_option,
+            args=(json_key, "folding_recycles", widget_key),
+        )
     return values, True

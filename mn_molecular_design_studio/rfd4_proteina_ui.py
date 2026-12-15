@@ -261,7 +261,7 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
 
 
 def _native_design_options(task,o,p,path,chains,*,condition_spec,cuda):
-    from mn_molecular_design_studio.rfd4_settings_ui import render_sampler_overrides
+    from mn_molecular_design_studio.rfd4_settings_ui import render_folding_recycles, render_sampler_overrides
 
     antibody=task in ('nanobody','antibody','tcr')
     design_type=o.get('score_design_type',task)
@@ -335,7 +335,7 @@ def _native_design_options(task,o,p,path,chains,*,condition_spec,cuda):
         from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
         engines=compatible_engines(design_type)
         o['folding_engine']=st.selectbox('Folding Engine',list(engines),format_func=engines.get,key='rfd4-engine-'+task)
-        o['folding_recycles']=st.number_input('Folding Recycles',1,100,5,key='rfd4-recycles-'+task)
+        o['folding_recycles']=render_folding_recycles(key='rfd4-recycles-'+task)
         if o['folding_engine']=='alphafold3':o['accept_alphafold3_terms']=st.checkbox('Accept official AlphaFold3 weight terms')
 
 
@@ -481,7 +481,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         if o['operation']=='sidechain_packing':o['ligand_pose']=_pills('Ligand Pose',['generated','fixed'],'generated',key='rfd4-ligand-pose-'+task,labels={'generated':'Generated','fixed':'Held as uploaded'})
         if o['operation']=='diversify' and st.session_state.get('rfd4-noise-mode','fraction')=='fraction':o['noise_fraction']=st.number_input('Noise Fraction',.05,1.,.3)
         if o['operation'] in ('diversify','inverse_folding'):o['keep_residues']=_residues('Residues To Keep',path,chains,'rfd4-keep')
-    from mn_molecular_design_studio.rfd4_settings_ui import render_sample_count
+    from mn_molecular_design_studio.rfd4_settings_ui import render_folding_recycles, render_sample_count
 
     p['num_designs'] = 1 if task == 'score_structures' else render_sample_count(
         1 if folding else 8, key='rfd4-count', folding=folding, maximum=500000,
@@ -496,7 +496,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     if cuda and not folding:
         o['refold'] = not generation_only
         if not generation_only:
-            o['folding_recycles'] = st.number_input('OpenFold3 Recycles', 1, 100, 5, key='rfd4-cuda-recycles')
+            o['folding_recycles'] = render_folding_recycles(key='rfd4-cuda-recycles', cuda=True)
     if folding:o.update(refold=False,filter_conditions=False)
     from mn_molecular_design_studio.rfd4_settings_ui import render_compile_model, render_gpu_batch_size
 

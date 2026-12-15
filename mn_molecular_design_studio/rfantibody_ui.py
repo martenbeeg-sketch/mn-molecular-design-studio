@@ -200,9 +200,9 @@ def render_loop_lengths(regions, initial, *, key):
     return lengths
 
 
-def select_mimosa_source(*, key, help_text=None):
+def select_mimosa_source(*, key, project_id="", help_text=None):
     return select_dataset_files("Source interaction complex", formats=("pdb", "ent", "cif", "mmcif"),
-                                key=key, help=help_text)
+                                key=key, project_id=project_id, help=help_text)
 
 
 def render_mimosa_source_preview(settings, *, owner_id, key):

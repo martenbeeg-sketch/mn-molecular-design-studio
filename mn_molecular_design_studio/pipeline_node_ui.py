@@ -651,6 +651,30 @@ def _render_registered_node_settings(spec, values, key):
             values[name] = _render_workflow_parameter(parameter, value, key)
 
 
+def _render_rfantibody_mimosa_source(values, *, owner_id, project_id, key):
+    from mn_molecular_design_studio import rfantibody_ui
+    from mn_molecular_design_studio.target_editor import _target_storage_path
+
+    upload = rfantibody_ui.select_mimosa_source(key=key + "-motif", project_id=project_id)
+    if upload:
+        try:
+            path = _target_storage_path(upload.getvalue(), upload.name, owner_id=owner_id)
+        except (ValueError, OSError) as exc:
+            st.error(str(exc))
+            return False
+        values["mimosa_complex"] = str(path)
+    if values.get("mimosa_complex"):
+        st.caption(f"Source complex · {Path(values['mimosa_complex']).name}")
+    else:
+        st.caption("Select the source interaction complex in Datasets.")
+    positions = values.get("mimosa_source_positions") or ""
+    values["mimosa_source_positions"] = st.text_input(
+        "Source motif residues", value=", ".join(positions) if isinstance(positions, list) else positions,
+        key=key + "-motif-residues",
+    )
+    return True
+
+
 def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id="",
                                    shared_parameters=()):
     from mn_molecular_design_studio import docking_settings_ui
@@ -918,11 +942,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             values["mimosa_enabled"] = condition != "unconstrained"
             values.setdefault("framework", "h-NbBCII10")
         managed = {"task", "mimosa_condition", "mimosa_enabled", "mimosa_complex"}
-        if condition != "unconstrained":
-            if tile.workflow == "design.rfantibody_mimosa":
-                upload = rfantibody_ui.select_mimosa_source(key=key + "-motif")
-            else:
-                upload = select_dataset_files('Source interaction complex', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-motif')
+        if condition != "unconstrained" and tile.workflow == "design.boltzgen_mimosa":
+            upload = select_dataset_files('Source interaction complex', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-motif')
             if upload:
                 try:
                     values["mimosa_complex"] = str(_target_storage_path(upload.getvalue(), upload.name, owner_id=owner_id))
@@ -942,7 +963,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 key=key + "-motif-residues")
             managed.add("mimosa_source_positions")
             ready = ready and bool(values.get("mimosa_complex"))
-        else:
+        elif condition == "unconstrained":
             motif_inputs = {parameter["name"] for parameter in descriptors
                             if parameter["name"].startswith("mimosa_") and parameter["name"] not in {"mimosa_enabled", "mimosa_condition"}}
             for name in motif_inputs:
@@ -1014,7 +1035,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 values.pop(name, None)
             descriptors = [parameter for parameter in descriptors if parameter["name"] not in rfantibody_ui.DOWNSTREAM_SETTINGS]
         if baseline or values["mimosa_enabled"]:
-            with st.expander("MIMOSA settings" if baseline else "MIMOSA sampling"):
+            with st.expander("MIMOSA settings", expanded=not baseline):
                 enabled = values.get("mimosa_enabled", False)
                 if baseline:
                     enabled = rfantibody_ui.render_mimosa_enabled(enabled, key=key + "-mimosa_enabled")
@@ -1023,13 +1044,21 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     if enabled:
                         condition = values.get("mimosa_condition", "sequence_fixed")
                         shared["mimosa_condition"] = rfantibody_ui.render_mimosa_condition(
-                            str(condition).strip().lower(), key=condition_key, allow_unconstrained=True,
+                            str(condition).strip().lower(), key=condition_key, allow_unconstrained=False,
                         )
                     elif condition_key in st.session_state:
                         choice = st.session_state[condition_key]
                         st.session_state[condition_key] = choice
                         shared["mimosa_condition"] = choice
                 if enabled:
+                    source_ready = _render_rfantibody_mimosa_source(values, owner_id=owner_id, project_id=project_id, key=key)
+                    ready = ready and source_ready and (baseline or bool(values.get("mimosa_complex")))
+                    managed = {"mimosa_complex", "mimosa_source_positions"}
+                    descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
+                    if not baseline:
+                        for parameter in descriptors:
+                            if parameter["name"] in {"mimosa_binder_chain", "mimosa_complex_target_chain"}:
+                                parameter["required"] = True
                     shared.update(rfantibody_ui.render_mimosa_sampling(values, key=key + "-mimosa"))
                 else:
                     descriptors = [parameter for parameter in descriptors

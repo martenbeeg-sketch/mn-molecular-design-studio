@@ -287,7 +287,8 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert any(widget.key == "tool-trajectories" for widget in app.checkbox)
 
 
-def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset(monkeypatch, tmp_path):
+@pytest.mark.parametrize("kind", ["tile_design_rfantibody", "tile_design_rfantibody_mimosa"])
+def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset(kind, monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
     from mn_molecular_design_studio import mimosa_ui, rfantibody_ui
 
@@ -301,33 +302,45 @@ def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset(monkeypat
 
     app = AppTest.from_string("""
 import streamlit as st
+from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
 from mn_molecular_design_studio.pipeline_node_ui import render_node_form
 from mn_molecular_design_studio.rfantibody_ui import render_setup
 
-node = {"id": "tool", "data": {"kind": "tile_design_rfantibody_mimosa", "label": "Design",
+kind = st.session_state["node-kind"]
+target_params = {"target_pdb": "/test/input.pdb", "target_chains": ["X"]}
+target = {"id": "target", "data": {"kind": "target", "label": "Saved target", "params": target_params}}
+node = {"id": "tool", "data": {"kind": kind, "label": "Design",
     "params": {"workflow_parameters": {"mimosa_complex": st.session_state["saved-source"], "mimosa_resampling_interval": 60,
-                                       "mimosa_binder_chain": "A", "mimosa_source_positions": "1"}}}}
-values, _, action, _ = render_node_form(node, {"nodes": [node], "edges": []},
+                                       "mimosa_binder_chain": "A", "mimosa_source_positions": "1",
+                                       "mimosa_enabled": True, "mimosa_condition": "sequence_fixed"}}}}
+graph = {"nodes": [target, node], "edges": [{"source": "target", "target": "tool", "targetHandle": "target"}]}
+values, _, action, _ = render_node_form(node, graph,
                                        key="tool", render_input=None, owner_id="qa")
 if action == "apply":
-    st.session_state["applied"] = values["workflow_parameters"]
+    source = {"workflow_inputs": {"target": {"target": target_params}}}
+    st.session_state["applied"] = node_request(kind, values, source, "Design")["parameters"]
 render_setup({}, owner_id="qa", project_selector=lambda _: None, submit=lambda *args: None, mimosa_only=True)
 """)
+    app.session_state["node-kind"] = kind
     app.session_state["saved-source"] = str(saved_source)
     app.run()
     assert not app.exception
     assert previews == [(saved_source, "A", ["1"])]
     assert app.number_input(key="tool-mimosa-resampling-interval-v2").value == 60
+    assert app.button(key="tool-motif-datasets").label == app.button(key="rfab-mimosa-complex-datasets").label
     canvas_particles = app.number_input(key="tool-mimosa-particles-v2")
     tile_particles = app.number_input(key="rfab-mimosa-particles-v2")
     assert canvas_particles.label == tile_particles.label
     canvas_particles.set_value(7)
     tile_particles.set_value(8)
+    app.text_input(key="tool-motif-residues").set_value("2")
     app.button(key="tool-apply").click().run()
     assert not app.exception
     assert app.session_state["applied"]["mimosa_num_particles"] == 7
     assert app.session_state["applied"]["mimosa_resampling_interval"] == 60
     assert app.session_state["applied"]["mimosa_complex"] == str(saved_source)
+    assert app.session_state["applied"]["mimosa_source_positions"] == "2"
+    assert app.session_state["applied"]["target_pdb"] == "/test/input.pdb"
     app.button(key="rfab-mimosa-restore-defaults").click().run()
     assert not app.exception
     assert app.number_input(key="rfab-mimosa-particles-v2").value == 4

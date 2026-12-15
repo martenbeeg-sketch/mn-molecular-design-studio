@@ -253,6 +253,20 @@ st.session_state["values"] = render_node_form(
         assert not app.exception
         expected["sampling_effort"] = "Fast"
         assert json.loads(app.session_state["values"]["options_json"]) == expected
+        recycles = [widget for widget in app.number_input if "Recycles" in widget.label]
+        if kind in {"rfd4_full", "rfd4_cuda"}:
+            assert len(recycles) == 1
+            assert recycles[0].label == ("OpenFold3 Recycles" if cuda else "Folding Recycles")
+            recycles[0].set_value(7).run()
+            assert not app.exception
+            expected["folding_recycles"] = 7
+            assert json.loads(app.session_state["values"]["options_json"]) == expected
+            app.text_area(key="tool-options_json").set_value(json.dumps({**expected, "folding_recycles": "7"})).run()
+            assert app.button(key="tool-apply").disabled
+            app.text_area(key="tool-options_json").set_value(json.dumps(expected)).run()
+            assert not app.button(key="tool-apply").disabled
+        else:
+            assert recycles == []
         if not cuda:
             app.checkbox(key="tool-save_trajectory-0").check().run()
             assert not app.exception
