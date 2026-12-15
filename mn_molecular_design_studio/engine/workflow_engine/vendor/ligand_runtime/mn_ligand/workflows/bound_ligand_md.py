@@ -386,13 +386,122 @@ def _split_snapshot_for_mmgbsa(pdb_data: str, selected_key: str) -> dict[str, st
     return {"receptor_pdb": receptor, "ligand_pdb": ligand, "complex_pdb": complex_pdb}
 
 
+def _find_saved_amber_topologies(
+    output_files: dict[str, Any],
+    output_dir: Path,
+    trajectory: Path,
+    *,
+    prep_result_json: str = "",
+    require_dry_complex: bool = True,
+) -> dict[str, Path] | None:
+    names = ("complex", "com", "rec", "lig")
+
+    def resolve(raw: str, root: Path) -> Path | None:
+        if not raw:
+            return None
+        path = Path(raw)
+        if path.is_file():
+            return path
+        mapped = Path(_resolve_output_path(raw, root))
+        if mapped.is_file():
+            return mapped
+        if "mn-ligand/" in raw:
+            mapped = Path(__file__).resolve().parents[2] / raw.split("mn-ligand/", 1)[1]
+            if mapped.is_file():
+                return mapped
+        return None
+
+    def from_output_files(files, root):
+        return {name: resolve(str(files.get(f"amber_{name}_prmtop") or ""), root) for name in names}
+
+    def from_directory(directory):
+        return {name: resolve(str(directory / f"{name}.prmtop"), output_dir) for name in names}
+
+    candidates = [from_output_files(output_files, output_dir)]
+    for root in (trajectory.parent, trajectory.parent.parent, output_dir, output_dir / "md_outputs"):
+        candidates.append(from_directory(root / "ambertools_topology"))
+
+    prep_result = resolve(prep_result_json, output_dir)
+    if prep_result is not None:
+        try:
+            prep = json.loads(prep_result.read_text())
+            files = (prep.get("md_result") or {}).get("output_files") or {}
+            candidates.append(from_output_files(files, prep_result.parent))
+            candidates.append(from_directory(prep_result.parent / "ambertools_topology"))
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    required = names if require_dry_complex else ("complex", "rec", "lig")
+    for candidate in candidates:
+        if all(candidate[name] is not None for name in required):
+            return {**candidate, "com": candidate["com"] or candidate["complex"]}
+    return None
+
+
+def _prepare_openmm_mmgbsa_ligand(config: dict[str, Any], output_dir: Path) -> Path:
+    repo_root = Path(__file__).resolve().parents[2]
+    ligand_sdf_path = None
+    configured_sdf_path = str(config.get("ligand_refined_sdf_path", "") or "").strip()
+    if configured_sdf_path:
+        cand = Path(configured_sdf_path)
+        if not cand.exists():
+            marker = "mn-ligand/"
+            if marker in configured_sdf_path:
+                rel = configured_sdf_path.split(marker, 1)[1]
+                mapped = repo_root / rel
+                if mapped.exists():
+                    cand = mapped
+            # Host absolute paths can include ".../mn-ligand-workdir/...".
+            marker2 = "/mn-ligand-workdir/"
+            if not cand.exists() and marker2 in configured_sdf_path.replace("\\", "/"):
+                rel2 = configured_sdf_path.replace("\\", "/").split(marker2, 1)[1]
+                mapped2 = repo_root / "mn-ligand-workdir" / rel2
+                if mapped2.exists():
+                    cand = mapped2
+        if cand.exists():
+            ligand_sdf_path = cand
+
+    if ligand_sdf_path is None:
+        ligand_sdf_data = str(config.get("ligand_refined_sdf_data", "") or "").strip()
+        if not ligand_sdf_data:
+            raise ValueError("MM/GBSA requires `ligand_refined_sdf_path` or `ligand_refined_sdf_data`.")
+        # Normalize to a single, clean SD record for robust parsing.
+        ligand_sdf_data = ligand_sdf_data.lstrip()
+        if "$$$$" in ligand_sdf_data:
+            ligand_sdf_data = ligand_sdf_data.split("$$$$", 1)[0].rstrip()
+        if "M  END" not in ligand_sdf_data:
+            raise ValueError("MM/GBSA ligand SDF payload is malformed (missing `M  END`).")
+        ligand_sdf_data = ligand_sdf_data.rstrip() + "\n$$$$\n"
+        ligand_sdf_path = output_dir / "mmgbsa_ligand_input.sdf"
+        ligand_sdf_path.write_text(ligand_sdf_data)
+
+    # Normalize SDF to a clean single-record file OpenFF can parse consistently.
+    try:
+        from rdkit import Chem
+
+        supplier = Chem.SDMolSupplier(str(ligand_sdf_path), removeHs=False, sanitize=True)
+        mol = supplier[0] if supplier and len(supplier) else None
+        if mol is None:
+            supplier2 = Chem.SDMolSupplier(str(ligand_sdf_path), removeHs=False, sanitize=False)
+            mol = supplier2[0] if supplier2 and len(supplier2) else None
+        if mol is not None:
+            with Chem.SDWriter(str(ligand_sdf_path)) as writer:
+                writer.write(mol)
+    except Exception:
+        # If RDKit normalization is unavailable, continue with original file.
+        return ligand_sdf_path
+    if mol is None:
+        raise ValueError(f"MM/GBSA ligand SDF unreadable by RDKit: {ligand_sdf_path}")
+    return ligand_sdf_path
+
+
 def _compute_mmgbsa_openmm(
     config: dict[str, Any],
     selected: dict[str, Any],
     md_result: dict[str, Any],
     output_dir: Path,
 ) -> dict[str, Any]:
-    """Single-trajectory endpoint MM/GBSA via OpenMM implicit solvent (OBC2)."""
+    """Score a single trajectory using saved Amber parameters when available."""
     output_files = (md_result.get("output_files") or {})
     trajectory_path = str(
         output_files.get("production_trajectory")
@@ -422,83 +531,21 @@ def _compute_mmgbsa_openmm(
         if candidates:
             topology_path = str(candidates[0])
             top_file = Path(topology_path)
-    if not trajectory_path or not topology_path:
-        return {
-            "status": "failed",
-            "error": "MM/GBSA requires trajectory and topology (production/npt dcd + pdb) but they were not found.",
-        }
-    traj_file = Path(trajectory_path)
-    top_file = Path(topology_path)
-    if not traj_file.exists() or not top_file.exists():
-        return {
-            "status": "failed",
-            "error": f"MM/GBSA inputs missing: trajectory={traj_file.exists()} topology={top_file.exists()}",
-        }
+    if traj_file is None or not traj_file.is_file():
+        return {"status": "failed", "error": "MM/GBSA requires a saved production or NPT trajectory."}
 
+    amber_topologies = _find_saved_amber_topologies(output_files, output_dir, traj_file)
     forcefield_method = str(config.get("forcefield_method", "openff-2.2.0"))
-
-    repo_root = Path(__file__).resolve().parents[2]
     ligand_sdf_path = None
-    configured_sdf_path = str(config.get("ligand_refined_sdf_path", "") or "").strip()
-    if configured_sdf_path:
-        cand = Path(configured_sdf_path)
-        if not cand.exists():
-            marker = "mn-ligand/"
-            if marker in configured_sdf_path:
-                rel = configured_sdf_path.split(marker, 1)[1]
-                mapped = repo_root / rel
-                if mapped.exists():
-                    cand = mapped
-            # Host absolute paths can include ".../mn-ligand-workdir/...".
-            marker2 = "/mn-ligand-workdir/"
-            if not cand.exists() and marker2 in configured_sdf_path.replace("\\", "/"):
-                rel2 = configured_sdf_path.replace("\\", "/").split(marker2, 1)[1]
-                mapped2 = repo_root / "mn-ligand-workdir" / rel2
-                if mapped2.exists():
-                    cand = mapped2
-        if cand.exists():
-            ligand_sdf_path = cand
-
-    if ligand_sdf_path is None:
-        ligand_sdf_data = str(config.get("ligand_refined_sdf_data", "") or "").strip()
-        if not ligand_sdf_data:
-            return {
-                "status": "failed",
-                "error": "MM/GBSA requires `ligand_refined_sdf_path` or `ligand_refined_sdf_data`.",
-            }
-        # Normalize to a single, clean SD record for robust parsing.
-        ligand_sdf_data = ligand_sdf_data.lstrip()
-        if "$$$$" in ligand_sdf_data:
-            ligand_sdf_data = ligand_sdf_data.split("$$$$", 1)[0].rstrip()
-        if "M  END" not in ligand_sdf_data:
-            return {
-                "status": "failed",
-                "error": "MM/GBSA ligand SDF payload is malformed (missing `M  END`).",
-            }
-        ligand_sdf_data = ligand_sdf_data.rstrip() + "\n$$$$\n"
-        ligand_sdf_path = output_dir / "mmgbsa_ligand_input.sdf"
-        ligand_sdf_path.write_text(ligand_sdf_data)
-
-    # Normalize SDF to a clean single-record file OpenFF can parse consistently.
-    try:
-        from rdkit import Chem
-
-        supplier = Chem.SDMolSupplier(str(ligand_sdf_path), removeHs=False, sanitize=True)
-        mol = supplier[0] if supplier and len(supplier) else None
-        if mol is None:
-            supplier2 = Chem.SDMolSupplier(str(ligand_sdf_path), removeHs=False, sanitize=False)
-            mol = supplier2[0] if supplier2 and len(supplier2) else None
-        if mol is None:
-            return {
-                "status": "failed",
-                "error": f"MM/GBSA ligand SDF unreadable by RDKit: {ligand_sdf_path}",
-            }
-        writer = Chem.SDWriter(str(ligand_sdf_path))
-        writer.write(mol)
-        writer.close()
-    except Exception:
-        # If RDKit normalization is unavailable, continue with original file.
-        pass
+    if amber_topologies is not None:
+        forcefield_method = "saved Amber topology"
+    else:
+        if top_file is None or not top_file.is_file():
+            return {"status": "failed", "error": "MM/GBSA requires a PDB when saved Amber topologies are unavailable."}
+        try:
+            ligand_sdf_path = _prepare_openmm_mmgbsa_ligand(config, output_dir)
+        except ValueError as exc:
+            return {"status": "failed", "error": str(exc)}
 
     mmgbsa_start_frame = int(config.get("mmgbsa_start_frame", 0))
     mmgbsa_stop_frame = int(config.get("mmgbsa_stop_frame", -1))
@@ -537,14 +584,17 @@ def _compute_mmgbsa_openmm(
         ligand_resname = str(selected.get("resname") or "LIG")
         per_frame_df, summary_df, metadata = module.run_single_trajectory_mmgbsa_from_files(
             production_dcd=str(traj_file),
-            topology_pdb=str(top_file),
-            ligand_sdf=str(ligand_sdf_path),
+            topology_pdb=str(top_file) if top_file is not None and top_file.is_file() else None,
+            ligand_sdf=str(ligand_sdf_path) if ligand_sdf_path is not None else None,
             ligand_resname=ligand_resname,
             ligand_ff=forcefield_method,
             output_prefix=prefix,
             start_frame=mmgbsa_start_frame,
             stop_frame=None if mmgbsa_stop_frame < 0 else mmgbsa_stop_frame,
             stride=mmgbsa_stride,
+            timestep_fs=float(config.get("production_timestep_fs", 4.0)),
+            production_report_interval=int(config.get("production_report_interval", 1000)),
+            amber_topologies=amber_topologies,
             platform_name=config.get("mmgbsa_platform") or ("CPU" if config.get("use_gpu") is False else "CUDA"),
             cpu_threads=int(config.get("mmgbsa_cpu_threads") or config.get("cpu_cores")
                             or config.get("mmpbsa_mpi_cores") or cpu_process_limit()),
@@ -568,7 +618,7 @@ def _compute_mmgbsa_openmm(
         "units": "kJ/mol",
         "units_secondary": "kcal/mol",
         "trajectory_path": str(traj_file),
-        "topology_path": str(top_file),
+        "topology_path": str(amber_topologies["complex"] if amber_topologies else top_file),
         "selected_ligand_key": selected["key"],
         "forcefield_method": forcefield_method,
         "metadata": metadata,
@@ -675,132 +725,17 @@ def _compute_mmgbsa_ambertools(
     mmpbsa_dir = output_dir / "ambertools_mmpbsa"
     mmpbsa_dir.mkdir(parents=True, exist_ok=True)
 
-    def _resolve_path(raw: str) -> Path | None:
-        p = str(raw or "").strip()
-        if not p:
-            return None
-        direct = Path(p)
-        if direct.exists():
-            return direct
-        if p.startswith("/output/"):
-            mapped = output_dir / p.removeprefix("/output/")
-            if mapped.exists():
-                return mapped
-        marker = "mn-ligand/"
-        if marker in p:
-            rel = p.split(marker, 1)[1]
-            mapped = Path(__file__).resolve().parents[2] / rel
-            if mapped.exists():
-                return mapped
-        return None
-
     try:
-        prep_candidates = [
-            {
-                "complex": _resolve_path(str(output_files.get("amber_complex_prmtop") or "")),
-                "com": _resolve_path(str(output_files.get("amber_com_prmtop") or "")),
-                "rec": _resolve_path(str(output_files.get("amber_rec_prmtop") or "")),
-                "lig": _resolve_path(str(output_files.get("amber_lig_prmtop") or "")),
-            },
-            {
-                "complex": _resolve_path(str(output_dir / "ambertools_topology" / "complex.prmtop")),
-                "com": _resolve_path(str(output_dir / "ambertools_topology" / "com.prmtop")),
-                "rec": _resolve_path(str(output_dir / "ambertools_topology" / "rec.prmtop")),
-                "lig": _resolve_path(str(output_dir / "ambertools_topology" / "lig.prmtop")),
-            },
-            {
-                "complex": _resolve_path(str(output_dir / "md_outputs" / "ambertools_topology" / "complex.prmtop")),
-                "com": _resolve_path(str(output_dir / "md_outputs" / "ambertools_topology" / "com.prmtop")),
-                "rec": _resolve_path(str(output_dir / "md_outputs" / "ambertools_topology" / "rec.prmtop")),
-                "lig": _resolve_path(str(output_dir / "md_outputs" / "ambertools_topology" / "lig.prmtop")),
-            },
-        ]
-        prep_result_json = str(config.get("source_md_system_prep_result_json") or "").strip()
-        if prep_result_json:
-            prep_result_path = Path(prep_result_json)
-            if not prep_result_path.exists():
-                marker = "mn-ligand/"
-                if marker in prep_result_json:
-                    rel = prep_result_json.split(marker, 1)[1]
-                    mapped = Path("/mn-ligand") / rel
-                    if mapped.exists():
-                        prep_result_path = mapped
-            if prep_result_path.exists():
-                try:
-                    prep_result_payload = json.loads(prep_result_path.read_text())
-                    prep_out = ((prep_result_payload.get("md_result") or {}).get("output_files") or {})
-                    prep_dir = prep_result_path.parent
-
-                    def _prep_path(raw: str) -> Path | None:
-                        s = str(raw or "").strip()
-                        if not s:
-                            return None
-                        p = Path(s)
-                        if p.exists():
-                            return p
-                        if s.startswith("/output/"):
-                            mapped = prep_dir / s.removeprefix("/output/")
-                            if mapped.exists():
-                                return mapped
-                        return _resolve_path(s)
-
-                    prep_candidates.append(
-                        {
-                            "complex": _prep_path(prep_out.get("amber_complex_prmtop")),
-                            "com": _prep_path(prep_out.get("amber_com_prmtop")),
-                            "rec": _prep_path(prep_out.get("amber_rec_prmtop")),
-                            "lig": _prep_path(prep_out.get("amber_lig_prmtop")),
-                        }
-                    )
-                    prep_candidates.append(
-                        {
-                            "complex": _resolve_path(
-                                str(
-                                    prep_dir
-                                    / "ambertools_topology"
-                                    / "complex.prmtop"
-                                )
-                            ),
-                            "com": _resolve_path(
-                                str(
-                                    prep_dir
-                                    / "ambertools_topology"
-                                    / "com.prmtop"
-                                )
-                            ),
-                            "rec": _resolve_path(
-                                str(
-                                    prep_dir
-                                    / "ambertools_topology"
-                                    / "rec.prmtop"
-                                )
-                            ),
-                            "lig": _resolve_path(
-                                str(
-                                    prep_dir
-                                    / "ambertools_topology"
-                                    / "lig.prmtop"
-                                )
-                            ),
-                        }
-                    )
-                except Exception:
-                    pass
-        top_set = next(
-            (
-                c
-                for c in prep_candidates
-                if c.get("complex") is not None and c.get("rec") is not None and c.get("lig") is not None
-            ),
-            None,
+        top_set = _find_saved_amber_topologies(
+            output_files, output_dir, traj_file,
+            prep_result_json=str(config.get("source_md_system_prep_result_json") or ""),
+            require_dry_complex=False,
         )
         if top_set is None:
             return {
                 "status": "failed",
                 "error": "Amber topology artifacts (complex/com/rec/lig prmtop) are missing. Re-run MD system preparation with AmberTools backend.",
             }
-        if top_set.get("com") is None:
-            top_set["com"] = top_set.get("complex")
         shutil.copy2(top_set["complex"], mmpbsa_dir / "complex.prmtop")
         shutil.copy2(top_set["com"], mmpbsa_dir / "com.prmtop")
         shutil.copy2(top_set["rec"], mmpbsa_dir / "rec.prmtop")

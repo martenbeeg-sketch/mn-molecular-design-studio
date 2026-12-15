@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from math import sqrt
 import json
 import numpy as np
 import pandas as pd
@@ -7,10 +7,14 @@ import matplotlib.pyplot as plt
 
 import openmm
 from openmm import unit
-from openmm.app import ForceField as OpenMMForceField, NoCutoff, HBonds
+from openmm.app import AmberPrmtopFile, ForceField as OpenMMForceField, NoCutoff, HBonds, OBC1
 
 
 ACE_SCALE = "ace_scale"
+LCPO_GROUP = 16
+AMBER_SALT_MOLAR = 0.15
+AMBER_SOLVENT_DIELECTRIC = 78.3
+AMBER_RGBMAX_NM = 2.5
 
 
 def summarize_terms(df, columns):
@@ -130,6 +134,146 @@ def create_gbsa_system(topology, ligand=None, ligand_ff="openff-2.2.0", label="s
     return system, gbsa_force_indices
 
 
+def amber_lcpo_type(atom, amber_type, neighbors):
+    """Choose Amber's LCPO class using the saved type and bond table."""
+    element = atom.element.symbol if atom.element is not None else ""
+    heavy = sum(other.element is not None and other.element.atomic_number > 1 for other in neighbors)
+    if element == "C":
+        if len(neighbors) == 4:
+            return f"C_sp3_{max(1, heavy)}"
+        return f"C_sp2_{heavy}" if heavy in (2, 3) else "C_sp3_1"
+    if element == "O":
+        if amber_type == "O":
+            return "O_sp2_1"
+        if amber_type.startswith("O2"):
+            return "O_carboxylate"
+        return "O_sp3_2" if heavy == 2 else "O_sp3_1"
+    if element == "N":
+        hybrid = "sp3" if amber_type.startswith("N3") else "sp2"
+        return f"N_{hybrid}_{heavy}" if heavy in (1, 2, 3) else "N_sp3_1"
+    if element == "S":
+        return "S_1" if amber_type.startswith("SH") else "S_2"
+    if element == "P":
+        return "P_4" if heavy == 4 else "P_3"
+    if element == "H" or amber_type.startswith("Z"):
+        return "none"
+    if amber_type.startswith("MG"):
+        return "Mg"
+    if amber_type.startswith("F"):
+        return "F"
+    return "C_sp2_2"
+
+
+def create_amber_gbsa_system(prmtop):
+    try:
+        from openmm.app.internal.lcpo import LCPO_PARAMETERS, addLCPOForce
+    except ImportError as exc:
+        raise RuntimeError("Saved-Amber MM/GBSA requires an OpenMM runtime with LCPO support (8.6.1).") from exc
+
+    # MMPBSA.py's NAB path uses 0.73 times the Debye screening constant.
+    kappa = 7.3 * sqrt(0.10806 * AMBER_SALT_MOLAR) / unit.nanometer
+    system = prmtop.createSystem(
+        nonbondedMethod=NoCutoff, implicitSolvent=OBC1, sasaMethod=None,
+        implicitSolventKappa=kappa, solventDielectric=AMBER_SOLVENT_DIELECTRIC,
+        rigidWater=False, removeCMMotion=False,
+    )
+    gb_indices = []
+    for index, force in enumerate(system.getForces()):
+        force.setForceGroup(index)
+        if isinstance(force, openmm.CustomNonbondedForce):
+            raise ValueError("This Amber topology has additional pair terms that the MM/GBSA decomposition cannot score.")
+        if isinstance(force, openmm.CustomGBForce):
+            gb_indices.append(index)
+            # Amber caps the Born-radius integral at rgbmax. The energy
+            # calculations themselves still include pairs beyond that radius.
+            name, integral, kind = force.getComputedValueParameters(0)
+            guard = "select(step(r+sr2-or1),"
+            upper_bound = "U=r+sr2;"
+            if name != "I" or guard not in integral or upper_bound not in integral:
+                raise RuntimeError("Expected the OpenMM OBC1 Born-radius integral for Amber MM/GBSA.")
+            integral = integral.replace(guard, "select(step(r+sr2-or1)*step(rgbmax-L),", 1)
+            integral = integral.replace(upper_bound, "U=min(r+sr2,rgbmax);", 1)
+            force.setComputedValueParameters(0, name, f"{integral};rgbmax={AMBER_RGBMAX_NM}", kind)
+    if len(gb_indices) != 1:
+        raise RuntimeError("Expected one OBC1 force for Amber MM/GBSA.")
+
+    atoms = list(prmtop.topology.atoms())
+    atom_types = prmtop._prmtop.getAtomTypes()
+    neighbors = [[] for _ in atoms]
+    for first, second in prmtop.topology.bonds():
+        neighbors[first.index].append(second)
+        neighbors[second.index].append(first)
+    parameters = []
+    for atom, atom_type, bonded in zip(atoms, atom_types, neighbors, strict=True):
+        radius, p1, p2, p3, p4 = LCPO_PARAMETERS[amber_lcpo_type(atom, atom_type.strip().upper(), bonded)]
+        parameters.append((radius * unit.angstrom, p1, p2, p3, p4 / unit.angstrom**2))
+    addLCPOForce(system, parameters, usePeriodic=False,
+                 surfaceTension=0.0072 * unit.kilocalorie_per_mole / unit.angstrom**2)
+    system.getForce(system.getNumForces() - 1).setForceGroup(LCPO_GROUP)
+    return system, gb_indices
+
+
+def amber_atom_indices(parent, child):
+    def residues(topology):
+        for residue in topology.residues():
+            atoms = tuple(residue.atoms())
+            yield (residue.name, tuple(atom.name for atom in atoms)), [atom.index for atom in atoms]
+
+    source = list(residues(parent))
+    signatures = [signature for signature, _ in residues(child)]
+
+    def match(source_rows, expected):
+        remaining = iter(source_rows)
+        matches = []
+        for signature in expected:
+            for candidate, indices in remaining:
+                if candidate == signature:
+                    matches.append(indices)
+                    break
+            else:
+                raise ValueError("Saved Amber topologies have inconsistent residue or atom order.")
+        return matches
+
+    matches = match(source, signatures)
+    if matches != match(reversed(source), reversed(signatures))[::-1]:
+        raise ValueError("Saved Amber topologies do not uniquely identify trajectory atoms.")
+    return np.array([index for residue in matches for index in residue], dtype=int)
+
+
+def load_amber_trajectory(md, production_dcd, amber_topologies, start, stop, stride):
+    solvated, complex_topology, receptor, ligand = (
+        AmberPrmtopFile(str(amber_topologies[name])) for name in ("complex", "com", "rec", "lig")
+    )
+    solute_indices = amber_atom_indices(solvated.topology, complex_topology.topology)
+    rec_indices = amber_atom_indices(complex_topology.topology, receptor.topology)
+    lig_indices = amber_atom_indices(complex_topology.topology, ligand.topology)
+    if not np.array_equal(np.sort(np.concatenate((rec_indices, lig_indices))), np.arange(len(solute_indices))):
+        raise ValueError("Saved Amber receptor and ligand must partition the dry complex.")
+
+    with md.formats.DCDTrajectoryFile(str(production_dcd)) as handle:
+        n_frames_total = len(handle)
+        source_frames = range(n_frames_total)[slice(start, stop, stride)]
+        if not source_frames:
+            raise ValueError("MM/GBSA frame selection is empty.")
+        if handle.read(1)[0].shape[1] != solvated.topology.getNumAtoms():
+            raise ValueError("Saved solvated Amber topology atom count differs from the DCD.")
+        handle.seek(source_frames[0])
+        if source_frames.step > 0:
+            xyz = handle.read(len(source_frames), stride=source_frames.step, atom_indices=solute_indices)[0]
+        else:
+            frames = []
+            for index in source_frames:
+                handle.seek(index)
+                frames.append(handle.read(1, atom_indices=solute_indices)[0][0])
+            xyz = np.asarray(frames)
+    if len(xyz) != len(source_frames):
+        raise ValueError("DCD reader did not return all selected MM/GBSA frames.")
+    traj = md.Trajectory(xyz * 0.1, md.Topology.from_openmm(complex_topology.topology))
+    return (traj, traj.atom_slice(rec_indices), traj.atom_slice(lig_indices)), (
+        complex_topology, receptor, ligand
+    ), n_frames_total, source_frames
+
+
 def make_context(system, platform, cpu_threads):
     integrator = openmm.VerletIntegrator(1.0 * unit.femtosecond)
     properties = {"Threads": str(cpu_threads)} if cpu_threads is not None else {}
@@ -158,32 +302,57 @@ def component_binding_energy_kjmol(states):
     return binding_delta(state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole) for state in states)
 
 
-def frame_energy_terms(contexts, positions):
+def frame_energy_terms(contexts, positions, *, lcpo=False):
     gbsa_contexts, vdw_contexts, elec_contexts = contexts
-    gbsa_states = tuple(component_states(gbsa_contexts, positions, parameter_derivatives=True))
+    gbsa_states = tuple(component_states(gbsa_contexts, positions, parameter_derivatives=not lcpo))
     delta_gbsa = component_binding_energy_kjmol(gbsa_states)
-    delta_ace = binding_delta(state.getEnergyParameterDerivatives()[ACE_SCALE] for state in gbsa_states)
+    if lcpo:
+        delta_surface = component_binding_energy_kjmol(
+            context.getState(getEnergy=True, groups=1 << LCPO_GROUP) for context, _ in gbsa_contexts
+        )
+        delta_gbsa += delta_surface
+    else:
+        delta_surface = binding_delta(state.getEnergyParameterDerivatives()[ACE_SCALE] for state in gbsa_states)
     delta_vdw = component_binding_energy_kjmol(component_states(vdw_contexts, positions))
     delta_elec = component_binding_energy_kjmol(component_states(elec_contexts, positions))
-    return delta_gbsa, delta_ace, delta_vdw, delta_elec
+    return delta_gbsa, delta_surface, delta_vdw, delta_elec
 
 
-def trajectory_energy_terms(context_sets, coordinates):
+def trajectory_energy_terms(context_sets, coordinates, *, lcpo=False):
     if len(context_sets) == 1:
         for positions in zip(*coordinates):
-            yield frame_energy_terms(context_sets[0], positions)
+            yield frame_energy_terms(context_sets[0], positions, lcpo=lcpo)
         return
 
     batches = np.array_split(np.arange(len(coordinates[0])), len(context_sets))
 
     def score_batch(contexts, indices):
-        return [frame_energy_terms(contexts, tuple(xyz[index] for xyz in coordinates)) for index in indices]
+        return [frame_energy_terms(contexts, tuple(xyz[index] for xyz in coordinates), lcpo=lcpo)
+                for index in indices]
 
     # OpenMM releases Python's GIL while evaluating energy. Each worker
     # exclusively uses its own contexts and reuses them across its frames.
     with ThreadPoolExecutor(max_workers=len(context_sets)) as executor:
         for results in executor.map(score_batch, context_sets, batches):
             yield from results
+
+
+def load_openff_trajectory(md, production_dcd, topology_pdb, ligand_sdf, ligand_resname, start, stop, stride):
+    from openff.toolkit import Molecule
+
+    ligand = Molecule.from_file(str(ligand_sdf), file_format="sdf", allow_undefined_stereo=True)
+    ligand.name = ligand_resname
+    traj_full = md.load(str(production_dcd), top=str(topology_pdb))
+    source_frames = range(traj_full.n_frames)[slice(start, stop, stride)]
+    if not source_frames:
+        raise ValueError("MM/GBSA frame selection is empty.")
+    traj = select_frames(traj_full, start=start, stop=stop, stride=stride)
+    selectors = (f"protein or resname {ligand_resname}", "protein", f"resname {ligand_resname}")
+    selections = [traj.topology.select(selector) for selector in selectors]
+    for selector, indices in zip(selectors, selections):
+        if len(indices) == 0:
+            raise ValueError(f"No MM/GBSA atoms for selection: {selector}")
+    return tuple(traj.atom_slice(indices) for indices in selections), ligand, traj_full.n_frames, source_frames
 
 
 def run_single_trajectory_mmgbsa_from_files(
@@ -200,55 +369,14 @@ def run_single_trajectory_mmgbsa_from_files(
     production_report_interval=1000,
     platform_name="CUDA",
     cpu_threads=None,
+    amber_topologies=None,
 ):
-    """
-    Same as run_single_trajectory_mmgbsa(), but does not require an active
-    OpenMM Simulation object.
-
-    Inputs:
-      production_dcd: trajectory file
-      topology_pdb: PDB with same atom order as DCD
-      ligand_sdf: refined ligand SDF used for OpenFF template generation
-      cpu_threads: total OpenMM CPU thread budget across independent frames
-    """
+    """Score one DCD using saved Amber prmtops or a PDB and ligand SDF."""
     import mdtraj as md
-    from openff.toolkit import Molecule
-
-    production_dcd = Path(production_dcd)
-    topology_pdb = Path(topology_pdb)
-    ligand_sdf = Path(ligand_sdf)
-
-    if not production_dcd.exists():
-        raise FileNotFoundError(production_dcd)
-    if not topology_pdb.exists():
-        raise FileNotFoundError(topology_pdb)
-    if not ligand_sdf.exists():
-        raise FileNotFoundError(ligand_sdf)
-
-    ligand = Molecule.from_file(
-        str(ligand_sdf),
-        file_format="sdf",
-        allow_undefined_stereo=True,
-    )
-    ligand.name = ligand_resname
-
-    print("Ligand loaded from SDF")
-    print(" atoms:", ligand.n_atoms)
-    print(" bonds:", ligand.n_bonds)
-    print(" total charge:", ligand.total_charge)
-    print(" aromatic atoms:", sum(a.is_aromatic for a in ligand.atoms))
-    print(" aromatic bonds:", sum(b.is_aromatic for b in ligand.bonds))
 
     metadata = {
-        "method": "single-trajectory OpenMM/OpenFF MMGBSA-like",
         "production_dcd": str(production_dcd),
-        "topology_pdb": str(topology_pdb),
-        "ligand_sdf": str(ligand_sdf),
         "ligand_resname": ligand_resname,
-        "ligand_forcefield": ligand_ff,
-        "protein_forcefield": "amber14-all.xml",
-        "gb_model": "implicit/obc2.xml",
-        "sa_model": "ACE",
         "start_frame": start_frame,
         "stop_frame": stop_frame,
         "stride": stride,
@@ -258,64 +386,56 @@ def run_single_trajectory_mmgbsa_from_files(
         "openmm_version": openmm.version.version,
         "mdtraj_version": md.__version__,
     }
+    if topology_pdb is not None:
+        metadata["topology_pdb"] = str(topology_pdb)
 
     print("Loading production trajectory from files...")
-    traj_full_all = md.load(str(production_dcd), top=str(topology_pdb))
-    traj_full = select_frames(traj_full_all, start=start_frame, stop=stop_frame, stride=stride)
+    if amber_topologies is not None:
+        trajectories, topologies, n_frames_total, source_frames = load_amber_trajectory(
+            md, production_dcd, amber_topologies, start_frame, stop_frame, stride
+        )
+        metadata.update(
+            method="single-trajectory OpenMM MM/GBSA from Amber topology",
+            topology_source="amber_prmtop",
+            amber_topologies={key: str(path) for key, path in amber_topologies.items()},
+            gb_model="OBC1",
+            sa_model="LCPO",
+            lcpo_typing="amber",
+            salt_concentration_molar=AMBER_SALT_MOLAR,
+            solvent_dielectric=AMBER_SOLVENT_DIELECTRIC,
+            rgbmax_angstrom=AMBER_RGBMAX_NM * 10,
+        )
+        print("Building OBC1 and Amber-typed LCPO systems from saved prmtops...")
+        systems = [create_amber_gbsa_system(topology) for topology in topologies]
+    else:
+        trajectories, ligand, n_frames_total, source_frames = load_openff_trajectory(
+            md, production_dcd, topology_pdb, ligand_sdf, ligand_resname, start_frame, stop_frame, stride
+        )
+        metadata.update(
+            method="single-trajectory OpenMM/OpenFF MMGBSA-like",
+            ligand_sdf=str(ligand_sdf),
+            ligand_forcefield=ligand_ff,
+            protein_forcefield="amber14-all.xml",
+            gb_model="implicit/obc2.xml",
+            sa_model="ACE",
+        )
+        print("Building GBSA systems...")
+        systems = [
+            create_gbsa_system(traj.topology.to_openmm(), ligand=mol, ligand_ff=ligand_ff, label=label)
+            for traj, mol, label in zip(trajectories, (ligand, None, ligand), ("complex", "protein", "ligand"))
+        ]
 
-    frame_dt_ps = timestep_fs * production_report_interval * stride / 1000.0
-
-    print("Trajectory:")
-    print(" all frames:", traj_full_all.n_frames)
-    print(" selected frames:", traj_full.n_frames)
-    print(" atoms:", traj_full.n_atoms)
-
-    complex_indices = traj_full.topology.select(f"protein or resname {ligand_resname}")
-    protein_indices = traj_full.topology.select("protein")
-    ligand_indices = traj_full.topology.select(f"resname {ligand_resname}")
-
-    if len(complex_indices) == 0:
-        raise ValueError("No complex atoms selected")
-    if len(protein_indices) == 0:
-        raise ValueError("No protein atoms selected")
-    if len(ligand_indices) == 0:
-        raise ValueError(f"No ligand atoms selected for resname {ligand_resname}")
-
-    print("complex atoms:", len(complex_indices))
-    print("protein atoms:", len(protein_indices))
-    print("ligand atoms:", len(ligand_indices))
-
-    traj_complex = traj_full.atom_slice(complex_indices)
-    traj_protein = traj_full.atom_slice(protein_indices)
-    traj_ligand = traj_full.atom_slice(ligand_indices)
-
-    top_complex = traj_complex.topology.to_openmm()
-    top_protein = traj_protein.topology.to_openmm()
-    top_ligand = traj_ligand.topology.to_openmm()
-
-    traj_complex[0].save_pdb(f"{output_prefix}_complex_frame0.pdb")
-    traj_protein[0].save_pdb(f"{output_prefix}_protein_frame0.pdb")
-    traj_ligand[0].save_pdb(f"{output_prefix}_ligand_frame0.pdb")
-
-    print("Building GBSA systems...")
-    system_complex, gbsa_groups_complex = create_gbsa_system(
-        top_complex, ligand=ligand, ligand_ff=ligand_ff, label="complex"
-    )
-    system_protein, gbsa_groups_protein = create_gbsa_system(
-        top_protein, ligand=None, ligand_ff=ligand_ff, label="protein"
-    )
-    system_ligand, gbsa_groups_ligand = create_gbsa_system(
-        top_ligand, ligand=ligand, ligand_ff=ligand_ff, label="ligand"
-    )
-
+    n_frames = len(source_frames)
+    frame_dt_ps = metadata["frame_dt_ps_original"] * stride
+    for label, traj in zip(("complex", "protein", "ligand"), trajectories):
+        print(f"{label} atoms: {traj.n_atoms}")
+        traj[0].save_pdb(f"{output_prefix}_{label}_frame0.pdb")
+    print(f"Selected {n_frames} of {n_frames_total} frames")
     print("Building vdW/electrostatic component systems...")
-    system_complex_vdw, group_complex_vdw = make_nonbonded_component_system(system_complex, "vdw")
-    system_protein_vdw, group_protein_vdw = make_nonbonded_component_system(system_protein, "vdw")
-    system_ligand_vdw, group_ligand_vdw = make_nonbonded_component_system(system_ligand, "vdw")
-
-    system_complex_elec, group_complex_elec = make_nonbonded_component_system(system_complex, "elec")
-    system_protein_elec, group_protein_elec = make_nonbonded_component_system(system_protein, "elec")
-    system_ligand_elec, group_ligand_elec = make_nonbonded_component_system(system_ligand, "elec")
+    component_systems = [systems]
+    for component in ("vdw", "elec"):
+        gas_systems = [make_nonbonded_component_system(system, component) for system, _ in systems]
+        component_systems.append([(system, (group,)) for system, group in gas_systems])
 
     try:
         platform = openmm.Platform.getPlatformByName(platform_name)
@@ -327,25 +447,8 @@ def run_single_trajectory_mmgbsa_from_files(
         cpu_threads = max(1, int(cpu_threads))
         # A second native thread per worker reduces the number of copies of
         # the nine contexts while still distributing frames independently.
-        frame_workers = min(cpu_threads, max(2, cpu_threads // 2), traj_full.n_frames)
+        frame_workers = min(cpu_threads, max(2, cpu_threads // 2), n_frames)
         threads_per_worker = cpu_threads // frame_workers
-    component_systems = (
-        (
-            (system_complex, gbsa_groups_complex),
-            (system_protein, gbsa_groups_protein),
-            (system_ligand, gbsa_groups_ligand),
-        ),
-        (
-            (system_complex_vdw, (group_complex_vdw,)),
-            (system_protein_vdw, (group_protein_vdw,)),
-            (system_ligand_vdw, (group_ligand_vdw,)),
-        ),
-        (
-            (system_complex_elec, (group_complex_elec,)),
-            (system_protein_elec, (group_protein_elec,)),
-            (system_ligand_elec, (group_ligand_elec,)),
-        ),
-    )
     print(f"Creating contexts for {frame_workers} frame worker(s)...")
     context_sets = [
         [
@@ -362,39 +465,39 @@ def run_single_trajectory_mmgbsa_from_files(
     print("Evaluating energies...")
     rows = []
 
-    coordinates = (traj_complex.xyz, traj_protein.xyz, traj_ligand.xyz)
-    for frame_idx, (delta_gbsa, delta_ace, delta_vdw, delta_elec) in enumerate(
-        trajectory_energy_terms(context_sets, coordinates)
+    coordinates = tuple(traj.xyz for traj in trajectories)
+    for frame_idx, (delta_gbsa, delta_surface, delta_vdw, delta_elec) in enumerate(
+        trajectory_energy_terms(context_sets, coordinates, lcpo=amber_topologies is not None)
     ):
-        delta_gb = delta_gbsa - delta_ace
+        delta_gb = delta_gbsa - delta_surface
         delta_total_kj = delta_vdw + delta_elec + delta_gbsa
         delta_total_kcal = delta_total_kj / 4.184
 
         rows.append({
             "frame": frame_idx,
-            "source_frame": start_frame + frame_idx * stride,
+            "source_frame": source_frames[frame_idx],
             "time_ps": frame_idx * frame_dt_ps,
 
             "delta_E_vdw_kjmol": delta_vdw,
             "delta_E_elec_kjmol": delta_elec,
             "delta_G_gbsa_kjmol": delta_gb,
-            "delta_G_nonpolar_kjmol": delta_ace,
+            "delta_G_nonpolar_kjmol": delta_surface,
             "delta_G_mmgbsa_kjmol": delta_total_kj,
 
             "delta_E_vdw_kcalmol": delta_vdw / 4.184,
             "delta_E_elec_kcalmol": delta_elec / 4.184,
             "delta_G_gbsa_kcalmol": delta_gb / 4.184,
-            "delta_G_nonpolar_kcalmol": delta_ace / 4.184,
+            "delta_G_nonpolar_kcalmol": delta_surface / 4.184,
             "delta_G_mmgbsa_kcalmol": delta_total_kcal,
         })
 
-        if frame_idx % 10 == 0 or frame_idx == traj_full.n_frames - 1:
+        if frame_idx % 10 == 0 or frame_idx == n_frames - 1:
             print(
-                f"frame {frame_idx+1}/{traj_full.n_frames}: "
+                f"frame {frame_idx+1}/{n_frames}: "
                 f"vdW={delta_vdw/4.184:.2f}, "
                 f"elec={delta_elec/4.184:.2f}, "
                 f"GB={delta_gb/4.184:.2f}, "
-                f"ACE={delta_ace/4.184:.2f}, "
+                f"{metadata['sa_model']}={delta_surface/4.184:.2f}, "
                 f"total={delta_total_kcal:.2f} kcal/mol"
             )
 
@@ -411,11 +514,11 @@ def run_single_trajectory_mmgbsa_from_files(
     ]
     summary_df = summarize_terms(per_frame_df, summary_cols)
 
-    metadata["n_frames_total"] = int(traj_full_all.n_frames)
-    metadata["n_frames_analyzed"] = int(traj_full.n_frames)
-    metadata["complex_atoms"] = int(len(complex_indices))
-    metadata["protein_atoms"] = int(len(protein_indices))
-    metadata["ligand_atoms"] = int(len(ligand_indices))
+    metadata["n_frames_total"] = n_frames_total
+    metadata["n_frames_analyzed"] = n_frames
+    metadata["complex_atoms"] = trajectories[0].n_atoms
+    metadata["protein_atoms"] = trajectories[1].n_atoms
+    metadata["ligand_atoms"] = trajectories[2].n_atoms
     metadata["platform"] = platform.getName()
     metadata["frame_workers"] = frame_workers
     if threads_per_worker is not None:
@@ -442,7 +545,7 @@ def run_single_trajectory_mmgbsa_from_files(
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_E_vdw_kcalmol"], label="ΔE_vdW")
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_E_elec_kcalmol"], label="ΔE_elec")
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_gbsa_kcalmol"], label="ΔG_GB")
-    plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_nonpolar_kcalmol"], label="ΔG_ACE")
+    plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_nonpolar_kcalmol"], label=f"ΔG_{metadata['sa_model']}")
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_mmgbsa_kcalmol"], label="Total", linewidth=2)
     plt.xlabel("Time (ps)")
     plt.ylabel("Energy (kcal/mol)")
