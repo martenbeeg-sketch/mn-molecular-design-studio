@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import copy
 import json
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from uuid import uuid4
 
 import streamlit as st
 
@@ -478,6 +480,149 @@ def _render_field(field, values, key):
     return st.text_input(label, value=str(value), **kwargs)
 
 
+def _render_filter_options(values, spec, graph, node_id, observed_candidates, *, key):
+    from mn_molecular_design_studio.candidate_selection import selection_policy
+    from mn_molecular_design_studio.measurement_status import finite_number
+    from mn_molecular_design_studio.output_vocabulary import DEFINITIONS
+    from mn_molecular_design_studio.pipeline_graph import filter_metric_options
+
+    metrics = {}
+    methods = {}
+    for item in filter_metric_options(graph, node_id, observed_candidates):
+        name = item["field"]
+        if name not in metrics or item["availability"] == "declared":
+            metrics[name] = item
+        if item.get("method"):
+            methods.setdefault(name, set()).add(item["method"])
+
+    fields = {field["name"]: field for field in spec["fields"]}
+    saved_rows = {str(index): rule if isinstance(rule, dict) else {}
+                  for index, rule in enumerate(values["rules"])}
+    if values["metric"]:
+        primary = {"field": values["metric"], "operator": values["operator"], "value": values["threshold"],
+                   "upper_value": values["threshold_max"]}
+        saved_rows = {"primary": primary, **saved_rows}
+    rows = st.session_state.setdefault(key + "-filter-rows", saved_rows)
+    saved_names = {row["field"] for row in rows.values() if row.get("field")}
+    saved_names.update(values["required_metrics"])
+    if values["ranking_metric"]:
+        saved_names.add(values["ranking_metric"])
+    options = list(dict.fromkeys([*metrics, *sorted(saved_names)]))
+    labels = {name: metrics[name].get("label") or name for name in metrics}
+    label_counts = Counter(labels.values())
+
+    def metric_label(name):
+        label = labels.get(name)
+        if label is None:
+            return f"{name} (saved setting)"
+        unit = metrics[name].get("unit")
+        if label_counts[label] > 1:
+            return f"{label} · {name}"
+        return f"{label} · {unit}" if unit and unit != "native" else label
+
+    def add_rule():
+        name = st.session_state[key + "-add-measurement"]
+        direction = metrics.get(name, {}).get("direction")
+        rows[uuid4().hex] = {"field": name.strip(), "operator": "<=" if direction == "lower" else ">="}
+
+    with st.container(border=True):
+        st.markdown("**Thresholds**")
+        if not metrics:
+            st.caption("Connect a step to discover measurements, or enter an exact measurement field.")
+        values["rule_logic"] = st.radio(
+            "Match thresholds", ["all", "any"], index=int(values["rule_logic"] == "any"),
+            format_func={"all": "All", "any": "Any"}.get, horizontal=True, key=key + "-rule-logic",
+        )
+        operators = fields["operator"]["options"]
+        values["metric"] = ""
+        values["rules"] = []
+        for position, (row_id, initial) in enumerate(rows.items(), start=1):
+            row_key = f"{key}-threshold-{row_id}"
+            with st.container(border=True):
+                left, right = st.columns([3, 1])
+                left.markdown(f"**Criterion {position}**")
+                right.button(f"Remove criterion {position}", key=row_key + "-remove", on_click=rows.pop, args=(row_id,))
+                columns = st.columns([3, 1, 2, 2])
+                initial_field = initial.get("field")
+                name = columns[0].selectbox("Measurement", options,
+                                             index=options.index(initial_field) if initial_field in options else None,
+                                             format_func=metric_label, key=row_key + "-measurement")
+                initial_operator = initial.get("operator")
+                operator = columns[1].selectbox("Comparison", operators,
+                                                 index=operators.index(initial_operator) if initial_operator in operators else 0,
+                                                 key=row_key + "-operator")
+                value = columns[2].number_input(
+                    "Minimum" if operator == "between" else "Threshold", value=finite_number(initial.get("value")),
+                    step=0.1, format="%.12g", key=row_key + "-value",
+                )
+                rule = {**initial, "field": name, "operator": operator, "value": value}
+                if operator == "between":
+                    upper = finite_number(initial.get("upper_value", initial.get("max_value")))
+                    rule["upper_value"] = columns[3].number_input("Maximum", value=upper, step=0.1,
+                                                                  format="%.12g", key=row_key + "-maximum")
+                if name in methods:
+                    st.caption(" · ".join(sorted(methods[name])))
+                if row_id == "primary":
+                    values.update(metric=name, operator=operator, threshold=value)
+                    if operator == "between":
+                        values["threshold_max"] = rule["upper_value"]
+                else:
+                    values["rules"].append(rule)
+        left, right = st.columns([3, 1], vertical_alignment="bottom")
+        to_add = left.selectbox("Available measurements", list(metrics), index=None, format_func=metric_label,
+                                 accept_new_options=True, placeholder="Choose a measurement or enter its field",
+                                 key=key + "-add-measurement")
+        right.button("Add threshold", disabled=not (to_add or "").strip(), key=key + "-add-rule", on_click=add_rule)
+
+    with st.container(border=True):
+        st.markdown("**Ranking and shortlist**")
+        previous_ranking = values["ranking_metric"] or saved_rows.get("primary", {}).get("field", "")
+        columns = st.columns(2)
+        fallback = metric_label(values["metric"]) if values["metric"] else ""
+        ranking_options = ["", *options]
+        values["ranking_metric"] = columns[0].selectbox(
+            "Rank by", ranking_options, index=ranking_options.index(values["ranking_metric"]),
+            format_func=lambda name: metric_label(name) if name else (f"Use saved primary measurement · {fallback}" if fallback else "No ranking"),
+            key=key + "-ranking-metric",
+        )
+        rank_by = values["ranking_metric"] or values["metric"]
+        field_name = rank_by.split("/")[-1]
+        definition = DEFINITIONS.get(field_name.removeprefix("common.")) if field_name.startswith("common.") else None
+        directions = {"higher": "Higher values first", "lower": "Lower values first"}
+        if definition and definition.direction in directions:
+            values["higher_is_better"] = definition.direction == "higher"
+            columns[1].caption(directions[definition.direction] + " · measurement definition")
+        elif rank_by:
+            suggested = metrics.get(rank_by, {}).get("direction")
+            if rank_by == previous_ranking or suggested not in directions:
+                suggested = "higher" if values["higher_is_better"] else "lower"
+            values["higher_is_better"] = columns[1].selectbox(
+                "Ranking direction", list(directions), index=list(directions).index(suggested),
+                format_func=directions.get, key=f"{key}-ranking-direction-{rank_by}",
+            ) == "higher"
+        values["limit"] = st.number_input(
+            "Top K per comparable protocol (0 = all passing)", min_value=0, max_value=100000,
+            value=int(values["limit"]), step=1, key=key + "-limit",
+            help="Eligible candidates are ordered by candidate ID when no ranking measurement is selected.",
+        )
+
+    with st.expander("Advanced selection"):
+        values["passing_only"] = _render_field(fields["passing_only"], values, key)
+        values["required_metrics"] = st.multiselect(
+            "Require these measurements to be present", options, default=values["required_metrics"],
+            format_func=metric_label, key=key + "-required-metrics",
+        )
+        for name in ("quantile", "quantile_parent_based", "manual_ids", "diversity_field", "max_per_cluster"):
+            values[name] = _render_field(fields[name], values, key)
+    st.caption("Pass, Fail, and Unresolved are recorded in Results. A missing measurement can leave a decision unresolved.")
+    try:
+        selection_policy(values)
+    except ValueError as exc:
+        st.error(str(exc))
+        return False
+    return True
+
+
 def _render_workflow_parameter(parameter, value, key):
     from mn_molecular_design_studio.workflow_json_schema import type_schema
 
@@ -542,21 +687,16 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
                    if parameter["name"] not in sources]
+    opengbsa = tile.workflow == "ligand.md.opengbsa"
+    if opengbsa:
+        source_fields = connected_parameter_names(tile, "trajectory")
+        descriptors = [parameter for parameter in descriptors if parameter["name"] in source_fields]
     from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
 
     if uses_parallel_cpu(tile.workflow):
         for field in descriptors:
             if field["name"] == "cpu_cores" and not field["required"]:
                 field["default"] = default_cpu_workers(tile.workflow)
-    if tile.workflow == "ligand.md.opengbsa":
-        from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import solvation_options
-
-        settings = {**settings, **solvation_options(settings)}
-        for field in descriptors:
-            if field["name"] == "lcpo_typing":
-                field.update(label="LCPO atom typing", help="Amber typing follows the AmberTools convention.")
-            if field["name"] == "amber_compatible":
-                field.update(label="Amber-compatible solvent settings", help="Use AmberTools conventions for Born radii and salt screening.")
     preparing_library = tile.workflow == "library.prepare"
     if preparing_library:
         from mn_molecular_design_studio.runtime import app_home, reference_root
@@ -792,6 +932,16 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     values.pop(name, None)
                 elif required or name in settings or value != default:
                     values[name] = value
+    if opengbsa:
+        from mn_molecular_design_studio.md_analysis_ui import render_opengbsa_options
+
+        analysis, analysis_ready = render_opengbsa_options(settings, key=key)
+        for name, value in analysis.items():
+            if value is None:
+                values.pop(name, None)
+            else:
+                values[name] = value
+        ready = ready and analysis_ready
     return values, ready
 
 
@@ -1262,153 +1412,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         values[field["name"]] = _render_field(field, values, key)
         elif kind == "filter":
             _render_connection_card(node, graph)
-            from mn_molecular_design_studio.pipeline_graph import filter_metric_options
+            ready = _render_filter_options(values, spec, graph, node["id"], observed_candidates, key=key)
+        elif kind == "md_analysis":
+            from mn_molecular_design_studio.md_analysis_ui import render_md_analysis_options
 
-            # Use the registered producer contracts to drive this form.  The
-            # executor still validates measurements against the actual incoming
-            # CandidateSet, so a declared-but-missing value remains unresolved.
-            discovered = filter_metric_options(graph, node["id"], observed_candidates)
-            metric_labels = {str(item["field"]): str(item.get("label") or item["field"])
-                             for item in discovered if item.get("field")}
-            saved_fields = [str(value) for value in (values.get("required_metrics") or []) if value]
-            for value in (values.get("metric"), values.get("ranking_metric")):
-                if value:
-                    saved_fields.append(str(value))
-            for rule in values.get("rules") or []:
-                if isinstance(rule, dict) and rule.get("field"):
-                    saved_fields.append(str(rule["field"]))
-            for field_name in dict.fromkeys(saved_fields):
-                # Keep previously saved workflow settings editable even when
-                # the current graph no longer declares that source.
-                metric_labels.setdefault(field_name, f"{field_name} (saved setting)")
-            metric_fields = list(metric_labels)
-
-            if discovered:
-                observed_count = sum(int(item.get("observed_candidates") or 0) for item in discovered if item.get("availability") == "observed")
-                st.caption("Criteria are discovered from connected operation declarations and observed candidate data. Values are checked again against the incoming CandidateSet when the workflow runs.")
-                if observed_count:
-                    st.caption(f"Observed measurement values are available from {observed_count} upstream candidate records in the latest matching run.")
-            else:
-                st.info("No filterable measurements are declared by the connected upstream operations. No metric criteria have been invented; this node can still route candidates using native-pass status, manual IDs, or ranking data already present at execution time.")
-
-            values["passing_only"] = st.checkbox(
-                "Require an explicit native filter pass",
-                value=bool(values.get("passing_only", False)), key=key + "-passing-only",
-                help="This checks the upstream engine’s recorded native decision. It remains separate from this Studio Filter decision.",
-            )
-
-            with st.container(border=True):
-                st.markdown("**Measurement criterion (optional)**")
-                if metric_fields:
-                    current_metric = str(values.get("metric") or "")
-                    metric_options = [""] + metric_fields
-                    metric_value = current_metric if current_metric in metric_options else ""
-                    values["metric"] = st.selectbox(
-                        "Measurement", metric_options,
-                        index=metric_options.index(metric_value),
-                        format_func=lambda value: "No threshold" if not value else metric_labels.get(value, value),
-                        key=key + "-metric",
-                    )
-                else:
-                    values["metric"] = ""
-                    st.caption("Connect an operation that declares metrics to configure a measurement threshold here.")
-
-                if values.get("metric"):
-                    columns = st.columns(3)
-                    operator_field = next(field for field in spec["fields"] if field["name"] == "operator")
-                    operators = list(operator_field.get("options") or [">=", "<=", ">", "<"])
-                    current_operator = values.get("operator", ">=")
-                    if current_operator not in operators:
-                        current_operator = ">="
-                    with columns[0]:
-                        values["operator"] = st.selectbox("Comparison", operators,
-                            index=operators.index(current_operator), key=key + "-operator")
-                    with columns[1]:
-                        values["threshold"] = st.number_input(
-                            "Threshold" if values["operator"] != "between" else "Minimum",
-                            value=float(values.get("threshold") or 0.0), key=key + "-threshold",
-                        )
-                    if values["operator"] == "between":
-                        with columns[2]:
-                            values["threshold_max"] = st.number_input(
-                                "Maximum", value=float(values.get("threshold_max") or 1.0),
-                                key=key + "-threshold-max",
-                            )
-                        if float(values["threshold_max"]) < float(values["threshold"]):
-                            st.error("The maximum must be greater than or equal to the minimum.")
-                            ready = False
-                else:
-                    values["operator"] = values.get("operator") or ">="
-
-                rules_field = next(field for field in spec["fields"] if field["name"] == "rules")
-                with st.expander("Additional criteria", expanded=bool(values.get("rules"))):
-                    values["rule_logic"] = st.selectbox(
-                        "Combine criteria", ["all", "any"],
-                        index=0 if values.get("rule_logic", "all") != "any" else 1,
-                        format_func=lambda value: "All criteria must pass" if value == "all" else "Any criterion may pass",
-                        key=key + "-rule-logic",
-                    )
-                    values["rules"] = _render_field(rules_field, values, key)
-                    values["required_metrics"] = st.multiselect(
-                        "Require these measurements to be present",
-                        metric_fields,
-                        default=[field for field in values.get("required_metrics", []) if field in metric_fields],
-                        format_func=lambda value: metric_labels.get(value, value),
-                        key=key + "-required-metrics",
-                        help="A missing or invalid required measurement is unresolved, not a scientific threshold failure.",
-                    )
-
-            with st.container(border=True):
-                st.markdown("**Optional ranking and shortlist**")
-                ranking_options = [""] + metric_fields
-                current_ranking = str(values.get("ranking_metric") or "")
-                if current_ranking not in ranking_options:
-                    current_ranking = ""
-                ranking_definition = next((item for item in discovered if item.get("field") == current_ranking), {})
-                declared_direction = ranking_definition.get("direction") if ranking_definition.get("direction") in {"higher", "lower"} else ""
-                current_direction = str(values.get("direction") or ("higher" if values.get("higher_is_better", True) else "lower"))
-                if declared_direction:
-                    current_direction = declared_direction
-                columns = st.columns(2)
-                with columns[0]:
-                    values["ranking_metric"] = st.selectbox(
-                        "Rank by", ranking_options,
-                        index=ranking_options.index(current_ranking),
-                        format_func=lambda value: "No ranking" if not value else metric_labels.get(value, value),
-                        key=key + "-ranking-metric",
-                    )
-                with columns[1]:
-                    values["direction"] = st.selectbox(
-                        "Ranking direction", [declared_direction] if declared_direction else ["higher", "lower"],
-                        index=0 if declared_direction or current_direction == "higher" else 1,
-                        format_func=lambda value: "Higher values first" if value == "higher" else "Lower values first",
-                        key=key + "-ranking-direction",
-                    )
-                columns = st.columns(2)
-                with columns[0]:
-                    values["limit"] = int(st.number_input(
-                        "Maximum selected (0 = all passing)", min_value=0,
-                        value=max(0, int(values.get("limit") or 0)), key=key + "-limit",
-                    ))
-                with columns[1]:
-                    values["quantile"] = st.number_input(
-                        "Top fraction (0 = disabled)", min_value=0.0, max_value=1.0,
-                        value=min(1.0, max(0.0, float(values.get("quantile") or 0.0))),
-                        step=0.05, key=key + "-quantile",
-                    )
-                if float(values.get("quantile") or 0) > 0:
-                    values["quantile_parent_based"] = st.checkbox(
-                        "Apply separately within each parent backbone",
-                        value=bool(values.get("quantile_parent_based", False)),
-                        key=key + "-quantile-parent-based",
-                    )
-                values["manual_ids"] = _render_field(
-                    next(field for field in spec["fields"] if field["name"] == "manual_ids"), values, key)
-                values["diversity_field"] = _render_field(
-                    next(field for field in spec["fields"] if field["name"] == "diversity_field"), values, key)
-                values["max_per_cluster"] = _render_field(
-                    next(field for field in spec["fields"] if field["name"] == "max_per_cluster"), values, key)
-            st.caption("Pass, fail, and unresolved decisions remain recorded for Results. Missing measurements are not treated as passing; native acceptance and manual selection remain separate decisions.")
+            _render_connection_card(node, graph)
+            values, analysis = render_md_analysis_options(values, key=key)
+            ready = analysis is not None
         elif kind == "shared_filter":
             _render_connection_card(node, graph)
             st.caption("Accept or reject candidates using measurements from connected steps. BinderScope is a separate analysis.")
@@ -1555,7 +1565,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if kind == "rfd3":
                 st.caption("Protein binder design · the connected Target block provides structure, chains and hotspots.")
             primary = [f for f in spec["fields"] if f.get("section") == "basic"
-                       or (spec["category"] == "Analysis" and kind != "md_analysis")]
+                       or spec["category"] == "Analysis"]
             optional = [f for f in spec["fields"] if f not in primary
                         and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds"}]
             _, upstream = _connected_inputs(graph, node["id"])
@@ -1709,14 +1719,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if kind == "af2":
                 from mn_molecular_design_studio.prediction_configuration import AF2_MODES
                 st.caption(AF2_MODES[values.get("af2_validation_mode", "conditioned_self_consistency")])
-            if kind == "md_analysis":
-                from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
-
-                try:
-                    validate_analysis_parameters(values)
-                except ValueError as exc:
-                    st.error(str(exc))
-                    ready = False
             if kind == "results":
                 parents, _ = _connected_inputs(graph, node["id"])
                 if values["attach_surface_predictions"] or any(

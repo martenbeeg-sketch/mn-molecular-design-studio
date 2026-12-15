@@ -602,11 +602,14 @@ def _open_node_editor(prefix, node_id):
     graph = st.session_state[prefix+"-graph"]
     node = next((n for n in graph["nodes"] if n["id"] == node_id), None)
     if node:
+        _close_node_editor(prefix)
         st.session_state[prefix+"-editor"] = {"id": uuid.uuid4().hex, "node_id": node_id, "params": copy.deepcopy(node["data"]["params"]), "revision": 0}
 
 
 def _close_node_editor(prefix):
-    st.session_state.pop(prefix+"-editor", None)
+    editor = st.session_state.pop(prefix+"-editor", None)
+    if editor:
+        st.session_state.pop(f"{prefix}-editor-{editor['id']}-{editor['revision']}-filter-rows", None)
 
 
 def _filter_observed_candidates(graph, node_id, run_dir):
@@ -730,6 +733,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 st.error(str(exc))
         if action == "reset":
             from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults
+            st.session_state.pop(key + "-filter-rows", None)
             editor["params"] = node_form_defaults(working["data"]["kind"])
             editor["revision"] += 1
             st.rerun(scope="fragment")

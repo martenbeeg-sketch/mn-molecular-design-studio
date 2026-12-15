@@ -172,23 +172,31 @@ def _source_parameters(selected, row, source_run_dir, topology_path, trajectory_
     }
 
 
-def _opengbsa_options(key):
+def render_opengbsa_options(initial, *, key):
+    """Render the OpenGBSA options shared by the tile and canvas step."""
     from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import (
-        GB_MODELS, LCPO_TYPES, SA_MODELS, solvation_options,
+        GB_MODELS, LCPO_TYPES, SA_MODELS, solvation_options, validate_options,
     )
 
-    defaults = solvation_options({})
+    defaults = solvation_options(initial)
     columns = st.columns(3)
     model = columns[0].selectbox("Generalized Born model", GB_MODELS, index=GB_MODELS.index(defaults["gb_model"]),
                                  key=key + "-gb")
     surface = columns[1].selectbox("Surface area model", SA_MODELS, index=SA_MODELS.index(defaults["sa_model"]),
                                    key=key + "-sa")
-    platform = columns[2].selectbox("Compute platform", ("CUDA", "CPU"), key=key + "-platform")
+    saved_device = initial.get("gpu_device", "auto") or "auto"
+    use_gpu = initial.get("use_gpu", True) and saved_device.casefold() not in {"cpu", "none"}
+    platform = columns[2].selectbox("Compute platform", ("CUDA", "CPU"), index=0 if use_gpu else 1,
+                                    key=key + "-platform")
     columns = st.columns(3)
-    start = int(columns[0].number_input("First frame (zero-based)", min_value=0, step=1, key=key + "-first"))
-    stride = int(columns[1].number_input("Frame stride", min_value=1, step=1, key=key + "-stride"))
-    frames = int(columns[2].number_input("Maximum frames", min_value=1, value=50, step=1, key=key + "-frames"))
-    decompose = st.checkbox("Per-residue decomposition", key=key + "-decompose")
+    start = columns[0].number_input("First frame (zero-based)", min_value=0,
+                                    value=initial.get("frame_start", 0), step=1, key=key + "-first")
+    stride = columns[1].number_input("Frame stride", min_value=1,
+                                     value=initial.get("frame_stride", 1), step=1, key=key + "-stride")
+    frames = columns[2].number_input("Maximum frames", min_value=1,
+                                     value=initial.get("max_frames", 50), step=1, key=key + "-frames")
+    decompose = st.checkbox("Per-residue decomposition", value=initial.get("per_residue_decomposition", False),
+                            key=key + "-decompose")
     with st.expander("Solvent settings and frame selection"):
         amber = st.checkbox("Amber-compatible solvent settings", value=defaults["amber_compatible"],
                             key=key + "-amber", help="Use AmberTools conventions for Born radii and salt screening.")
@@ -196,19 +204,90 @@ def _opengbsa_options(key):
                               format_func={"amber": "Amber", "element": "Element and bonding"}.get,
                               disabled=surface != "LCPO", key=key + "-lcpo-typing")
         salt = st.number_input("Salt concentration (M)", min_value=0.0, max_value=2.0,
-                               value=defaults["salt_concentration"], step=0.01, key=key + "-salt")
-        order = st.selectbox("Frame selection", ("equidistant", "sequential"), key=key + "-order")
+                               value=float(defaults["salt_concentration"]), step=0.01, key=key + "-salt")
+        orders = ("equidistant", "sequential")
+        order = st.selectbox("Frame selection", orders, index=orders.index(initial.get("frame_selection", "equidistant")),
+                             key=key + "-order")
+        end = st.number_input("Exclusive end frame", min_value=1, value=initial.get("frame_end"), step=1,
+                              placeholder="Use the last recorded frame", key=key + "-end")
     with st.expander("Component selections"):
-        ligand = st.text_input("Ligand selection (MDTraj)", key=key + "-ligand",
+        ligand = st.text_input("Ligand selection (MDTraj)", value=initial.get("ligand_selection", ""), key=key + "-ligand",
                                help="Leave blank to use the saved topology's ligand identity, or enter a selection such as resname LIG.")
-        receptor = st.text_input("Receptor selection (MDTraj)", key=key + "-receptor",
-                                 help="Leave blank to use the rest of the dry complex.")
-    return {"gb_model": model, "sa_model": surface, "frame_start": start, "frame_stride": stride,
-            "max_frames": frames, "frame_selection": order, "salt_concentration": salt,
-            "amber_compatible": amber, "lcpo_typing": typing,
-            "ligand_selection": ligand, "receptor_selection": receptor,
-            "per_residue_decomposition": decompose, "use_gpu": platform == "CUDA",
-            "gpu_device": "auto" if platform == "CUDA" else "none"}
+        receptor = st.text_input("Receptor selection (MDTraj)", value=initial.get("receptor_selection", ""),
+                                 key=key + "-receptor", help="Leave blank to use the rest of the dry complex.")
+    with st.expander("Compute settings"):
+        cores = st.number_input("CPU worker limit", min_value=1, value=initial.get("cpu_cores"), step=1,
+                                placeholder="Use Studio settings", key=key + "-cpu-cores")
+        device = st.text_input("CUDA device", value=saved_device if saved_device.casefold() not in {"cpu", "none"} else "auto",
+                               disabled=platform == "CPU", key=key + "-gpu-device")
+    values = {"gb_model": model, "sa_model": surface, "frame_start": start, "frame_end": end,
+              "frame_stride": stride, "max_frames": frames, "frame_selection": order, "salt_concentration": salt,
+              "amber_compatible": amber, "lcpo_typing": typing, "ligand_selection": ligand, "receptor_selection": receptor,
+              "per_residue_decomposition": decompose, "use_gpu": platform == "CUDA", "cpu_cores": cores,
+              "gpu_device": (device.strip() or "auto") if platform == "CUDA" else "none"}
+    try:
+        validate_options(values)
+    except ValueError as exc:
+        st.error(str(exc))
+        return values, False
+    return values, True
+
+
+def render_md_analysis_options(initial, *, key):
+    """Return editable MD settings and the validated workflow parameters."""
+    from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
+
+    selections = st.columns(2)
+    ligand = selections[0].text_input(
+        "Ligand atom selection (MDTraj syntax)", value=initial.get("ligand_selection", "resname LIG"),
+        key=key + "-ligand_selection",
+        help="Use the residue name or an MDTraj selection such as `resname LIG and not element H`.",
+    ).strip()
+    protein = selections[1].text_input("Protein atom selection (MDTraj syntax)",
+                                   value=initial.get("protein_selection", "protein"), key=key + "-protein_selection").strip()
+    columns = st.columns(3)
+    stride = columns[0].number_input("Frame stride", min_value=1, max_value=100_000,
+                                      value=initial.get("stride", 1), step=1, key=key + "-stride")
+    start = columns[1].number_input("Window start (ns)", min_value=0.0, value=float(initial.get("start_ns", 0.0)),
+                                    step=0.1, key=key + "-start_ns")
+    end = columns[2].text_input("Window end (ns)", value=initial.get("end_ns", ""),
+                                placeholder="Last recorded frame", key=key + "-end_ns").strip()
+    st.caption("Window times follow the trajectory’s recorded time axis and can include equilibration time.")
+    labels = {"auto": "Use the unit cell and bonded topology when available",
+              "require": "Require unit-cell vectors and bonded connectivity",
+              "none": "Use stored coordinates without periodic correction"}
+    pbc = st.selectbox("Periodic-boundary handling", list(labels), format_func=labels.get,
+                       index=list(labels).index(initial.get("pbc_mode", "auto")), key=key + "-pbc_mode")
+    cutoff = st.number_input("Contact cutoff (Å)", min_value=0.1, max_value=20.0,
+                             value=float(initial.get("contact_cutoff_angstrom", 4.5)), step=0.1, key=key + "-contact_cutoff_angstrom")
+    with st.expander("Additional trajectory interaction methods"):
+        st.caption("PLIP and PandaMap score the same selected frames using the dry protein–ligand complex.")
+        plip = st.checkbox("Run PLIP", value=initial.get("run_plip", False), key=key + "-run_plip")
+        pandamap = st.checkbox("Run PandaMap", value=initial.get("run_pandamap", False), key=key + "-run_pandamap")
+        charges = st.text_input(
+            "Formal charges by topology atom name (optional JSON)",
+            value=initial.get("ligand_formal_charges_json", ""), key=key + "-ligand_formal_charges_json",
+            help='For known topology atom identities, enter e.g. {"N1": 1, "O2": -1}. Leave blank to use explicit topology charges.',
+        )
+    with st.expander("Optional settings"):
+        columns = st.columns(2)
+        chunk = columns[0].number_input("Frames per chunk", min_value=1, max_value=10000,
+                                        value=initial.get("chunk_size", 100), step=10, key=key + "-chunk_size")
+        cores = columns[1].number_input("CPU worker limit (0 uses Studio settings)", min_value=0, max_value=256,
+                                         value=initial.get("cpu_cores", 0), step=1, key=key + "-cpu_cores")
+        interval = columns[0].text_input("DCD frame interval (ps)", value=initial.get("dcd_frame_interval_ps", ""),
+                                         key=key + "-dcd_frame_interval_ps")
+        first = columns[1].text_input("DCD first frame time (ps)", value=initial.get("dcd_first_time_ps", ""),
+                                      key=key + "-dcd_first_time_ps")
+    settings = {"ligand_selection": ligand, "protein_selection": protein, "stride": stride,
+                "start_ns": start, "end_ns": end, "contact_cutoff_angstrom": cutoff, "pbc_mode": pbc,
+                "run_plip": plip, "run_pandamap": pandamap, "ligand_formal_charges_json": charges,
+                "chunk_size": chunk, "cpu_cores": cores, "dcd_frame_interval_ps": interval, "dcd_first_time_ps": first}
+    try:
+        return settings, validate_analysis_parameters(settings)
+    except ValueError as exc:
+        st.error(str(exc))
+        return settings, None
 
 
 def render_md_analysis_setup(
@@ -384,80 +463,20 @@ def render_md_analysis_setup(
 
     if opengbsa:
         key = f"opengbsa-{selected['option_id']}"
-        settings = _opengbsa_options(key)
-        if st.button("Run OpenGBSA", type="primary", key=key + "-run"):
+        settings, ready = render_opengbsa_options({}, key=key)
+        if st.button("Run OpenGBSA", type="primary", disabled=not ready, key=key + "-run"):
             try:
                 parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
                                                 relative_topology, relative_trajectory, is_remote=is_remote)
-                submit(schema, workflow_id, {**parameters, **settings}, str(project_id),
-                       {"_execution": {"placement": "auto"}}, title)
+                parameters.update({name: value for name, value in settings.items() if value is not None})
+                submit(schema, workflow_id, parameters, str(project_id), {"_execution": {"placement": "auto"}}, title)
             except (OSError, ValueError, RuntimeError) as exc:
                 st.error(f"Could not start OpenGBSA: {exc}")
         return
 
     selected_ligand = str(study.get("ligand_resname") or study.get("selected_ligand_resname") or "LIG")
-    ligand_selection = st.text_input(
-        "Ligand atom selection (MDTraj syntax)", value=f"resname {selected_ligand}",
-        key=f"md-analysis-ligand-selection-{selected['option_id']}",
-        help="Use the residue name or an MDTraj selection such as `resname LIG and not element H`.",
-    ).strip()
-    protein_selection = st.text_input(
-        "Protein atom selection (MDTraj syntax)", value="protein",
-        key=f"md-analysis-protein-selection-{selected['option_id']}",
-    ).strip()
-    control_cols = st.columns(4)
-    with control_cols[0]:
-        stride = int(st.number_input("Frame stride", min_value=1, max_value=100_000, value=1, step=1, key=f"md-analysis-stride-{selected['option_id']}"))
-    with control_cols[1]:
-        start_ns = float(st.number_input("Window start (ns)", min_value=0.0, value=0.0, step=0.1, key=f"md-analysis-start-{selected['option_id']}"))
-    with control_cols[2]:
-        cutoff = float(st.number_input("Contact cutoff (Å)", min_value=0.1, max_value=20.0, value=4.5, step=0.1, key=f"md-analysis-cutoff-{selected['option_id']}"))
-    with control_cols[3]:
-        chunk_size = int(st.number_input("Frames per chunk", min_value=1, max_value=10000, value=100, step=10, key=f"md-analysis-chunk-{selected['option_id']}"))
-    full_window = st.checkbox("Analyze through the last recorded frame", value=True, key=f"md-analysis-full-window-{selected['option_id']}")
-    if full_window:
-        end_ns = None
-    else:
-        # Segment duration is elapsed length, while the analysis time axis can
-        # be absolute (for example, OpenMM DCD firstStep includes equilibration).
-        # Never use elapsed duration as an absolute end-time default.
-        default_end = start_ns + 1.0
-        end_ns = float(st.number_input("Window end (ns)", min_value=start_ns + 0.001, value=max(start_ns + 0.001, default_end), step=0.1, key=f"md-analysis-end-{selected['option_id']}"))
-    st.caption("The analysis window uses the trajectory’s absolute time axis. For OpenMM DCD files this comes from the CHARMM header first step and interval, so it can include equilibration time before the production segment. The workflow does not reset timestamps to zero or join separate segment files.")
-    pbc_mode = st.selectbox(
-        "Periodic-boundary handling",
-        ["auto", "require", "none"],
-        format_func=lambda value: {
-            "auto": "Use unit cell and bonded topology when available; otherwise keep stored coordinates",
-            "require": "Require unit-cell vectors and bonded connectivity",
-            "none": "Use stored coordinates without periodic correction",
-        }[value],
-        key=f"md-analysis-pbc-{selected['option_id']}",
-    )
-    cpu_cores = int(st.number_input("CPU worker limit (0 uses Studio settings)", min_value=0, max_value=256,
-                                    value=0, step=1, key="md-analysis-cpu-cores",
-                                    help="Applies to frame analysis on the workstation running the job."))
-    with st.expander("Additional trajectory interaction methods"):
-        st.caption("PLIP and PandaMap score the same selected frames using the dry protein–ligand complex. Native analysis includes its water bridges when available.")
-        run_plip = st.checkbox("Run PLIP", key=f"md-analysis-plip-{selected['option_id']}")
-        run_pandamap = st.checkbox("Run PandaMap", key=f"md-analysis-pandamap-{selected['option_id']}")
-    if pbc_mode == "auto":
-        st.caption("If the source has a periodic cell but its topology cannot safely unwrap protein/ligand molecules, the workflow fails instead of silently analyzing broken coordinates.")
-
-    from mn_molecular_design_studio.md_pipeline import parse_ligand_formal_charges
-
-    charge_input_valid = True
-    with st.expander("Ligand interaction chemistry"):
-        charge_input = st.text_input(
-            "Formal charges by topology atom name (optional JSON)",
-            key=f"md-analysis-charges-{selected['option_id']}",
-            help='For known topology atom identities, enter e.g. {"N1": 1, "O2": -1}. Leave blank to use explicit topology charges.',
-        )
-        try:
-            charges = parse_ligand_formal_charges(charge_input)
-        except ValueError as exc:
-            st.error(str(exc))
-            charge_input_valid = False
+    key = f"md-analysis-{selected['option_id']}"
+    _, analysis = render_md_analysis_options({"ligand_selection": f"resname {selected_ligand}"}, key=key)
     settings: dict[str, Any] = {}
     try:
         from mn_molecular_design_studio.cluster import config as cluster_config
@@ -466,25 +485,10 @@ def render_md_analysis_setup(
     except (ImportError, OSError, ValueError):
         pass
 
-    disabled = not ligand_selection or not protein_selection or not project_id or not charge_input_valid
-    if st.button("Run MD analysis", type="primary", disabled=disabled, key=f"md-analysis-run-{selected['option_id']}"):
+    if st.button("Run MD analysis", type="primary", disabled=analysis is None or not project_id, key=key + "-run"):
         try:
-            parameters = {
-                **_source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
-                                     relative_topology, relative_trajectory, is_remote=is_remote),
-                **({"ligand_formal_charges": charges} if charges is not None else {}),
-                "ligand_selection": ligand_selection,
-                "protein_selection": protein_selection,
-                "stride": stride,
-                "start_ns": start_ns,
-                "end_ns": end_ns,
-                "contact_cutoff_angstrom": cutoff,
-                "pbc_mode": pbc_mode,
-                "chunk_size": chunk_size,
-                **({"cpu_cores": cpu_cores} if cpu_cores else {}),
-                "run_plip": run_plip,
-                "run_pandamap": run_pandamap,
-            }
-            submit(schema, workflow_id, parameters, str(project_id), settings, title)
+            parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
+                                            relative_topology, relative_trajectory, is_remote=is_remote)
+            submit(schema, workflow_id, {**parameters, **analysis}, str(project_id), settings, title)
         except (OSError, ValueError, RuntimeError) as exc:
             st.error(f"Could not start MD analysis: {exc}")

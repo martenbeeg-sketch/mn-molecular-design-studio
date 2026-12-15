@@ -44,6 +44,59 @@ def test_md_analysis_cpu_limit_uses_studio_settings_and_honors_lower_requests(mo
     assert "cpu_cores" not in md_pipeline.validate_analysis_parameters(node["data"]["params"])
 
 
+def test_md_analysis_canvas_loads_shared_controls_and_validates_saved_timing():
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+graph = new_graph("md_analysis")
+node = next(node for node in graph["nodes"] if node["id"] == "md_analysis")
+node["data"]["params"].update(end_ns="12.5", dcd_frame_interval_ps="10", dcd_first_time_ps="0", run_plip=True)
+st.session_state["values"] = render_node_form(
+    node, graph, key="test", render_input=None, owner_id="qa"
+)[0]
+""").run()
+    assert not app.exception
+    assert app.checkbox(key="test-run_plip").value
+    assert app.text_input(key="test-end_ns").value == "12.5"
+    assert md_pipeline.validate_analysis_parameters(app.session_state["values"])["dcd_first_time_ps"] == 0
+
+    app.text_input(key="test-dcd_frame_interval_ps").set_value("").run()
+    assert not app.exception
+    assert app.button(key="test-apply").disabled
+    assert any("require both" in error.value for error in app.error)
+
+
+def test_opengbsa_canvas_uses_shared_options_and_preserves_connected_source():
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+source = {"id": "md", "data": {"label": "Saved MD run"}}
+node = {"id": "score", "data": {"label": "OpenGBSA"}}
+graph = {"nodes": [source, node], "edges": [{"source": "md", "target": "score", "targetHandle": "trajectory"}]}
+initial = {"gb_model": "OBC2", "sa_model": "ACE", "gpu_device": "2", "frame_start": 3,
+           "frame_end": 20, "cpu_cores": 4, "topology_path": "/saved/fallback.prmtop"}
+st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_settings(
+    TILES["tile_opengbsa"], initial, node, graph, "tool")
+""").run()
+    assert not app.exception
+    assert app.selectbox(key="tool-gb").value == "OBC2"
+    assert app.text_input(key="tool-gpu-device").value == "2"
+    assert not any(widget.key == "tool-topology_path" for widget in app.text_input)
+    assert app.session_state["values"]["topology_path"] == "/saved/fallback.prmtop"
+    assert app.session_state["values"]["frame_end"] == 20
+    assert app.session_state["ready"]
+
+    app.selectbox(key="tool-platform").select("CPU").run()
+    assert app.session_state["values"]["gpu_device"] == "none"
+    app.number_input(key="tool-end").set_value(2).run()
+    assert not app.exception
+    assert not app.session_state["ready"]
+
+
 @pytest.mark.parametrize(
     ("overrides", "expected_solvation"),
     [

@@ -48,6 +48,56 @@ def test_new_registered_metric_tool_automatically_connects_and_populates_filter(
     assert any(item["field"] == "runtime_metric" and item["availability"] == "observed" for item in observed)
 
 
+def test_filter_editor_preserves_legacy_range_and_adds_removable_thresholds(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setitem(pipeline_graph.NODE_CATALOG["run_source"], "output_metrics", [
+        {"field": "score", "label": "Score", "method": "Saved results", "direction": "higher"},
+        {"field": "error", "label": "Error", "method": "Saved results", "direction": "lower"},
+    ])
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.candidate_selection import selection_policy
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import _render_filter_options
+
+spec = NODE_CATALOG["filter"]
+values = {field["name"]: field["default"] for field in spec["fields"]}
+values.update(metric="old_score", operator="between", threshold=-1.0, threshold_max=0.0,
+              higher_is_better=False)
+graph = {"nodes": [{"id": "source", "data": {"kind": "run_source"}}],
+         "edges": [{"source": "source", "target": "filter"}]}
+if _render_filter_options(values, spec, graph, "filter", (), key="test"):
+    st.session_state["policy"] = selection_policy(values)
+else:
+    st.session_state["policy"] = None
+""").run()
+    assert not app.exception
+    assert app.session_state["policy"]["rules"] == [
+        {"field": "old_score", "operator": "between", "value": -1.0, "upper_value": 0.0},
+    ]
+    assert app.session_state["policy"]["direction"] == "lower"
+    assert app.session_state["policy"]["ranking_metric"] == "old_score"
+
+    app.selectbox(key="test-add-measurement").select("error").run()
+    app.button(key="test-add-rule").click().run()
+    assert not app.exception
+    assert app.session_state["policy"] is None
+    threshold = next(widget for widget in app.number_input if widget.label == "Threshold")
+    threshold.set_value(0.25).run()
+    app.selectbox(key="test-ranking-metric").select("score").run()
+    app.number_input(key="test-limit").set_value(4).run()
+    assert not app.exception
+    policy = app.session_state["policy"]
+    assert policy["rules"][1] == {"field": "error", "operator": "<=", "value": 0.25}
+    assert (policy["ranking_metric"], policy["direction"], policy["limit"]) == ("score", "higher", 4)
+
+    next(widget for widget in app.button if widget.label == "Remove criterion 1").click().run()
+    assert not app.exception
+    assert app.session_state["policy"]["rules"] == [
+        {"field": "error", "operator": "<=", "value": 0.25},
+    ]
+
 
 def test_localfold_canvas_form_preserves_numeric_choices():
     from streamlit.testing.v1 import AppTest
