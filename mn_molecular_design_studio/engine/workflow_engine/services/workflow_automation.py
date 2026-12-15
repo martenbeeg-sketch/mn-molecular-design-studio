@@ -159,6 +159,7 @@ _SPECS = (
     _spec("ligand.md.openmm_omm_cuda", "ligand_tools", "run_ligand_openmm_omm_cuda_md", "ligand-md", "openmm_omm_cuda_md", "ligand_md", "Run explicit-solvent OpenMM dynamics with the OMM CUDA nonbonded force."),
     _spec("ligand.md.prepare_amber", "ligand_tools", "run_prepare_amber_md", "ligand-md-prep", "amber_md_preparation", "md_preparation", "Build one solvated Amber system for reuse across MD replicas."),
     _spec("ligand.md.analysis", "md_analysis", "run_md_analysis", "md-analysis", "md_analysis", "md_analysis", "Analyze a recorded MD segment with RMSD, RMSF, radius of gyration and classified protein–ligand interactions across frames."),
+    _spec("ligand.md.opengbsa", "opengbsa", "run_opengbsa_analysis", "md-analysis", "opengbsa_analysis", "opengbsa_analysis", "Estimate MM/GBSA binding enthalpy and optional per-residue contributions from a saved MD segment."),
     _spec("target.prepare", "target_prep", "enqueue_target_preparation", "target-prep", "internal_pdb_cleaner", "target_preparation", "Clean, trim, and optionally prepare MSAs for a PDB target.", "target_prepare"),
     _spec("target.crop", "target_crop", "run_target_crop", "target-crop", "internal_pdb_cropper", "target_cropping", "Crop a prepared target by residue ranges or Mol* selection coordinates."),
     _spec("target.mask", "target_masking", "create_masked_target", "target-prep", "internal_target_masker", "target_masking", "Create a mutation/masked-target job with recorded mutation details.", "direct"),
@@ -946,7 +947,14 @@ def _validate_workflow_inputs(spec: WorkflowSpec, parameters: dict[str, Any]) ->
             validator(parameters, require_files=not _schema_only_paths.get())
         except (TypeError, ValueError, OSError) as exc:
             raise AutomationError(str(exc)) from exc
-    if spec.workflow_id.startswith("ligand."):
+    if spec.workflow_id == "ligand.md.opengbsa":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import validate_options
+
+        try:
+            validate_options(parameters)
+        except ValueError as exc:
+            raise AutomationError(str(exc)) from exc
+    elif spec.workflow_id.startswith("ligand."):
         from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import validate_ligand_tool_request
 
         try:

@@ -156,6 +156,50 @@ def result_source_options(options, selection):
     return matched
 
 
+def _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
+                       relative_topology, relative_trajectory, *, is_remote):
+    paths = (source_run_dir, topology_path, trajectory_path)
+    if is_remote:
+        source, topology, trajectory = map(str, paths)
+    else:
+        root = Path(source_run_dir).resolve(strict=True)
+        source, topology, trajectory = (_portable_source_path(Path(path), root, row) for path in paths)
+    return {
+        "source_run_dir": source, "topology_path": topology, "trajectory_path": trajectory,
+        "source_segments": [{**selected["segment"], "study_id": selected["study"].get("study_id"),
+                             "trajectory_ref": relative_trajectory, "topology_ref": relative_topology,
+                             "result_ref": selected.get("source_result_path") or ""}],
+    }
+
+
+def _opengbsa_options(key):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import GB_MODELS, SA_MODELS
+
+    columns = st.columns(3)
+    model = columns[0].selectbox("Generalized Born model", GB_MODELS, key=key + "-gb")
+    surface = columns[1].selectbox("Surface area model", SA_MODELS, key=key + "-sa",
+                                   help="Use ACE when LCPO lacks parameters for an atom, such as iodine in T3.")
+    platform = columns[2].selectbox("Compute platform", ("CUDA", "CPU"), key=key + "-platform")
+    columns = st.columns(3)
+    start = int(columns[0].number_input("First frame (zero-based)", min_value=0, step=1, key=key + "-first"))
+    stride = int(columns[1].number_input("Frame stride", min_value=1, step=1, key=key + "-stride"))
+    frames = int(columns[2].number_input("Maximum frames", min_value=1, value=50, step=1, key=key + "-frames"))
+    decompose = st.checkbox("Per-residue decomposition", key=key + "-decompose")
+    with st.expander("Component selections and sampling"):
+        ligand = st.text_input("Ligand selection (MDTraj)", key=key + "-ligand",
+                               help="Leave blank to use the saved topology's ligand identity, or enter a selection such as resname LIG.")
+        receptor = st.text_input("Receptor selection (MDTraj)", key=key + "-receptor",
+                                 help="Leave blank to use the rest of the dry complex.")
+        order = st.selectbox("Frame selection", ("equidistant", "sequential"), key=key + "-order")
+        salt = st.number_input("Salt concentration (M)", min_value=0.0, max_value=2.0,
+                               value=0.15, step=0.01, key=key + "-salt")
+    return {"gb_model": model, "sa_model": surface, "frame_start": start, "frame_stride": stride,
+            "max_frames": frames, "frame_selection": order, "salt_concentration": salt,
+            "ligand_selection": ligand, "receptor_selection": receptor,
+            "per_residue_decomposition": decompose, "use_gpu": platform == "CUDA",
+            "gpu_device": "auto" if platform == "CUDA" else "none"}
+
+
 def render_md_analysis_setup(
     schema: dict[str, Any],
     *,
@@ -165,19 +209,24 @@ def render_md_analysis_setup(
     submit: Callable[..., None],
     title: str = "MD Analysis",
     source: dict[str, Any] | None = None,
+    workflow_id: str = "ligand.md.analysis",
 ) -> None:
     """Render the setup form and submit through the Studio workflow callback."""
     from mn_molecular_design_studio.auth import accessible_project_ids, is_development_mode
     owner_id = str(owner_id or user.get("id") or "")
-    workflow_id = "ligand.md.analysis"
+    opengbsa = workflow_id == "ligand.md.opengbsa"
     source_job = source["job"] if source else {}
     source_selection = source["selection"] if source else None
     project_id = str(source_job.get("project_id") or "") if source else project_selector("md-analysis")
-    if not source:
+    if opengbsa:
+        st.caption("Select a saved production segment for MM/GBSA binding enthalpy, or connect an MD node to OpenGBSA in Pipeline Builder.")
+    elif not source:
         st.caption("This executable MD Analysis tool is also available as a visual pipeline step: Saved MD run → MD Analysis → Results.")
-    if not source and project_id and st.button("Use MD Analysis in a pipeline", key="md-analysis-create-pipeline"):
+    pipeline_button = "opengbsa-create-pipeline" if opengbsa else "md-analysis-create-pipeline"
+    if not source and project_id and st.button(f"Use {title} in a pipeline", key=pipeline_button):
         from mn_molecular_design_studio.pipeline_graph import new_graph
-        st.session_state["pipeline-pending-draft"] = {"project_id": project_id, "graph": new_graph("md_analysis")}
+        starter = "opengbsa_analysis" if opengbsa else "md_analysis"
+        st.session_state["pipeline-pending-draft"] = {"project_id": project_id, "graph": new_graph(starter)}
         st.session_state["page"] = "Pipelines"
         st.rerun()
     st.write("Analyze one selected MD production segment at a time. The source trajectory stays on its owning workstation and is mounted read-only; it is never downloaded into the analysis job.")
@@ -322,6 +371,19 @@ def render_md_analysis_setup(
     st.caption(f"Trajectory: {relative_trajectory}")
     st.caption(f"Topology: {relative_topology}")
 
+    if opengbsa:
+        key = f"opengbsa-{selected['option_id']}"
+        settings = _opengbsa_options(key)
+        if st.button("Run OpenGBSA", type="primary", key=key + "-run"):
+            try:
+                parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
+                                                relative_topology, relative_trajectory, is_remote=is_remote)
+                submit(schema, workflow_id, {**parameters, **settings}, str(project_id),
+                       {"_execution": {"placement": "auto"}}, title)
+            except (OSError, ValueError, RuntimeError) as exc:
+                st.error(f"Could not start OpenGBSA: {exc}")
+        return
+
     selected_ligand = str(study.get("ligand_resname") or study.get("selected_ligand_resname") or "LIG")
     ligand_selection = st.text_input(
         "Ligand atom selection (MDTraj syntax)", value=f"resname {selected_ligand}",
@@ -390,20 +452,10 @@ def render_md_analysis_setup(
     disabled = not ligand_selection or not protein_selection or not project_id or not charge_input_valid
     if st.button("Run MD analysis", type="primary", disabled=disabled, key=f"md-analysis-run-{selected['option_id']}"):
         try:
-            if is_remote:
-                source_run_parameter = str(source_run_dir)
-                topology_parameter = str(topology_path)
-                trajectory_parameter = str(trajectory_path)
-            else:
-                source_run_dir = Path(source_run_dir).resolve(strict=True)
-                source_run_parameter = _portable_source_path(source_run_dir, source_run_dir, row)
-                topology_parameter = _portable_source_path(topology_path, source_run_dir, row)
-                trajectory_parameter = _portable_source_path(trajectory_path, source_run_dir, row)
             parameters = {
+                **_source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
+                                     relative_topology, relative_trajectory, is_remote=is_remote),
                 **({"ligand_formal_charges": charges} if charges is not None else {}),
-                "source_run_dir": source_run_parameter,
-                "topology_path": topology_parameter,
-                "trajectory_path": trajectory_parameter,
                 "ligand_selection": ligand_selection,
                 "protein_selection": protein_selection,
                 "stride": stride,
@@ -413,16 +465,6 @@ def render_md_analysis_setup(
                 "pbc_mode": pbc_mode,
                 "chunk_size": chunk_size,
                 "cpu_cores": cpu_cores,
-                "source_segments": [{
-                    **segment,
-                    "study_id": study.get("study_id"),
-                    # These are provenance references only. The operational
-                    # source paths above carry owner affinity and are validated
-                    # on the owning workstation.
-                    "trajectory_ref": relative_trajectory,
-                    "topology_ref": relative_topology,
-                    "result_ref": selected.get("source_result_path") or "",
-                }],
             }
             submit(schema, workflow_id, parameters, str(project_id), settings, title)
         except (OSError, ValueError, RuntimeError) as exc:

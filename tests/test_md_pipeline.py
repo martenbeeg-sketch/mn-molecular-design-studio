@@ -32,6 +32,87 @@ def test_md_pipeline_declares_real_trajectory_ports_and_executable_tool():
         pipeline_graph.validate_graph(graph, require_inputs=True)
 
 
+def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
+    import yaml
+
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import md_analysis, opengbsa
+
+    runs = tmp_path / "runs"
+    source = runs / "ligand-md" / "saved"
+    _json(source / "metadata.json", {"status": "completed"})
+    trajectory = source / "production.dcd"
+    topology = source / "production.pdb"
+    trajectory.write_text("trajectory")
+    topology.write_text("matching atom inventory")
+    native = source / "production.tpr"
+    native.write_text("parameterized topology")
+    monkeypatch.setattr(md_analysis, "runs_root", lambda: runs)
+    monkeypatch.setattr(jobs, "runs_root", lambda: runs)
+
+    graph = pipeline_graph.new_graph("opengbsa_analysis")
+    assert pipeline_graph.validate_graph(graph)["order"] == ["md_source", "tile_opengbsa", "results"]
+    assert pipeline_graph.connection_compatibility("tile_md_openmm_omm_cuda", "tile_opengbsa",
+                                                   target_handle="trajectory")["compatible"]
+    inputs = {"source_run_dir": str(source), "topology_path": str(topology), "trajectory_path": str(trajectory)}
+    request = runner.node_request("tile_opengbsa", {"workflow_parameters": {"sa_model": "ACE", "use_gpu": False}},
+                                  {"workflow_inputs": {"trajectory": {"md_source": inputs}}}, "OpenGBSA")
+    assert request["workflow"] == "ligand.md.opengbsa"
+    assert request["parameters"]["expected_source_sha256"]["complex_pdb"] == hashlib.sha256(native.read_bytes()).hexdigest()
+
+    def fake_run(run_dir, manifest, args, *, extra_mounts, gpu_device, **kwargs):
+        assert manifest["image"] == "mn-opengbsa:v0.0.26-8398342-cu128"
+        assert args[0] == "python" and gpu_device == "none"
+        assert extra_mounts == [(source, "/source", True)]
+        config = yaml.safe_load((run_dir / "artifacts/input/opengbsa.yaml").read_text())
+        assert config["input_files"] == {"complex_pdb": "/source/production.tpr", "trajectory": "/source/production.dcd"}
+        assert config["analysis_settings"]["sa_model"] == "ACE"
+        output = run_dir / "artifacts/opengbsa"
+        (output / "results_summary.yaml").write_text("mmgbsa: {mean_binding_energy: -4.5, n_frames: 2, platform_used: CPU}\n")
+        (output / "fixed_enhanced_mmgbsa_results_obc2.csv").write_text("frame,binding_energy\n0,-4\n1,-5\n")
+        return 0
+
+    monkeypatch.setattr(opengbsa, "run_docker_job", fake_run)
+    child = opengbsa.run_opengbsa_analysis(**request["parameters"])
+    result = jobs.read_json(child / "result.json")
+    assert result["success"] and result["metrics"]["binding_enthalpy_kcal_mol"] == -4.5
+    output = runner._tile_output("tile_opengbsa", child, {}, owner_id="owner", project_id="project")
+    assert Path(output["tile_artifact"]["path"]).name == "summary.json"
+
+    native.write_text("changed parameterized topology")
+    with pytest.raises(ValueError, match="changed after it was selected"):
+        opengbsa.run_opengbsa_analysis(**request["parameters"])
+
+
+def test_opengbsa_preserves_bond_energy_when_exporting_constraints(tmp_path):
+    import openmm
+    from openmm import unit
+
+    from mn_molecular_design_studio.engine.workflow_engine.tools.opengbsa import prepare_openmm_bond_types
+
+    system = openmm.System()
+    for mass in (12.0, 12.0, 1.0):
+        system.addParticle(mass)
+    bonds = openmm.HarmonicBondForce()
+    bonds.addBond(0, 1, 0.15, 1000.0)
+    system.addForce(bonds)
+    system.addConstraint(0, 1, 0.15)
+    system.addConstraint(1, 2, 0.10)
+    path = tmp_path / "system.xml"
+    path.write_text(openmm.XmlSerializer.serialize(system))
+
+    prepare_openmm_bond_types(path)
+    prepared = openmm.XmlSerializer.deserialize(path.read_text())
+    assert prepared.getNumForces() == 1 and prepared.getNumConstraints() == 2
+    force = prepared.getForce(0)
+    assert force.getNumBonds() == 2
+    assert force.getBondParameters(0) == bonds.getBondParameters(0)
+    first, second, distance, energy = force.getBondParameters(1)
+    assert (first, second) == (1, 2)
+    assert distance == 0.10 * unit.nanometer
+    assert energy.value_in_unit(unit.kilojoules_per_mole / unit.nanometer**2) == 0.0
+
+
 @pytest.mark.parametrize("field,value", [("stride", 1.5), ("stride", True), ("start_ns", float("nan")),
     ("end_ns", "0"), ("end_ns", "invalid"), ("cpu_cores", 0), ("dcd_frame_interval_ps", "10"),
     ("ligand_selection", "")])

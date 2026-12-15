@@ -1,0 +1,11 @@
+tool: opengbsa_analysis
+group: md-analysis
+image: mn-opengbsa:v0.0.26-8398342-cu128
+gpu: true
+description: Calculate OpenGBSA MM/GBSA binding enthalpy from one recorded MD trajectory.
+inputs:
+  topology_path: {type: topology, required: true}
+  trajectory_path: {type: trajectory, required: true}
+outputs:
+  md_analysis_summary: {path: artifacts/opengbsa/summary.json, type: md_analysis_summary}
+  frame_energies: {type: table}

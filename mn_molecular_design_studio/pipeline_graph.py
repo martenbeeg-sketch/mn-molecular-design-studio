@@ -1081,18 +1081,21 @@ def new_graph(template="foundry") -> dict[str, Any]:
             "candidate_execution": {"mode": "sharded", "placement": "auto", "batch_size": 500, "cpu_cores": 6,
                                     "max_in_flight": 16, "failure_policy": "partial"},
             "viewport": {"x": 0, "y": 0, "zoom": .72}})
-    if template in {"md_analysis", "md_simulation"}:
-        kinds = (["md_source", "md_analysis", "results"] if template == "md_analysis" else
-                 ["tile_complex_prepare", "tile_md_openmm", "md_analysis", "results"])
-        name = ("Saved MD run → MD Analysis → Results" if template == "md_analysis" else
-                "Complex Preparation → OpenMM → MD Analysis → Results")
+    if template in {"md_analysis", "md_simulation", "opengbsa_analysis"}:
+        kinds, name = {
+            "md_analysis": (["md_source", "md_analysis", "results"], "Saved MD run → MD Analysis → Results"),
+            "md_simulation": (["tile_complex_prepare", "tile_md_openmm", "md_analysis", "results"],
+                              "Complex Preparation → OpenMM → MD Analysis → Results"),
+            "opengbsa_analysis": (["md_source", "tile_opengbsa", "results"], "Saved MD run → OpenGBSA → Results"),
+        }[template]
         return clean_graph({"schema_version": SCHEMA, "id": uuid.uuid4().hex,
             "name": name, "template_id": template,
             "nodes": [{"id": kind, "type": "studio", "position": {"x": 50 + 350 * index, "y": 160},
                 "data": {"kind": kind, "label": NODE_CATALOG[kind]["label"], "params": {}}}
                 for index, kind in enumerate(kinds)],
             "edges": [{"id": "md-edge-" + str(index), "source": kinds[index], "target": kinds[index + 1],
-                "sourceHandle": "out", "targetHandle": "complex" if kinds[index + 1] == "tile_md_openmm" else "in"}
+                "sourceHandle": "out", "targetHandle": {"tile_md_openmm": "complex", "tile_opengbsa": "trajectory"}
+                .get(kinds[index + 1], "in")}
                 for index in range(len(kinds) - 1)],
             "viewport": {"x": 0, "y": 0, "zoom": .8}})
     if template == "accepted_complex_analysis":
@@ -3122,6 +3125,7 @@ SHARED_TEMPLATE_STARTERS = {
     "md_simulation": ("OpenMM simulation", "Prepare a complex, run a simulation, and analyze the trajectory."),
     "docked_pose_shortlist": ("Docked poses to MD shortlist", "Refine and compare saved docking poses, then review a shortlist for MD."),
     "md_analysis": ("Analyze an MD run", "Open a saved production segment and summarize its trajectory."),
+    "opengbsa_analysis": ("OpenGBSA", "Estimate binding enthalpy from a saved MD production segment."),
 }
 
 PROTEIN_DESIGN_STARTING_POINTS = (
@@ -3578,6 +3582,7 @@ _MD_STEP_DESCRIPTIONS = {
     "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
     "tile_md_openmm": "Equilibrate the system and run production MD. Use a connected Amber system or prepare the complex and ligand here.",
     "tile_md_openmm_omm_cuda": "Equilibrate the system and run production MD with the OMM CUDA nonbonded force.",
+    "tile_opengbsa": "Estimate MM/GBSA binding enthalpy from one production segment. Connect a simulation or a Saved MD run.",
 }
 for _kind, _tile in tile_workflows.TILES.items():
     _node = _spec(

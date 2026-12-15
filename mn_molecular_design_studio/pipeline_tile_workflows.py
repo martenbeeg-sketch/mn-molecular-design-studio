@@ -99,6 +99,8 @@ TILES = {
                                             "md_trajectory", MD_INPUTS + AMBER_SYSTEM),
     "tile_md_gromacs": TileWorkflow("GROMACS", "ligand.md.gromacs", "Molecular dynamics", "md_trajectory",
                                     MD_INPUTS + AMBER_SYSTEM),
+    "tile_opengbsa": TileWorkflow("OpenGBSA", "ligand.md.opengbsa", "Analysis", "md_analysis",
+                                 (("trajectory", "md_trajectory"),)),
     "tile_tmol": TileWorkflow("TMol", "structure.tmol", "Structure preparation", "candidates", CANDIDATES + LIGAND),
     "tile_bioemu2": TileWorkflow("BioEmu-2", "simulation.bioemu2", "Conformational sampling", inputs=CANDIDATES),
     "tile_bioemu2_cuda": TileWorkflow("BioEmu-2 (CUDA)", "simulation.bioemu2_cuda", "Conformational sampling", inputs=CANDIDATES),
@@ -115,11 +117,13 @@ ARTIFACT_OUTPUTS = {
     "centroid_manifest": "centroid_manifest",
     "prepared_complex": "prepared_complex",
     "prepared_amber_system": "prepared_amber_system",
+    "md_analysis": "md_analysis_summary",
 }
 PORT_LABELS = {
     "target": "Target structure", "candidates": "Candidate collection", "compound_set": "Compound set",
     "fingerprint_manifest": "Fingerprint manifest", "centroid_manifest": "Centroid manifest",
     "prepared_complex": "Prepared complex", "md_trajectory": "Trajectory + topology", "tool_result": "Saved Results",
+    "md_analysis": "MD analysis summary",
     "prepared_amber_system": "Prepared Amber system",
     "analysis": "Analysis results", "prediction": "Predicted structures", "docking_result": "Docking results",
     "ligand_sdf": "Reference ligand (SDF)",
@@ -152,6 +156,7 @@ def connected_parameter_names(tile: TileWorkflow, port: str) -> set[str]:
         "target": {"target_pdb", "target_structure", "target_chains", "chain_ids"},
         "candidates": {"source_run_dir", "candidates_jsonl"},
         "features": {"feature_manifest", "library_id"},
+        "trajectory": {"source_run_dir", "topology_path", "trajectory_path", "source_segments", "expected_source_sha256"},
     }.get(port, {ARTIFACT_INPUT_FIELDS.get(port)})
     return names.intersection(dict(parameters_for(tile.workflow)))
 
@@ -211,6 +216,10 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         if {"candidates", "ligand"} <= connected_ports:
             raise ValueError("Connect a structure collection or one standalone ligand SDF.")
         validate_inputs(settings, connected=bool(connected_ports & {"candidates", "ligand"}))
+    if runnable and tile.workflow == "ligand.md.opengbsa":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import validate_options
+
+        validate_options(settings)
     if runnable and tile.workflow in BIOEMU2_WORKFLOWS:
         from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import validate_mode_inputs
         from mn_molecular_design_studio.bioemu2_structures import parse_ligand_ccd_overrides
@@ -270,6 +279,17 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             if source.get("run_sources") or not source.get("candidates_jsonl"):
                 raise ValueError("Connect a materialized, local candidate collection for this tool.")
             parameters.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        elif handle == "trajectory":
+            md_source = source.get("md_source")
+            if not md_source or not all(md_source.get(name) for name in ("source_run_dir", "topology_path", "trajectory_path")):
+                raise ValueError(f"Connect an exact saved MD production segment to {tile.label}.")
+            supplied = connected_parameter_names(tile, handle)
+            parameters.update({name: md_source[name] for name in supplied if name in md_source})
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import native_topology_digests
+
+            parameters["expected_source_sha256"] = {
+                **parameters.get("expected_source_sha256", {}), **native_topology_digests(parameters),
+            }
         else:
             artifact = source.get("tile_artifact") or {}
             if not artifact.get("path"):

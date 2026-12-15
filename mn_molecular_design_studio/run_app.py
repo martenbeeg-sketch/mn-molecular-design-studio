@@ -3679,10 +3679,12 @@ def _render_workflow_setup() -> None:
         from mn_molecular_design_studio.library_centroids_ui import render_setup
         render_setup(schema, user=CURRENT_USER, project_selector=_render_project_selector, submit=_submit_cofolding_job)
         return
-    if workflow_id == "ligand.md.analysis":
+    if workflow_id in {"ligand.md.analysis", "ligand.md.opengbsa"}:
         from mn_molecular_design_studio.md_analysis_ui import render_md_analysis_setup
         render_md_analysis_setup(schema, user=CURRENT_USER, owner_id=str(CURRENT_USER["id"]),
-                                 project_selector=_render_project_selector, submit=_submit_cofolding_job)
+                                 project_selector=_render_project_selector, submit=_submit_cofolding_job,
+                                 workflow_id=workflow_id,
+                                 title="OpenGBSA" if workflow_id == "ligand.md.opengbsa" else "MD Analysis")
         return
     if workflow_id.startswith("ligand."):
         from mn_molecular_design_studio import ligand_tools_ui

@@ -162,6 +162,7 @@ TOOL_CATALOG_WORKFLOW_IDS = {
     "ligand.md.openmm",
     "ligand.md.openmm_omm_cuda",
     "ligand.md.analysis",
+    "ligand.md.opengbsa",
     "simulation.bioemu2",
     "simulation.bioemu2_cuda",
     "structure.tmol",
@@ -197,6 +198,7 @@ TOOL_WORKFLOW_CODE_VERSIONS = {
     "ligand.md.openmm": ("OpenMM 8.6.1", False),
     "ligand.md.openmm_omm_cuda": ("OpenMM 8.6.1 · OMM 1063c96", True),
     "ligand.md.analysis": ("MDTraj · Studio trajectory analysis", False),
+    "ligand.md.opengbsa": ("OpenGBSA 0.0.26 · OpenMM 8.6.1", False),
     "sequence.esm_if1": ("ESM-IF1 · fair-esm 2.0.1 · 2b369911", False),
     "sequence.caliby": ("Caliby 0.1 · 41d31560", True),
     "sequence.boltzgen_inverse": ("BoltzGen 0.3.2 · a07fea1", False),
@@ -349,6 +351,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.md.openmm": "Molecular Dynamics",
         "ligand.md.openmm_omm_cuda": "Molecular Dynamics",
         "ligand.md.analysis": "MD Analysis",
+        "ligand.md.opengbsa": "MD Analysis",
     }
     modalities_by_prefix = {
         "library": ["Ligand"],
@@ -428,6 +431,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.md.openmm": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.openmm_omm_cuda": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.analysis": ["MD Trajectory", "Matching Topology"],
+        "ligand.md.opengbsa": ["MD Trajectory", "Matching Topology"],
         "simulation.bioemu2": ["Target–Design Complexes (PDB/mmCIF)", "Protein–Ligand Complexes (PDB/mmCIF)", "Protein Sequences"],
         "simulation.bioemu2_cuda": ["Target–Design Complexes (PDB/mmCIF)", "Protein–Ligand Complexes (PDB/mmCIF)", "Protein Sequences"],
         "import.bindcraft": ["Result Folder"],
@@ -526,6 +530,7 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
                 "group_id": None,
                 "workflow": workflow_id,
                 "title": {"library.prepare": "Prepare library", "library.centroids": "Create centroids",
+                          "ligand.md.opengbsa": "OpenGBSA",
                           "refolding.rfd4_proteina": "RFD4-Proteina Structure Prediction",
                           CUDA_FOLDING_WORKFLOW: CUDA_FOLDING_LABEL}.get(workflow_id) or (
                               QUALITY_WORKFLOWS.get(workflow_id, {}).get("name") or WORKFLOW_TITLES.get(base_title, base_title)),
