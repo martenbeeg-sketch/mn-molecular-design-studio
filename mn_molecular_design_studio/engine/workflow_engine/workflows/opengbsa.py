@@ -1,9 +1,11 @@
 """Run OpenGBSA on an exact saved Studio MD segment."""
 from __future__ import annotations
 
+import logging
 import math
 import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, get_args
 from xml.etree import ElementTree
 
@@ -15,6 +17,8 @@ from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_j
 from mn_molecular_design_studio.engine.workflow_engine.core.manifests import load_manifest
 from mn_molecular_design_studio.engine.workflow_engine.tools import opengbsa as opengbsa_runtime
 from mn_molecular_design_studio.engine.workflow_engine.workflows.md_analysis import _resolve_source_paths
+from mn_molecular_design_studio.md_artifacts import OPENGBSA_SUMMARY_PATH, OPENGBSA_VIEW_PATH, safe_artifact_path
+from mn_molecular_design_studio.pandamap_view import with_interaction_filters
 from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 WORKFLOW = "ligand.md.opengbsa"
@@ -30,6 +34,7 @@ _FRAME_ORDERS = get_args(FrameSelection)
 DEFAULT_GB_MODEL = "OBC1"
 DEFAULT_SA_MODEL = "LCPO"
 DEFAULT_SALT_CONCENTRATION = 0.15
+logger = logging.getLogger(__name__)
 
 
 def solvation_options(parameters: dict[str, Any]) -> dict[str, Any]:
@@ -131,6 +136,26 @@ def _stage_system_xml(system: Path, coordinates: Path, input_root: Path) -> None
     shutil.copyfile(coordinates, input_root / "system.pdb")
 
 
+def _opengbsa_interaction_artifact(run_dir: Path) -> str | None:
+    try:
+        path = safe_artifact_path(run_dir, OPENGBSA_VIEW_PATH)
+        report = path.read_text(encoding="utf-8")
+        if not report.strip():
+            return None
+        filtered = with_interaction_filters(report)
+        if filtered != report:
+            with TemporaryDirectory(prefix=".interaction-view-", dir=path.parent) as staging:
+                updated = Path(staging) / path.name
+                updated.write_text(filtered, encoding="utf-8")
+                updated.replace(path)
+        return OPENGBSA_VIEW_PATH
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not register the OpenGBSA interaction report: %s", exc)
+        return None
+
+
 def run_opengbsa_analysis(
     *,
     source_run_dir: str | Path,
@@ -197,7 +222,7 @@ def run_opengbsa_analysis(
     input_root.mkdir(parents=True, exist_ok=True)
     result_root = job.artifacts_dir / "opengbsa"
     result_root.mkdir(parents=True, exist_ok=True)
-    summary_path = "artifacts/opengbsa/summary.json"
+    summary_path = OPENGBSA_SUMMARY_PATH
     try:
         input_config = {label: f"/source/{relative_paths[label]}" for label in (*native, "trajectory")}
         if system.suffix.lower() == ".xml":
@@ -236,6 +261,8 @@ def run_opengbsa_analysis(
         artifacts = {"md_analysis_summary": summary_path,
                      "frame_energies": frame_csv.relative_to(job.run_dir).as_posix(),
                      "native_summary": "artifacts/opengbsa/results_summary.yaml"}
+        if interaction_view := _opengbsa_interaction_artifact(job.run_dir):
+            artifacts["interaction_view"] = interaction_view
         if (result_root / "per_residue_detailed.csv").is_file():
             artifacts["per_residue_energies"] = "artifacts/opengbsa/per_residue_detailed.csv"
         write_json(job.run_dir / summary_path, {"success": True, "source_run_dir": str(source),

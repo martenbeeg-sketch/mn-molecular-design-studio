@@ -7450,7 +7450,8 @@ def _render_job_details() -> None:
                     report_path.read_bytes(), file_name=f"{run_id}_acceptance.csv",
                     mime="text/csv", key=f"saved-evidence-acceptance-{run_id}",
                 )
-        if (run_dir / "artifacts/md/study.json").is_file() or job.get("task_group") == "ligand-md" or job.get("tool") == "md_analysis":
+        if ((run_dir / "artifacts/md/study.json").is_file() or job.get("task_group") == "ligand-md"
+                or job.get("tool") in {"md_analysis", "opengbsa_analysis"}):
             from mn_molecular_design_studio.md_results_ui import render_md_results
             md_job = {**job, "project_id": project_id}
             render_md_results(st, run_dir, result, followup_job=md_job, user=CURRENT_USER)

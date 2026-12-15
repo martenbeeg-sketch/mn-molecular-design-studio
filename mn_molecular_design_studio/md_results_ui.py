@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from mn_molecular_design_studio.md_artifacts import (
+    OPENGBSA_SUMMARY_PATH, OPENGBSA_VIEW_PATH,
     load_md_study_manifest, read_json_artifact, run_root as resolve_run_root, safe_artifact_path, safe_relative_parts,
 )
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -653,7 +654,7 @@ def _endpoint_rows(endpoint: dict[str, Any], manifest_row: dict[str, Any]) -> li
     return [row]
 
 
-def _render_mmgbsa_interaction_view(st, endpoint, run_root, *, text_loader=None, key_prefix):
+def _render_mmgbsa_interaction_view(st, endpoint, run_root, *, text_loader=None, key_prefix, source_label=None):
     view = endpoint.get("interaction_view")
     if not isinstance(view, dict):
         return
@@ -667,7 +668,7 @@ def _render_mmgbsa_interaction_view(st, endpoint, run_root, *, text_loader=None,
     except (OSError, ValueError):
         st.caption("The saved 3D ligand interaction view is unavailable.")
         return
-    if report is None:
+    if not report:
         return
     from html import escape
     import streamlit.components.v1 as components
@@ -675,7 +676,8 @@ def _render_mmgbsa_interaction_view(st, endpoint, run_root, *, text_loader=None,
 
     report = with_interaction_filters(report)
     frame = view.get("source_frame")
-    label = f"PandaMap · first scored frame (trajectory index {frame})" if isinstance(frame, int) else "PandaMap · first scored frame"
+    label = source_label or (f"PandaMap · first scored frame (trajectory index {frame})"
+                             if isinstance(frame, int) else "PandaMap · first scored frame")
     st.markdown("**3D ligand interactions**")
     st.caption(label)
     # Keep scripts in the report outside the Studio application's origin.
@@ -695,6 +697,25 @@ def _render_mmgbsa_interaction_view(st, endpoint, run_root, *, text_loader=None,
     )
     st.download_button("Download interactive HTML", report, "structure_3d.html", "text/html",
                        key=f"{key_prefix}-interaction-html")
+
+
+def render_opengbsa_interaction_view(st, summary, *, run_root=None, text_loader=None, key_prefix):
+    if summary.get("success") is not True:
+        return
+    path = (summary.get("artifacts") or {}).get("interaction_view")
+    if not path:
+        if run_root is None:
+            if not st.toggle("Show saved 3D ligand interactions", key=f"{key_prefix}-legacy-opengbsa-view"):
+                return
+        else:
+            try:
+                safe_artifact_path(run_root, OPENGBSA_VIEW_PATH)
+            except (OSError, ValueError):
+                st.caption("This OpenGBSA result has no saved 3D ligand interaction view.")
+                return
+        path = OPENGBSA_VIEW_PATH
+    _render_mmgbsa_interaction_view(st, {"interaction_view": {"path": path}}, run_root, text_loader=text_loader,
+                                    key_prefix=key_prefix, source_label="PandaMap · OpenGBSA interaction report")
 
 
 def _render_endpoint_details(st, endpoint: dict[str, Any], record: dict[str, Any], production: dict[str, Any] | None = None) -> None:
@@ -946,6 +967,11 @@ def render_md_results(
     """Render one selected MD study or the direct legacy MD result payload."""
     try:
         root = resolve_run_root(run_dir) if run_dir is not None else Path(".").resolve()
+        if run_dir is not None and json_loader is None and (root / OPENGBSA_SUMMARY_PATH).is_file():
+            summary = read_json_artifact(root, OPENGBSA_SUMMARY_PATH)
+            render_opengbsa_interaction_view(st, summary, run_root=root, text_loader=text_loader,
+                                             key_prefix=key_prefix or f"md-results-{root.name}")
+            return
         manifest = load_md_study_manifest(run_dir, preloaded=manifest, json_loader=json_loader)
     except (OSError, ValueError) as exc:
         st.warning(f"MD analysis metadata is unavailable: {exc}")

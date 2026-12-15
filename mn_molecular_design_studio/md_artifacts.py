@@ -6,6 +6,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 
+OPENGBSA_SUMMARY_PATH = "artifacts/opengbsa/summary.json"
+OPENGBSA_VIEW_PATH = "artifacts/opengbsa/structure_3d.html"
+
+
 def run_root(run_dir: str | Path) -> Path:
     root = Path(run_dir).expanduser().resolve(strict=True)
     if not root.is_dir():

@@ -399,6 +399,46 @@ def test_native_mmgbsa_results_show_downloadable_sandboxed_pandamap(tmp_path, mo
     assert download[2:] == ("structure_3d.html", "text/html")
 
 
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("registered", [False, True])
+def test_opengbsa_results_open_registered_and_older_viewer_files(tmp_path, monkeypatch, remote, registered):
+    import streamlit.components.v1 as components
+    from mn_molecular_design_studio.md_artifacts import OPENGBSA_SUMMARY_PATH, OPENGBSA_VIEW_PATH
+    from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
+
+    frames = []
+    monkeypatch.setattr(components, "html", lambda html, **kwargs: frames.append(html))
+    raw = """<html><head></head><body><script>
+var interactionList = [{id: 1, label: 'Hydrogen Bonds 2.89 Å'}];
+viewer.addCylinder({callback: () => { selectInteraction(1); }});
+var legend = document.createElement('div');
+document.getElementById('container').appendChild(legend);
+</script></body></html>"""
+    summary = {"success": True, "artifacts": {"interaction_view": OPENGBSA_VIEW_PATH} if registered else {}}
+    st = FakeStreamlit()
+    if remote:
+        paths = []
+        st.toggle = lambda label, **kwargs: True
+
+        def fetch(_job_id, path, _token, _state_key, _label):
+            paths.append(path)
+            return {OPENGBSA_SUMMARY_PATH: json.dumps(summary), OPENGBSA_VIEW_PATH: raw}[path]
+
+        render_remote_md_results(st, "open-job", {"tool": "opengbsa_analysis"}, "token", fetch)
+        assert paths == [OPENGBSA_SUMMARY_PATH, OPENGBSA_VIEW_PATH]
+    else:
+        _json(tmp_path / OPENGBSA_SUMMARY_PATH, summary)
+        (tmp_path / OPENGBSA_VIEW_PATH).write_text(raw, encoding="utf-8")
+        render_md_results(st, tmp_path)
+
+    embedded, = frames
+    assert 'sandbox="allow-scripts allow-downloads"' in embedded
+    assert "registerStudioInteraction(1," in embedded and "addStudioInteractionFilters(legend);" in embedded
+    assert any("PandaMap · OpenGBSA interaction report" in args for name, args, _ in st.calls if name == "caption")
+    download, = [args for name, args, _ in st.calls if name == "download_button"]
+    assert "addStudioInteractionFilters(legend);" in download[1]
+
+
 def test_preloaded_manifest_uses_validated_loader_and_job_scoped_widget_keys():
     requested = []
     manifest = _study_manifest()

@@ -6,13 +6,14 @@ import json
 from pathlib import PurePosixPath
 from typing import Any, Callable
 
-from mn_molecular_design_studio.md_artifacts import safe_relative_parts
+from mn_molecular_design_studio.md_artifacts import OPENGBSA_SUMMARY_PATH, safe_relative_parts
 from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 from mn_molecular_design_studio.md_results_ui import (
     _render_followup_button,
     _render_legacy_result,
     _render_md_analysis_summary,
     render_md_results,
+    render_opengbsa_interaction_view,
 )
 
 
@@ -62,6 +63,18 @@ def render_remote_md_results(
 
     def load_json(relative_path: str, label: str) -> dict[str, Any] | None:
         return _decode_object(load_text(relative_path, label), label)
+
+    if row.get("tool") == "opengbsa_analysis" or row.get("workflow") == "ligand.md.opengbsa":
+        try:
+            summary = load_json(OPENGBSA_SUMMARY_PATH, "OpenGBSA analysis summary")
+        except ValueError as exc:
+            st.warning(str(exc))
+            return
+        if summary is None:
+            st.info("OpenGBSA results are still loading. Use Refresh MD view to check again.")
+            return
+        render_opengbsa_interaction_view(st, summary, text_loader=load_text, key_prefix=prefix)
+        return
 
     native_analysis = (
         str(row.get("tool") or "").casefold() == "md_analysis"

@@ -98,6 +98,13 @@ def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch, overrid
         (output / "results_summary.yaml").write_text("mmgbsa: {mean_binding_energy: -4.5, n_frames: 2, platform_used: CPU}\n")
         model = expected_solvation["gb_model"].lower()
         (output / f"fixed_enhanced_mmgbsa_results_{model}.csv").write_text("frame,binding_energy\n0,-4\n1,-5\n")
+        if not overrides:
+            (output / "structure_3d.html").write_text("""<script>
+var interactionList = [{id: 4, label: 'Hydrogen Bonds 2.89 Å'}];
+viewer.addCylinder({callback: () => { selectInteraction(4); }});
+var legend = document.createElement('div');
+document.getElementById('container').appendChild(legend);
+</script>""", encoding="utf-8")
         return 0
 
     monkeypatch.setattr(opengbsa, "run_docker_job", fake_run)
@@ -106,6 +113,13 @@ def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch, overrid
     assert result["success"] and result["metrics"]["binding_enthalpy_kcal_mol"] == -4.5
     output = runner._tile_output("tile_opengbsa", child, {}, owner_id="owner", project_id="project")
     assert Path(output["tile_artifact"]["path"]).name == "summary.json"
+    summary = jobs.read_json(child / result["outputs"]["md_analysis_summary"])
+    if not overrides:
+        path = "artifacts/opengbsa/structure_3d.html"
+        assert result["outputs"]["interaction_view"] == summary["artifacts"]["interaction_view"] == path
+        assert "addStudioInteractionFilters(legend);" in (child / path).read_text(encoding="utf-8")
+    else:
+        assert "interaction_view" not in result["outputs"]
 
     native.write_text("changed parameterized topology")
     with pytest.raises(ValueError, match="changed after it was selected"):
