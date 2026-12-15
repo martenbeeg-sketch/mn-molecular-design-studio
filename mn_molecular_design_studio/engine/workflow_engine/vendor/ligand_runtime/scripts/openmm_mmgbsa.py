@@ -5,11 +5,12 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-import mdtraj as md
 import openmm
 from openmm import unit
 from openmm.app import ForceField as OpenMMForceField, NoCutoff, HBonds
-from openmmforcefields.generators import SMIRNOFFTemplateGenerator
+
+
+ACE_SCALE = "ace_scale"
 
 
 def summarize_terms(df, columns):
@@ -80,11 +81,26 @@ def build_gbsa_forcefield(ligand=None, ligand_ff="openff-2.2.0"):
     ff = OpenMMForceField("amber14-all.xml", "implicit/obc2.xml")
 
     if ligand is not None:
+        from openmmforcefields.generators import SMIRNOFFTemplateGenerator
+
         smirnoff = SMIRNOFFTemplateGenerator(forcefield=ligand_ff)
         smirnoff.add_molecules(ligand)
         ff.registerTemplateGenerator(smirnoff.generator)
 
     return ff
+
+
+def track_ace_energy(force):
+    for index in range(force.getNumEnergyTerms()):
+        energy, kind = force.getEnergyTermParameters(index)
+        expression, separator, definitions = energy.partition(";")
+        if kind == openmm.CustomGBForce.SingleParticle and "(radius/B)^6" in expression.replace(" ", ""):
+            # At unit scale, the energy derivative is the ACE contribution.
+            force.addGlobalParameter(ACE_SCALE, 1.0)
+            force.setEnergyTermParameters(index, f"{ACE_SCALE}*({expression}){separator}{definitions}", kind)
+            force.addEnergyParameterDerivative(ACE_SCALE)
+            return
+    raise RuntimeError("The OpenMM OBC2 force is missing its ACE energy term.")
 
 
 def create_gbsa_system(topology, ligand=None, ligand_ff="openff-2.2.0", label="system"):
@@ -103,8 +119,9 @@ def create_gbsa_system(topology, ligand=None, ligand_ff="openff-2.2.0", label="s
 
     gbsa_force_indices = []
     for i, force in enumerate(system.getForces()):
-        name = force.__class__.__name__
-        if ("GBSA" in name) or ("GB" in name):
+        if isinstance(force, openmm.CustomGBForce):
+            # The implicit OBC2 force field includes ACE by default.
+            track_ace_energy(force)
             gbsa_force_indices.append(i)
 
     if not gbsa_force_indices:
@@ -126,21 +143,29 @@ def group_mask_from_indices(indices):
     return mask
 
 
-def get_group_energy_kjmol(context, positions_nm, group_mask):
-    context.setPositions(positions_nm * unit.nanometer)
-    state = context.getState(getEnergy=True, groups=group_mask)
-    return state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+def component_states(contexts, positions, *, parameter_derivatives=False):
+    for (context, group_mask), xyz in zip(contexts, positions):
+        context.setPositions(xyz * unit.nanometer)
+        yield context.getState(getEnergy=True, getParameterDerivatives=parameter_derivatives, groups=group_mask)
+
+
+def binding_delta(values):
+    complex_value, protein_value, ligand_value = values
+    return complex_value - protein_value - ligand_value
+
+
+def component_binding_energy_kjmol(states):
+    return binding_delta(state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole) for state in states)
 
 
 def frame_energy_terms(contexts, positions):
-    deltas = []
-    for component in contexts:
-        complex_energy, protein_energy, ligand_energy = (
-            get_group_energy_kjmol(context, xyz, mask)
-            for (context, mask), xyz in zip(component, positions)
-        )
-        deltas.append(complex_energy - protein_energy - ligand_energy)
-    return deltas
+    gbsa_contexts, vdw_contexts, elec_contexts = contexts
+    gbsa_states = tuple(component_states(gbsa_contexts, positions, parameter_derivatives=True))
+    delta_gbsa = component_binding_energy_kjmol(gbsa_states)
+    delta_ace = binding_delta(state.getEnergyParameterDerivatives()[ACE_SCALE] for state in gbsa_states)
+    delta_vdw = component_binding_energy_kjmol(component_states(vdw_contexts, positions))
+    delta_elec = component_binding_energy_kjmol(component_states(elec_contexts, positions))
+    return delta_gbsa, delta_ace, delta_vdw, delta_elec
 
 
 def trajectory_energy_terms(context_sets, coordinates):
@@ -161,27 +186,6 @@ def trajectory_energy_terms(context_sets, coordinates):
             yield from results
 
 
-def total_sasa_A2(traj):
-    sasa_nm2 = md.shrake_rupley(traj, mode="atom")
-    return sasa_nm2.sum(axis=1) * 100.0
-
-
-def nonpolar_from_delta_sasa(delta_sasa_A2, gamma=0.00542, beta=0.92, beta_mode="binding"):
-    """
-    beta_mode:
-      binding: gamma * ΔSASA - beta
-      none:    gamma * ΔSASA
-      plus:    gamma * ΔSASA + beta
-    """
-    if beta_mode == "binding":
-        return gamma * delta_sasa_A2 - beta
-    if beta_mode == "none":
-        return gamma * delta_sasa_A2
-    if beta_mode == "plus":
-        return gamma * delta_sasa_A2 + beta
-    raise ValueError(f"Unknown beta_mode: {beta_mode}")
-
-
 def run_single_trajectory_mmgbsa_from_files(
     production_dcd,
     topology_pdb,
@@ -194,9 +198,6 @@ def run_single_trajectory_mmgbsa_from_files(
     stride=1,
     timestep_fs=4.0,
     production_report_interval=1000,
-    sasa_gamma_kcal_per_A2=0.00542,
-    sasa_beta_kcal=0.92,
-    sasa_beta_mode="binding",
     platform_name="CUDA",
     cpu_threads=None,
 ):
@@ -210,6 +211,7 @@ def run_single_trajectory_mmgbsa_from_files(
       ligand_sdf: refined ligand SDF used for OpenFF template generation
       cpu_threads: total OpenMM CPU thread budget across independent frames
     """
+    import mdtraj as md
     from openff.toolkit import Molecule
 
     production_dcd = Path(production_dcd)
@@ -246,9 +248,7 @@ def run_single_trajectory_mmgbsa_from_files(
         "ligand_forcefield": ligand_ff,
         "protein_forcefield": "amber14-all.xml",
         "gb_model": "implicit/obc2.xml",
-        "sasa_gamma_kcal_per_A2": sasa_gamma_kcal_per_A2,
-        "sasa_beta_kcal": sasa_beta_kcal,
-        "sasa_beta_mode": sasa_beta_mode,
+        "sa_model": "ACE",
         "start_frame": start_frame,
         "stop_frame": stop_frame,
         "stride": stride,
@@ -359,27 +359,15 @@ def run_single_trajectory_mmgbsa_from_files(
     if threads_per_worker is not None:
         print(f"CPU frame scoring: {frame_workers} worker(s) x {threads_per_worker} OpenMM thread(s)")
 
-    print("Computing SASA...")
-    sasa_complex_A2 = total_sasa_A2(traj_complex)
-    sasa_protein_A2 = total_sasa_A2(traj_protein)
-    sasa_ligand_A2 = total_sasa_A2(traj_ligand)
-    delta_sasa_A2 = sasa_complex_A2 - sasa_protein_A2 - sasa_ligand_A2
-    delta_nonpolar_kcal = nonpolar_from_delta_sasa(
-        delta_sasa_A2,
-        gamma=sasa_gamma_kcal_per_A2,
-        beta=sasa_beta_kcal,
-        beta_mode=sasa_beta_mode,
-    )
-
     print("Evaluating energies...")
     rows = []
 
     coordinates = (traj_complex.xyz, traj_protein.xyz, traj_ligand.xyz)
-    for frame_idx, (delta_gb, delta_vdw, delta_elec) in enumerate(trajectory_energy_terms(context_sets, coordinates)):
-        delta_np_kcal = float(delta_nonpolar_kcal[frame_idx])
-        delta_np_kj = delta_np_kcal * 4.184
-
-        delta_total_kj = delta_vdw + delta_elec + delta_gb + delta_np_kj
+    for frame_idx, (delta_gbsa, delta_ace, delta_vdw, delta_elec) in enumerate(
+        trajectory_energy_terms(context_sets, coordinates)
+    ):
+        delta_gb = delta_gbsa - delta_ace
+        delta_total_kj = delta_vdw + delta_elec + delta_gbsa
         delta_total_kcal = delta_total_kj / 4.184
 
         rows.append({
@@ -390,19 +378,14 @@ def run_single_trajectory_mmgbsa_from_files(
             "delta_E_vdw_kjmol": delta_vdw,
             "delta_E_elec_kjmol": delta_elec,
             "delta_G_gbsa_kjmol": delta_gb,
-            "delta_G_nonpolar_kjmol": delta_np_kj,
+            "delta_G_nonpolar_kjmol": delta_ace,
             "delta_G_mmgbsa_kjmol": delta_total_kj,
 
             "delta_E_vdw_kcalmol": delta_vdw / 4.184,
             "delta_E_elec_kcalmol": delta_elec / 4.184,
             "delta_G_gbsa_kcalmol": delta_gb / 4.184,
-            "delta_G_nonpolar_kcalmol": delta_np_kcal,
+            "delta_G_nonpolar_kcalmol": delta_ace / 4.184,
             "delta_G_mmgbsa_kcalmol": delta_total_kcal,
-
-            "SASA_complex_A2": float(sasa_complex_A2[frame_idx]),
-            "SASA_protein_A2": float(sasa_protein_A2[frame_idx]),
-            "SASA_ligand_A2": float(sasa_ligand_A2[frame_idx]),
-            "delta_SASA_A2": float(delta_sasa_A2[frame_idx]),
         })
 
         if frame_idx % 10 == 0 or frame_idx == traj_full.n_frames - 1:
@@ -411,7 +394,7 @@ def run_single_trajectory_mmgbsa_from_files(
                 f"vdW={delta_vdw/4.184:.2f}, "
                 f"elec={delta_elec/4.184:.2f}, "
                 f"GB={delta_gb/4.184:.2f}, "
-                f"np={delta_np_kcal:.2f}, "
+                f"ACE={delta_ace/4.184:.2f}, "
                 f"total={delta_total_kcal:.2f} kcal/mol"
             )
 
@@ -458,8 +441,8 @@ def run_single_trajectory_mmgbsa_from_files(
     plt.figure(figsize=(9, 5))
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_E_vdw_kcalmol"], label="ΔE_vdW")
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_E_elec_kcalmol"], label="ΔE_elec")
-    plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_gbsa_kcalmol"], label="ΔG_GBSA")
-    plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_nonpolar_kcalmol"], label="ΔG_nonpolar")
+    plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_gbsa_kcalmol"], label="ΔG_GB")
+    plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_nonpolar_kcalmol"], label="ΔG_ACE")
     plt.plot(per_frame_df["time_ps"], per_frame_df["delta_G_mmgbsa_kcalmol"], label="Total", linewidth=2)
     plt.xlabel("Time (ps)")
     plt.ylabel("Energy (kcal/mol)")

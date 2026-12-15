@@ -117,6 +117,41 @@ def test_opengbsa_preserves_bond_energy_when_exporting_constraints(tmp_path):
     assert energy.value_in_unit(unit.kilojoules_per_mole / unit.nanometer**2) == 0.0
 
 
+def test_openmm_mmgbsa_reports_ace_once_and_preserves_polar_energy():
+    import openmm
+    from openmm.app.internal.customgbforces import GBSAOBC2Force
+
+    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.scripts import openmm_mmgbsa
+
+    platform = openmm.Platform.getPlatformByName("CPU")
+
+    def context(surface, track=False):
+        system = openmm.System()
+        force = GBSAOBC2Force(SA=surface)
+        for charge in (0.5, -0.5):
+            system.addParticle(12.0)
+            force.addParticle([charge, 0.17, 0.72])
+        force.finalize()
+        if track:
+            openmm_mmgbsa.track_ace_energy(force)
+        system.addForce(force)
+        return openmm_mmgbsa.make_context(system, platform, 1)
+
+    positions = tuple(np.array([[0, 0, 0], [distance, 0, 0]]) for distance in (0.32, 0.43, 0.51))
+    tracked = context("ACE", track=True)
+    contexts = [(tracked, 1)] * 3
+
+    def binding_energy(surface):
+        reference = context(surface)
+        states = openmm_mmgbsa.component_states([(reference, 1)] * 3, positions)
+        return openmm_mmgbsa.component_binding_energy_kjmol(states)
+
+    total, surface, _, _ = openmm_mmgbsa.frame_energy_terms([contexts] * 3, positions)
+    assert total == pytest.approx(binding_energy("ACE"), abs=1e-5)
+    assert total - surface == pytest.approx(binding_energy(None), abs=1e-5)
+    assert abs(surface) > 1e-3
+
+
 @pytest.mark.parametrize("field,value", [("stride", 1.5), ("stride", True), ("start_ns", float("nan")),
     ("end_ns", "0"), ("end_ns", "invalid"), ("cpu_cores", 0), ("dcd_frame_interval_ps", "10"),
     ("ligand_selection", "")])
