@@ -68,6 +68,27 @@ def test_abmpnn_pipeline_template_routes_designs_through_sabr_and_analysis():
     assert ("sequence_qc-4", "results-5") in edges
 
 
+def test_sabr_canvas_keeps_saved_settings_and_pipeline_numbering():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "step", "data": {"kind": "sabr", "label": "SAbR", "params": {
+    "chain_type": "L", "mode": "softalign", "noise_level": 0.3,
+}}}
+st.session_state["settings"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="test", render_input=None, owner_id="qa"
+)[0]
+""").run()
+    assert not app.exception
+    assert app.select_slider(key="test-sabr-noise").value == 0.3
+    app.select_slider(key="test-sabr-noise").set_value(0.5).run()
+    assert not app.exception
+    assert app.session_state["settings"] == {"chain_type": "L", "mode": "softalign", "noise_level": 0.5}
+
+
 def test_pipeline_project_source_preserves_hydrated_mimosa_fixed_identities():
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import _selected_source_rows
 

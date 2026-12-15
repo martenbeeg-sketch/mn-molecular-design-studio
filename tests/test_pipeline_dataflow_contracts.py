@@ -151,6 +151,33 @@ st.session_state["settings"] = render_node_form(
     assert app.session_state["settings"]["af2_num_models"] == 3
 
 
+def test_registered_canvas_fields_keep_node_defaults_and_numeric_bounds():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "step", "data": {"kind": "protenix_cli", "label": "Protenix CLI", "params": {"cycle": 4.0}}}
+st.session_state["settings"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="test", render_input=None, owner_id="qa"
+)[0]
+""").run()
+    assert not app.exception
+    assert app.number_input(key="test-samples").value == 1
+    assert app.number_input(key="test-samples").proto.max == 100
+    assert type(app.number_input(key="test-cycle").value) is int
+    app.number_input(key="test-samples").set_value(7).run()
+    app.checkbox(key="test-use_template").check().run()
+    app.text_input(key="test-seeds").set_value("101, 202").run()
+    assert not app.exception
+    params = app.session_state["settings"]
+    assert params["samples"] == 7
+    assert params["use_template"] is True
+    assert params["seeds"] == "101, 202"
+    assert "source_run_dir" not in params
+
+
 def test_shared_boltz_canvas_form_applies_only_the_existing_graph_fields(monkeypatch):
     from streamlit.testing.v1 import AppTest
     from mn_molecular_design_studio import cofolding_input

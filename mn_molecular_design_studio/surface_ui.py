@@ -93,6 +93,51 @@ def _filtered_target_path(source_path: Path, chains: list[str], *, owner_id: str
     return path
 
 
+def _render_mode_buttons(label, labels, value, *, key):
+    st.markdown(f"**{label}**")
+    current = st.session_state.get(key, value)
+    if current not in labels:
+        current = next(iter(labels))
+    for column, option in zip(st.columns(len(labels), gap="small"), labels):
+        column.button(
+            labels[option], key=f"{key}-button-{option}",
+            type="primary" if current == option else "secondary", width="stretch",
+            on_click=st.session_state.__setitem__, args=(key, option),
+        )
+    return current
+
+
+def render_pesto_interface(value, *, key):
+    labels = {"protein": "Protein–protein", "dna_rna": "DNA / RNA", "ion": "Ion", "ligand": "Ligand", "lipid": "Lipid"}
+    interface = _render_mode_buttons("Interface class", labels, value, key=key + "-interface")
+    st.caption(f"Score protein residues for {labels[interface].casefold()} interaction propensity.")
+    return interface
+
+
+def render_scannet_options(mode, use_msa, *, key):
+    labels = {"interface": "Interface", "epitope": "Epitope", "idp": "Disordered region"}
+    mode = _render_mode_buttons("Prediction mode", labels, mode, key=key + "-mode")
+    st.caption({
+        "interface": "Predict residue-level protein interaction interface scores.",
+        "epitope": "Predict epitope residues on the selected protein chains.",
+        "idp": "Predict interaction regions in intrinsically disordered proteins.",
+    }[mode])
+    with st.expander("Advanced settings", expanded=False):
+        use_msa = st.checkbox(
+            "Use MSA", value=use_msa, key=key + "-use-msa",
+            help="Slower and requires HHblits/database paths inside the ScanNet container.",
+        )
+    return mode, use_msa
+
+
+def render_masif_chain(chains, value, *, key):
+    return st.selectbox(
+        "MaSIF-seed chain", chains, index=chains.index(value) if value in chains else 0,
+        key=key + "-masif-chain",
+        help="MaSIF-seed searches one chain surface. The other methods use all selected chains.",
+    )
+
+
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     workflow_id = str(schema.get("workflow") or "")
     config = SURFACE_TOOLS.get(workflow_id)
@@ -184,80 +229,16 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
 
         pesto_interface = "protein"
         if workflow_id in {"detection.pesto", "detection.surface_analysis"}:
-            st.markdown("**Interface class**")
-            interface_labels = {
-                "protein": "Protein–protein",
-                "dna_rna": "DNA / RNA",
-                "ion": "Ion",
-                "ligand": "Ligand",
-                "lipid": "Lipid",
-            }
-            interface_key = f"{slug}-interface"
-            current_interface = str(st.session_state.get(interface_key, "protein"))
-            if current_interface not in interface_labels:
-                current_interface = "protein"
-                st.session_state[interface_key] = current_interface
-            interface_columns = st.columns(len(interface_labels), gap="small")
-            for column, interface_value in zip(interface_columns, interface_labels):
-                with column:
-                    if st.button(
-                        interface_labels[interface_value],
-                        key=f"{slug}-interface-button-{interface_value}",
-                        type="primary" if current_interface == interface_value else "secondary",
-                        use_container_width=True,
-                    ):
-                        st.session_state[interface_key] = interface_value
-                        st.rerun()
-            pesto_interface = str(st.session_state.get(interface_key, "protein"))
-            st.caption(f"Score protein residues for {interface_labels[pesto_interface].casefold()} interaction propensity.")
+            pesto_interface = render_pesto_interface(pesto_interface, key=slug)
 
         scan_mode = "interface"
         scannet_use_msa = False
         if workflow_id in {"detection.scannet", "detection.surface_analysis"}:
-            st.markdown("**Prediction mode**")
-            mode_labels = {"interface": "Interface", "epitope": "Epitope", "idp": "Disordered region"}
-            mode_key = f"{slug}-mode"
-            current_mode = str(st.session_state.get(mode_key, "interface"))
-            if current_mode not in mode_labels:
-                current_mode = "interface"
-                st.session_state[mode_key] = current_mode
-            mode_columns = st.columns(3, gap="small")
-            for column, mode_value in zip(mode_columns, mode_labels):
-                with column:
-                    if st.button(
-                        mode_labels[mode_value],
-                        key=f"{slug}-mode-button-{mode_value}",
-                        type="primary" if current_mode == mode_value else "secondary",
-                        use_container_width=True,
-                    ):
-                        st.session_state[mode_key] = mode_value
-                        st.rerun()
-            scan_mode = str(st.session_state.get(mode_key, "interface"))
-            st.caption({
-                "interface": "Predict residue-level protein interaction interface scores.",
-                "epitope": "Predict epitope residues on the selected protein chains.",
-                "idp": "Predict interaction regions in intrinsically disordered proteins.",
-            }[scan_mode])
-            with st.expander("Advanced settings", expanded=False):
-                use_msa = st.checkbox(
-                    "Use MSA",
-                    value=False,
-                    key=f"{slug}-use-msa",
-                    help="Slower and requires HHblits/database paths inside the ScanNet container.",
-                )
-                scannet_use_msa = use_msa
-        else:
-            use_msa = False
+            scan_mode, scannet_use_msa = render_scannet_options(scan_mode, scannet_use_msa, key=slug)
 
         masif_chain_id = selected_chains[0] if selected_chains else ""
         if workflow_id == "detection.surface_analysis" and selected_chains:
-            masif_chain_id = st.selectbox(
-                "MaSIF-seed chain",
-                selected_chains,
-                index=selected_chains.index(masif_chain_id) if masif_chain_id in selected_chains else 0,
-                key=f"{slug}-masif-chain",
-                help="MaSIF-seed searches one chain surface; the other methods use all selected chains.",
-            )
+            masif_chain_id = render_masif_chain(selected_chains, masif_chain_id, key=slug)
 
         st.markdown("**Save and run**")
         project_id = project_selector(f"surface-{slug}")
@@ -292,7 +273,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                 parameters["chain_id"] = selected_chains[0]
             if workflow_id == "detection.scannet":
                 parameters["mode"] = scan_mode
-                parameters["use_msa"] = use_msa
+                parameters["use_msa"] = scannet_use_msa
             submit(schema, workflow_id, parameters, project_id, {"prioritize": prioritize}, config["title"])
 
 

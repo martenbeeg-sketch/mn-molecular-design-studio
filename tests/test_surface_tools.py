@@ -238,6 +238,38 @@ render_surface_analysis_results('empty-results', Path(%r), [], {'params': {}})
     assert {button.label for button in app.button} >= {
         "Protein–protein", "DNA / RNA", "Ion", "Ligand", "Lipid", "Interface", "Epitope", "Disordered region"
     }
+    next(button for button in app.button if button.label == "Disordered region").click().run()
+    assert not app.exception
+    assert any("Predict interaction regions" in caption.value for caption in app.caption)
+
+
+def test_surface_analysis_canvas_uses_the_same_modes_with_connected_chains():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+target = {"id": "target", "data": {"kind": "target", "label": "Target", "params": {"target_chains": "A,B"}}}
+step = {"id": "surface", "data": {"kind": "surface_analysis", "label": "Surface", "params": {
+    "pesto_interface": "ion", "scannet_mode": "epitope", "masif_chain_id": "B",
+}}}
+graph = {"nodes": [target, step], "edges": [{"source": "target", "target": "surface", "targetHandle": "in"}]}
+values, _, action, _ = render_node_form(step, graph, key="surface", render_input=None, owner_id="qa")
+st.session_state.update(settings=values, action=action)
+""").run()
+    assert not app.exception
+    assert app.session_state["settings"]["pesto_interface"] == "ion"
+    assert app.selectbox(key="surface-masif-chain").value == "B"
+    app.button(key="surface-surface-interface-button-lipid").click().run()
+    app.button(key="surface-surface-mode-button-idp").click().run()
+    app.checkbox(key="surface-surface-use-msa").check().run()
+    app.button(key="surface-apply").click().run()
+    assert not app.exception
+    assert app.session_state["action"] == "apply"
+    assert app.session_state["settings"] == {
+        "pesto_interface": "lipid", "scannet_mode": "idp", "scannet_use_msa": True, "masif_chain_id": "B",
+    }
 
 
 def test_surface_analysis_runner_uses_one_job_and_reports_each_method(monkeypatch, tmp_path):

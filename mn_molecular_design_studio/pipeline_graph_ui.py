@@ -613,8 +613,8 @@ def _close_node_editor(prefix):
 
 
 def _clear_node_editor_state(key):
-    st.session_state.pop(key + "-filter-rows", None)
-    st.session_state.pop(key + "-prediction-applied", None)
+    for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode"):
+        st.session_state.pop(key + suffix, None)
 
 
 def _filter_observed_candidates(graph, node_id, run_dir):

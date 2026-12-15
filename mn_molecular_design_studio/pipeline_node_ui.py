@@ -20,6 +20,12 @@ from mn_molecular_design_studio.pipeline_graph import (
 from mn_molecular_design_studio.studio_layout import render_tool_header
 
 
+SHARED_SCHEMA_NODE_KINDS = frozenset({
+    "biotite_interface", "sequence_qc", "sequence_clustering", "interface_clustering", "foldseek", "pep_patch",
+    "ligand_pose_assessment", "rosetta_fastrelax", "openfold3_legacy", "protenix", "protenix_cli", "boltzgen_fold_batch",
+})
+
+
 @lru_cache(maxsize=32)
 def node_form_defaults(kind):
     """Read engine defaults from the same schema used by standalone tool pages."""
@@ -615,6 +621,27 @@ def _render_workflow_parameter(parameter, value, key):
     return read_workflow_input(parameter, raw)
 
 
+def _render_registered_node_settings(spec, values, key):
+    from mn_molecular_design_studio.pipeline_tile_workflows import parameter_descriptors
+
+    parameters = {parameter["name"]: parameter for parameter in parameter_descriptors(spec["workflow"])}
+    columns = st.columns(2)
+    for index, field in enumerate(spec["fields"]):
+        name = field["name"]
+        parameter = {**parameters[name], "label": field["label"], "required": False}
+        if "help" in field:
+            parameter["help"] = field["help"]
+        value = values[name]
+        if field["type"] == "number":
+            convert = int if type(field["default"]) is int else float
+            value = convert(value)
+            for bound in ("min", "max"):
+                if bound in field:
+                    parameter[bound] = convert(field[bound])
+        with columns[index % 2]:
+            values[name] = _render_workflow_parameter(parameter, value, key)
+
+
 def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id=""):
     from mn_molecular_design_studio import docking_settings_ui
     from mn_molecular_design_studio.pipeline_tile_workflows import (
@@ -750,7 +777,18 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             if tile.workflow in OPENMM_MD_WORKFLOWS and not amber_source:
                 st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
     shared = {}
-    if tile.workflow == "analysis.binderscope":
+    if tile.workflow == "detection.pesto":
+        from mn_molecular_design_studio.surface_ui import render_pesto_interface
+
+        shared["interface"] = render_pesto_interface(values.get("interface", "protein"), key=key + "-surface")
+    elif tile.workflow == "detection.scannet":
+        from mn_molecular_design_studio.surface_ui import render_scannet_options
+
+        mode, use_msa = render_scannet_options(
+            values.get("mode", "interface"), values.get("use_msa", False), key=key + "-surface",
+        )
+        shared.update(mode=mode, use_msa=use_msa)
+    elif tile.workflow == "analysis.binderscope":
         from mn_molecular_design_studio.binderscope_ui import render_native_settings
 
         with st.container(border=True):
@@ -1412,6 +1450,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             else:
                 st.caption("Adds PyRosetta interface energy, shape complementarity, buried surface area, and related metrics to each connected predicted complex.")
         elif kind == "surface_analysis":
+            from mn_molecular_design_studio.surface_ui import render_masif_chain, render_pesto_interface, render_scannet_options
+
             _render_connection_card(node, graph)
             st.caption("Structure and selected chains only. Surface inspection ignores binder hotspots and coldspots; those annotations remain available to connected design branches.")
             _, upstream = _connected_inputs(graph, node["id"])
@@ -1422,21 +1462,27 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.warning("Connect a Target block and select at least one protein chain.")
                 ready = False
             else:
-                if values.get("masif_chain_id") not in target_chains:
-                    values["masif_chain_id"] = target_chains[0]
-                values["masif_chain_id"] = st.selectbox(
-                    "MaSIF-seed target chain",
-                    target_chains,
-                    index=target_chains.index(values["masif_chain_id"]),
-                    key=key + "-masif-chain",
-                )
+                values["masif_chain_id"] = render_masif_chain(target_chains, values["masif_chain_id"], key=key)
             st.caption("PeSTo and ScanNet keep their individual prediction modes. Surf2Spot and MaSIF-seed run on the same selected target; MaSIF-seed uses the chain chosen above.")
             with st.container(border=True):
                 st.markdown("**PeSTo and ScanNet modes**")
-                columns = st.columns(2)
-                for index, field in enumerate(f for f in spec["fields"] if f["name"] != "masif_chain_id"):
-                    with columns[index % 2]:
-                        values[field["name"]] = _render_field(field, values, key)
+                values["pesto_interface"] = render_pesto_interface(values["pesto_interface"], key=key + "-surface")
+                values["scannet_mode"], values["scannet_use_msa"] = render_scannet_options(
+                    values["scannet_mode"], values["scannet_use_msa"], key=key + "-surface",
+                )
+        elif kind == "sabr":
+            from mn_molecular_design_studio.sabr_ui import render_numbering_settings
+
+            _render_connection_card(node, graph)
+            with st.container(border=True):
+                st.markdown("**Numbering and loop settings**")
+                st.caption("Pipeline annotations use IMGT numbering on the connected antibody chains.")
+                values.update(render_numbering_settings(values, key=key + "-sabr"))
+        elif kind in SHARED_SCHEMA_NODE_KINDS:
+            _render_connection_card(node, graph)
+            with st.container(border=True):
+                st.markdown("**Workflow options**")
+                _render_registered_node_settings(spec, values, key)
         elif kind == "esm_binder":
             _render_connection_card(node, graph)
             st.caption("Uses the selected target chain’s sequence; no MSA is required. The output contains designed sequences and ESMFold2-predicted complexes for downstream ProteinMPNN or structure-prediction steps.")

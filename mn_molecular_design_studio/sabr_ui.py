@@ -26,6 +26,35 @@ def _load_example(owner_id: str) -> None:
     st.session_state["sabr-example-path"] = str(destination)
 
 
+def render_numbering_settings(values, *, key, standalone=False):
+    from mn_molecular_design_studio.vendor.sabr.constants import NOISE_LEVELS
+
+    settings = {}
+    columns = st.columns(3 if standalone else 2)
+    if standalone:
+        schemes = ["imgt", "chothia", "kabat", "martin", "aho", "wolfguy"]
+        settings["scheme"] = columns[0].selectbox("Numbering scheme", schemes, key=key + "-scheme")
+    chain_types = ["auto", "H", "K", "L"]
+    settings["chain_type"] = columns[-2].selectbox(
+        "Chain type", chain_types, index=chain_types.index(values["chain_type"]), key=key + "-chain-type",
+    )
+    modes = ["sabr", "softalign"]
+    settings["mode"] = columns[-1].selectbox(
+        "Alignment mode", modes, index=modes.index(values["mode"]), key=key + "-mode",
+    )
+    noise = float(values["noise_level"])
+    levels = sorted({*NOISE_LEVELS, noise})
+    settings["noise_level"] = st.select_slider(
+        "Backbone noise level", options=levels, value=noise, key=key + "-noise",
+        help="Use the reference set matching the backbone-noise level.",
+    )
+    if standalone:
+        settings["write_numbered_structures"] = st.checkbox(
+            "Save a numbered structure copy", value=True, key=key + "-write-numbered",
+        )
+    return settings
+
+
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, search_jobs) -> None:
     if st.button("← Back to All tools", key="sabr-back"):
         st.session_state["page"] = "All tools"
@@ -85,13 +114,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, searc
                 error = "Select a project."
 
         st.markdown("### Numbering and loop settings")
-        a, b, c = st.columns(3)
-        parameters["scheme"] = a.selectbox("Numbering scheme", ["imgt", "chothia", "kabat", "martin", "aho", "wolfguy"], index=0, key="sabr-scheme")
-        parameters["chain_type"] = b.selectbox("Chain type", ["auto", "H", "K", "L"], index=0, key="sabr-chain-type")
-        parameters["mode"] = c.selectbox("Alignment mode", ["sabr", "softalign"], index=0, key="sabr-mode")
-        parameters["noise_level"] = st.select_slider("Backbone noise level", options=[0.0, 0.2, 0.5, 1.0, 2.0], value=0.0, key="sabr-noise",
-            help="Use the reference set matching the backbone-noise level.")
-        parameters["write_numbered_structures"] = st.checkbox("Save a numbered structure copy", value=True, key="sabr-write-numbered")
+        parameters.update(render_numbering_settings(parameters, key="sabr", standalone=True))
         name = st.text_input("Job name", "sabr-antibody-numbering", key="sabr-job-name").strip() or "sabr-antibody-numbering"
         parameters["job_name"] = name
         if error:

@@ -34,11 +34,12 @@ def render_workflow_input(parameter, value, *, key, standalone=False):
     if kind == "boolean":
         return st.checkbox(label, value=bool(value) if standalone or type(value) is bool else False, **kwargs)
     if kind in {"integer", "number"}:
+        bounds = {f"{bound}_value": parameter[bound] for bound in ("min", "max") if bound in parameter}
         if kind == "integer":
             initial = value if type(value) is int else None
-            return st.number_input(label, value=initial, step=1, **kwargs)
+            return st.number_input(label, value=initial, step=1, **bounds, **kwargs)
         initial = float(value) if type(value) in {int, float} else None
-        return st.number_input(label, value=initial, step=0.1, **kwargs)
+        return st.number_input(label, value=initial, step=0.1, **bounds, **kwargs)
     if kind == "array" and standalone:
         initial = ", ".join(str(item) for item in value) if isinstance(value, (list, tuple, set)) else value
         return st.text_input(label, value=initial or "", placeholder="Separate values with commas", **kwargs)
