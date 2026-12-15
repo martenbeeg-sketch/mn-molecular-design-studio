@@ -136,6 +136,7 @@ if action == "apply":
 """).run()
     assert not app.exception
     app.number_input(key=widget_key).set_value(7)
+    assert app.button(key="tool-apply").label == "Save step"
     app.button(key="tool-apply").click().run()
     assert not app.exception
     request = app.session_state["request"]

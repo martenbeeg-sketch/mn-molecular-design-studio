@@ -553,8 +553,8 @@ function Editor({args}){
               <button onClick={()=>openCanvasDialog('versions')}>Versions</button>
               <button onClick={()=>openCanvasDialog('runs')}>Runs</button>
               <button disabled={readOnly} title="Save pipeline (Ctrl+S)" onClick={()=>openCanvasDialog('save')}>Save</button>
-              <button className="run-button" disabled={readOnly||!nodes.length} title={!nodes.length?'Add a step before setting up a run':'Review inputs and execution before submitting'}
-                onClick={()=>openCanvasDialog('run')}>Run setup →</button>
+              <button className="run-button" disabled={readOnly||!nodes.length} title={!nodes.length?'Add a step before running':'Review inputs and run the pipeline'}
+                onClick={()=>openCanvasDialog('run')}>Run</button>
             </>}
         </div>
       </div>
@@ -667,7 +667,7 @@ function Editor({args}){
         <p>Select a step to view its settings and connections. Pan by dragging the background and zoom by scrolling.</p>
       </aside>}
       {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Select a step to inspect its connections. Double-click to open its input form.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
-    </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run setup checks inputs before submission.'}</span><button onClick={()=>{const blob=new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='pipeline.json';a.click();URL.revokeObjectURL(url);}}>Export graph ↗</button></footer>
+    </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>{const blob=new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='pipeline.json';a.click();URL.revokeObjectURL(url);}}>Export graph ↗</button></footer>
   </div>;
 }
 

@@ -32,14 +32,14 @@ function editor(t, capabilities, settings) {
   return {events, render, control, apply, input, find: selector => window.document.querySelector(selector)};
 }
 
-test('pipeline Apply sends the latest input and preserves numeric choices', t => {
+test('Save step sends the latest pipeline input and preserves numeric choices', t => {
   const form = editor(t, {settings_only: true, pipeline_settings: true, can_submit: true, prediction: {
     sample_min: 2, sample_max: 8, sample_label: 'Samples per candidate', fields: [
       {key: 'mode', label: 'Mode', type: 'select', default: 1, choices: [[1, 'One'], [2, 'Two']]},
       {key: 'num_recycles', label: 'Recycles', type: 'int', default: 3, min: 1, max: 10},
     ],
   }}, {samples: 2, mode: 1, num_recycles: 3});
-  assert.equal(form.apply().textContent, 'Apply to pipeline');
+  assert.equal(form.apply().textContent, 'Save step');
   assert.equal(form.control('samples').min, '2');
   form.input('mode', '2', 'change');
   form.input('num_recycles', '3.5');
@@ -64,7 +64,7 @@ test('Boltz uses the same sampling controls and reserves YAML input for the tile
     ]},
   }, settings);
   assert.equal(tile.apply().textContent, 'Submit');
-  assert.equal(canvas.apply().textContent, 'Apply to pipeline');
+  assert.equal(canvas.apply().textContent, 'Save step');
   assert.ok(tile.control('use_yaml'));
   assert.equal(canvas.control('use_yaml'), null);
   for (const setting of ['sampling_steps', 'seed_count']) {

@@ -1610,11 +1610,11 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "projec
     assert app.session_state[prefix + "-editor"]["node_id"] == target["id"]
 
 
-@pytest.mark.parametrize(("job", "reference"), [
-    ({"run_id": "pipeline-1", "task_group": "campaign"}, "campaign/pipeline-1"),
-    ({"cluster_job_id": "pipeline-1", "status": "waiting_for_workstation"}, "cluster:pipeline-1"),
+@pytest.mark.parametrize(("job", "reference", "manual_check"), [
+    ({"run_id": "pipeline-1", "task_group": "campaign"}, "campaign/pipeline-1", False),
+    ({"cluster_job_id": "pipeline-1", "status": "waiting_for_workstation"}, "cluster:pipeline-1", True),
 ])
-def test_canvas_reviews_before_submitting_and_opens_exact_run(monkeypatch, tmp_path, job, reference):
+def test_canvas_reviews_before_submitting_and_opens_exact_run(monkeypatch, tmp_path, job, reference, manual_check):
     from streamlit.testing.v1 import AppTest
     from mn_molecular_design_studio import pipeline_graph_ui
 
@@ -1634,10 +1634,11 @@ def test_canvas_reviews_before_submitting_and_opens_exact_run(monkeypatch, tmp_p
     app = AppTest.from_function(_render_test_pipeline, args=(submit,)).run()
     assert not app.exception
     assert sent == []
-    assert app.button(key=prefix + "-submit-run").disabled
-    app.button(key=prefix + "-preflight").click().run()
-    assert not app.exception
-    assert sent == ["/api/v1/pipelines/validate"]
+    assert app.button(key=prefix + "-submit-run").label == "Run pipeline"
+    if manual_check:
+        app.button(key=prefix + "-preflight").click().run()
+        assert not app.exception
+        assert sent == ["/api/v1/pipelines/validate"]
     assert not app.button(key=prefix + "-submit-run").disabled
     app.button(key=prefix + "-submit-run").click().run()
     assert not app.exception
@@ -1647,6 +1648,31 @@ def test_canvas_reviews_before_submitting_and_opens_exact_run(monkeypatch, tmp_p
     assert app.session_state["selected-job-reference"] == reference
     assert app.session_state["page"] == "Job details"
     assert sent == ["/api/v1/pipelines/validate", "/api/v1/pipelines/run"]
+
+
+def test_run_pipeline_keeps_review_open_when_readiness_check_fails(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: lambda **props: {
+        "graph": props["graph"], "action": {"id": "run", "type": "run"},
+    })
+    sent = []
+
+    def submit(path, payload):
+        sent.append(path)
+        assert path == "/api/v1/pipelines/validate"
+        return {"valid": False}
+
+    prefix = "visual-pipeline-project"
+    app = AppTest.from_function(_render_test_pipeline, args=(submit,)).run()
+    app.button(key=prefix + "-submit-run").click().run()
+    assert not app.exception
+    assert sent == ["/api/v1/pipelines/validate"]
+    assert app.session_state[prefix + "-view"] == "run-setup"
+    assert app.error[0].value == "The pipeline did not pass validation."
+    assert not app.button(key=prefix + "-submit-run").disabled
 
 
 def _render_test_pipeline(submit):

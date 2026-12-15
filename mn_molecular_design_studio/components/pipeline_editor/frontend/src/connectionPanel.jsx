@@ -15,7 +15,7 @@ function StepList({nodes, missing, locate, catalog, close}) {
   visible.sort((a, b) => Number(pending.has(b.id)) - Number(pending.has(a.id)));
   return <section className="connection-list">
     <strong>{missing.length ? `${missing.length} required input${missing.length === 1 ? '' : 's'} open` : 'Pipeline steps'}</strong>
-    <p>Choose a step to locate it and inspect its wires. Run setup also checks the configured inputs.</p>
+    <p>Choose a step to locate it and inspect its connections.</p>
     <input aria-label="Find a step" placeholder="Find a step or input…" value={query} onChange={event => setQuery(event.target.value)}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;

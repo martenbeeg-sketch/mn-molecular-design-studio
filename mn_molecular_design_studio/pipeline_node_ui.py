@@ -2163,7 +2163,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         else:
             node_updates, execution_ready = _render_step_execution(node, graph, key)
         ready = ready and execution_ready
-        st.caption("Apply saves this step to the draft. The pipeline runs only when you choose Run pipeline on the canvas.")
+        st.caption("Save step updates the pipeline draft. Use the pipeline’s Run button when you’re ready to start it.")
         if shared_prediction:
             st.markdown("**Prediction settings**")
             settings = values.get("workflow_parameters", values)
@@ -2177,7 +2177,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             action="reset"
         if buttons[1].button("Cancel", key=key+"-cancel", width="stretch"):
             action="cancel"
-        if not shared_prediction and buttons[2].button("Apply to pipeline", type="primary", key=key+"-apply", disabled=not ready, width="stretch"):
+        if not shared_prediction and buttons[2].button("Save step", type="primary", key=key+"-apply", disabled=not ready, width="stretch"):
             action="apply"
     result = (values, label, action, replacement_kind)
     return (*result, node_updates) if include_node_updates else result

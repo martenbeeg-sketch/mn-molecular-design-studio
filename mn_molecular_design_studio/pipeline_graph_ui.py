@@ -666,7 +666,7 @@ def _compound_set_choice(node, user, project_id, key):
                                     format_func=lambda value: labels.get(value, placeholder),
                                     key=key + "-compound-group")
             if group_id:
-                st.caption("Apply saves a snapshot of this dataset. Later changes to the dataset leave this pipeline unchanged.")
+                st.caption("Save step captures the current dataset as a snapshot for this pipeline.")
                 return {node["id"]: {}}, lambda: database.compound_group_snapshot(
                     user, group_id, project_id=project_id)["path"]
         else:
@@ -1700,7 +1700,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     view_key = prefix + "-view"
     st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
               on_click=st.session_state.update, args=({view_key: "editor"},))
-    st.title("Run setup")
+    st.title("Run pipeline")
     st.caption(graph["name"])
     grouped = next((node["data"]["params"][GROUPED_INPUTS] for node in graph["nodes"]
                     if node["data"]["params"].get(GROUPED_INPUTS)), None)
@@ -1788,7 +1788,11 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         check = saved_check.get("result", {}) if saved_check.get("signature") == signature else {}
         available = bool(project_id and execution_available and not blocked and not st.session_state.get(prefix + "-draft-conflict"))
         checks, queue = st.columns([1, 1])
-        if checks.button("Check readiness", key=prefix + "-preflight", disabled=not available, width="stretch"):
+        check_requested = checks.button("Check readiness", key=prefix + "-preflight", disabled=not available,
+                                        width="stretch")
+        run_requested = queue.button("Run pipeline", key=prefix + "-submit-run", type="primary",
+                                     disabled=not available, width="stretch")
+        if check_requested or (run_requested and not check.get("valid")):
             st.session_state.pop(check_key, None)
             check = {}
             try:
@@ -1805,10 +1809,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 st.success("Inputs verified. The scheduler will allocate compute when the run is queued.")
             else:
                 st.info(check.get("file_validation") or "The assigned workstation will check saved files and compute before starting.")
-        if queue.button("Submit run", key=prefix + "-submit-run", type="primary",
-                        disabled=not (available and check.get("valid")), width="stretch"):
+        if run_requested and check.get("valid"):
             try:
-                with st.spinner("Submitting pipeline…"):
+                with st.spinner("Queueing pipeline…"):
                     job = submit_api("/api/v1/pipelines/run", request)["job"]
                 st.session_state[prefix + "-last-job"] = job
                 st.session_state[prefix + "-last-job-graph"] = graph["id"]
@@ -2004,7 +2007,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         else:
             st.caption("Choose Use template to create an editable pipeline.")
     elif not project_id:
-        st.info("Save lets you choose a project for this pipeline. Run setup also requires a project.")
+        st.info("Save lets you choose a project for this pipeline. Running it requires a project.")
     if notice := st.session_state.pop(prefix + "-save-notice", None):
         st.success(notice)
     launch_panel = st.container()
