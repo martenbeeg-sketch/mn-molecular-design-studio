@@ -136,6 +136,51 @@ def _load_mimosa_paper_example_from_button(owner_id: str, example_id: str) -> No
         st.session_state["rfab-mimosa-example-load-error"] = str(exc)
 
 
+def render_design_count(initial, *, key, card_key=None, show_loop_hint=False):
+    with st.container(key=card_key, border=True):
+        st.markdown("**Number of designs**")
+        count = st.number_input(
+            "Number of designs", min_value=1, max_value=100000, value=int(initial), step=1, key=key,
+            help="Total number of antibody or nanobody designs to generate. Larger runs need more GPU time and storage.",
+        )
+        if show_loop_hint:
+            st.caption("Generate from 1 to 100,000 designs. Use the Optional settings section for loop lengths and model parameters.")
+    return count
+
+
+def render_sequence_settings(initial, *, key):
+    st.markdown("**Sequence design**")
+    return {
+        "number_of_sequences": st.number_input("Sequences per structure", 1, 100, int(initial.get("number_of_sequences", 1)),
+                                               step=1, key=key + "-sequences"),
+        "use_abmpnn": st.checkbox("Use AbMPNN weights", value=initial.get("use_abmpnn", False), key=key + "-use-abmpnn",
+                                  help="Use the installed antibody-specific ProteinMPNN checkpoint from Studio’s reference directory."),
+        "mpnn_temperature": st.number_input("ProteinMPNN temperature", 0.01, 2.0, float(initial.get("mpnn_temperature", 0.1)),
+                                             0.01, key=key + "-temperature"),
+        "num_connections": st.number_input("ProteinMPNN neighbors", 1, 100, int(initial.get("num_connections", 48)),
+                                            1, key=key + "-connections"),
+        "omit_aas": st.text_input("Omit amino acids", initial.get("omit_aas", "CX"), key=key + "-omit-aas",
+                                 help="Use one-letter codes, for example CX."),
+    }
+
+
+def render_prediction_settings(initial, *, key):
+    st.markdown("**Backbone and structure prediction**")
+    return {
+        "augment_eps": st.number_input("Backbone noise augmentation", 0.0, 1.0, float(initial.get("augment_eps", 0.05)),
+                                       0.01, key=key + "-augment"),
+        "num_recycles": st.number_input("RF2 recycles", 0, 20, int(initial.get("num_recycles", 3)), 1, key=key + "-recycles"),
+        "rf2_repeats": st.number_input("Number of models (RF2)", 1, 20, int(initial.get("rf2_repeats", 5)), 1,
+                                       key=key + "-repeats", help="Independent RF2 predictions with different random seeds."),
+        "calculate_epitope_distance": st.checkbox("Calculate distance to epitope", value=initial.get("calculate_epitope_distance", True),
+                                                 key=key + "-distance"),
+        "hotspot_show_prop": st.number_input("Hotspot visibility", 0.0, 1.0, float(initial.get("hotspot_show_prop", 0.1)),
+                                            0.05, key=key + "-hotspot-prop"),
+        "save_trajectories": st.checkbox("Save diffusion trajectories", value=initial.get("save_trajectories", False),
+                                        key=key + "-trajectories"),
+    }
+
+
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
     with st.container(key="rfantibody-page"):
         _render_setup_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit, mimosa_only=mimosa_only)
@@ -470,13 +515,9 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         "custom_heavy_chain": heavy_chain, "custom_light_chain": light_chain, "regions": list(regions), "loop_lengths": {},
         "job_name": job_name,
     })
-    with st.container(key="rfab-design-count-card", border=True):
-        st.markdown("**Number of designs**")
-        settings["number_of_designs"] = int(st.number_input(
-            "Number of designs", min_value=1, max_value=100000, value=1, step=1, key="rfab-count",
-            help="Total number of antibody or nanobody designs to generate. Larger runs need more GPU time and storage.",
-        ))
-        st.caption("Generate from 1 to 100,000 designs. Use the Optional settings section for loop lengths and model parameters.")
+    settings["number_of_designs"] = render_design_count(
+        1, key="rfab-count", card_key="rfab-design-count-card", show_loop_hint=True,
+    )
     with st.expander("View Optional Settings", expanded=False):
         if regions:
             st.markdown("**CDR loop lengths**")
@@ -490,23 +531,12 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         else:
             st.info("Select at least one CDR region before configuring loop lengths.")
 
-        st.markdown("**Sequence design**")
-        settings["number_of_sequences"] = int(st.number_input("Sequences per structure", min_value=1, max_value=100, value=1, step=1, key="rfab-sequences"))
-        settings["use_abmpnn"] = st.checkbox("Use AbMPNN weights", False, key="rfab-use-abmpnn", help="Use the installed antibody-specific ProteinMPNN checkpoint from Studio’s reference directory.")
-        settings["mpnn_temperature"] = st.number_input("ProteinMPNN temperature", 0.01, 2.0, 0.1, 0.01, key="rfab-temperature")
-        settings["num_connections"] = int(st.number_input("ProteinMPNN neighbors", 1, 100, 48, 1, key="rfab-connections"))
-        settings["omit_aas"] = st.text_input("Omit amino acids", "CX", key="rfab-omit-aas", help="Use one-letter codes, for example CX.")
+        settings.update(render_sequence_settings(settings, key="rfab"))
         st.caption("The pinned RFantibody image does not yet support global or per-residue amino-acid bias in its ProteinMPNN interface.")
         settings["bias_aas"] = st.text_input("Global amino-acid bias", "", key="rfab-bias-aas", placeholder="W:3.0,P:3.0,C:3.0,A:-3.0", disabled=True)
         settings["bias_by_res_json"] = st.text_area("Per-residue bias JSON", "{}", height=90, key="rfab-bias-by-res", help='Use antibody chain IDs and 1-based sequence positions, e.g. {"H":{"31":{"W":2.0}}}.', disabled=True)
 
-        st.markdown("**Backbone and structure prediction**")
-        settings["augment_eps"] = st.number_input("Backbone noise augmentation", 0.0, 1.0, 0.05, 0.01, key="rfab-augment")
-        settings["num_recycles"] = int(st.number_input("RF2 recycles", 0, 20, 3, 1, key="rfab-recycles"))
-        settings["rf2_repeats"] = int(st.number_input("Number of models (RF2)", 1, 20, 5, 1, key="rfab-repeats", help="Independent RF2 predictions with different random seeds."))
-        settings["calculate_epitope_distance"] = st.checkbox("Calculate distance to epitope", True, key="rfab-distance")
-        settings["hotspot_show_prop"] = st.number_input("Hotspot visibility", 0.0, 1.0, 0.1, 0.05, key="rfab-hotspot-prop")
-        settings["save_trajectories"] = st.checkbox("Save diffusion trajectories", False, key="rfab-trajectories")
+        settings.update(render_prediction_settings(settings, key="rfab"))
 
         st.markdown("**Compute**")
         settings["cpu_cores"] = int(st.number_input("CPU cores", min_value=1, max_value=256, value=4, step=1, key="rfab-cpus"))

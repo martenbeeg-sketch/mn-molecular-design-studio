@@ -13,6 +13,7 @@ from mn_molecular_design_studio.dataset_structure_input import register_example,
 
 from mn_molecular_design_studio import rfd4_proteina_input as inputs
 from mn_molecular_design_studio.auth import user_input_root
+from mn_molecular_design_studio.rfd4_settings_ui import render_pills as _pills
 from mn_molecular_design_studio.target_editor import render_saved_protein_source, render_target_editor, render_target_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
     StructureVisualization,
@@ -111,16 +112,6 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, foldi
     with st.container(key="rfd4-surface"):
         _render_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit,
                         folding=folding, cuda=cuda, generation_only=generation_only)
-
-
-def _retain_pill_choice(key,default):
-    if st.session_state.get(key) is None:st.session_state[key]=st.session_state.get(key+'-last-choice',default)
-    else:st.session_state[key+'-last-choice']=st.session_state[key]
-
-
-def _pills(label, choices, default, *, key, labels=None, help=None):
-    if st.session_state.get(key) in choices:st.session_state[key+'-last-choice']=st.session_state[key]
-    return st.pills(label,choices,default=default,key=key,format_func=(labels or {}).get if labels else str,help=help,label_visibility='collapsed' if label=='File format' else 'visible',on_change=_retain_pill_choice,args=(key,default)) or default
 
 
 def _remove_object(key,index):
@@ -250,7 +241,9 @@ def _residues(title,path,chains,key):
 
 
 def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
-    from mn_molecular_design_studio.rfd4_settings_ui import render_sampling_steps, render_seed
+    from mn_molecular_design_studio.rfd4_settings_ui import (
+        render_sampler_settings, render_sampling_effort, render_sampling_steps, render_save_trajectory, render_seed,
+    )
 
     antibody=task in ('nanobody','antibody','tcr')
     design_type=o.get('score_design_type',task)
@@ -298,16 +291,11 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
                 o['hold_kept_in_place']=st.checkbox('Hold Kept Residues In Place',value=True)
             if o.get('operation')=='diversify':
                 for key,title in [('helix_residues','Helix Residues'),('strand_residues','Strand Residues'),('loop_residues','Loop Residues')]:o[key]=_residues(title,path,chains,'rfd4-'+key)
-        o['sampling_effort']=_pills('Sampling Effort',['Fast','Balanced','Thorough'],'Balanced',key='rfd4-effort-'+task)
+        o['sampling_effort']=render_sampling_effort(o, key='rfd4-effort-'+task)
         p['nsteps']=render_sampling_steps(60, key='rfd4-steps-'+task)
         if task!='rna_design' and not folding and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
-        o['deterministic']=st.checkbox('Deterministic Sampling',key='rfd4-deterministic-'+task)
-        o['backbone_noise']=st.number_input('Backbone Noise',.01,1.5,1.,key='rfd4-bbnoise-'+task)
-        o['latent_noise']=st.number_input('Latent Noise',.01,5.,1.,key='rfd4-latnoise-'+task)
         p['seed']=render_seed(None, key='rfd4-seed-'+task)
-        for name,default,minimum in [('backbone_tsr_k',16.,1.),('backbone_tsr_sigma',3.,.01),('latent_tsr_k',4.,1.),('latent_tsr_sigma',12.,.01)]:
-            label=name.replace('_',' ').title().replace('Tsr','TSR').replace(' K',' k')
-            o[name]=st.number_input(label,min_value=minimum,value=default,key='rfd4-'+name+'-'+task)
+        o.update(render_sampler_settings(o, key='rfd4', suffix='-'+task))
         if task not in ('rna_design','custom_conditions') and not folding:
             o['exclude_amino_acids']=st.multiselect('Exclude Amino Acids',list('ACDEFGHIKLMNPQRSTVWY'),key='rfd4-exclude-'+task)
         if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):
@@ -329,7 +317,8 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
     if not cuda and task in ('protein_binder','small_molecule_binder'):
         o['energy']=st.checkbox('Score Interface Energy',key='rfd4-energy-'+task)
     if not cuda and task not in ('antibody','tcr','rna_design','score_structures') and not folding:o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
-    if not cuda and task!='score_structures':o['save_trajectory']=st.checkbox('Save Trajectory',key='rfd4-trajectory-'+task)
+    if not cuda and task!='score_structures':
+        o['save_trajectory']=render_save_trajectory(o, key='rfd4-trajectory-'+task)
     if o.get('refold') or o.get('apo') or o.get('reward_search')=='Best by refolding':
         from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
         engines=compatible_engines(design_type)

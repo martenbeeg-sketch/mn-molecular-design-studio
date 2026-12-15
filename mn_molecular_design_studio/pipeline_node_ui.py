@@ -819,6 +819,13 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.container(border=True):
             st.markdown("**Native campaign settings**")
             shared.update(render_native_settings(values, key=key + "-binderscope"))
+    elif tile.workflow == "design.rfpeptides":
+        from mn_molecular_design_studio.rfpeptides_ui import render_binder_length, render_sampling
+
+        shared["binder_length"] = render_binder_length(
+            str(values.get("binder_length", "12-18")), key=key + "-binder-length",
+        ).strip() or None
+        shared.update(render_sampling(values, key=key))
     if tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.tmol_ui import render_pipeline_inputs
 
@@ -928,6 +935,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 values.pop(name, None)
             managed.update(motif_inputs)
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
+    if tile.workflow in {"design.rfantibody", "design.rfantibody_mimosa"}:
+        from mn_molecular_design_studio import rfantibody_ui
+
+        shared["number_of_designs"] = rfantibody_ui.render_design_count(
+            values.get("number_of_designs", 1), key=key + "-count",
+        )
+        with st.expander("Sequence design and prediction"):
+            shared.update(rfantibody_ui.render_sequence_settings(values, key=key))
+            shared.update(rfantibody_ui.render_prediction_settings(values, key=key))
+        if not shared["omit_aas"].strip():
+            shared["omit_aas"] = None
     if tile.workflow == "design.rfdiffusion3":
         from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
 
@@ -1663,6 +1681,22 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["ranking_metric"] = _render_field(ranking_field, values, key)
             with columns[1]:
                 values["exclude_native_rejected"] = _render_field(exclude_field, values, key)
+        elif kind == "abmpnn":
+            from mn_molecular_design_studio import mpnn_ui
+
+            _render_connection_card(node, graph)
+            cdr_fields = {f"CDR{number}": f"redesign_cdr{number}" for number in range(1, 4)}
+            with st.container(border=True):
+                values["sequences"] = mpnn_ui.render_sequence_count(values["sequences"], key=key + "-field-count")
+                selected = mpnn_ui.render_cdr_regions(
+                    [region for region, field in cdr_fields.items() if values[field]],
+                    key=key + "-field-cdr-regions",
+                )
+                values.update({field: region in selected for region, field in cdr_fields.items()})
+            with st.expander("View Optional Settings"):
+                values["sampling_temp"] = mpnn_ui.render_temperature(values["sampling_temp"], key=key + "-field-temperature")
+                values["omit_aas"] = mpnn_ui.render_amino_acid_omissions(values["omit_aas"], key=key + "-field-omit")
+                values["seed"] = mpnn_ui.render_sequence_seed(values["seed"], key=key + "-field-seed") or 0
         elif kind in {"ligandmpnn", "foundry_mpnn"}:
             from mn_molecular_design_studio.mpnn_ui import render_inputs
             _render_connection_card(node, graph)
@@ -1881,7 +1915,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 from mn_molecular_design_studio import rfd4_settings_ui
 
                 fields = {field["name"]: field for field in spec["fields"]}
-                sampling_fields = {"num_designs", "nsteps", "seed"}
+                sampling_fields = {"num_designs", "nsteps", "seed", "sampling_options"}
                 primary = [field for field in primary if field["name"] not in sampling_fields]
                 optional = [field for field in optional if field["name"] not in sampling_fields]
                 with st.container(border=True):
@@ -1898,6 +1932,24 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         values["seed"] = rfd4_settings_ui.render_seed(
                             int(values["seed"]), key=key + "-seed", maximum=fields["seed"]["max"],
                         )
+                if kind in RFD4_FOLDING_NODES:
+                    from mn_molecular_design_studio.rfd4_proteina_input import folding_sampling_overrides
+
+                    cuda = kind == "rfd4_fold_cuda"
+                    initial = values["sampling_options"]
+                    with st.expander("Advanced sampling"):
+                        sampling = {"sampling_effort": rfd4_settings_ui.render_sampling_effort(initial, key=key + "-effort")}
+                        sampling.update(rfd4_settings_ui.render_sampler_settings(initial, key=key))
+                        if not cuda:
+                            sampling["save_trajectory"] = rfd4_settings_ui.render_save_trajectory(initial, key=key + "-trajectory")
+                    values["sampling_options"] = folding_sampling_overrides(sampling, cuda=cuda)
+            if kind == "rfdiffusion_beta_pairing":
+                from mn_molecular_design_studio.rfdiffusion_beta_pairing_ui import (
+                    render_backbone_sampling, render_optional_sampling,
+                )
+
+                primary = [f for f in primary if f["name"] not in {"binder_length", "binder_strand_length", "num_designs"}]
+                optional = [f for f in optional if f["name"] not in {"timesteps", "systematic_sampling", "seed"}]
             if primary:
                 with st.container(border=True):
                     st.markdown("**Design settings**" if spec["category"].startswith("Design") else "**Prediction settings**" if spec["category"]=="Structure prediction" else "**Step settings**")
@@ -1905,6 +1957,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     for index, field in enumerate(primary):
                         with columns[index % 2]:
                             values[field["name"]] = _render_field(field, values, key)
+            if kind == "rfdiffusion_beta_pairing":
+                with st.container(border=True):
+                    values.update(render_backbone_sampling(values, key=key))
+                with st.expander("Optional settings"):
+                    values.update(render_optional_sampling(values, key=key))
             if optional:
                 with st.expander("Optional settings", expanded=False):
                     if kind == "kejia_idr":

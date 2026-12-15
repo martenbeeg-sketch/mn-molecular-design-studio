@@ -624,6 +624,11 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         p["target_structure"]=p.get("target_structure") or target.get("target_pdb") or None
         p["job_name"]=name
         if kind in RFD4_FOLDING_NODES:
+            from mn_molecular_design_studio.rfd4_proteina_input import folding_sampling_overrides
+
+            sampling = folding_sampling_overrides(p.pop("sampling_options", {}), cuda=kind == "rfd4_fold_cuda")
+            if sampling:
+                p["options"] = sampling
             if source.get("molecule_task"):
                 task=source["molecule_task"]
                 if any(task.get(k) for k in ("dna_sequences","rna_sequences","ligand_smiles","ligand_ccd_codes")):

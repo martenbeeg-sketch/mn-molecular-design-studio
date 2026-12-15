@@ -490,13 +490,41 @@ SCORE_DESIGN_TYPES = {
     'unconditional', 'protein_binder', 'nanobody', 'antibody', 'tcr',
     'motif_scaffolding', 'enzyme', 'small_molecule_binder', 'dna_binder',
 }
+SAMPLING_EFFORTS = ("Fast", "Balanced", "Thorough")
+SAMPLING_RANGES = {
+    "backbone_noise": (1., .01, 1.5),
+    "latent_noise": (1., .01, 5.),
+    "backbone_tsr_k": (16., 1., 1000.),
+    "backbone_tsr_sigma": (3., .01, 1000.),
+    "latent_tsr_k": (4., 1., 1000.),
+    "latent_tsr_sigma": (12., .01, 1000.),
+}
+FOLDING_SAMPLING_DEFAULTS = {
+    "sampling_effort": "Balanced",
+    "deterministic": False,
+    **{name: default for name, (default, _, _) in SAMPLING_RANGES.items()},
+    "save_trajectory": False,
+}
+
+
+def folding_sampling_overrides(options, *, cuda):
+    """Keep only prediction sampling overrides; the graph supplies input lineage separately."""
+    if not isinstance(options, dict):
+        raise ValueError("RFD4 prediction sampling settings must be an object.")
+    allowed = FOLDING_SAMPLING_DEFAULTS.keys() - ({"save_trajectory"} if cuda else set())
+    if options.keys() - allowed:
+        raise ValueError("Unsupported RFD4 prediction sampling setting.")
+    if any(value is None for value in options.values()):
+        raise ValueError("RFD4 prediction sampling settings must have values.")
+    validate_options({"options": options})
+    return {name: value for name, value in options.items() if value != FOLDING_SAMPLING_DEFAULTS[name]}
 
 
 def validate_options(p):
     o = p.get('options') or {}
     if not isinstance(o,dict): raise ValueError('RFD4 options must be an object.')
     for key, choices, default in (
-        ('sampling_effort',['Fast','Balanced','Thorough'],'Balanced'),
+        ('sampling_effort',SAMPLING_EFFORTS,FOLDING_SAMPLING_DEFAULTS["sampling_effort"]),
         ('reward_search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off'),
         ('operation',list(OPERATIONS),'diversify'),
         ('nanobody_framework',FRAMEWORKS,'Vobarilizumab'),
@@ -509,8 +537,7 @@ def validate_options(p):
     ):
         if o.get(key,default) not in choices: raise ValueError(f'Invalid {key}.')
     for key,default,low,high in (
-        ('backbone_noise',1.,.01,1.5),('latent_noise',1.,.01,5.),('backbone_tsr_k',16.,1.,1000.),
-        ('backbone_tsr_sigma',3.,.01,1000.),('latent_tsr_k',4.,1.,1000.),('latent_tsr_sigma',12.,.01,1000.),
+        *((name, *bounds) for name, bounds in SAMPLING_RANGES.items()),
         ('noise_fraction',.3,.05,1.),('interface_error_limit',None,.1,30.),('binder_rmsd_limit',None,.1,30.),
         ('refold_backbone_rmsd_limit',None,.1,30.),('motif_rmsd_limit',None,.1,30.),
         ('backbone_level',.8,.01,.99),('sequence_level',.8,.01,.99),('redesign_shell',None,1.,30.),

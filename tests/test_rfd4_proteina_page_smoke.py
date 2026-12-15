@@ -173,6 +173,12 @@ st.session_state["values"] = render_node_form(
     app.number_input(key="tool-nsteps").set_value(100).run()
     assert not app.exception
     assert app.session_state["values"]["nsteps"] == 100
+    if kind in {"rfd4_fold", "rfd4_fold_cuda"}:
+        assert app.session_state["values"]["sampling_options"] == {}
+        assert any(widget.key == "tool-trajectory" for widget in app.checkbox) == (kind == "rfd4_fold")
+        app.checkbox(key="tool-deterministic").check().run()
+        assert not app.exception
+        assert app.session_state["values"]["sampling_options"] == {"deterministic": True}
 
 
 def test_load_example_button_populates_page_inputs(tmp_path):

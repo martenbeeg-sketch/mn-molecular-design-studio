@@ -72,6 +72,41 @@ def test_folding_node_rejects_molecules_it_cannot_fold():
         node_request('rfd4_fold',defaults('rfd4_fold'),{'molecule_task':{'dna_sequences':'ACGT'}},'fold')
 
 
+@pytest.mark.parametrize(("kind", "lineage_key"), [
+    ("rfd4_fold", "source_candidates"),
+    ("rfd4_fold_cuda", "source_candidates_by_input"),
+])
+def test_folding_sampling_keeps_legacy_defaults_and_connected_lineage(kind, lineage_key, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline
+    from mn_molecular_design_studio import design_validation
+
+    graph = {"id": "a" * 32, "nodes": [{"id": "fold", "data": {"kind": kind, "params": {}}}], "edges": []}
+    old = pipeline_graph.clean_graph(graph)["nodes"][0]["data"]["params"]
+    assert "sampling_options" not in old
+    assert "options" not in node_request(kind, old, {}, "Fold")["parameters"]
+    settings = graph["nodes"][0]["data"]["params"]
+    settings["sampling_options"] = {"deterministic": True, "sampling_effort": "Balanced"}
+    updated = pipeline_graph.clean_graph(graph)["nodes"][0]["data"]["params"]
+    assert updated["sampling_options"] == {"deterministic": True}
+
+    monkeypatch.setattr(graph_pipeline, "_absolute_candidates", lambda _: [{"candidate_id": "parent"}])
+    monkeypatch.setattr(design_validation, "candidate_description", lambda *_: {"structure_path": "/test/example.cif"})
+    monkeypatch.setattr(graph_pipeline, "_path", Path)
+    request = node_request(kind, updated, {"candidates_jsonl": "/test/candidates.jsonl", "run_dir": "/test"}, "Fold")
+    options = request["parameters"]["options"]
+    assert options["deterministic"] is True
+    lineage = options[lineage_key]
+    parent = lineage[0] if isinstance(lineage, list) else lineage["example.cif"]
+    assert parent["candidate_id"] == "parent"
+    assert request["parameters"]["input_files"] == ["/test/example.cif"]
+
+
+@pytest.mark.parametrize("options", [{"operation": "diversify"}, {"save_trajectory": True}, {"backbone_noise": None}])
+def test_cuda_folding_node_rejects_unsupported_sampling_settings(options):
+    with pytest.raises(ValueError, match="RFD4 prediction sampling"):
+        node_request("rfd4_fold_cuda", {"sampling_options": options}, {}, "Fold")
+
+
 def test_task_compatible_engine_choices():
     from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
     assert 'boltz2' in compatible_engines('protein_binder')
@@ -120,7 +155,7 @@ def test_native_fold_preserves_parent_chain_roles(tmp_path):
 
 
 def test_clicking_selected_pill_keeps_its_choice(monkeypatch):
-    from mn_molecular_design_studio import rfd4_proteina_ui as ui
+    from mn_molecular_design_studio import rfd4_settings_ui as ui
     state={'task':'nanobody'};monkeypatch.setattr(ui.st,'session_state',state)
     ui._retain_pill_choice('task','protein_binder')
     state['task']=None

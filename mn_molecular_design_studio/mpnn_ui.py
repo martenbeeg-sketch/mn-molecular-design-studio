@@ -122,6 +122,33 @@ def _structure_fields(p, prefix, owner, *, single_chain=False, allow_non_protein
     return p, None if chosen else "Choose at least one designed chain."
 
 
+def render_sequence_count(initial, *, key):
+    return st.number_input("Number of Sequences", min_value=1, max_value=10000, value=int(initial), key=key,
+                           help="Number of sequences generated for each input backbone.")
+
+
+def render_cdr_regions(initial, *, key):
+    return st.multiselect(
+        "CDR regions to redesign", ["CDR1", "CDR2", "CDR3"], default=initial, key=key,
+        help="SAbR identifies these loops using IMGT numbering. Antibody framework and unselected CDRs remain fixed.",
+    )
+
+
+def render_temperature(initial, *, key, help_text=None):
+    return st.number_input("Temperature", min_value=.000001, max_value=1., value=float(initial), step=.05,
+                           format="%.4f", key=key, help=help_text)
+
+
+def render_amino_acid_omissions(initial, *, key):
+    return st.text_input("Amino Acids to Omit", value=initial, key=key,
+                         help="Default C avoids new cysteines. Use 'empty' to omit none.")
+
+
+def render_sequence_seed(initial, *, key):
+    return st.number_input("Seed", min_value=1, max_value=4294967295, value=int(initial) if initial else None,
+                           step=1, key=key, placeholder="Random seed", help="Leave blank to draw a random seed.")
+
+
 def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn_only=False):
     p = inputs.defaults() | copy.deepcopy(initial or {})
     if abmpnn_only:
@@ -141,17 +168,12 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn
             p["designed_residues"] = st.text_input("Designed Residues", value=p["designed_residues"], key=prefix + "-field-residues", placeholder="All designed-chain residues, or e.g. B26-32 B52-56")
         else:
             st.caption("SAbR will determine the selected CDR residue positions for each candidate.")
-    p["num_seq_per_target"] = int(st.number_input("Number of Sequences", min_value=1, max_value=10000, value=int(p["num_seq_per_target"]), key=prefix + "-field-count",
-        help="Number of sequences generated for each input backbone."))
+    p["num_seq_per_target"] = render_sequence_count(p["num_seq_per_target"], key=prefix + "-field-count")
     if abmpnn_only:
         model = "ab_mpnn"
         p["model_type"] = model
-        p["cdr_regions"] = st.multiselect(
-            "CDR regions to redesign", ["CDR1", "CDR2", "CDR3"],
-            default=p.get("cdr_regions") or ["CDR1", "CDR2", "CDR3"],
-            key=prefix + "-field-cdr-regions",
-            help="SAbR identifies these loops using IMGT numbering. Antibody framework and unselected CDRs remain fixed.",
-        )
+        p["cdr_regions"] = render_cdr_regions(p.get("cdr_regions") or ["CDR1", "CDR2", "CDR3"],
+                                              key=prefix + "-field-cdr-regions")
         p["sabr_chain_type"] = "auto"
         p["sabr_mode"] = "sabr"
         p["sabr_noise_level"] = 0.0
@@ -190,8 +212,10 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn
         p["verify_sequences"] = st.selectbox("Verify Sequences", [False, True], format_func=lambda v: "ESMFold · each designed chain" if v else "None",
             index=int(p.get("verify_sequences", False)), key=prefix + "-field-verify", help="Optionally queue structure verification after sequence design. Other folding engines can be connected on the pipeline canvas.")
     with st.expander("View Optional Settings", expanded=st.session_state.get(prefix + "-show-settings", False)):
-        p["sampling_temp"] = float(st.number_input("Temperature", min_value=.000001, max_value=1., value=float(p["sampling_temp"]), step=.05, format="%.4f", key=prefix + "-field-temperature",
-            help="Suggested values: 0.1, 0.15, 0.2, 0.25, 0.3. Higher values give more sequence diversity."))
+        p["sampling_temp"] = render_temperature(
+            p["sampling_temp"], key=prefix + "-field-temperature",
+            help_text="Suggested values: 0.1, 0.15, 0.2, 0.25, 0.3. Higher values give more sequence diversity.",
+        )
         levels = inputs.MODELS[model]["noise"]
         if levels:
             current = p["noise_level"] if p["noise_level"] in levels else inputs.MODELS[model]["default"]
@@ -199,8 +223,8 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn
                 help="Select the checkpoint trained with this backbone noise. This does not add noise to your input coordinates.")
         else:
             p["noise_level"] = None
-        p["omit_aas"] = st.text_input("Amino Acids to Omit", value=p["omit_aas"], key=prefix + "-field-omit", help="Default C avoids new cysteines. Use 'empty' to omit none.")
-        p["seed"] = st.number_input("Seed", min_value=1, max_value=4294967295, value=p["seed"] or None, step=1, key=prefix + "-field-seed", placeholder="Random seed", help="Leave blank to draw a random seed.")
+        p["omit_aas"] = render_amino_acid_omissions(p["omit_aas"], key=prefix + "-field-omit")
+        p["seed"] = render_sequence_seed(p["seed"], key=prefix + "-field-seed")
         p["bias_aa"] = st.text_area("Bias AA", value=p["bias_aa"], placeholder="W:3.0,P:3.0,C:3.0,A:-3.0", key=prefix + "-field-bias")
         for field, label, hint in [("bias_aa_per_residue", "Bias AA per Residue", '{"A12": {"G": -0.3, "P": 2.0}}'), ("omit_aa_per_residue", "Omit AA per Residue", '{"A12": "CP", "A13": "CW"}')]:
             raw = p[field]

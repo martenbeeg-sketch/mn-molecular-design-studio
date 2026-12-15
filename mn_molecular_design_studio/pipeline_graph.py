@@ -18,7 +18,7 @@ from mn_molecular_design_studio.binder_pipeline import (
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
-    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
+    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, folding_sampling_overrides,
 )
 from mn_molecular_design_studio.workflow_modes import MODES, capability as workflow_capability
 from mn_molecular_design_studio.docking_preparation_protocols import (
@@ -142,7 +142,8 @@ NODE_CATALOG = {
         field("nsteps", "Sampling steps", 60, minimum=60, maximum=120, section="basic"), field("seed", "Random seed (0 = random)", 0, minimum=0, maximum=4294967295, section="basic")], formats=("cif",)),
     "rfd4_fold": _spec("rfd4_fold", "RFD4-Proteina Structure Prediction", "Structure prediction", "Fold supplied protein sequences or connected generated structures using RFD4 itself.", accepts=["sequence","prediction","target","molecule_task"], output="prediction", workflow="refolding.rfd4_proteina", fields=[
         field("protein_sequences", "Protein sequence(s) / FASTA", "", kind="text"), field("target_structure", "Input structure", "", kind="text"),
-        field("num_designs", "Predictions per input", 1, minimum=1, maximum=1000),field("nsteps", "Sampling steps",60,minimum=60,maximum=120),SEED], formats=("cif",)),
+        field("num_designs", "Predictions per input", 1, minimum=1, maximum=1000),field("nsteps", "Sampling steps",60,minimum=60,maximum=120),SEED,
+        field("sampling_options", "Advanced sampling", {}, kind="object")], formats=("cif",)),
     "rfd3": _spec("rfd3", "RFdiffusion3", "Design engine", "Generate backbones only; sequence design and refolding are separate nodes.", accepts=["target"], workflow="design.rfdiffusion3", fields=[COUNT, LENGTH, STEPS, SEED], formats=("cif",)),
     "rfdiffusion": _spec("rfdiffusion", "RFdiffusion", "Design engine", "Generate binder backbones without running the bundled downstream pipeline.", accepts=["target"], workflow="design.rfdiffusion_classic", fields=[COUNT, LENGTH, STEPS], formats=("pdb",)),
     "genie3": _spec("genie3", "Genie3", "Design engine", "Generation only; connect sequence design and prediction nodes.", accepts=["target"], workflow="design.genie3", fields=[COUNT, LENGTH, SEED], formats=("pdb",)),
@@ -1981,6 +1982,10 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             bindcraft2_native_overrides(params)
         if kind in {"rfd4_full", "rfd4_engine"}:
             rfd4_node_options(kind, params["options_json"])
+        if kind in RFD4_FOLDING_NODES:
+            sampling = folding_sampling_overrides(params.pop("sampling_options"), cuda=kind == "rfd4_fold_cuda")
+            if sampling:
+                params["sampling_options"] = sampling
         pos = node.get("position") or {}
         position = {axis: float(pos.get(axis, 0)) for axis in ("x", "y")}
         if not all(math.isfinite(v) and abs(v) < 1e7 for v in position.values()):

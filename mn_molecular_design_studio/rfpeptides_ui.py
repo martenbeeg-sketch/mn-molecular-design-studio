@@ -20,6 +20,29 @@ from mn_molecular_design_studio.target_editor import _target_widget_keys, render
 EXAMPLE_TARGET = Path(__file__).resolve().parent / "resources" / "rfpeptides" / "7zkr_GABARAP.pdb"
 
 
+def render_binder_length(initial="12-18", *, key):
+    return st.text_input(
+        "Binder Length", initial, key=key,
+        help="Length of the cyclic peptide region to design. Enter one length or a range sampled uniformly, such as 12-18.",
+    )
+
+
+def render_sampling(initial, *, key, count_card_key=None):
+    with st.container(key=count_card_key, border=True):
+        st.markdown("**Number of designs**")
+        count = st.number_input(
+            "Number of Designs", min_value=1, max_value=100000, value=initial.get("number_of_designs", 1), step=1,
+            key=key + "-count", help="Total number of cyclic peptide backbone designs to generate.",
+        )
+        st.caption("Range: [1, 100000]")
+    with st.expander("View Optional Settings", expanded=False):
+        diffusion_steps = st.number_input(
+            "Diffusion Steps", min_value=1, max_value=200, value=initial.get("diffusion_steps", 50), step=1,
+            key=key + "-diffusion-steps", help="Number of RFdiffusion denoising steps (T). The default 50 matches the RFpeptides paper.",
+        )
+    return {"number_of_designs": count, "diffusion_steps": diffusion_steps}
+
+
 def _load_example_inputs(owner_id: str) -> None:
     destination = user_input_root(owner_id) / "rfpeptides" / "7zkr_GABARAP.pdb"
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -86,11 +109,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         if source.path:
             length_value: dict[str, str] = {}
 
-            def render_binder_length(_target) -> None:
-                length_value["value"] = st.text_input(
-                    "Binder Length", "12-18", key="rfpeptides-binder-length",
-                    help="Length of the cyclic peptide region to design. Enter one length or a range sampled uniformly, such as 12-18.",
-                )
+            def binder_length_before_residues(_target) -> None:
+                length_value["value"] = render_binder_length(key="rfpeptides-binder-length")
 
             target = render_target_editor(
                 source, key_prefix="rfpeptides-target-editor", label="Target",
@@ -98,16 +118,13 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
                 residue_selection_caption="Select target residues that the cyclic peptide should contact. Choose residues in the MolView structure or enter chain IDs and residue numbers.",
                 residue_selection_input_label="Hotspots", allow_trimming=False,
                 show_structure_tools=False, viewer_height=480,
-                before_residue_selection=render_binder_length,
+                before_residue_selection=binder_length_before_residues,
             )
             target_chains, hotspots = target.chains, target.hotspots
             target_file = target.design_path or source.path
             binder_length = length_value.get("value", "12-18")
         else:
-            binder_length = st.text_input(
-                "Binder Length", "12-18", key="rfpeptides-binder-length",
-                help="Length of the cyclic peptide region to design. Enter one length or a range sampled uniformly, such as 12-18.",
-            )
+            binder_length = render_binder_length(key="rfpeptides-binder-length")
             st.markdown("#### Target Chains")
             st.caption("Load a PDB or CIF structure to select target chains.")
             st.markdown("#### Hotspots")
@@ -123,18 +140,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         "cpu_cores": 4,
         "gpu_device": "0",
     }
-    with st.container(key="rfp-count-card", border=True):
-        st.markdown("**Number of designs**")
-        settings["number_of_designs"] = int(st.number_input(
-            "Number of Designs", min_value=1, max_value=100000, value=1, step=1,
-            key="rfpeptides-count", help="Total number of cyclic peptide backbone designs to generate.",
-        ))
-        st.caption("Range: [1, 100000]")
-    with st.expander("View Optional Settings", expanded=False):
-        settings["diffusion_steps"] = int(st.number_input(
-            "Diffusion Steps", min_value=1, max_value=200, value=50, step=1,
-            key="rfpeptides-diffusion-steps", help="Number of RFdiffusion denoising steps (T). The default 50 matches the RFpeptides paper.",
-        ))
+    settings.update(render_sampling(settings, key="rfpeptides", count_card_key="rfp-count-card"))
 
     st.info("Running with Rosetta disabled. This tool returns cyclic peptide backbones; sequence design is a separate step.")
     try:

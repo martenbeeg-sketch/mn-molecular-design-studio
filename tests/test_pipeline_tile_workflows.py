@@ -104,6 +104,73 @@ st.session_state["parameters"] = node_request(kind, values, source, "Design task
         assert "budget" not in current
 
 
+@pytest.mark.parametrize(("kind", "saved", "widget_key", "setting"), [
+    ("rfdiffusion_beta_pairing", {"timesteps": 43}, "tool-num-designs", "num_designs"),
+    ("tile_design_rfpeptides", {"diffusion_steps": 43}, "tool-count", "number_of_designs"),
+    ("tile_design_rfantibody", {"num_recycles": 2}, "tool-count", "number_of_designs"),
+    ("tile_design_rfantibody_mimosa", {"mimosa_condition": "unconstrained", "num_recycles": 2}, "tool-count", "number_of_designs"),
+])
+def test_shared_tile_sampling_applies_with_connected_target(kind, saved, widget_key, setting):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+kind = {kind!r}
+target_params = {{"target_pdb": "/test/example.pdb", "target_chains": ["A"]}}
+target = {{"id": "target", "data": {{"kind": "target", "label": "Target", "params": target_params}}}}
+settings = {saved!r}
+is_tile = kind.startswith("tile_")
+node = {{"id": "tool", "data": {{"kind": kind, "label": "Design",
+                                  "params": {{"workflow_parameters": settings}} if is_tile else settings}}}}
+edges = [{{"source": "target", "target": "tool", "targetHandle": "target" if is_tile else "in"}}]
+values, _, action, _ = render_node_form(node, {{"nodes": [target, node], "edges": edges}},
+                                       key="tool", render_input=None, owner_id="qa")
+if action == "apply":
+    source = {{"target": target_params}}
+    if is_tile:
+        source = {{"workflow_inputs": {{"target": source}}}}
+    st.session_state["request"] = node_request(kind, values, source, "Design")["parameters"]
+""").run()
+    assert not app.exception
+    app.number_input(key=widget_key).set_value(7)
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    request = app.session_state["request"]
+    assert request[setting] == 7
+    assert request["target_pdb"] == "/test/example.pdb"
+    assert all(request[name] == value for name, value in saved.items())
+
+
+def test_abmpnn_shared_cdr_picker_preserves_saved_canvas_flags():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "tool", "data": {"kind": "abmpnn", "label": "AbMPNN", "params": {
+    "redesign_cdr1": False, "redesign_cdr2": True, "redesign_cdr3": False, "sequences": 2, "seed": 17,
+}}}
+values, _, action, _ = render_node_form(node, {"nodes": [node], "edges": []},
+                                       key="tool", render_input=None, owner_id="qa")
+if action == "apply":
+    st.session_state["settings"] = values
+""").run()
+    assert not app.exception
+    picker = app.multiselect(key="tool-field-cdr-regions")
+    assert picker.value == ["CDR2"]
+    picker.set_value(["CDR1", "CDR3"])
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    settings = app.session_state["settings"]
+    assert (settings["redesign_cdr1"], settings["redesign_cdr2"], settings["redesign_cdr3"]) == (True, False, True)
+    assert settings["sequences"] == 2
+    assert settings["seed"] == 17
+
+
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():
     from mn_molecular_design_studio.pipeline_graph import capability_contract
 

@@ -20,6 +20,36 @@ from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths impor
 from mn_molecular_design_studio.target_editor import _target_widget_keys, render_target_editor, render_target_source
 
 
+def render_backbone_sampling(initial, *, key, strand_length_help=None):
+    st.markdown("**Backbone sampling**")
+    lengths, count = st.columns(2)
+    with lengths:
+        binder_length = st.number_input("Binder length", 30, 500, int(initial.get("binder_length", 65)),
+                                        key=key + "-binder-length")
+        strand_length = st.number_input("Designed β-strand length", 3, 40, int(initial.get("binder_strand_length", 6)),
+                                        key=key + "-strand-length", help=strand_length_help)
+    with count:
+        num_designs = st.number_input("Number of backbones", 1, 10000, int(initial.get("num_designs", 10)),
+                                      key=key + "-num-designs")
+    return {"binder_length": binder_length, "binder_strand_length": strand_length, "num_designs": num_designs}
+
+
+def render_optional_sampling(initial, *, key, include_compute=False):
+    settings = {}
+    left, right = st.columns(2)
+    with left:
+        settings["timesteps"] = st.number_input("Diffusion timesteps", 1, 200, int(initial.get("timesteps", 50)),
+                                                key=key + "-timesteps")
+        settings["systematic_sampling"] = st.checkbox("Systematic register sampling",
+                                                      value=initial.get("systematic_sampling", False), key=key + "-systematic")
+    with right:
+        settings["seed"] = st.number_input("Random seed (0 = random)", 0, 2147483647, int(initial.get("seed", 0)),
+                                           key=key + "-seed")
+        if include_compute:
+            settings["cpu_cores"] = st.number_input("CPU cores for tensor generation", 1, 256, int(initial.get("cpu_cores", 4)),
+                                                    key=key + "-cpus")
+    return settings
+
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     with st.container(key="beta-pairing-surface"):
@@ -99,23 +129,14 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                 error = str(exc)
 
         with st.container(border=True):
-            st.markdown("**Backbone sampling**")
-            col1, col2 = st.columns(2)
-            with col1:
-                binder_length = int(st.number_input("Binder length", 30, 500, 65, key="beta-pairing-binder-length"))
-                binder_strand_length = int(st.number_input("Designed β-strand length", 3, 40, 6, key="beta-pairing-strand-length", help="The paper’s ALK2 example conditions a six-residue binder β-strand."))
-            with col2:
-                num_designs = int(st.number_input("Number of backbones", 1, 10000, 10, key="beta-pairing-num-designs"))
+            sampling = render_backbone_sampling(
+                {}, key="beta-pairing",
+                strand_length_help="The paper’s ALK2 example conditions a six-residue binder β-strand.",
+            )
             st.caption("The sampler selects RFdiffusion’s Complex_Fold_base checkpoint, which is trained for secondary-structure and block-adjacency conditioning. The tensor script enumerates all non-overlapping binder-strand placements. Random mode samples across those registers; systematic mode walks them in order. Set the backbone count to at least the register count to cover every register once.")
 
         with st.expander("Optional settings"):
-            col1, col2 = st.columns(2)
-            with col1:
-                timesteps = int(st.number_input("Diffusion timesteps", 1, 200, 50, key="beta-pairing-timesteps"))
-                systematic = st.checkbox("Systematic register sampling", value=False, key="beta-pairing-systematic")
-            with col2:
-                seed = int(st.number_input("Random seed (0 = random)", 0, 2147483647, 0, key="beta-pairing-seed"))
-                cpu_cores = int(st.number_input("CPU cores for tensor generation", 1, 256, 4, key="beta-pairing-cpus"))
+            sampling.update(render_optional_sampling({}, key="beta-pairing", include_compute=True))
 
         if error:
             st.error(error)
@@ -125,13 +146,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                 "target_pdb": str(selected.design_path or source.path),
                 "target_chain": selected.chains[0],
                 "target_beta_strands": selected.hotspots,
-                "binder_length": binder_length,
-                "binder_strand_length": binder_strand_length,
-                "num_designs": num_designs,
-                "timesteps": timesteps,
-                "systematic_sampling": systematic,
-                "seed": seed,
-                "cpu_cores": cpu_cores,
+                **sampling,
                 "gpu_device": "0",
                 "job_name": job_name or "rfdiffusion-beta-pairing",
             }
