@@ -1,4 +1,4 @@
-"""Molecular inputs and Amber settings for MD steps on the pipeline canvas."""
+"""Molecular inputs and shared settings for Studio MD workflows."""
 
 import hashlib
 
@@ -15,6 +15,64 @@ from mn_molecular_design_studio.md_settings import (
 from mn_molecular_design_studio.runtime import reference_root
 
 MOLECULAR_INPUT_FIELDS = {"complex_pdb", "ligand_sdf", "ligand_key"}
+
+
+def render_simulation_options(initial, *, key, include_solvent=True, widget_keys=None):
+    """Render production settings and, when needed, the solvent preparation inputs."""
+    fields = ("production_ns", "replicas", "timestep_fs", "temperature", "pressure", "seed",
+              "hydrogen_mass_repartitioning", "padding_nm", "ionic_strength")
+    keys = {field: f"{key}-{field}" for field in fields}
+    keys.update(widget_keys or {})
+    widget_options = {"persist_state": "session"} if widget_keys else {}
+    production, replicas, integration = st.columns(3)
+    duration = production.number_input(
+        "Production duration (ns)", min_value=0.001, max_value=1000.0, value=float(initial.get("production_ns", 1.0)),
+        step=0.1, key=keys["production_ns"], help="Time simulated in each replica after equilibration.", **widget_options,
+    )
+    count = replicas.number_input(
+        "Replicas", min_value=1, max_value=16, value=int(initial.get("replica_count", 1)), step=1,
+        key=keys["replicas"], help="Replicas share one prepared system and one Results entry.", **widget_options,
+    )
+    timesteps = [2.0, 4.0]
+    saved_timestep = initial.get("timestep_fs", 2.0)
+    timestep = integration.selectbox(
+        "Timestep (fs)", timesteps, index=timesteps.index(saved_timestep) if saved_timestep in timesteps else None,
+        key=keys["timestep_fs"], **widget_options,
+    )
+    columns = st.columns(3)
+    temperature = columns[0].number_input(
+        "Temperature (K)", min_value=200.0, max_value=400.0, value=float(initial.get("temperature", 300.0)),
+        step=1.0, key=keys["temperature"], **widget_options,
+    )
+    pressure = columns[1].number_input(
+        "Pressure (bar)", min_value=0.1, max_value=20.0, value=float(initial.get("pressure", 1.0)),
+        step=0.1, key=keys["pressure"], **widget_options,
+    )
+    seed = columns[2].number_input(
+        "Random seed", min_value=1, max_value=2_147_483_646, value=int(initial.get("seed", 42)),
+        step=1, key=keys["seed"], **widget_options,
+    )
+    hmr = st.checkbox(
+        "Hydrogen-mass repartitioning for 4 fs", value=initial.get("hydrogen_mass_repartitioning", True),
+        disabled=timestep != 4.0, key=keys["hydrogen_mass_repartitioning"], **widget_options,
+    )
+    values = {"production_ns": duration, "replica_count": count, "timestep_fs": timestep,
+              "temperature": temperature, "pressure": pressure, "seed": seed, "hydrogen_mass_repartitioning": hmr}
+    if include_solvent:
+        padding, salt = st.columns(2)
+        values["padding_nm"] = padding.number_input(
+            "Solvent padding (nm)", min_value=0.6, max_value=3.0, value=float(initial.get("padding_nm", 1.0)),
+            step=0.1, key=keys["padding_nm"], **widget_options,
+        )
+        values["ionic_strength"] = salt.number_input(
+            "Ionic strength (M)", min_value=0.0, max_value=2.0, value=float(initial.get("ionic_strength", 0.15)),
+            step=0.05, key=keys["ionic_strength"], **widget_options,
+        )
+    if timestep is None:
+        st.error("Choose a supported production timestep.")
+    elif timestep == 4.0 and not hmr:
+        st.error("A 4 fs timestep requires hydrogen-mass repartitioning.")
+    return values, timestep is not None and (timestep != 4.0 or hmr)
 
 
 def bound_ligand_label(residue):

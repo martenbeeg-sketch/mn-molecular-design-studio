@@ -63,6 +63,26 @@ def test_students_sign_in_separately_and_cannot_read_private_exports(api_data):
     assert client.get("/api/v1/molecules/groups", headers={"Authorization": ""}).status_code == 401
 
 
+@pytest.mark.parametrize("workflow", ["design.bindcraft2", "design.bindcraft2_generator", "design.turbocraft2"])
+def test_bindcraft2_tile_renders_shared_settings_and_its_own_input_form(api_data, workflow):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=20)
+    app.session_state["studio-session-token"] = api_data["student_token"]
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = workflow
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="bindcraft2-modality").value == "binder"
+    assert app.selectbox(key="bindcraft2-target-type").value == "structure"
+    assert app.text_input(key="bindcraft2-binder-length-binder").value
+    generator = workflow == "design.bindcraft2_generator"
+    goal_key = "bindcraft2-generator-max-trajectories" if generator else "bindcraft2-final-designs"
+    assert app.number_input(key=goal_key).value == (10 if generator else 1)
+    assert app.button(key=f"bindcraft2-submit-{int(generator)}").disabled
+
+
 @pytest.mark.parametrize(("workflow", "engine", "prefix", "picker", "setting", "value"), [
     ("ligand.docking.vina", "", "ligand-tool-ligand.docking.vina", "vina-target-dataset",
      "ligand-vina-job-name", "Student docking"),

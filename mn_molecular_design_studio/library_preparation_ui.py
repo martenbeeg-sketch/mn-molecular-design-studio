@@ -13,6 +13,9 @@ from mn_molecular_design_studio.cluster import config as cluster_config
 from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 
+FINGERPRINT_OPTION_NAMES = {"id_column", "name_column", "smiles_column", "selection_mode", "max_records", "sample_seed"}
+
+
 def _worker_choices(owner_id=None):
     from mn_molecular_design_studio.cluster.store import Store
 
@@ -46,6 +49,51 @@ def _worker_choices(owner_id=None):
         by_id[organizer_id] = {"node_id": organizer_id, "name": name, "local": True,
                                "cpu_available": local_limit, "cpu_total": local_limit}
     return sorted(by_id.values(), key=lambda item: (not item["local"], item["name"].casefold()))
+
+
+def render_fingerprint_options(initial, *, key, sdf_only=False):
+    """Edit source columns and row selection in both library setup surfaces."""
+    fields = st.columns(3)
+    id_column = fields[0].text_input(
+        "ID column / SDF property", value=initial.get("id_column", "id"),
+        help="For SDF, leave blank to generate IDs from file and record order.",
+        key=key + "-id",
+    )
+    name_column = fields[1].text_input(
+        "Name column / SDF property (optional)", value=initial.get("name_column", ""),
+        help="Leave blank to use the compound ID as the display name.", key=key + "-name-column",
+    )
+    smiles_column = fields[2].text_input(
+        "SMILES column (blank for SDF)", value=initial.get("smiles_column", "" if sdf_only else "smiles"),
+        help="Required for tables. For SDF, Studio can derive SMILES from the structure.", key=key + "-smiles",
+    )
+    modes = {"first_rows": "First rows (0 = all rows)", "random_sample": "Random sample across all source rows"}
+    mode = st.selectbox(
+        "Record selection", list(modes), index=list(modes).index(initial.get("selection_mode", "first_rows")),
+        format_func=modes.get, key=key + "-selection-mode",
+        help="Random sampling scans the full source and selects rows uniformly without replacement.",
+    )
+    random_sample = mode == "random_sample"
+    records_text = st.text_input(
+        "Random sample size" if random_sample else "Rows to process (0 = all rows)",
+        value=str(initial.get("max_records", 0)), key=key + "-max-records",
+    )
+    seed = initial.get("sample_seed", 42)
+    if random_sample:
+        seed = st.number_input("Random sample seed", min_value=0, max_value=2**31 - 1, value=seed, step=1,
+                               key=key + "-sample-seed", help="The same seed and unchanged source select the same rows.")
+    records = None
+    try:
+        records = int(records_text)
+    except ValueError:
+        pass
+    ready = records is not None and records >= int(random_sample)
+    if not ready:
+        st.error("Enter a positive random sample size." if random_sample else "Enter a whole number of zero or greater.")
+    return {
+        "id_column": id_column.strip(), "name_column": name_column.strip(), "smiles_column": smiles_column.strip(),
+        "selection_mode": mode, "max_records": records, "sample_seed": seed,
+    }, ready
 
 
 def render_setup(schema, *, user, project_selector, submit):
@@ -90,22 +138,9 @@ def render_setup(schema, *, user, project_selector, submit):
         except (OSError, ValueError) as exc:
             st.error(str(exc))
 
-    fields = st.columns(3)
-    id_column = fields[0].text_input(
-        "ID column / SDF property", value=record["id_column"] if record else "id",
-        help="Required for tables. For SDF, use an ID property when available, or leave blank to generate stable IDs from file and record order.",
-        key=prefix + "-id",
-    )
-    name_column = fields[1].text_input(
-        "Name column / SDF property (optional)", value=(record.get("name_column") or "") if record else "",
-        help="Optional display name. Leave blank to use the compound ID as its label.",
-        key=prefix + "-name-column",
-    )
-    smiles_column = fields[2].text_input(
-        "SMILES column (blank for SDF)", value=(record.get("smiles_column") or "") if record else ("" if sdf_only else "smiles"),
-        help="Required for tables. For SDF, leave blank and SMILES are derived from the molecular structure.",
-        key=prefix + "-smiles",
-    )
+    option_defaults = {"id_column": record["id_column"], "name_column": record.get("name_column") or "",
+                       "smiles_column": record.get("smiles_column") or ""} if record else {}
+    options, options_ready = render_fingerprint_options(option_defaults, key=prefix, sdf_only=sdf_only)
     output = st.text_input(
         "External project folder on this organizer",
         help="Choose the library project folder on the organizer. Studio writes the fingerprint Parquet table here and leaves the original library in place.",
@@ -118,35 +153,6 @@ def render_setup(schema, *, user, project_selector, submit):
                                         value=min(limit, parallel_cpu_workers()), key=prefix + "-cpu"))
     worker_nodes = [{"node_id": local_node["node_id"], "cpu_cores": local_workers}]
 
-    selection_mode = st.selectbox(
-        "Record selection", ["first_rows", "random_sample"],
-        format_func=lambda value: "First rows (0 = all rows)" if value == "first_rows"
-        else "Random sample across all source rows",
-        help="Random sampling scans the full source and selects the requested number of rows uniformly without replacement.",
-        key=prefix + "-selection-mode",
-    )
-    max_records_text = st.text_input(
-        "Random sample size" if selection_mode == "random_sample" else "Rows to process (0 = all rows)", value="0",
-        help=("Choose the number of rows to sample from the entire source. The sample is reproducible with the seed below."
-              if selection_mode == "random_sample" else
-              "For a test, enter a smaller positive row count. Zero processes the full source with bounded memory and no fixed compound limit."),
-        key=prefix + "-max-records",
-    ).strip()
-    try:
-        max_records = int(max_records_text)
-        max_records_valid = max_records >= 0
-    except ValueError:
-        max_records = 0
-        max_records_valid = False
-    if not max_records_valid:
-        st.error("Enter a whole number of zero or greater.")
-    sample_seed = int(st.number_input(
-        "Random sample seed", min_value=0, max_value=2**31 - 1, value=42, step=1,
-        help="The same seed and unchanged source select the same random rows.",
-        key=prefix + "-sample-seed",
-    )) if selection_mode == "random_sample" else 42
-    if selection_mode == "random_sample" and max_records == 0:
-        st.error("Set a positive random sample size.")
     ssh_user = "compute"
 
     step_cols = st.columns(3)
@@ -156,17 +162,13 @@ def render_setup(schema, *, user, project_selector, submit):
     st.caption("Valid records are written as Zstandard-compressed Parquet. Fingerprints use feature Morgan radius 2, 1024 bits, feature atom invariants and chirality. CPU processes stream bounded batches; invalid records are written separately. Limited runs retain their selected source rows as Parquet. Random mode makes a reproducible uniform sample across the full source without replacement.")
     st.info("Preparation runs where the source library is stored.")
 
-    ready = bool(project_id and library_name.strip() and paths and (id_column.strip() or sdf_only)
-                 and output.strip() and local_workers and worker_nodes and ssh_user.strip() and max_records_valid
-                 and not (selection_mode == "random_sample" and max_records == 0))
+    ready = bool(project_id and library_name.strip() and paths and (options["id_column"] or sdf_only)
+                 and output.strip() and local_workers and worker_nodes and ssh_user.strip() and options_ready)
     if st.button("Queue fingerprint preparation", type="primary", disabled=not ready, key=prefix + "-submit"):
         parameters = {
-            "source_files": paths, "library_name": library_name.strip(),
-            "id_column": id_column.strip(), "name_column": name_column.strip(),
-            "smiles_column": smiles_column.strip(), "output_directory": output.strip(),
+            **options, "source_files": paths, "library_name": library_name.strip(), "output_directory": output.strip(),
             "cpu_cores": int(local_workers), "worker_nodes": worker_nodes,
-            "max_records": max_records, "selection_mode": selection_mode,
-            "sample_seed": sample_seed, "ssh_user": ssh_user.strip(),
+            "ssh_user": ssh_user.strip(),
         }
         try:
             submit(schema, "library.prepare", parameters, project_id,

@@ -9,8 +9,100 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.external_libraries import LibraryCatalog, FEATURE_SCHEMA
 from mn_molecular_design_studio.cluster import config as cluster_config
 from mn_molecular_design_studio.library_preparation_ui import _worker_choices
-from mn_molecular_design_studio.centroid_chunks import balanced_chunk_sizes
 from mn_molecular_design_studio.workspace import parallel_cpu_workers
+
+
+CLUSTERING_DEFAULTS = {
+    "clustering_method": "sampled", "similarity_threshold": 0.6, "source_sample_size": 0,
+    "chunk_size": 300_000, "chunk_count": 0, "final_candidate_count": 300_000, "random_seed": 42,
+    "max_merge_rounds": 0, "target_reduction_factor": 10, "plateau_reduction_percent": 1.0,
+    "plateau_consecutive_rounds": 3,
+}
+
+
+def render_clustering_options(initial, *, key, row_count=None):
+    """Edit clustering settings with or without a resolved fingerprint manifest."""
+    methods = {
+        "sampled": "Random chunks → sample representatives → final clustering",
+        "hierarchical": "Random chunks → merge all representatives in further rounds",
+        "exact": "Global exact clustering (serial reference method)",
+    }
+    values = {name: initial.get(name, default) for name, default in CLUSTERING_DEFAULTS.items()}
+    method = st.selectbox("Clustering method", list(methods), format_func=methods.get,
+                          index=list(methods).index(values["clustering_method"]), key=key + "-method")
+    threshold = st.number_input("Tanimoto threshold", min_value=0.0, max_value=1.0,
+                                value=float(values["similarity_threshold"]), step=0.01,
+                                key=key + "-threshold")
+    values.update(clustering_method=method, similarity_threshold=threshold)
+    ready = threshold > 0
+    if not ready:
+        st.error("Enter a positive Tanimoto threshold.")
+    if method == "exact":
+        values["source_sample_size"] = 0
+        st.caption("Exact clustering uses a disk-backed index on one CPU.")
+        return values, ready
+
+    sample_size = st.number_input(
+        "Random input sample for a pilot (0 = use the full library)", min_value=0, max_value=row_count,
+        value=values["source_sample_size"], step=1_000_000, key=key + "-source-sample-size",
+        help="Select a deterministic random subset from the prepared fingerprints.",
+    )
+    active_rows = sample_size or row_count
+    values["source_sample_size"] = sample_size
+    sizing_options = {"size": "Target compounds per chunk", "count": "Number of chunks"}
+    chunk_size, chunk_count = values["chunk_size"], values["chunk_count"]
+    sizing = st.radio("Size the chunks by", list(sizing_options), index=int(chunk_count > 0),
+                      format_func=sizing_options.get, horizontal=True, key=key + "-sizing")
+    if sizing == "size":
+        chunk_count = 0
+        chunk_size = st.number_input("Target compounds per chunk", min_value=1, value=chunk_size,
+                                     step=10_000, key=key + "-chunk-size")
+    else:
+        default_count = (active_rows + chunk_size - 1) // chunk_size if active_rows else 1
+        chunk_count = st.number_input("Number of random chunks", min_value=1, value=chunk_count or default_count,
+                                      key=key + "-chunk-count")
+        if active_rows:
+            chunk_size = (active_rows + chunk_count - 1) // chunk_count
+    values.update(chunk_size=chunk_size, chunk_count=chunk_count)
+    if active_rows:
+        count = chunk_count or (active_rows + chunk_size - 1) // chunk_size
+        if count > active_rows:
+            st.error("Choose at most one chunk per compound.")
+            ready = False
+        else:
+            minimum, extra = divmod(active_rows, count)
+            st.caption(f"{active_rows:,} compounds → {count:,} random chunks of {minimum:,}–{minimum + bool(extra):,} compounds.")
+    if method == "sampled":
+        values["final_candidate_count"] = st.number_input(
+            "Maximum representatives in the final comparison", min_value=1,
+            value=values["final_candidate_count"], step=10_000, key=key + "-final-size",
+            help="The final clustering compares a sample of representatives from each chunk.",
+        )
+        st.caption("Final cluster sizes count the sampled representatives. Some source compounds may fall outside the similarity threshold of every retained representative.")
+    else:
+        values["max_merge_rounds"] = st.number_input(
+            "Maximum additional merge rounds (0 = stopping criteria or stable)", min_value=0,
+            value=values["max_merge_rounds"], key=key + "-merge-rounds",
+        )
+        columns = st.columns(3)
+        values["target_reduction_factor"] = columns[0].number_input(
+            "Stop at reduction factor (0 disables)", min_value=0, value=values["target_reduction_factor"],
+            key=key + "-stop-factor", help="A factor of 10 stops at one tenth of the input count.",
+        )
+        values["plateau_reduction_percent"] = columns[1].number_input(
+            "Plateau threshold (%) (0 disables)", min_value=0.0, max_value=100.0,
+            value=float(values["plateau_reduction_percent"]), step=0.1, key=key + "-plateau-percent",
+        )
+        values["plateau_consecutive_rounds"] = columns[2].number_input(
+            "Consecutive plateau rounds", min_value=1, value=values["plateau_consecutive_rounds"],
+            key=key + "-plateau-rounds",
+        )
+        if values["target_reduction_factor"] == 1:
+            st.error("Use a reduction factor of at least 2, or 0 to disable it.")
+            ready = False
+    values["random_seed"] = st.number_input("Random seed", min_value=0, max_value=2**53 - 1,
+                                            value=values["random_seed"], key=key + "-seed")
+    return values, ready
 
 
 def render_setup(schema, *, user, project_selector, submit):
@@ -52,78 +144,14 @@ def render_setup(schema, *, user, project_selector, submit):
     if remote_target:
         st.info("Centroid preparation reads the fingerprint files on the computer that owns the files. After completion, Studio copies the compressed centroid table and manifest to the organizer; the compute-side files remain in place.")
 
-    threshold = st.number_input("Tanimoto threshold", min_value=0.01, max_value=1.0, value=0.6, step=0.01, key="library-centroid-threshold")
-    methods = {
-        "sampled": "Random chunks → sample representatives → final clustering",
-        "hierarchical": "Random chunks → merge all representatives in further rounds",
-        "exact": "Global exact clustering (serial reference method)",
-    }
-    method = st.selectbox("Clustering method", list(methods), format_func=methods.get,
-                          key="library-centroid-method")
-    st.caption("Fingerprints stay unchanged: feature Morgan, radius 2, 1024 bits, chirality enabled. Each chunk uses OpenVS-style best-first selection, ordered by molecular weight, with exact Tanimoto comparisons and no pairwise matrix.")
-    row_count = int(selected_manifest.get("rows") or 0)
-    source_sample_size = 0
-    if method != "exact":
-        source_sample_size = int(st.number_input(
-            "Random input sample for a pilot (0 = use the full library)",
-            min_value=0, max_value=max(0, row_count), value=0, step=1_000_000,
-            key="library-centroid-source-sample-size",
-            help="Select a deterministic random subset from the prepared fingerprints. The centroid manifest records both the sample size and full source-library size.",
-        ))
-    active_row_count = source_sample_size or row_count
-    if source_sample_size:
-        st.info(f"Pilot input: {source_sample_size:,} randomly selected compounds from {row_count:,} prepared compounds.")
-    chunk_size, chunk_count, candidate_count, merge_rounds, seed = 300_000, 0, 300_000, 0, 42
-    target_reduction_factor, plateau_reduction_percent, plateau_consecutive_rounds = 10, 1.0, 3
+    options, options_ready = render_clustering_options(
+        {}, key="library-centroid", row_count=int(selected_manifest.get("rows") or 0),
+    )
+    source_sample_size = options["source_sample_size"]
     worker_nodes, source_cpus = [], 1
     ssh_user = "compute"
     workers_ready = True
-    if method != "exact":
-        sizing = st.radio("Size the chunks by", ["Target compounds per chunk", "Number of chunks"],
-                          horizontal=True, key="library-centroid-sizing")
-        if sizing == "Target compounds per chunk":
-            chunk_size = int(st.number_input("Target compounds per chunk", min_value=1, value=300_000,
-                                            step=10_000, key="library-centroid-chunk-size"))
-        else:
-            default_count = max(1, (active_row_count + 299_999) // 300_000)
-            chunk_count = int(st.number_input("Number of random chunks", min_value=1,
-                                             max_value=max(1, active_row_count), value=default_count,
-                                             key="library-centroid-chunk-count"))
-            chunk_size = max(1, (active_row_count + chunk_count - 1) // chunk_count)
-        if active_row_count:
-            sizes = balanced_chunk_sizes(active_row_count, chunk_size, chunk_count)
-            st.caption(f"{active_row_count:,} compounds → {len(sizes):,} random chunks of {min(sizes):,}–{max(sizes):,} compounds. Chunk sizes differ by at most one compound.")
-        if method == "sampled":
-            candidate_count = int(st.number_input(
-                "Maximum representatives in the final comparison", min_value=1, value=300_000,
-                step=10_000, key="library-centroid-final-size",
-                help="Sample an equal quota from each chunk's representatives. Unused quota from small chunks is redistributed. If fewer representatives exist, use all of them.",
-            ))
-            st.info("This method samples local representatives before the final clustering. It produces a diverse subset; it does not guarantee a representative within the threshold for every original compound. Final cluster sizes count the sampled candidates.")
-        else:
-            merge_rounds = int(st.number_input(
-                "Maximum additional merge rounds (0 = stopping criteria or stable)", min_value=0, value=0,
-                key="library-centroid-merge-rounds",
-            ))
-            stop_columns = st.columns(3)
-            target_reduction_factor = int(stop_columns[0].number_input(
-                "Stop at reduction factor (0 disables)", min_value=0, max_value=1000, value=10,
-                key="library-centroid-stop-factor",
-                help="10 stops when the representative count is at most one tenth of the input count.",
-            ))
-            plateau_reduction_percent = float(stop_columns[1].number_input(
-                "Plateau threshold (%) (0 disables)", min_value=0.0, max_value=100.0, value=1.0,
-                step=0.1, key="library-centroid-plateau-percent",
-                help="A round is considered stalled when it reduces representatives by less than this percentage.",
-            ))
-            plateau_consecutive_rounds = int(stop_columns[2].number_input(
-                "Consecutive plateau rounds", min_value=1, max_value=100, value=3,
-                key="library-centroid-plateau-rounds",
-                help="Require this many consecutive low-reduction rounds before stopping on the plateau rule.",
-            ))
-            st.info("Stop when either the reduction factor is reached or the plateau threshold holds for the configured consecutive rounds. Every local representative continues into the next round until then. Cluster sizes retain original compound populations, but the similarity threshold applies at each merge step; merging does not guarantee the same threshold between the final representative and every original compound.")
-        seed = int(st.number_input("Random seed", min_value=0, max_value=2**53 - 1, value=42,
-                                   key="library-centroid-seed"))
+    if options["clustering_method"] != "exact":
         nodes = _worker_choices(user.get("id"))
         workers_ready = any(node["node_id"] == selected_node for node in nodes)
         if not workers_ready:
@@ -137,8 +165,6 @@ def render_setup(schema, *, user, project_selector, submit):
             if source:
                 source_cpus = count
         st.caption(f"{len(worker_nodes)} available computers · Access is checked again on submission.")
-    else:
-        st.caption("This reference method runs on one CPU and uses a disk-backed index. Large diverse libraries can take substantial time.")
     output_directory = st.text_input(
         "New centroid output directory on the source computer",
         help="Use an absolute path outside the Studio workspace and choose a new folder.", key="library-centroid-output",
@@ -152,22 +178,14 @@ def render_setup(schema, *, user, project_selector, submit):
         )
 
     ready = bool(project_id and output_directory.strip() and selected_manifest.get("path")
-                 and workers_ready and ssh_user.strip()
+                 and workers_ready and options_ready and ssh_user.strip()
                  and (not remote_target or organizer_output.strip()))
     if st.button("Queue centroid creation", type="primary", disabled=not ready, key="library-centroid-submit"):
         parameters = {
             "library_id": library_id,
             "feature_manifest": selected_manifest["path"],
             "output_directory": output_directory.strip(),
-            "similarity_threshold": float(threshold),
-            "clustering_method": method, "cpu_cores": source_cpus,
-            "chunk_size": chunk_size, "chunk_count": chunk_count,
-            "source_sample_size": source_sample_size,
-            "final_candidate_count": candidate_count, "max_merge_rounds": merge_rounds,
-            "target_reduction_factor": target_reduction_factor,
-            "plateau_reduction_percent": plateau_reduction_percent,
-            "plateau_consecutive_rounds": plateau_consecutive_rounds,
-            "random_seed": seed, "worker_nodes": worker_nodes, "ssh_user": ssh_user.strip(),
+            **options, "cpu_cores": source_cpus, "worker_nodes": worker_nodes, "ssh_user": ssh_user.strip(),
         }
         try:
             submit(schema, "library.centroids", parameters, project_id,

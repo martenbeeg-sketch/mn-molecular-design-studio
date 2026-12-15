@@ -15,7 +15,7 @@ from mn_molecular_design_studio.studio_layout import render_tool_header
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
-from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label
+from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_simulation_options
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 from mn_molecular_design_studio.md_settings import AMBER_PROTEIN_FORCE_FIELDS, WATER_MODELS
 from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
@@ -653,24 +653,15 @@ def render_setup(
             })
     elif is_md:
         engine_key = workflow_id.rsplit(".", 1)[-1]
+        simulation_keys = {
+            "production_ns": f"ligand-{workflow_id}-duration", "timestep_fs": f"ligand-{engine_key}-timestep",
+            "temperature": f"ligand-{engine_key}-temperature", "pressure": f"ligand-{engine_key}-pressure",
+            "seed": f"ligand-{engine_key}-seed", "hydrogen_mass_repartitioning": f"ligand-{engine_key}-hmr",
+            "padding_nm": f"ligand-{engine_key}-padding", "ionic_strength": f"ligand-{engine_key}-ionic-strength",
+        }
         with st.expander("Simulation settings", expanded=True):
-            replica_count = int(st.number_input("Replicas", min_value=1, max_value=16, value=1, step=1,
-                help="Replicas share one prepared system and appear under one experiment in My results.",
-                key=f"ligand-{workflow_id}-replicas", persist_state="session"))
-            md_cols = st.columns(3)
-            production_ns = float(md_cols[0].number_input("Production duration (ns)", min_value=0.001,
-                max_value=1000.0, value=1.0, step=0.1, key=f"ligand-{workflow_id}-duration", persist_state="session"))
-            timestep_fs = float(md_cols[1].selectbox("Timestep (fs)", [2.0, 4.0],
-                key=f"ligand-{engine_key}-timestep", persist_state="session"))
-            temperature = float(md_cols[2].number_input("Temperature (K)", min_value=200.0, max_value=400.0,
-                value=300.0, step=1.0, key=f"ligand-{engine_key}-temperature", persist_state="session"))
-            md_cols = st.columns(3)
-            pressure = float(md_cols[0].number_input("Pressure (bar)", min_value=0.1, max_value=20.0,
-                value=1.0, step=0.1, key=f"ligand-{engine_key}-pressure", persist_state="session"))
-            padding_nm = float(md_cols[1].number_input("Solvent padding (nm)", min_value=0.6, max_value=3.0,
-                value=1.0, step=0.1, key=f"ligand-{engine_key}-padding", persist_state="session"))
-            ionic_strength = float(md_cols[2].number_input("Ionic strength (M)", min_value=0.0, max_value=2.0,
-                value=0.15, step=0.05, key=f"ligand-{engine_key}-ionic-strength", persist_state="session"))
+            simulation, simulation_ready = render_simulation_options({}, key=f"ligand-{workflow_id}", widget_keys=simulation_keys)
+            replica_count = simulation["replica_count"]
             md_cols = st.columns(3)
             openmm_settings = {}
             amber = not is_openmm
@@ -709,34 +700,21 @@ def render_setup(
                 key=f"ligand-{engine_key}-protein-ff-{amber}", persist_state="session")
             water_model = md_cols[2].selectbox("Water model", list(WATER_MODELS), format_func=WATER_MODELS.get,
                 key=f"ligand-{engine_key}-water", persist_state="session")
-            hydrogen_mass_repartitioning = st.checkbox("Hydrogen-mass repartitioning for 4 fs", value=True,
-                disabled=timestep_fs != 4.0, key=f"ligand-{engine_key}-hmr", persist_state="session")
             use_gpu = is_omm_cuda or st.checkbox("Use GPU acceleration", value=True,
                 key=f"ligand-{engine_key}-use-gpu", persist_state="session")
             gpu_device = st.text_input("GPU device", value="auto" if replica_count > 1 else "0",
                 key=f"ligand-{engine_key}-gpu-{replica_count > 1}", persist_state="session") if use_gpu else "none"
             cpu_cores = int(st.number_input("CPU cores", min_value=1, max_value=256, value=8, step=1,
                 key=f"ligand-{engine_key}-cpu", persist_state="session"))
-            seed = int(st.number_input("Random seed", min_value=1, max_value=2_147_483_646, value=42, step=1,
-                key=f"ligand-{engine_key}-seed", persist_state="session"))
         parameters = {
-            **openmm_settings,
+            **simulation, **openmm_settings,
             "ligand_key": selected_ligand_key,
-            "production_ns": production_ns,
-            "timestep_fs": timestep_fs,
-            "temperature": temperature,
-            "pressure": pressure,
-            "padding_nm": padding_nm,
-            "ionic_strength": ionic_strength,
             "forcefield_method": forcefield_method,
             "protein_forcefield_method": protein_forcefield_method,
             "water_model": water_model,
-            "hydrogen_mass_repartitioning": hydrogen_mass_repartitioning,
             "use_gpu": use_gpu,
             "gpu_device": gpu_device.strip() or "0",
             "cpu_cores": cpu_cores,
-            "seed": seed,
-            "replica_count": replica_count,
         }
     elif is_nesso:
         with st.expander("Nesso settings", expanded=False):
@@ -831,7 +809,7 @@ def render_setup(
         or (needs_pocket and not uploaded_pocket)
         or (needs_reference and not uploaded_reference)
         or (is_pgmg and not uploaded_pharmacophore)
-        or (is_md and (not (uploaded_md_ligand or database_md) or not selected_ligand_key))
+        or (is_md and (not simulation_ready or not (uploaded_md_ligand or database_md) or not selected_ligand_key))
         or (is_gromacs and ligand_tools.gromacs_md_runner_readiness()["ready"] is False)
         or (is_openmm and ligand_tools.openmm_md_runner_readiness()["ready"] is False)
         or (is_rosetta and ligand_tools.rosettaligand_runner_readiness()["ready"] is False)

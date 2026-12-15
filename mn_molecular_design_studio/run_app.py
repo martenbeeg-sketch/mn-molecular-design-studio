@@ -140,30 +140,6 @@ API_BASE_URL = (os.environ.get("MDS_API_BASE_URL") or load_settings(STUDIO_WORKS
 
 ANALYSIS_SOURCE_WORKFLOWS = {"analysis.ipsae", "analysis.rosetta", "analysis.validation_acceptance", *QUALITY_WORKFLOWS}
 
-BINDCRAFT2_MODALITY_LABELS = {
-    "binder": "De novo binder",
-    "large_binder": "Large binder",
-    "peptide": "Peptide",
-    "cyclic_peptide": "Cyclic peptide",
-    "VHH": "VHH (single-domain antibody)",
-    "scFv": "scFv",
-    "Fab": "Fab",
-    "ARP": "ARP (ankyrin repeat)",
-    "multidomain": "Multidomain",
-    "homo_oligomer": "Homo-oligomer",
-}
-BINDCRAFT2_MODALITY_HELP = {
-    "binder": "De novo miniprotein, with binder length sampled from the selected range.",
-    "large_binder": "Long de novo binder (250–600 residues), with longer optimization stages.",
-    "peptide": "Linear peptide binder (12–25 residues); complex pTM and free-binder pLDDT filters are disabled by the preset.",
-    "cyclic_peptide": "Head-to-tail cyclic peptide (7–16 residues), with peptide-specific validation and closure.",
-    "VHH": "VHH scaffold template; framework is held and CDR/edit spans are designed. Loop lengths come from the edit ranges.",
-    "scFv": "Two-chain scFv scaffold; antibody loops are designed and variable loop lengths are sampled from the edit ranges.",
-    "Fab": "Fab scaffold template; antibody loops are designed while framework residues are held.",
-    "ARP": "Ankyrin-repeat scaffold; repeat loop lengths come from the edit ranges.",
-    "multidomain": "One long binder chain assembled from multiple designed domains.",
-    "homo_oligomer": "A binder designed as a symmetric assembly; copies sets the oligomer size.",
-}
 BINDCRAFT2_CONFORMATIONAL_OBJECTIVE_LABELS = {
     "none": "None",
     "induced_fit": "Induced Fit",
@@ -173,18 +149,6 @@ BINDCRAFT2_CONFORMATIONAL_OBJECTIVE_HELP = {
     "none": "No extra objective; use the selected binder format's normal design objective.",
     "induced_fit": "The preset aims for 5 Å of interface movement between free and target-bound predictions.",
     "fold_switch": "The preset aims for a whole-fold change (TM-score ≤0.6) between free and target-bound predictions.",
-}
-BINDCRAFT2_SHORT_LABELS = {
-    "binder": "Binder",
-    "large_binder": "Large binder",
-    "peptide": "Peptide",
-    "cyclic_peptide": "Cyclic",
-    "VHH": "VHH",
-    "scFv": "scFv",
-    "Fab": "Fab",
-    "ARP": "ARP",
-    "multidomain": "Multidomain",
-    "homo_oligomer": "Homo-olig.",
 }
 BINDCRAFT2_PROPERTY_LABELS = {
     "humanize": "Humanize",
@@ -1003,6 +967,8 @@ def _render_project_dialog(select_key: str | None = None) -> None:
 
 
 def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> None:
+    from mn_molecular_design_studio import bindcraft2_settings_ui as settings_ui
+
     turbo = schema.get("workflow") == "design.turbocraft2"
     title = "TurboCraft2" if turbo else "BindCraft2 Generator" if generator_only else "BindCraft2"
     if st.button("← Back to All tools", key=f"back-from-bindcraft2-{int(generator_only)}"):
@@ -1035,21 +1001,9 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
         with project_col:
             project_id = _render_project_selector(f"bindcraft2-{int(generator_only)}")
 
-        st.subheader("Modality")
-        modality = st.session_state.get("bindcraft2-selected-modality", "binder")
-        for row_values in (list(BINDCRAFT2_MODALITY_LABELS)[:5], list(BINDCRAFT2_MODALITY_LABELS)[5:]):
-            modality_columns = st.columns(5, gap="small")
-            for column, value in zip(modality_columns, row_values):
-                with column:
-                    if st.button(
-                        BINDCRAFT2_SHORT_LABELS[value],
-                        key=f"bindcraft2-modality-{value}",
-                        type="primary" if modality == value else "secondary",
-                        use_container_width=True,
-                    ):
-                        st.session_state["bindcraft2-selected-modality"] = value
-                        st.rerun()
-        st.caption(BINDCRAFT2_MODALITY_HELP[modality])
+        modality = settings_ui.render_modality(st.session_state.get("bindcraft2-selected-modality", "binder"),
+                                               key="bindcraft2")
+        st.session_state["bindcraft2-selected-modality"] = modality
         conformational_objective_key = "bindcraft2-conformational-objective"
         objective_options = ["none", "induced_fit", "fold_switch"]
         try:
@@ -1228,72 +1182,19 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             target_crop_lengths = (crop_min, crop_max)
             use_coldspots = False
 
-        if bindcraft2.BC2_PRESET_LENGTHS.get(modality):
-            default_min, default_max = bindcraft2.BC2_PRESET_LENGTHS[modality]
-            st.subheader("Binder length")
-            min_col, max_col = st.columns(2)
-            with min_col:
-                binder_min = st.number_input(
-                    "Minimum length",
-                    min_value=1,
-                    max_value=2000,
-                    value=default_min,
-                    step=1,
-                    key=f"bindcraft2-min-length-{modality}",
-                )
-            with max_col:
-                binder_max = st.number_input(
-                    "Maximum length",
-                    min_value=1,
-                    max_value=2000,
-                    value=default_max,
-                    step=1,
-                    key=f"bindcraft2-max-length-{modality}",
-                )
-            binder_length = f"{binder_min}-{binder_max}"
-        else:
-            binder_length = None
-            st.caption("The scaffold sets the framework length; variable loops can change the final length.")
-
+        binder_length, length_error = settings_ui.render_binder_length(modality, "", key="bindcraft2", range_only=True)
+        binder_length = binder_length or None
         st.subheader("Generation" if generator_only else "Design goal")
+        number_of_final_designs, max_trajectories = settings_ui.render_design_goal(
+            count=1, attempts=10, key="bindcraft2", generator_only=generator_only,
+        )
         if generator_only:
-            number_of_final_designs = 1
-            max_trajectories = st.number_input(
-                "Number of gradient trajectories",
-                min_value=1,
-                max_value=1000,
-                value=10,
-                step=1,
-                key="bindcraft2-generator-max-trajectories",
-                help="Each trajectory generates a target–binder pose before ProteinMPNN sequence redesign and downstream acceptance filters.",
-            )
             st.caption(
                 "Only trajectories that pass BindCraft2's internal gradient-stage gates are forwarded: "
                 "the normal handoff rule is that the trajectory finishes with no terminated stage. "
                 "Default final gates are i_pTM ≥ 0.70 and binder pLDDT ≥ 0.70; stage-specific confidence "
                 "gates also apply. Later sequence, refolding, and campaign acceptance filters run after ProteinMPNN."
             )
-        else:
-            goal_col, attempt_col = st.columns(2)
-            with goal_col:
-                number_of_final_designs = st.number_input(
-                    "Number of designs",
-                    min_value=1,
-                    max_value=100,
-                    value=1,
-                    step=1,
-                    key="bindcraft2-final-designs",
-                    help="Stop when this many accepted designs have been found, or the attempt limit is reached.",
-                )
-            with attempt_col:
-                max_trajectories = st.number_input(
-                    "Maximum design attempts",
-                    min_value=1,
-                    max_value=1000,
-                    value=10,
-                    step=1,
-                    key="bindcraft2-max-trajectories",
-                )
 
         second_target_path: Path | None = None
         second_target_design_path: Path | None = None
@@ -1397,15 +1298,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                     )
 
             if not generator_only:
-                redesign_interface = st.checkbox(
-                    "**Redesign Interface**",
-                    key="bindcraft2-redesign-interface",
-                )
-                st.markdown(
-                    '<div style="margin:-.65rem 0 .8rem 1.85rem;color:#66736d;font-size:.88rem;line-height:1.35">'
-                    "Allow ProteinMPNN to change interface residues instead of holding the designed interface fixed.</div>",
-                    unsafe_allow_html=True,
-                )
+                redesign_interface = settings_ui.render_redesign_interface(False, key="bindcraft2")
             if modality == "homo_oligomer":
                 binder_copies = st.number_input(
                     "Binder copies",
@@ -1580,32 +1473,11 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                 gpu_device = st.text_input("GPU device", value="0", key="bindcraft2-gpu-device", help="Use a device ID such as 0, or enter cpu.")
             with resource_cols[1]:
                 cpu_cores = st.number_input("CPU cores", min_value=1, max_value=256, value=4, step=1, key="bindcraft2-cpu-cores")
-            with resource_cols[2]:
-                workers_per_gpu = st.selectbox(
-                    "Workers per GPU",
-                    options=list(bindcraft2.WORKERS_PER_GPU_OPTIONS),
-                    format_func=lambda value: "Automatic" if value == "auto" else str(value),
-                    key="bindcraft2-workers-per-gpu",
-                )
-            campaign_seed = st.number_input(
-                "Random seed",
-                min_value=0,
-                max_value=2_147_483_647,
-                value=0,
-                step=1,
-                key="bindcraft2-campaign-seed",
-            )
+            workers_per_gpu = settings_ui.render_workers(resource_cols[2], "auto", key="bindcraft2")
+            campaign_seed = settings_ui.render_seed(0, key="bindcraft2")
 
             with st.expander(f"Advanced {title} settings", expanded=False):
-                st.caption(
-                    "JSON settings accepted by the selected image override the visible controls and modality presets."
-                )
-                engine_overrides_text = st.text_area(
-                    "Engine settings JSON",
-                    placeholder='{"design_recycles": 2, "sequence_candidates": 20}',
-                    height=120,
-                    key="bindcraft2-engine-overrides",
-                )
+                engine_overrides_text = settings_ui.render_engine_overrides("", key="bindcraft2")
                 if engine_overrides_text.strip():
                     try:
                         decoded_overrides = json.loads(engine_overrides_text)
@@ -1616,7 +1488,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                         optional_error = f"Invalid advanced {title} settings: {exc}"
 
         settings_preview = None
-        settings_error = optional_error or target_error
+        settings_error = optional_error or target_error or length_error
         target_is_ready = (
             target_path is not None and bool(target_chains) and design_target_path is not None and valid_trim_ranges
             if target_type == "structure"
@@ -1681,9 +1553,6 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                 st.caption(f"Choose valid target inputs to preview the {title} settings.")
 
         ready = target_is_ready and bool(job_name) and bool(project_id) and not settings_error
-        if binder_length and binder_min >= binder_max:
-            st.warning("Maximum binder length must be larger than minimum binder length.")
-            ready = False
         if target_type == "structure" and not target_path:
             st.info("Fetch or upload a PDB/mmCIF target structure to continue.")
             if target_type == "structure" and target_path and not target_chains:

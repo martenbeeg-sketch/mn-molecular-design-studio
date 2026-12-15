@@ -121,6 +121,46 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
     assert app.session_state["values"]["center_y"] == 2.5
 
 
+def test_library_canvas_reuses_tile_sampling_and_clustering_controls():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+source = {"id": "library", "data": {"kind": "tile_prepare_library", "label": "Fingerprint library"}}
+centroids = {"id": "centroids", "data": {"kind": "tile_library_centroids", "label": "Centroids"}}
+selected = st.session_state.get("step", "library")
+node = source if selected == "library" else centroids
+graph = {"nodes": [source, centroids], "edges": [{"source": "library", "target": "centroids", "targetHandle": "features"}]}
+initial = {"source_files": ["/external/input.sdf"], "id_column": ""} if selected == "library" else {
+    "clustering_method": "hierarchical", "chunk_count": 8, "source_sample_size": 24, "target_reduction_factor": 4,
+}
+st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_settings(
+    TILES[node["data"]["kind"]], initial, node, graph, selected,
+)
+""").run()
+    assert not app.exception
+    assert app.session_state["values"]["id_column"] == ""
+    app.selectbox(key="library-selection-mode").select("random_sample").run()
+    assert not app.session_state["ready"]
+    app.text_input(key="library-max-records").set_value("24").run()
+    assert app.session_state["ready"]
+    assert app.session_state["values"]["max_records"] == 24
+
+    app.session_state["step"] = "centroids"
+    app.run()
+    assert not app.exception
+    assert not any(widget.key == "centroids-feature_manifest" for widget in app.text_input)
+    assert app.number_input(key="centroids-chunk-count").value == 8
+    assert app.number_input(key="centroids-source-sample-size").value == 24
+    assert app.number_input(key="centroids-stop-factor").value == 4
+    app.selectbox(key="centroids-method").select("exact").run()
+    assert not app.exception
+    assert app.session_state["values"]["source_sample_size"] == 0
+
+
 def test_amber_canvas_selects_dataset_coordinates_and_the_bound_residue(database, monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
 
@@ -236,10 +276,15 @@ if action == "apply":
     matching_ligand.select(matching_ligand.options[0]).run()
     app.selectbox(key="tile_md_openmm-preparation_protocol").set_value("roe_brooks_2020").run()
     app.number_input(key="tile_md_openmm-production_ns").set_value(10).run()
+    app.selectbox(key="tile_md_openmm-timestep_fs").set_value(4.0).run()
+    app.checkbox(key="tile_md_openmm-hydrogen_mass_repartitioning").uncheck().run()
+    assert app.button(key="tile_md_openmm-apply").disabled
+    app.checkbox(key="tile_md_openmm-hydrogen_mass_repartitioning").check().run()
     app.button(key="tile_md_openmm-apply").click().run()
     graph = app.session_state["graph"]
     settings = graph["nodes"][1]["data"]["params"]
     assert settings["workflow_parameters"]["production_ns"] == 10.0
+    assert settings["workflow_parameters"]["timestep_fs"] == 4.0
     assert settings["workflow_parameters"]["preparation_protocol"] == "roe_brooks_2020"
     assert not any(field in settings["workflow_parameters"] for field in ("complex_pdb", "source_pdb"))
     validate_graph(graph, require_inputs=True, require_files=False)

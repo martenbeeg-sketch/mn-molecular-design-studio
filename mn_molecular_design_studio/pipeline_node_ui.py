@@ -698,15 +698,22 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             if field["name"] == "cpu_cores" and not field["required"]:
                 field["default"] = default_cpu_workers(tile.workflow)
     preparing_library = tile.workflow == "library.prepare"
+    creating_centroids = tile.workflow == "library.centroids"
     if preparing_library:
+        from mn_molecular_design_studio.library_preparation_ui import FINGERPRINT_OPTION_NAMES, render_fingerprint_options
         from mn_molecular_design_studio.runtime import app_home, reference_root
 
-        descriptors = [parameter for parameter in descriptors if parameter["name"] != "create_centroids"]
+        managed = {"create_centroids"} | FINGERPRINT_OPTION_NAMES
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
         reference = reference_root()
         if reference.is_relative_to(app_home().resolve()):
             st.caption("Library preparation requires an external reference directory configured by a Studio administrator.")
         else:
             st.caption(f"Choose a new output folder under the configured external reference directory ({reference}).")
+    if creating_centroids:
+        from mn_molecular_design_studio.library_centroids_ui import CLUSTERING_DEFAULTS, render_clustering_options
+
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in CLUSTERING_DEFAULTS]
     mode_fields = ligand_mode_fields(tile, design_mode)
     for parameter in descriptors:
         if parameter["name"] in mode_fields:
@@ -767,17 +774,13 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             managed_fields.update(("preparation_protocol", "preparation_recipe"))
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
     if tile.workflow in {*OPENMM_MD_WORKFLOWS, "ligand.md.gromacs"}:
-        duration, replicas = st.columns(2)
-        production = next(parameter for parameter in descriptors if parameter["name"] == "production_ns")
-        with duration:
-            values["production_ns"] = _render_workflow_parameter(
-                {**production, "label": "Production duration (ns)",
-                 "help": "Time simulated in each replica after equilibration."},
-                values.get("production_ns", production["default"]), key)
-        values["replica_count"] = replicas.number_input("Replicas", min_value=1, max_value=16,
-            value=int(settings.get("replica_count", 1)), step=1, key=f"{key}-replicas",
-            help="Replicas share one prepared system and one Results entry. Connected MD Analysis runs on each trajectory.")
-        descriptors = [parameter for parameter in descriptors if parameter["name"] not in {"production_ns", "replica_count"}]
+        from mn_molecular_design_studio.md_pipeline_inputs_ui import render_simulation_options
+
+        with st.expander("Simulation settings", expanded=True):
+            simulation, simulation_ready = render_simulation_options(values, key=key, include_solvent=not amber_source)
+        values.update(simulation)
+        ready = ready and simulation_ready
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in simulation]
         if tile.workflow == OMM_CUDA_WORKFLOW:
             values["use_gpu"] = True
             descriptors = [parameter for parameter in descriptors if parameter["name"] != "use_gpu"]
@@ -932,6 +935,16 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     values.pop(name, None)
                 elif required or name in settings or value != default:
                     values[name] = value
+    if preparing_library:
+        paths = values.get("source_files", [])
+        sdf_only = bool(paths) and all(Path(path).suffix.lower() == ".sdf" for path in paths)
+        options, options_ready = render_fingerprint_options(settings, key=key, sdf_only=sdf_only)
+        values.update(options)
+        ready = ready and options_ready
+    if creating_centroids:
+        options, options_ready = render_clustering_options(settings, key=key)
+        values.update(options)
+        ready = ready and options_ready
     if opengbsa:
         from mn_molecular_design_studio.md_analysis_ui import render_opengbsa_options
 
@@ -1560,6 +1573,56 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             values.update(updated)
             ready=not error
             if error:st.caption(error)
+        elif kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}:
+            from mn_molecular_design_studio import bindcraft2_settings_ui as settings_ui
+            from mn_molecular_design_studio.engine.workflow_engine.workflows.bindcraft2 import BC2_SCAFFOLD_EDIT_DEFAULTS
+            from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
+
+            _render_connection_card(node, graph)
+            _, upstream = _connected_inputs(graph, node["id"])
+            connected_target = next((item["data"]["params"] for item in upstream if item["data"]["kind"] == "target"), {})
+            generator_only = kind == "bindcraft2_generator"
+            initial_modality = values["modality"]
+            with st.container(border=True):
+                st.markdown("**Design settings**")
+                modality = settings_ui.render_modality(initial_modality, key=key)
+                values["modality"] = modality
+                saved_shape = initial_modality == modality
+                length = values["binder_length"] if saved_shape else ""
+                values["binder_length"], error = settings_ui.render_binder_length(modality, length, key=key)
+                if error:
+                    st.error(error)
+                    ready = False
+                if modality in BC2_SCAFFOLD_EDIT_DEFAULTS:
+                    values["scaffold_edits"] = st.text_area(
+                        "Scaffold edit regions", value=values["scaffold_edits"] if saved_shape else "", height=95,
+                        key=f"{key}-{modality}-scaffold_edits", placeholder=BC2_SCAFFOLD_EDIT_DEFAULTS[modality],
+                        help="Leave blank to use the native preset for this scaffold.",
+                    )
+                else:
+                    values["scaffold_edits"] = ""
+                count = int(values["num_designs"])
+                attempts = count if generator_only else int(values["max_trajectories"])
+                final_designs, max_attempts = settings_ui.render_design_goal(
+                    count=count, attempts=attempts, generator_only=generator_only, pipeline=True, key=key,
+                )
+                values["num_designs"] = max_attempts if generator_only else final_designs
+            if not generator_only:
+                values["max_trajectories"] = max_attempts
+                with st.expander("Optional settings"):
+                    values["redesign_interface"] = settings_ui.render_redesign_interface(values["redesign_interface"], key=key)
+                    seed_column, worker_column = st.columns(2)
+                    with seed_column:
+                        values["campaign_seed"] = settings_ui.render_seed(int(values["campaign_seed"]), key=key)
+                    values["workers_per_gpu"] = str(settings_ui.render_workers(worker_column, values["workers_per_gpu"], key=key))
+                    values["engine_overrides_json"] = settings_ui.render_engine_overrides(values["engine_overrides_json"], key=key)
+                    coldspots = next(field for field in spec["fields"] if field["name"] == "coldspots")
+                    values["coldspots"] = _render_field(coldspots, values, key)
+                    try:
+                        bindcraft2_native_overrides(values)
+                    except ValueError as exc:
+                        st.error(str(exc))
+                        ready = False
         else:
             _render_connection_card(node, graph)
             if kind == "rfd3":
@@ -1595,13 +1658,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
                 primary = [field for field in primary if field["name"] != "template_structure"]
                 optional = [field for field in optional if field["name"] not in {"binder_chain", "peptide_chain"}]
-            bindcraft = kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}
-            if bindcraft:
-                from mn_molecular_design_studio.engine.workflow_engine.workflows.bindcraft2 import (
-                    BC2_PRESET_LENGTHS, BC2_SCAFFOLD_FORMATS, BC2_SCAFFOLD_EDIT_DEFAULTS,
-                )
-                primary = sorted(primary, key=lambda item: item["name"] != "modality")
-            elif kind == "boltzgen":
+            if kind == "boltzgen":
                 primary = sorted(primary, key=lambda item: item["name"] != "task")
             if primary:
                 with st.container(border=True):
@@ -1622,30 +1679,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                             ready = False
                         fields = [f for f in primary if f["name"]!="binder_length"]
                     columns = st.columns(2)
-                    scaffold = False
                     for i,field in enumerate(fields):
                         name = field["name"]
-                        if bindcraft and name == "binder_length":
-                            modality = values["modality"]
-                            scaffold = modality in BC2_SCAFFOLD_FORMATS
-                            if scaffold:
-                                values["binder_length"] = ""
-                                continue
-                            if modality != node["data"]["params"].get("modality", "binder") or not values.get(name):
-                                values[name] = "-".join(map(str, BC2_PRESET_LENGTHS[modality]))
-                            with columns[i%2]:
-                                values[name] = _render_field(field, values, key + "-" + modality)
-                            continue
-                        if bindcraft and name == "scaffold_edits":
-                            if not scaffold:
-                                values["scaffold_edits"] = ""
-                                continue
-                            existing = values[name] if modality == node["data"]["params"].get("modality") else ""
-                            with columns[i%2]:
-                                values[name] = st.text_area("Scaffold edit regions", value=existing, height=95,
-                                    key=f"{key}-{modality}-{name}", placeholder=BC2_SCAFFOLD_EDIT_DEFAULTS[modality],
-                                    help="Leave blank to use the native preset for this scaffold.")
-                            continue
                         if kind == "boltzgen":
                             task_fields = {"binder_length": "protein", "peptide_sequence": "peptide",
                                            "cyclotide_sequence": "cyclotide", "scaffold_name": "nanobody"}
@@ -1653,8 +1688,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                 continue
                         with columns[i%2]:
                             values[name] = _render_field(field, values, key)
-                    if scaffold:
-                        st.caption("The scaffold defines the framework. The edit regions specify which positions can change.")
             if optional:
                 with st.expander("Optional settings", expanded=False):
                     columns = st.columns(2)

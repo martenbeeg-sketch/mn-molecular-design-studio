@@ -35,6 +35,43 @@ def test_boltzgen_generator_routes_unknown_residues_to_sequence_design(tmp_path,
     assert candidate["binder_sequence"] is None
 
 
+@pytest.mark.parametrize("kind", ["bindcraft2", "bindcraft2_generator", "turbocraft2"])
+def test_bindcraft2_canvas_shared_settings_keep_each_node_contract(kind):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+kind = {kind!r}
+target = {{"id": "target", "data": {{"kind": "target", "label": "Saved target",
+                                    "params": {{"target_pdb": "/preview/target.pdb", "target_chains": ["A"]}}}}}}
+node = {{"id": "tool", "data": {{"kind": kind, "label": NODE_CATALOG[kind]["label"],
+                                "params": {{"binder_length": "74", "num_designs": 6}}}}}}
+graph = {{"nodes": [target, node], "edges": [{{"source": "target", "target": "tool"}}]}}
+values, _, _, _ = render_node_form(node, graph, key="step", render_input=None, owner_id="qa")
+st.session_state["parameters"] = node_request(kind, values, {{"target": target["data"]["params"]}}, "Preview")["parameters"]
+""").run()
+    assert not app.exception
+    assert app.selectbox(key="step-modality").value == "binder"
+    assert app.text_input(key="step-binder-length-binder").value == "74"
+    assert not any(widget.label == "Target type" for widget in app.selectbox)
+    if kind == "bindcraft2_generator":
+        app.number_input(key="step-generator-max-trajectories").set_value(9).run()
+    else:
+        app.selectbox(key="step-workers-per-gpu").select(2).run()
+        app.number_input(key="step-max-trajectories").set_value(9).run()
+        assert app.session_state["parameters"]["workers_per_gpu"] == "2"
+    assert not app.exception
+    parameters = app.session_state["parameters"]
+    assert parameters["target_pdb"] == "/preview/target.pdb"
+    assert parameters["max_trajectories"] == 9
+    assert parameters["number_of_final_designs"] == (1 if kind == "bindcraft2_generator" else 6)
+    assert parameters["binder_length"] == "74"
+
+
 def test_bindcraft2_settings_keep_job_name_modality_hotspots_and_lengths():
     settings = bindcraft2.build_bindcraft2_settings(
         target_chains=["A"],
