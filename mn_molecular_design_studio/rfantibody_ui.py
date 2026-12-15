@@ -170,6 +170,10 @@ def select_mimosa_source(*, key, help_text=None):
                                 key=key, help=help_text)
 
 
+def render_mimosa_enabled(initial, *, key):
+    return st.checkbox("Enable MIMOSA motif guidance", value=initial is True, key=key)
+
+
 def render_mimosa_condition(initial, *, key, allow_unconstrained, labels=None):
     choices = {"geometry_only": "Geometry-only", "sequence_fixed": "Sequence-fixed"}
     if allow_unconstrained:
@@ -399,9 +403,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
             settings["mimosa_condition"] = condition
             settings["mimosa_enabled"] = condition != "unconstrained"
         else:
-            settings["mimosa_enabled"] = st.checkbox(
-                "Enable MIMOSA motif guidance", key="rfab-mimosa-enabled"
-            )
+            settings["mimosa_enabled"] = render_mimosa_enabled(False, key="rfab-mimosa-enabled")
             if settings["mimosa_enabled"]:
                 condition = render_mimosa_condition(
                     "sequence_fixed", key="rfab-mimosa-condition", allow_unconstrained=False,

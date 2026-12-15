@@ -14,7 +14,7 @@ from mn_molecular_design_studio.dataset_structure_input import register_example,
 from mn_molecular_design_studio import rfd4_proteina_input as inputs
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.rfd4_settings_ui import (
-    render_design_task, render_input_method, render_length_limits, render_pills as _pills,
+    render_condition_spec, render_design_task, render_input_method, render_length_limits, render_pills as _pills,
 )
 from mn_molecular_design_studio.target_editor import render_saved_protein_source, render_target_editor, render_target_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
@@ -426,7 +426,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         else:p['target_structure']=path
         if task=='custom_conditions' and p['input_mode']=='condition_spec':
             upload=st.file_uploader('Condition File',type=['yaml','yml','json'],key='rfd4-custom-yaml')
-            p['condition_spec']=st.text_area('Condition specification',value=upload.getvalue().decode() if upload else EXAMPLE_SPEC,height=220)
+            p['condition_spec']=render_condition_spec(upload.getvalue().decode() if upload else EXAMPLE_SPEC)
     if task=='nanobody':
         o['nanobody_framework']=_pills('Nanobody Framework',inputs.FRAMEWORKS,'Vobarilizumab',key='rfd4-framework')
         st.caption('A built-in framework. Upload the target alone.' if o['nanobody_framework']!='Your own nanobody' else 'Upload one structure containing your nanobody and its target.')

@@ -45,6 +45,7 @@ def test_each_design_task_page_renders(task):
         mode = pills(app, "rfd4-custom-mode")
         assert mode.options == ["Condition File", "Annotated CIF"]
         assert mode.value == "condition_spec"
+        assert any(widget.label == "Condition specification" for widget in app.text_area)
     validate = app.button(key="rfd4-validate-prepare")
     submit = app.button(key="rfd4-submit")
     if task in {"idr_peptide_binder", "cyclic_peptide_binder"}:
@@ -166,7 +167,10 @@ def test_folding_page_switches_between_sequence_and_structure():
 def test_canvas_variants_use_shared_rfd4_settings(kind):
     settings = {"num_designs": 2, "nsteps": 90, "seed": 17}
     if "fold" not in kind:
-        settings.update(length_min=65, length_max=96, input_mode="annotated_cif", options_json='{"deterministic": true}')
+        settings.update(
+            length_min=65, length_max=96, input_mode="annotated_cif",
+            condition_spec="# Saved note\n", options_json='{"deterministic": true}',
+        )
     if kind == "rfd4_fold":
         settings.update(batch_size=3, compile_model=True)
     app = AppTest.from_string(f"""
@@ -214,15 +218,21 @@ st.session_state["values"] = render_node_form(
         assert (inputs.TASKS[inputs.CYCLIC_TASK] in task.options) == (kind == "rfd4_engine")
         assert mode.options == ["Guided", "Annotated CIF", "Condition File"]
         assert mode.value == "annotated_cif"
+        editor = app.text_area(key="tool-condition_spec")
+        assert editor.label == "Condition specification"
+        assert editor.value == settings["condition_spec"]
         assert app.number_input(key="tool-length_min").label == "Minimum Binder Length"
         assert app.number_input(key="tool-length_max").value == 96
         task.set_value("unconditional")
         mode.set_value("condition_spec")
+        edited = "# Edited note\n\n# Second line\n"
+        editor.set_value(edited)
         app.number_input(key="tool-length_min").set_value(71).run()
         assert not app.exception
         assert app.number_input(key="tool-length_min").label == "Minimum Length"
         assert app.session_state["values"]["task"] == "unconditional"
         assert app.session_state["values"]["input_mode"] == "condition_spec"
+        assert app.session_state["values"]["condition_spec"] == edited
         assert app.session_state["values"]["length_min"] == 71
         assert app.session_state["values"]["options_json"] == settings["options_json"]
         cuda = kind.endswith("_cuda")

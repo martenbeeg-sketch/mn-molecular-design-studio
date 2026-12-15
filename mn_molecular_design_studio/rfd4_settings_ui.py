@@ -36,6 +36,10 @@ def render_input_method(initial, choices, *, key, label="Input method"):
     return render_pills(label, choices, initial if initial in choices else choices[0], key=key, labels=labels)
 
 
+def render_condition_spec(initial, *, key=None, help_text=None):
+    return st.text_area("Condition specification", value=initial, key=key, height=220, help=help_text)
+
+
 def render_length_limits(minimum, maximum, *, keys, binder):
     label = " Binder Length" if binder else " Length"
     lower, upper = st.columns(2)

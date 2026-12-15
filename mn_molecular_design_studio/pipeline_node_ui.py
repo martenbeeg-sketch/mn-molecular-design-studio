@@ -468,8 +468,12 @@ def _render_field(field, values, key):
                                min_value=convert(field["min"]) if "min" in field else None,
                                max_value=convert(field["max"]) if "max" in field else None,
                                disabled=name=="cfg_scale" and not values.get("classifier_free_guidance"), **kwargs)
-    if field.get("multiline") or name in {"target_sequence", "target_protein_sequences", "partner_protein_sequences", "dna_sequences", "rna_sequences", "ligand_smiles", "options_json", "engine_overrides_json", "condition_spec"}:
-        height = 170 if name == "options_json" else 220 if name == "condition_spec" else 110 if "sequence" in name else 85
+    if name == "condition_spec":
+        from mn_molecular_design_studio.rfd4_settings_ui import render_condition_spec
+
+        return render_condition_spec(str(value), key=kwargs["key"], help_text=kwargs["help"])
+    if field.get("multiline") or name in {"target_sequence", "target_protein_sequences", "partner_protein_sequences", "dna_sequences", "rna_sequences", "ligand_smiles", "options_json", "engine_overrides_json"}:
+        height = 170 if name == "options_json" else 110 if "sequence" in name else 85
         if name == "target_protein_sequences" and kwargs["key"] in st.session_state:
             return st.text_area(label, value=None, height=height, **kwargs)
         return st.text_area(label, value=str(value), height=height, **kwargs)
@@ -948,9 +952,10 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
     if tile.workflow in {"design.rfantibody", "design.rfantibody_mimosa"}:
         from mn_molecular_design_studio import rfantibody_input, rfantibody_ui
 
+        baseline = tile.workflow == "design.rfantibody"
         with st.container(border=True):
             st.markdown("**Design mode**")
-            if tile.workflow == "design.rfantibody":
+            if baseline:
                 task = rfantibody_ui.render_design_task(values.get("task") or "antibody", key=key + "-task")
                 shared["task"] = task
             else:
@@ -976,8 +981,16 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             shared["gpu_device"] = rfantibody_ui.render_gpu_device(
                 values.get("gpu_device", "0"), key=key + "-gpu_device", allow_custom=True,
             ) or None
-        if tile.workflow == "design.rfantibody" or values["mimosa_enabled"]:
-            with st.expander("MIMOSA sampling"):
+        if baseline or values["mimosa_enabled"]:
+            with st.expander("MIMOSA settings" if baseline else "MIMOSA sampling"):
+                if baseline:
+                    shared["mimosa_enabled"] = rfantibody_ui.render_mimosa_enabled(
+                        values.get("mimosa_enabled", False), key=key + "-mimosa_enabled",
+                    )
+                    condition = values.get("mimosa_condition", "sequence_fixed")
+                    shared["mimosa_condition"] = rfantibody_ui.render_mimosa_condition(
+                        str(condition).strip().lower(), key=key + "-mimosa_condition", allow_unconstrained=True,
+                    )
                 shared.update(rfantibody_ui.render_mimosa_sampling(values, key=key + "-mimosa"))
         if not shared["omit_aas"].strip():
             shared["omit_aas"] = None

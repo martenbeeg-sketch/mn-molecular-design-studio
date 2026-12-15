@@ -182,7 +182,8 @@ from mn_molecular_design_studio.rfantibody_ui import render_setup
 
 mimosa = {mimosa!r}
 kind = "tile_design_rfantibody_mimosa" if mimosa else "tile_design_rfantibody"
-settings = {{"mimosa_condition": "unconstrained", "gpu_device": "2,3"}} if mimosa else {{"framework": "hu-4D5-8_Fv"}}
+settings = ({{"mimosa_condition": "unconstrained", "gpu_device": "2,3"}} if mimosa
+            else {{"framework": "hu-4D5-8_Fv", "mimosa_enabled": False, "mimosa_condition": "geometry_only"}})
 node = {{"id": "tool", "data": {{"kind": kind, "label": "Design", "params": {{"workflow_parameters": settings}}}}}}
 values, _, action, _ = render_node_form(node, {{"nodes": [node], "edges": []}},
                                        key="tool", render_input=None, owner_id="qa")
@@ -210,6 +211,24 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert app.session_state["applied"]["framework"] == "h-NbBCII10"
     if mimosa:
         assert app.session_state["applied"]["gpu_device"] == "2,3"
+    else:
+        assert app.session_state["applied"]["mimosa_enabled"] is False
+        assert app.session_state["applied"]["mimosa_condition"] == "geometry_only"
+        canvas_toggle = app.checkbox(key="tool-mimosa_enabled")
+        tile_toggle = app.checkbox(key="rfab-mimosa-enabled")
+        assert canvas_toggle.label == tile_toggle.label
+        canvas_toggle.check()
+        tile_toggle.check()
+        app.button(key="tool-apply").click().run()
+        assert not app.exception
+        assert app.selectbox(key="tool-mimosa_condition").label == app.selectbox(key="rfab-mimosa-condition").label
+        assert app.session_state["applied"]["mimosa_enabled"] is True
+        assert app.session_state["applied"]["mimosa_condition"] == "geometry_only"
+        app.checkbox(key="tool-mimosa_enabled").uncheck()
+        app.button(key="tool-apply").click().run()
+        assert not app.exception
+        assert app.session_state["applied"]["mimosa_enabled"] is False
+        assert app.session_state["applied"]["mimosa_condition"] == "geometry_only"
     app.selectbox(key="tool-framework").set_value("custom")
     app.selectbox(key="rfab-framework").set_value("custom").run()
     assert not app.exception

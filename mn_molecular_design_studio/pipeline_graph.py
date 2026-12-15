@@ -133,7 +133,7 @@ NODE_CATALOG = {
         field("task", "Design task", "protein_binder", kind="select", options=["protein_binder","cyclic_peptide_binder","nanobody","antibody","tcr","motif_scaffolding","enzyme","small_molecule_binder","dna_binder","rna_design","existing_structure","custom_conditions","score_structures","unconditional"], section="basic"),
         field("target_structure", "Input structure", "", kind="text", help="Usually inherited from the connected Target Structure tile."),
         field("input_mode", "Input method", "guided", kind="select", options=["guided","annotated_cif","condition_spec"], section="basic"),
-        field("condition_spec", "Native condition specification", "", kind="text", help="Advanced: native YAML/JSON design specification used with the condition_spec input method."),
+        field("condition_spec", "Condition specification", "", kind="text", help="Native YAML or JSON for the Condition File input method."),
         field("input_files", "Input structure files (one path per line)", "", kind="text", help="Advanced: for annotated_cif mode, list one annotated CIF path per design. Structure scoring can also take multiple inputs."),
         field("options_json", "Task options (JSON)", "{}", kind="text", help="Advanced: multiline JSON matching RFD4 task options, including native refolding and optional motif, active-site, or ligand controls."),
         field("num_designs", "Number of designs (Studio total)", 10, minimum=1, maximum=10000,
