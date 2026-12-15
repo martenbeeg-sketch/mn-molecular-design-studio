@@ -18,7 +18,8 @@ from mn_molecular_design_studio.binder_pipeline import (
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
-    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, folding_sampling_overrides, parse_task_options,
+    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, MAX_MODEL_BATCH_SIZE, MAX_SEED, MODEL_COMPUTE_DEFAULTS,
+    folding_sampling_overrides, parse_task_options,
 )
 from mn_molecular_design_studio.workflow_modes import MODES, capability as workflow_capability
 from mn_molecular_design_studio.docking_preparation_protocols import (
@@ -66,6 +67,7 @@ COUNT = field(
 LENGTH = field("binder_length", "Binder length", "60-100", kind="text")
 STEPS = field("timesteps", "Diffusion steps", 50, minimum=1, maximum=1000)
 SEED = field("seed", "Random seed", 0, minimum=0, maximum=2147483647)
+RFD4_SEED = field("seed", "Random seed", 0, minimum=0, maximum=MAX_SEED, section="basic")
 SEQUENCES = field("sequences", "Sequences per backbone", 1, minimum=1, maximum=1000)
 MSA = field("use_target_msa", "Use cached target MSA; fetch if missing", True, kind="boolean")
 TEMPLATE = field("use_target_template", "Use target structure as template", True, kind="boolean", section="basic",
@@ -137,10 +139,11 @@ NODE_CATALOG = {
         field("num_designs", "Number of designs (Studio total)", 10, minimum=1, maximum=10000,
               section="basic", help="Design outputs requested for this target. Separate from RFD4's internal GPU batch size; distributed campaigns may execute the count as repeated jobs."),
         field("length_min", "Minimum length", 60, minimum=20, maximum=1024, section="basic"), field("length_max", "Maximum length", 120, minimum=20, maximum=1024, section="basic"),
-        field("nsteps", "Sampling steps", 60, minimum=60, maximum=120, section="basic"), field("seed", "Random seed (0 = random)", 0, minimum=0, maximum=4294967295, section="basic")], formats=("cif",)),
+        field("nsteps", "Sampling steps", 60, minimum=60, maximum=120, section="basic"), copy.deepcopy(RFD4_SEED)], formats=("cif",)),
     "rfd4_fold": _spec("rfd4_fold", "RFD4-Proteina Structure Prediction", "Structure prediction", "Fold supplied protein sequences or connected generated structures using RFD4 itself.", accepts=["sequence","prediction","target","molecule_task"], output="prediction", workflow="refolding.rfd4_proteina", fields=[
         field("protein_sequences", "Protein sequence(s) / FASTA", "", kind="text"), field("target_structure", "Input structure", "", kind="text"),
-        field("num_designs", "Predictions per input", 1, minimum=1, maximum=1000),field("nsteps", "Sampling steps",60,minimum=60,maximum=120),SEED,
+        field("num_designs", "Predictions per input", 1, minimum=1, maximum=1000),field("nsteps", "Sampling steps",60,minimum=60,maximum=120),
+        copy.deepcopy(RFD4_SEED),
         field("sampling_options", "Advanced sampling", {}, kind="object")], formats=("cif",)),
     "rfd3": _spec("rfd3", "RFdiffusion3", "Design engine", "Generate backbones only; sequence design and refolding are separate nodes.", accepts=["target"], workflow="design.rfdiffusion3", fields=[COUNT, LENGTH, STEPS, SEED], formats=("cif",)),
     "rfdiffusion": _spec("rfdiffusion", "RFdiffusion", "Design engine", "Generate binder backbones without running the bundled downstream pipeline.", accepts=["target"], workflow="design.rfdiffusion_classic", fields=[COUNT, LENGTH, STEPS], formats=("pdb",)),
@@ -709,6 +712,10 @@ NODE_CATALOG["rfd4_fold_cuda"] = {
     "workflow": CUDA_FOLDING_WORKFLOW,
     "description": "Fold supplied protein sequences or connected generated structures with the CUDA RFD4 model.",
 }
+NODE_CATALOG["rfd4_fold"]["fields"].extend([
+    field("batch_size", "RFD4 GPU Batch Size", MODEL_COMPUTE_DEFAULTS["batch_size"], minimum=1, maximum=MAX_MODEL_BATCH_SIZE),
+    field("compile_model", "Compile Model", MODEL_COMPUTE_DEFAULTS["compile_model"], kind="boolean"),
+])
 # Coldspots are target-wide context, but only BindCraft2 and BoltzGen expose
 # matching engine inputs. The canvas shows this support state on every generator.
 for _kind in ('rfd3','rfdiffusion','genie3','pxdesign','pxdesign_pipeline','genie3_pipeline',
@@ -1984,6 +1991,11 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             sampling = folding_sampling_overrides(params.pop("sampling_options"), cuda=kind == "rfd4_fold_cuda")
             if sampling:
                 params["sampling_options"] = sampling
+        if kind == "rfd4_fold":
+            params["batch_size"] = int(params["batch_size"])
+            for name, default in MODEL_COMPUTE_DEFAULTS.items():
+                if params[name] == default:
+                    params.pop(name)
         pos = node.get("position") or {}
         position = {axis: float(pos.get(axis, 0)) for axis in ("x", "y")}
         if not all(math.isfinite(v) and abs(v) < 1e7 for v in position.values()):

@@ -76,16 +76,20 @@ def test_folding_node_rejects_molecules_it_cannot_fold():
     ("rfd4_fold", "source_candidates"),
     ("rfd4_fold_cuda", "source_candidates_by_input"),
 ])
-def test_folding_sampling_keeps_legacy_defaults_and_connected_lineage(kind, lineage_key, monkeypatch):
+def test_folding_settings_keep_legacy_defaults_and_connected_lineage(kind, lineage_key, monkeypatch):
     from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline
     from mn_molecular_design_studio import design_validation
 
     graph = {"id": "a" * 32, "nodes": [{"id": "fold", "data": {"kind": kind, "params": {}}}], "edges": []}
     old = pipeline_graph.clean_graph(graph)["nodes"][0]["data"]["params"]
     assert "sampling_options" not in old
+    assert not old.keys() & inputs.MODEL_COMPUTE_DEFAULTS.keys()
     assert "options" not in node_request(kind, old, {}, "Fold")["parameters"]
     settings = graph["nodes"][0]["data"]["params"]
     settings["sampling_options"] = {"deterministic": True, "sampling_effort": "Balanced"}
+    settings["seed"] = inputs.MAX_SEED
+    compute = {"batch_size": 2, "compile_model": True} if kind == "rfd4_fold" else {}
+    settings.update(compute)
     updated = pipeline_graph.clean_graph(graph)["nodes"][0]["data"]["params"]
     assert updated["sampling_options"] == {"deterministic": True}
 
@@ -99,6 +103,12 @@ def test_folding_sampling_keeps_legacy_defaults_and_connected_lineage(kind, line
     parent = lineage[0] if isinstance(lineage, list) else lineage["example.cif"]
     assert parent["candidate_id"] == "parent"
     assert request["parameters"]["input_files"] == ["/test/example.cif"]
+    assert request["parameters"]["seed"] == inputs.MAX_SEED
+    assert {name: request["parameters"][name] for name in compute} == compute
+    if kind == "rfd4_fold_cuda":
+        settings["compile_model"] = True
+        with pytest.raises(ValueError, match="Unsupported settings"):
+            pipeline_graph.clean_graph(graph)
 
 
 @pytest.mark.parametrize("options", [{"operation": "diversify"}, {"save_trajectory": True}, {"backbone_noise": None}])

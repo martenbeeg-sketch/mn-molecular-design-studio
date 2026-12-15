@@ -1,4 +1,4 @@
-"""Sampling controls shared by RFD4 design and folding forms."""
+"""Settings controls shared by RFD4 design and folding forms."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ import json
 import streamlit as st
 
 from mn_molecular_design_studio.rfd4_proteina_input import (
-    FOLDING_SAMPLING_DEFAULTS, SAMPLING_EFFORTS, SAMPLING_RANGES, parse_task_options,
+    FOLDING_SAMPLING_DEFAULTS, MAX_MODEL_BATCH_SIZE, MAX_SEED, SAMPLING_EFFORTS, SAMPLING_RANGES, parse_task_options,
 )
 
 
@@ -51,9 +51,21 @@ def render_sampling_steps(initial, *, key):
     return st.number_input("Sampling steps", 60, 120, int(initial), key=key)
 
 
-def render_seed(initial, *, key, maximum=4_294_967_295):
-    return st.number_input("Random seed", min_value=0, max_value=maximum, value=initial,
+def render_seed(initial, *, key):
+    return st.number_input("Random seed", min_value=0, max_value=MAX_SEED, value=initial,
                            placeholder="Automatic", key=key)
+
+
+def render_gpu_batch_size(initial, *, key, folding):
+    outputs = "predictions" if folding else "designs"
+    return st.number_input(
+        "RFD4 GPU Batch Size", 1, MAX_MODEL_BATCH_SIZE, int(initial), key=key,
+        help=f"Number of {outputs} processed together inside one model run. Larger batches use more GPU memory.",
+    )
+
+
+def render_compile_model(initial, *, key):
+    return st.checkbox("Compile Model", value=initial, key=key)
 
 
 def render_sampling_effort(initial, *, key):

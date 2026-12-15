@@ -143,6 +143,8 @@ def test_nanobody_framework_choices_render(framework):
 def test_folding_page_switches_between_sequence_and_structure():
     app = page(folding=True, target=True)
     assert not app.exception
+    assert app.number_input(key="rfd4-batch-size").value == 1
+    assert app.checkbox(key="rfd4-compile-model").value is False
     assert app.radio[0].value == "Protein sequence"
     app.text_area[0].set_value("ACDEFGHIK").run()
     assert not app.exception
@@ -161,6 +163,8 @@ def test_canvas_variants_use_shared_rfd4_settings(kind):
     settings = {"num_designs": 2, "nsteps": 90, "seed": 17}
     if "fold" not in kind:
         settings.update(length_min=65, length_max=96, options_json='{"deterministic": true}')
+    if kind == "rfd4_fold":
+        settings.update(batch_size=3, compile_model=True)
     app = AppTest.from_string(f"""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
@@ -185,6 +189,20 @@ st.session_state["values"] = render_node_form(
         app.checkbox(key="tool-deterministic").check().run()
         assert not app.exception
         assert app.session_state["values"]["sampling_options"] == {"deterministic": True}
+        app.number_input(key="tool-seed").set_value(inputs.MAX_SEED).run()
+        assert not app.exception
+        assert app.session_state["values"]["seed"] == inputs.MAX_SEED
+        if kind == "rfd4_fold":
+            assert app.number_input(key="tool-batch-size").value == 3
+            assert app.checkbox(key="tool-compile-model").value is True
+            app.checkbox(key="tool-compile-model").uncheck()
+            app.number_input(key="tool-batch-size").set_value(2).run()
+            assert not app.exception
+            assert app.session_state["values"]["batch_size"] == 2
+            assert app.session_state["values"]["compile_model"] is False
+        else:
+            assert all(widget.key != "tool-batch-size" for widget in app.number_input)
+            assert all(widget.key != "tool-compile-model" for widget in app.checkbox)
     else:
         task = pills(app, "tool-task")
         assert inputs.TASKS["score_structures"] not in task.options

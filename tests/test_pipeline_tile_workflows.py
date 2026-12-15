@@ -182,7 +182,7 @@ from mn_molecular_design_studio.rfantibody_ui import render_setup
 
 mimosa = {mimosa!r}
 kind = "tile_design_rfantibody_mimosa" if mimosa else "tile_design_rfantibody"
-settings = {{"mimosa_condition": "unconstrained"}} if mimosa else {{"framework": "hu-4D5-8_Fv"}}
+settings = {{"mimosa_condition": "unconstrained", "gpu_device": "2,3"}} if mimosa else {{"framework": "hu-4D5-8_Fv"}}
 node = {{"id": "tool", "data": {{"kind": kind, "label": "Design", "params": {{"workflow_parameters": settings}}}}}}
 values, _, action, _ = render_node_form(node, {{"nodes": [node], "edges": []}},
                                        key="tool", render_input=None, owner_id="qa")
@@ -196,6 +196,8 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     expected = "h-NbBCII10" if mimosa else "hu-4D5-8_Fv"
     assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == expected
     assert app.number_input(key="tool-cpu_cores").value == app.number_input(key="rfab-cpus").value == 4
+    assert app.selectbox(key="rfab-gpu").value == "0"
+    assert app.selectbox(key="tool-gpu_device").value == ("2,3" if mimosa else "0")
     if mimosa:
         assert app.selectbox(key="tool-guidance").value == app.selectbox(key="rfab-mimosa-condition-only").value == "unconstrained"
     else:
@@ -206,6 +208,8 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == "h-NbBCII10"
     assert app.session_state["applied"]["task"] == "nanobody"
     assert app.session_state["applied"]["framework"] == "h-NbBCII10"
+    if mimosa:
+        assert app.session_state["applied"]["gpu_device"] == "2,3"
     app.selectbox(key="tool-framework").set_value("custom")
     app.selectbox(key="rfab-framework").set_value("custom").run()
     assert not app.exception
@@ -213,10 +217,12 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert not any(widget.key in {"tool-framework-light-chain", "rfab-light-chain"} for widget in app.text_input)
     app.text_input(key="tool-framework-heavy-chain").set_value("B")
     app.number_input(key="tool-cpu_cores").set_value(6)
+    app.selectbox(key="tool-gpu_device").set_value("all")
     app.button(key="tool-apply").click().run()
     assert not app.exception
     assert app.session_state["applied"]["custom_heavy_chain"] == "B"
     assert app.session_state["applied"]["cpu_cores"] == 6
+    assert app.session_state["applied"]["gpu_device"] == "all"
 
 
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():

@@ -491,6 +491,9 @@ SCORE_DESIGN_TYPES = {
     'motif_scaffolding', 'enzyme', 'small_molecule_binder', 'dna_binder',
 }
 SAMPLING_EFFORTS = ("Fast", "Balanced", "Thorough")
+MAX_SEED = 4_294_967_295
+MAX_MODEL_BATCH_SIZE = 16
+MODEL_COMPUTE_DEFAULTS = {"batch_size": 1, "compile_model": False}
 SAMPLING_RANGES = {
     "backbone_noise": (1., .01, 1.5),
     "latent_noise": (1., .01, 5.),
@@ -643,7 +646,7 @@ def _map_structure_parameters(p,target):
 
 def validate_run_counts(parameters: dict[str, Any]) -> None:
     for key, default, low, high in (
-        ('num_designs', 8, 1, 500000), ('batch_size', 1, 1, 16),
+        ('num_designs', 8, 1, 500000), ('batch_size', MODEL_COMPUTE_DEFAULTS["batch_size"], 1, MAX_MODEL_BATCH_SIZE),
         ('nsteps', 60, 60, 120), ('cpu_cores', 8, 1, 256),
     ):
         value = parameters.get(key, default)
@@ -692,8 +695,8 @@ def prepare_request(parameters: dict[str, Any], *, run_dir: Path) -> dict[str, A
         raise ValueError('Select a supported RFD4 input method.')
     validate_run_counts(p)
     seed=p.get('seed')
-    if seed is not None and (type(seed) is not int or not 0<=seed<=4294967295):
-        raise ValueError('Random seed must be blank or an integer from 0 to 4294967295.')
+    if seed is not None and (type(seed) is not int or not 0 <= seed <= MAX_SEED):
+        raise ValueError(f'Random seed must be blank or an integer from 0 to {MAX_SEED}.')
     low,high=p.get('length_min',60),p.get('length_max',120)
     if type(low) is not int or type(high) is not int or not 20<=low<=high<=1024:
         raise ValueError('Chain length must be an ordered range from 20 to 1024 residues.')

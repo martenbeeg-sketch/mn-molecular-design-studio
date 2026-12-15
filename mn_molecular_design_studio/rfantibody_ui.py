@@ -230,6 +230,20 @@ def render_cpu_cores(initial, *, key):
                            step=1, key=key, placeholder="Default (4)")
 
 
+def render_gpu_device(initial, *, key, allow_custom=False):
+    choices = ["0", "1", "all"]
+    if allow_custom:
+        initial = str(initial or "")
+        choices.append("")
+        if initial not in choices:
+            choices.append(initial)
+    return st.selectbox(
+        "GPU device", choices, index=choices.index(initial), key=key, accept_new_options=allow_custom,
+        format_func=lambda value: value or "Workflow default",
+        help="RFantibody requires an NVIDIA GPU.",
+    )
+
+
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
     with st.container(key="rfantibody-page"):
         _render_setup_content(schema, owner_id=owner_id, project_selector=project_selector, submit=submit, mimosa_only=mimosa_only)
@@ -579,7 +593,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
 
         st.markdown("**Compute**")
         settings["cpu_cores"] = render_cpu_cores(4, key="rfab-cpus")
-        settings["gpu_device"] = st.selectbox("GPU device", ["0", "1", "all"], index=0, key="rfab-gpu", help="RFantibody requires an NVIDIA GPU.")
+        settings["gpu_device"] = render_gpu_device("0", key="rfab-gpu")
         prioritize = st.checkbox("Prioritize in scheduler queue", key="rfab-priority")
     try:
         inputs.validate_request(settings, require_files=bool(target_file))

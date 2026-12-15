@@ -486,17 +486,16 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         if not generation_only:
             o['folding_recycles'] = st.number_input('OpenFold3 Recycles', 1, 100, 5, key='rfd4-cuda-recycles')
     if folding:o.update(refold=False,filter_conditions=False)
+    from mn_molecular_design_studio.rfd4_settings_ui import render_compile_model, render_gpu_batch_size
+
     with st.popover('Compute settings'):
-        if not cuda:p['batch_size']=st.number_input(
-            'RFD4 GPU Batch Size', 1, 16, 1, key='rfd4-batch-size',
-            help=(
-                'RFD4’s internal dataloader/inference batch size: how many designs it processes together on the GPU. '
-                'This does not change Studio’s requested total; increasing it may improve GPU utilization but uses more '
-                'GPU memory and can cause out-of-memory errors.'
-            ),
+        if not cuda:p['batch_size']=render_gpu_batch_size(
+            inputs.MODEL_COMPUTE_DEFAULTS['batch_size'], key='rfd4-batch-size', folding=folding,
         )
         p['cpu_cores']=st.number_input('CPU Cores',1,256,8,key='rfd4-cpu-cores')
-        if not cuda:p['compile_model']=st.checkbox('Compile Model',key='rfd4-compile-model')
+        if not cuda:p['compile_model']=render_compile_model(
+            inputs.MODEL_COMPUTE_DEFAULTS['compile_model'], key='rfd4-compile-model',
+        )
         prioritize=st.checkbox('Prioritize in Scheduler Queue',key='rfd4-prioritize')
     campaign_ready = True
     if not folding and not cuda and task in {'protein_binder', 'idr_peptide_binder'}:

@@ -973,6 +973,9 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             shared.update(rfantibody_ui.render_prediction_settings(values, key=key))
             st.markdown("**Compute**")
             shared["cpu_cores"] = rfantibody_ui.render_cpu_cores(values.get("cpu_cores", 4), key=key + "-cpu_cores")
+            shared["gpu_device"] = rfantibody_ui.render_gpu_device(
+                values.get("gpu_device", "0"), key=key + "-gpu_device", allow_custom=True,
+            ) or None
         if not shared["omit_aas"].strip():
             shared["omit_aas"] = None
     if tile.workflow == "design.rfdiffusion3":
@@ -1972,9 +1975,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     with steps:
                         values["nsteps"] = rfd4_settings_ui.render_sampling_steps(values["nsteps"], key=key + "-nsteps")
                     with seed:
-                        values["seed"] = rfd4_settings_ui.render_seed(
-                            int(values["seed"]), key=key + "-seed", maximum=fields["seed"]["max"],
-                        )
+                        values["seed"] = rfd4_settings_ui.render_seed(int(values["seed"]), key=key + "-seed")
                 if kind in RFD4_FOLDING_NODES:
                     from mn_molecular_design_studio.rfd4_proteina_input import folding_sampling_overrides
 
@@ -1988,6 +1989,15 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                 initial.get("save_trajectory", False), key=key + "-trajectory",
                             )
                     values["sampling_options"] = folding_sampling_overrides(sampling, cuda=cuda)
+                    if not cuda:
+                        optional = [field for field in optional if field["name"] not in {"batch_size", "compile_model"}]
+                        with st.popover("Compute settings"):
+                            values["batch_size"] = rfd4_settings_ui.render_gpu_batch_size(
+                                values["batch_size"], key=key + "-batch-size", folding=True,
+                            )
+                            values["compile_model"] = rfd4_settings_ui.render_compile_model(
+                                values["compile_model"], key=key + "-compile-model",
+                            )
             if kind == "rfdiffusion_beta_pairing":
                 from mn_molecular_design_studio.rfdiffusion_beta_pairing_ui import (
                     render_backbone_sampling, render_optional_sampling,
