@@ -821,15 +821,19 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             "pharmacophore_json": ("Pharmit pharmacophore", ["json"], _save_omtra_pharmacophore_upload),
         }
     if node["data"].get("kind") in {"tile_design_rfd3_tasks", "tile_design_boltzgen_tasks"}:
+        from mn_molecular_design_studio.design_settings_ui import render_design_task
         from mn_molecular_design_studio.target_editor import _target_storage_path
 
         rfd3 = tile.workflow == "design.rfdiffusion3"
-        choices = ({"ligand_binder": "Ligand binder", "enzyme": "Enzyme scaffold", "nucleic_acid_binder": "DNA or RNA binder",
-                    "cyclic_peptide_binder": "Cyclic peptide backbone"}
-                   if rfd3 else {"small_molecule": "Small-molecule binder", "redesign": "Protein redesign"})
-        task = values.get("task")
-        values["task"] = st.selectbox("Design task", list(choices), index=list(choices).index(task) if task in choices else 0,
-                                      format_func=choices.get, key=key + "-design-task")
+        if rfd3:
+            from mn_molecular_design_studio.rfdiffusion3_input import TASKS
+
+            choices = {task: TASKS[task] for task in ("ligand_binder", "enzyme", "nucleic_acid_binder", "cyclic_peptide_binder")}
+            values["task"] = render_design_task(choices, values.get("task"), key=key + "-design-task")
+        else:
+            from mn_molecular_design_studio.boltzgen_settings_ui import render_task
+
+            values["task"] = render_task(values.get("task"), allowed=("small_molecule", "redesign"), key=key + "-design-task")
         structure = "target_structure" if rfd3 else "target_pdb"
         if structure not in sources:
             upload = select_dataset_files('Input structure', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-input-structure')
@@ -893,6 +897,77 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 values.pop(name, None)
             managed.update(motif_inputs)
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
+    shared = {}
+    if tile.workflow == "design.rfdiffusion3":
+        from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
+
+        with st.container(border=True):
+            st.markdown("**Design sampling**")
+            minimum, maximum, length_ready = settings_ui.render_length(
+                values.get("length_min", 100), values.get("length_max", 150),
+                key=key, scaffold=values.get("task") == "enzyme",
+            )
+            shared.update(length_min=minimum, length_max=maximum)
+            shared.update(settings_ui.render_sampling(values, key=key))
+            ready = ready and length_ready
+        with st.expander("Sampling settings"):
+            shared.update(settings_ui.render_optional_sampling(values, key=key))
+    if tile.workflow in {"design.boltzgen", "design.boltzgen_mimosa"}:
+        from mn_molecular_design_studio import boltzgen_settings_ui as settings_ui
+
+        with st.container(border=True):
+            st.markdown("**Design sampling**")
+            shared["num_designs"] = settings_ui.render_design_count(
+                values.get("num_designs", 1), key=key + "-num_designs", maximum=None,
+            )
+            length, length_error = settings_ui.render_protein_length(
+                values.get("binder_length", "60-180"), key=key + "-binder_length",
+            )
+            shared["binder_length"] = length
+            if length_error:
+                st.error(length_error)
+                ready = False
+            if values.get("task") == "nanobody":
+                scaffold = settings_ui.render_scaffold(values.get("scaffold_name", "7eow"), key=key + "-scaffold_name")
+                shared["scaffold_name"] = scaffold
+                if scaffold is None:
+                    st.error("Choose a bundled BoltzGen scaffold.")
+                    ready = False
+        with st.expander("Sampling settings"):
+            shared["sampling_steps"] = settings_ui.render_sampling_steps(
+                values.get("sampling_steps", 20), key=key + "-sampling_steps", maximum=None,
+            )
+            shared["diffusion_batch_size"], batch_error = settings_ui.render_diffusion_batch_size(
+                values.get("diffusion_batch_size"), key=key + "-diffusion_batch_size",
+            )
+            if batch_error:
+                st.error(batch_error)
+                ready = False
+            shared["omit_amino_acids"] = settings_ui.render_omit_amino_acids(
+                values.get("omit_amino_acids", ""), key=key + "-omit_amino_acids",
+            )
+            shared["filter_binding_site_adherence"] = settings_ui.render_binding_site_filter(
+                values.get("filter_binding_site_adherence", False), key=key + "-filter_binding_site_adherence",
+            )
+    if tile.workflow == "ligand.affinity.nesso":
+        from mn_molecular_design_studio.ligand_tools_ui import render_nesso_settings
+
+        with st.expander("Nesso settings"):
+            shared.update(render_nesso_settings(values, key=key))
+    if tile.workflow.startswith("ligand.generation."):
+        from mn_molecular_design_studio.ligand_tools_ui import render_ligand_generation_settings
+
+        with st.expander("Generation settings"):
+            shared.update(render_ligand_generation_settings(values, key=key))
+    for parameter in descriptors:
+        name = parameter["name"]
+        if name in shared:
+            value = shared[name]
+            if value is None:
+                values.pop(name, None)
+            elif name in values or parameter["required"] or value != parameter.get("default"):
+                values[name] = value
+    descriptors = [parameter for parameter in descriptors if parameter["name"] not in shared]
     for required in (True, False):
         fields = [parameter for parameter in descriptors if parameter["required"] == required]
         if not fields:
@@ -1623,10 +1698,70 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     except ValueError as exc:
                         st.error(str(exc))
                         ready = False
+        elif kind == "rfd3":
+            from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
+
+            _render_connection_card(node, graph)
+            st.caption("The connected Target step provides structure, chains, and hotspots.")
+            lengths = values["binder_length"].split("-", 1)
+            try:
+                minimum, maximum = int(lengths[0]), int(lengths[-1])
+            except ValueError:
+                minimum, maximum = 100, 150
+            with st.container(border=True):
+                st.markdown("**Design sampling**")
+                minimum, maximum, ready = settings_ui.render_length(minimum, maximum, key=key)
+                values["binder_length"] = f"{minimum}-{maximum}"
+                values.update(settings_ui.render_sampling(values, key=key))
+            with st.expander("Optional settings"):
+                values.update(settings_ui.render_optional_sampling(values, key=key))
+        elif kind in {"boltzgen", "boltzgen_generator"}:
+            from mn_molecular_design_studio import boltzgen_settings_ui as settings_ui
+
+            _render_connection_card(node, graph)
+            fields = {field["name"]: field for field in spec["fields"]}
+            generator = kind == "boltzgen_generator"
+            with st.container(border=True):
+                st.markdown("**Design settings**")
+                task = settings_ui.render_task(values["task"], allowed=fields["task"]["options"], key=key + "-task")
+                values["task"] = task
+                if task == "protein" or generator:
+                    values["binder_length"], error = settings_ui.render_protein_length(
+                        values["binder_length"], key=key + "-binder_length",
+                    )
+                    if error:
+                        st.error(error)
+                        ready = False
+                elif task == "nanobody":
+                    scaffold = settings_ui.render_scaffold(values["scaffold_name"], key=key + "-scaffold_name")
+                    if scaffold is None:
+                        st.error("Choose a bundled BoltzGen scaffold.")
+                        ready = False
+                    else:
+                        values["scaffold_name"] = scaffold
+                elif task in {"peptide", "cyclotide"}:
+                    field = fields[task + "_sequence"]
+                    values[field["name"]] = _render_field(field, values, key)
+                values["num_designs"] = settings_ui.render_design_count(
+                    values["num_designs"], key=key + "-num_designs", maximum=fields["num_designs"]["max"],
+                )
+            with st.expander("Optional settings"):
+                values["sampling_steps"] = settings_ui.render_sampling_steps(
+                    values["sampling_steps"], key=key + "-sampling_steps", maximum=fields["sampling_steps"]["max"],
+                )
+                if generator:
+                    values["hotspots"] = _render_field(fields["hotspots"], values, key)
+                else:
+                    values["budget"] = _render_field(fields["budget"], values, key)
+                    values["omit_amino_acids"] = settings_ui.render_omit_amino_acids(
+                        values["omit_amino_acids"], key=key + "-omit_amino_acids",
+                    )
+                    values["filter_binding_site_adherence"] = settings_ui.render_binding_site_filter(
+                        values["filter_binding_site_adherence"], key=key + "-filter_binding_site_adherence",
+                    )
+                values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
         else:
             _render_connection_card(node, graph)
-            if kind == "rfd3":
-                st.caption("Protein binder design · the connected Target block provides structure, chains and hotspots.")
             primary = [f for f in spec["fields"] if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
             optional = [f for f in spec["fields"] if f not in primary
@@ -1658,36 +1793,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
                 primary = [field for field in primary if field["name"] != "template_structure"]
                 optional = [field for field in optional if field["name"] not in {"binder_chain", "peptide_chain"}]
-            if kind == "boltzgen":
-                primary = sorted(primary, key=lambda item: item["name"] != "task")
             if primary:
                 with st.container(border=True):
                     st.markdown("**Design settings**" if spec["category"].startswith("Design") else "**Prediction settings**" if spec["category"]=="Structure prediction" else "**Step settings**")
-                    fields = primary
-                    if kind == "rfd3":
-                        lengths = str(values["binder_length"]).split("-",1)
-                        try:
-                            lo, hi = int(lengths[0]), int(lengths[-1])
-                        except ValueError:
-                            lo,hi=100,150
-                        a,b = st.columns(2)
-                        minimum = int(a.number_input("Minimum binder length",1,3000,lo,key=key+"-length-min"))
-                        maximum = int(b.number_input("Maximum binder length",1,3000,hi,key=key+"-length-max"))
-                        values["binder_length"] = f"{minimum}-{maximum}"
-                        if maximum < minimum:
-                            st.error("Maximum binder length must be at least the minimum.")
-                            ready = False
-                        fields = [f for f in primary if f["name"]!="binder_length"]
                     columns = st.columns(2)
-                    for i,field in enumerate(fields):
-                        name = field["name"]
-                        if kind == "boltzgen":
-                            task_fields = {"binder_length": "protein", "peptide_sequence": "peptide",
-                                           "cyclotide_sequence": "cyclotide", "scaffold_name": "nanobody"}
-                            if name in task_fields and task_fields[name] != values["task"]:
-                                continue
-                        with columns[i%2]:
-                            values[name] = _render_field(field, values, key)
+                    for index, field in enumerate(primary):
+                        with columns[index % 2]:
+                            values[field["name"]] = _render_field(field, values, key)
             if optional:
                 with st.expander("Optional settings", expanded=False):
                     columns = st.columns(2)
@@ -1743,8 +1855,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 except (ValueError, TypeError) as exc:
                     st.error(str(exc))
                     ready = False
-            if kind == "rfd3" and values.get("low_memory_mode"):
-                st.warning("Low memory mode uses a chunked path with partially missing checkpoint weights and may reduce prediction quality.")
             if kind == "boltz2":
                 for notice in values.get("configuration_migration", []):
                     st.warning(notice)

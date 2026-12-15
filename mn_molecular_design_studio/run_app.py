@@ -1716,8 +1716,12 @@ def _load_boltzgen_mimosa_example_from_button(example_id: str) -> None:
 
 
 def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa_only: bool = False) -> None:
+    from mn_molecular_design_studio import boltzgen_settings_ui as settings_ui
+    from mn_molecular_design_studio.design_settings_ui import render_length_bounds
+
     if st.session_state.pop("boltzgen-example-job-pending", False):
         st.session_state[f"boltzgen-job-name-{int(generator_only)}"] = "boltzgen-7jzu-example"
+        st.session_state["boltzgen-task-pills"] = "protein"
     if st.button("← Back to All tools", key=f"back-from-boltzgen-{int(generator_only)}"):
         st.session_state["page"] = "All tools"
         st.session_state.pop("selected_workflow", None)
@@ -1752,34 +1756,13 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     with project_col:
         project_id = _render_project_selector(f"boltzgen-{int(generator_only)}")
 
-    st.subheader("Task")
-    boltzgen_tasks = [
-        ("protein", "Protein"),
-        ("nanobody", "Nanobody"),
-        ("small_molecule", "Small Molecule"),
-        ("peptide", "Peptide"),
-        ("cyclotide", "Cyclotide"),
-        ("redesign", "Protein Redesign"),
-        ("yaml", "YAML Configuration"),
-    ]
-    available_tasks = {task_id for task_id, _ in boltzgen_tasks}
-    selected_task = "nanobody" if mimosa_only else st.session_state.get("boltzgen-selected-task", "protein")
-    if selected_task not in available_tasks:
-        selected_task = "protein"
     if mimosa_only:
+        selected_task = "nanobody"
         st.info("The paper’s BoltzGen MIMOSA results use VHH nanobody templates. Select a scaffold below.")
     else:
-        task_columns = st.columns(4, gap="small")
-        for index, (task_id, task_label) in enumerate(boltzgen_tasks):
-            with task_columns[index % 4]:
-                if st.button(
-                    task_label,
-                    key=f"boltzgen-task-{task_id}",
-                    type="primary" if selected_task == task_id else "secondary",
-                    use_container_width=True,
-                ):
-                    st.session_state["boltzgen-selected-task"] = task_id
-                    st.rerun()
+        selected_task = settings_ui.render_task(st.session_state.get("boltzgen-selected-task", "protein"),
+                                               key="boltzgen-task-pills")
+        st.session_state["boltzgen-selected-task"] = selected_task
     task_descriptions = {
         "protein": "De novo protein design with BoltzGen's protein-anything protocol.",
         "nanobody": "Design a single-domain antibody using BoltzGen's bundled nanobody scaffolds and nanobody-anything protocol.",
@@ -1888,13 +1871,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
 
     if selected_task == "nanobody":
         st.subheader("Nanobody scaffold")
-        scaffold_name = st.selectbox(
-            "Bundled BoltzGen scaffold",
-            options=["7eow", "7xl0", "8coh", "8z8v"],
-            format_func=lambda value: {"7eow": "7EOW · nanobody scaffold", "7xl0": "7XL0 · nanobody scaffold", "8coh": "8COH · nanobody scaffold", "8z8v": "8Z8V · nanobody scaffold"}[value],
-            key="boltzgen-nanobody-scaffold",
-            help="Scaffold YAML and CIF files are bundled from the BoltzGen repository examples.",
-        )
+        scaffold_name = settings_ui.render_scaffold("7eow", key="boltzgen-nanobody-scaffold")
     else:
         scaffold_name = "7eow"
 
@@ -2082,16 +2059,16 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
         st.caption("BoltzGen's native cyclic sequence notation with the three disulfide constraints from its cyclotide example.")
     else:
         cyclotide_sequence = "3C8C6C5C3C1C2"
+    length_error = None
+    peptide_sequence = "12..20"
     if selected_task == "peptide":
         st.subheader("Peptide length")
-        peptide_length_min_col, peptide_length_max_col = st.columns(2)
-        with peptide_length_min_col:
-            peptide_min = int(st.number_input("Minimum peptide length", min_value=1, max_value=2000, value=12, key="boltzgen-peptide-min"))
-        with peptide_length_max_col:
-            peptide_max = int(st.number_input("Maximum peptide length", min_value=1, max_value=2000, value=20, key="boltzgen-peptide-max"))
+        peptide_min, peptide_max = render_length_bounds(
+            12, 20, label="peptide length", keys=("boltzgen-peptide-min", "boltzgen-peptide-max"), upper_limit=2000,
+        )
         peptide_sequence = f"{peptide_min}..{peptide_max}"
-    else:
-        peptide_min, peptide_max, peptide_sequence = 12, 20, "12..20"
+        if peptide_min > peptide_max:
+            length_error = "Maximum peptide length must be at least the minimum peptide length."
     if selected_task == "yaml":
         st.subheader("BoltzGen YAML")
         yaml_protocol = st.selectbox(
@@ -2125,58 +2102,17 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
 
     if selected_task in {"protein", "small_molecule"}:
         st.subheader("Designed protein length")
-        length_min_col, length_max_col = st.columns(2)
-        with length_min_col:
-            binder_min = int(
-                st.number_input(
-                    "Minimum length",
-                    min_value=1,
-                    max_value=2000,
-                    value=60,
-                    step=1,
-                    key="boltzgen-binder-length-min",
-                )
-            )
-        with length_max_col:
-            binder_max = int(
-                st.number_input(
-                    "Maximum length",
-                    min_value=1,
-                    max_value=2000,
-                    value=180,
-                    step=1,
-                    key="boltzgen-binder-length-max",
-                )
-            )
-        binder_length = f"{binder_min}-{binder_max}"
-    elif selected_task == "peptide":
-        binder_min, binder_max = peptide_min, peptide_max
-        binder_length = peptide_sequence
-    elif selected_task == "cyclotide":
-        binder_min = binder_max = 32
-        binder_length = "32"
-    elif selected_task == "nanobody":
-        binder_min = binder_max = 1
-        binder_length = "1"
-    elif selected_task == "redesign":
-        binder_min = binder_max = 1
-        binder_length = "1"
+        binder_length, length_error = settings_ui.render_protein_length(
+            "60-180", key="boltzgen-binder-length", upper_limit=2000,
+        )
     else:
-        binder_min, binder_max = 60, 180
-        binder_length = "60-180"
+        binder_length = {"peptide": peptide_sequence, "cyclotide": "32",
+                         "nanobody": "1", "redesign": "1"}.get(selected_task, "60-180")
 
     st.subheader("Generation" if generator_only else "Design campaign")
     num_designs_key = "boltzgen-mimosa-num-designs" if mimosa_only else "boltzgen-num-designs"
-    st.session_state.setdefault(num_designs_key, 1 if mimosa_only else 10)
-    num_designs = int(
-        st.number_input(
-            "Number of designs",
-            min_value=1,
-            max_value=500000,
-            step=1,
-            key=num_designs_key,
-            help="How many designs BoltzGen should generate.",
-        )
+    num_designs = settings_ui.render_design_count(
+        1 if mimosa_only else 10, key=num_designs_key, maximum=500000,
     )
     # BoltzGen's backend budget is the requested number of final candidates to
     # retain. Keep it aligned with the campaign size so small local runs (for
@@ -2202,38 +2138,19 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
 
         batch_col, omit_col = st.columns(2) if not generator_only else (st.container(), st.container())
         with batch_col:
-            diffusion_batch_text = st.text_input(
-                "Diffusion batch size",
-                placeholder="Auto",
-                key="boltzgen-diffusion-batch-size",
-                help=(
-                    "Number of diffusion samples generated per GPU pass. Leave blank to use BoltzGen's default: "
-                    "1 for fewer than 100 designs and 10 for 100 or more. Designs in a batch share a sampled length."
-                ),
-            ).strip()
-        if generator_only:
-            omit_amino_acids = ""
-        else:
+            diffusion_batch_size, batch_error = settings_ui.render_diffusion_batch_size(
+                None, key="boltzgen-diffusion-batch-size",
+            )
+        omit_amino_acids = ""
+        if not generator_only:
             with omit_col:
-                omit_amino_acids = st.text_input(
-                    "Omit amino acids",
-                    placeholder="For example, C",
-                    key="boltzgen-omit-amino-acids",
-                    help="One-letter amino-acid codes excluded during inverse folding. Leave blank to use BoltzGen's protocol default.",
-                ).strip().upper()
+                omit_amino_acids = settings_ui.render_omit_amino_acids("", key="boltzgen-omit-amino-acids").strip().upper()
 
         if run_vanilla_pipeline:
             can_filter_adherence = selected_task in {"protein", "nanobody", "peptide", "cyclotide", "yaml"}
             if can_filter_adherence:
-                filter_binding_site_adherence = st.checkbox(
-                    "Filter by binding-site adherence",
-                    value=False,
-                    key="boltzgen-filter-bindingsite",
-                    disabled=not bool(target_input.hotspots),
-                    help=(
-                        "Enable BoltzGen's native filter, which keeps designs with a residue within 4 Å of a selected binding-site residue. "
-                        "Requires binding-site residues and the full pipeline."
-                    ),
+                filter_binding_site_adherence = settings_ui.render_binding_site_filter(
+                    False, key="boltzgen-filter-bindingsite", disabled=not bool(target_input.hotspots),
                 )
                 if not target_input.hotspots:
                     filter_binding_site_adherence = False
@@ -2278,16 +2195,8 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
         sampling_steps_key = (
             "boltzgen-mimosa-sampling-steps-v2" if mimosa_only else "boltzgen-sampling-steps"
         )
-        st.session_state.setdefault(sampling_steps_key, 500 if mimosa_only else 20)
-        sampling_steps = int(
-            st.number_input(
-                "Sampling steps",
-                min_value=1,
-                max_value=1000,
-                step=1,
-                key=sampling_steps_key,
-                help="Diffusion sampling steps used during design.",
-            )
+        sampling_steps = settings_ui.render_sampling_steps(
+            500 if mimosa_only else 20, key=sampling_steps_key,
         )
         gpu_device = st.text_input(
             "GPU device",
@@ -2296,19 +2205,9 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             help="GPU device ID used by the scheduler and container, such as 0.",
         ).strip()
 
-    settings_error = ""
-    diffusion_batch_size: int | None = None
-    if diffusion_batch_text:
-        if not diffusion_batch_text.isdigit():
-            settings_error = "Diffusion batch size must be a positive whole number."
-        else:
-            diffusion_batch_size = int(diffusion_batch_text)
-            if diffusion_batch_size < 1:
-                settings_error = "Diffusion batch size must be a positive whole number."
+    settings_error = batch_error or length_error
     if not settings_error:
-        if binder_min > binder_max:
-            settings_error = "Maximum binder length must be at least the minimum binder length."
-        elif not gpu_device:
+        if not gpu_device:
             settings_error = "Enter a GPU device ID."
         elif omit_amino_acids and (
             not all(letter in "ACDEFGHIKLMNPQRSTVWY" for letter in omit_amino_acids)
@@ -2360,8 +2259,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if selected_task == "yaml" and not design_yaml.strip():
         target_ready = False
     ready = (
-        selected_task in available_tasks
-        and target_ready
+        target_ready
         and bool(job_name)
         and bool(project_id)
         and not settings_error

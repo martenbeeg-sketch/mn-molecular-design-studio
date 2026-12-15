@@ -278,6 +278,31 @@ def _render_complex_preparation_setup(
             st.error(f"Could not start complex preparation: {exc}")
 
 
+def render_nesso_settings(initial, *, key, max_compounds=None):
+    cycles, seed, limit = st.columns(3)
+    return {
+        "recycling_steps": cycles.number_input("Recycling steps", 1, 64, initial.get("recycling_steps", 5),
+                                                key=key + "-recycles"),
+        "seed": seed.number_input("Seed", 1, 2_147_483_646, initial.get("seed", 42), key=key + "-seed"),
+        "compound_limit": limit.number_input("Compound limit (0 = all selected)", 0, max_compounds,
+                                              initial.get("compound_limit", 0), step=10, key=key + "-limit"),
+    }
+
+
+def render_ligand_generation_settings(initial, *, key):
+    count, batch, seed = st.columns(3)
+    gpu, cpu = st.columns(2)
+    return {
+        "requested_count": count.number_input("Molecules to generate", 1, 10000, initial.get("requested_count", 64),
+                                               step=8, key=key + "-count"),
+        "batch_size": batch.number_input("Batch size", 1, 512, initial.get("batch_size", 8), key=key + "-batch"),
+        "seed": seed.number_input("Seed", 1, 2_147_483_646, initial.get("seed", 42), key=key + "-seed"),
+        "gpu_device": gpu.text_input("GPU device", value=initial.get("gpu_device", "0"), key=key + "-gpu",
+                                     help="Choose the device on the workstation running this job.").strip() or "0",
+        "cpu_cores": cpu.number_input("CPU cores", 1, 256, initial.get("cpu_cores", 8), key=key + "-cpu"),
+    }
+
+
 def render_setup(
     workflow_id: str,
     schema: dict[str, Any],
@@ -718,20 +743,11 @@ def render_setup(
         }
     elif is_nesso:
         with st.expander("Nesso settings", expanded=False):
-            settings_cols = st.columns(3)
-            recycling_steps = int(settings_cols[0].number_input("Recycling steps", min_value=1, max_value=64, value=5, step=1, key="ligand-nesso-recycles"))
-            seed = int(settings_cols[1].number_input("Seed", min_value=1, max_value=2_147_483_646, value=42, step=1, key="ligand-nesso-seed"))
-            compound_limit = int(settings_cols[2].number_input("Compound limit (0 = all selected)", min_value=0, max_value=5000, value=0, step=10, key="ligand-nesso-limit"))
-        parameters = {
-            "recycling_steps": recycling_steps, "seed": seed,
-            "compound_limit": compound_limit, "gpu_device": "0",
-        }
+            parameters = render_nesso_settings({}, key="ligand-nesso", max_compounds=5000)
+        parameters["gpu_device"] = "0"
     else:
         with st.expander("Generation settings", expanded=False):
-            setting_cols = st.columns(3)
-            requested_count = int(setting_cols[0].number_input("Molecules to generate", min_value=1, max_value=10000, value=64, step=8, key=f"ligand-{workflow_id}-count"))
-            batch_size = int(setting_cols[1].number_input("Batch size", min_value=1, max_value=512, value=8, step=1, key=f"ligand-{workflow_id}-batch"))
-            seed = int(setting_cols[2].number_input("Seed", min_value=1, max_value=2_147_483_646, value=42, step=1, key=f"ligand-{workflow_id}-seed"))
+            parameters = render_ligand_generation_settings({}, key=f"ligand-{workflow_id}")
             engine_settings: dict[str, Any] = {}
             if is_lddm:
                 setting_cols = st.columns(3)
@@ -782,16 +798,6 @@ def render_setup(
                 engine_settings["focus_strategy"] = setting_cols[0].selectbox("Pocket focus strategy", ["maximum", "random"], key="ligand-pocketflow-focus")
                 engine_settings["focus_threshold"] = float(setting_cols[1].number_input("Focus threshold", min_value=0.0, max_value=1.0, value=0.5, step=0.05, key="ligand-pocketflow-threshold"))
                 engine_settings["min_protein_distance"] = float(setting_cols[2].number_input("Minimum protein distance (Å)", min_value=0.0, max_value=10.0, value=3.0, step=0.25, key="ligand-pocketflow-distance"))
-            resource_cols = st.columns(2)
-            gpu_device = resource_cols[0].text_input("GPU device", value="0", key=f"ligand-{workflow_id}-gpu", help="Use a device ID such as 0.")
-            cpu_cores = int(resource_cols[1].number_input("CPU cores", min_value=1, max_value=256, value=8, step=1, key=f"ligand-{workflow_id}-cpu"))
-        parameters = {
-            "requested_count": requested_count,
-            "batch_size": batch_size,
-            "seed": seed,
-            "gpu_device": gpu_device.strip() or "0",
-            "cpu_cores": cpu_cores,
-        }
         if is_lddm:
             parameters.update({"n_steps": n_steps, "sampler": sampler, "sampling_noise": sampling_noise})
         elif is_pocketxmol:

@@ -83,6 +83,30 @@ def test_bindcraft2_tile_renders_shared_settings_and_its_own_input_form(api_data
     assert app.button(key=f"bindcraft2-submit-{int(generator)}").disabled
 
 
+@pytest.mark.parametrize("workflow", ["design.boltzgen", "design.boltzgen_generator", "design.boltzgen_mimosa"])
+def test_boltzgen_tile_renders_shared_settings_without_a_target(api_data, workflow):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=20)
+    app.session_state["studio-session-token"] = api_data["student_token"]
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = workflow
+    app.run()
+    assert not app.exception
+    mimosa = workflow == "design.boltzgen_mimosa"
+    if mimosa:
+        assert app.number_input(key="boltzgen-mimosa-num-designs").value == 1
+        assert app.number_input(key="boltzgen-mimosa-sampling-steps-v2").value == 500
+    else:
+        assert app.number_input(key="boltzgen-num-designs").value == 10
+        assert app.number_input(key="boltzgen-sampling-steps").value == 20
+        assert app.number_input(key="boltzgen-binder-length-min").value == 60
+    assert app.text_input(key="boltzgen-diffusion-batch-size").value == ""
+    submit = next(button for button in app.button if button.key.startswith("boltzgen-submit-"))
+    assert submit.disabled
+
+
 @pytest.mark.parametrize(("workflow", "engine", "prefix", "picker", "setting", "value"), [
     ("ligand.docking.vina", "", "ligand-tool-ligand.docking.vina", "vina-target-dataset",
      "ligand-vina-job-name", "Student docking"),

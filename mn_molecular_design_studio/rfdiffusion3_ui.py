@@ -17,6 +17,8 @@ from mn_molecular_design_studio.dataset_structure_input import register_example,
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import rfdiffusion3_input as inputs
+from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
+from mn_molecular_design_studio.design_settings_ui import render_design_task
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.target_editor import render_target_source, render_target_editor
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization, molstar_custom_component
@@ -90,8 +92,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
         job_name = st.text_input("Job name", "rfdiffusion3-design", key="rfd3-job-name").strip()
     with b:
         project = project_selector("rfd3")
-    st.markdown("**Design task**")
-    task = st.pills("Task", list(inputs.TASKS), format_func=inputs.TASKS.get, selection_mode="single", default="protein_binder", key="rfd3-task-pills", label_visibility="collapsed") or "protein_binder"
+    task = render_design_task(inputs.TASKS, "protein_binder", key="rfd3-task-pills")
     descriptions = {"protein_binder": "Design a new protein that binds a selected surface on your target.",
                     "cyclic_peptide_binder": "Generate peptide backbones with cyclic positional encoding for a protein target.",
                     "enzyme": "Build a protein scaffold around catalytic residues and a bound molecule.",
@@ -102,6 +103,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
     prefix = f"rfd3-{task}"
     p = {"task": task, "job_name": job_name or "rfdiffusion3-design"}
     error = None
+    length_ready = True
     with st.container(key="rfd3-input-card", border=True):
         if task == "json":
             st.caption("Provide named RFdiffusion3 dialect-2 specifications. Input filenames must match the uploaded structures. Each specification receives the number of designs below.")
@@ -167,13 +169,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
                 except (ValueError, OSError, KeyError) as exc:
                     error = str(exc)
             if not (task == "enzyme" and p.get("scaffolding_mode") == "residue"):
-                a,b = st.columns(2)
-                with a:
-                    p["length_min"] = int(st.number_input("Minimum scaffold length" if task == "enzyme" else "Minimum binder length",
-                                                          1, 3000, 12 if task == "cyclic_peptide_binder" else 100, key=prefix+"-min"))
-                with b:
-                    p["length_max"] = int(st.number_input("Maximum scaffold length" if task == "enzyme" else "Maximum binder length",
-                                                          1, 3000, 12 if task == "cyclic_peptide_binder" else 150, key=prefix+"-max"))
+                minimum, maximum = (12, 12) if task == "cyclic_peptide_binder" else (100, 150)
+                p["length_min"], p["length_max"], length_ready = settings_ui.render_length(
+                    minimum, maximum, key=prefix, scaffold=task == "enzyme", keys=(prefix + "-min", prefix + "-max"),
+                )
             if p.get("ligands"):
                 st.markdown("**Ligand atom conditions**")
                 st.caption("Use comma-separated atom names or ALL. A Fixed condition with empty atoms allows that ligand to diffuse. Other conditions need atoms or ALL.")
@@ -184,36 +183,13 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
                 p["atom_conditions"] = edited.fillna("").to_dict("records")
     with st.container(key="rfd3-sampling-card", border=True):
         st.markdown("**Design sampling**")
-        a,b = st.columns(2)
-        with a:
-            p["num_designs"] = int(st.number_input("Number of designs", 1, 10000, 8, key="rfd3-count"))
-        with b:
-            p["diffusion_batch_size"] = int(st.number_input("Diffusion batch size", 1, 32, 1, key="rfd3-batch"))
-        st.caption("Batch size controls GPU memory use. Each batch shares its sampled length. Extra designs from the final batch remain in the raw files; the results table contains the requested number.")
+        p.update(settings_ui.render_sampling({}, key="rfd3"))
     with st.expander("Optional settings"):
-        a,b = st.columns(2)
-        with a:
-            p["timesteps"] = int(st.number_input("Diffusion timesteps", 1, 1000, 200, key="rfd3-steps"))
-            p["step_scale"] = st.number_input("Step scale", 1., 5., 1.5, .1, key="rfd3-scale")
-            p["gamma_0"] = st.number_input("Gamma 0", 0., 1., .6, .05, key="rfd3-gamma")
-            if task != "json":
-                p["is_non_loopy"] = st.checkbox("Condition on non-loopy structures", task != "cyclic_peptide_binder",
-                                                key=prefix+"-nonloopy")
-        with b:
-            p["seed"] = int(st.number_input("Random seed (0 = random)", 0, 2147483647, 0, key="rfd3-seed"))
-            p["cpu_cores"] = int(st.number_input("CPU cores", 1, 256, 4, key="rfd3-cpus"))
-            p["low_memory_mode"] = st.checkbox(
-                "Low memory mode (experimental)",
-                False,
-                key="rfd3-lowmem",
-                help=(
-                    "Uses Foundry's chunked pairwise path to reduce GPU memory. "
-                    "The pinned Foundry 0.1.9 checkpoint omits some chunked-only weights, "
-                    "so this mode may reduce prediction quality."
-                ),
-            )
-            p["classifier_free_guidance"] = st.checkbox("Classifier-free guidance", False, key="rfd3-cfg")
-            p["cfg_scale"] = st.number_input("Guidance scale", 0., 10., 1.5, .1, disabled=not p["classifier_free_guidance"], key="rfd3-cfgscale")
+        p.update(settings_ui.render_optional_sampling(
+            {"is_non_loopy": task != "cyclic_peptide_binder"}, key="rfd3",
+            non_loopy_key=prefix + "-nonloopy", show_non_loopy=task != "json",
+        ))
+        p["cpu_cores"] = st.number_input("CPU cores", 1, 256, 4, key="rfd3-cpus")
         if task != "json":
             ori = st.text_input("Design center (optional [x,y,z])", value="[24,20,10]" if task == "nucleic_acid_binder" else "", key=prefix+"-ori")
             if ori.strip():
@@ -224,7 +200,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
     prioritize = st.checkbox("Prioritize in scheduler queue", key="rfd3-priority")
     if error:
         st.error(error)
-    if st.button("Submit design", type="primary", disabled=not project or bool(error), use_container_width=True, key="rfd3-submit"):
+    if st.button("Submit design", type="primary", disabled=not project or bool(error) or not length_ready, use_container_width=True, key="rfd3-submit"):
         try:
             inputs.prepare_request(p)
             submit(schema, "design.rfdiffusion3", p, project, {"prioritize": prioritize}, "RFdiffusion3")

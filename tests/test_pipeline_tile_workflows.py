@@ -49,6 +49,61 @@ def test_rfd3_native_task_receives_connected_structure_under_the_workflow_field(
     }
 
 
+@pytest.mark.parametrize(("kind", "count_key", "sampling_key", "sampling_field", "parameters"), [
+    ("rfd3", "tool-count", "tool-steps", "timesteps", {"binder_length": "74", "timesteps": 43}),
+    ("tile_design_rfd3_tasks", "tool-count", "tool-steps", "timesteps",
+     {"workflow_parameters": {"length_min": 65, "length_max": 90, "timesteps": 43}}),
+    ("boltzgen", "tool-num_designs", "tool-sampling_steps", "sampling_steps",
+     {"binder_length": "74", "budget": 3, "sampling_steps": 43}),
+    ("boltzgen_generator", "tool-num_designs", "tool-sampling_steps", "sampling_steps",
+     {"binder_length": "74", "sampling_steps": 43}),
+    ("tile_design_boltzgen_tasks", "tool-num_designs", "tool-sampling_steps", "sampling_steps",
+     {"workflow_parameters": {"binder_length": "74", "budget": 3, "sampling_steps": 43}}),
+    ("tile_design_boltzgen_mimosa", "tool-num_designs", "tool-sampling_steps", "sampling_steps",
+     {"workflow_parameters": {"binder_length": "74", "sampling_steps": 43}}),
+])
+def test_design_nodes_use_shared_controls_and_keep_connected_target(
+    kind, count_key, sampling_key, sampling_field, parameters,
+):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+kind = {kind!r}
+target_parameters = {{"target_pdb": "/test/target.cif", "target_chains": ["A"]}}
+target = {{"id": "target", "data": {{"kind": "target", "label": "Saved target", "params": target_parameters}}}}
+node = {{"id": "tool", "data": {{"kind": kind, "label": NODE_CATALOG[kind]["label"], "params": {parameters!r}}}}}
+handle = "target" if kind.startswith("tile_") else "in"
+graph = {{"nodes": [target, node], "edges": [{{"source": "target", "target": "tool", "targetHandle": handle}}]}}
+values, _, _, _ = render_node_form(node, graph, key="tool", render_input=None, owner_id="qa")
+source = {{"target": target_parameters}}
+if kind.startswith("tile_"):
+    source = {{"workflow_inputs": {{"target": source}}}}
+st.session_state["parameters"] = node_request(kind, values, source, "Design task")["parameters"]
+""").run()
+    assert not app.exception
+    app.number_input(key=count_key).set_value(7).run()
+    assert not app.exception
+    assert app.number_input(key=sampling_key).value == 43
+    assert not any(widget.key == "tool-input-structure" for widget in app.selectbox)
+    current = app.session_state["parameters"]
+    assert current["num_designs"] == 7
+    assert current[sampling_field] == 43
+    assert current.get("target_structure", current.get("target_pdb")) == "/test/target.cif"
+    if kind == "rfd3":
+        assert current["length_min"] == current["length_max"] == 74
+    if "boltzgen" in kind:
+        assert current["binder_length"] == "74"
+    if kind in {"boltzgen", "tile_design_boltzgen_tasks"}:
+        assert current["budget"] == 3
+    if kind == "boltzgen_generator":
+        assert "budget" not in current
+
+
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():
     from mn_molecular_design_studio.pipeline_graph import capability_contract
 
@@ -119,6 +174,35 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
     app.number_input(key="tool-center_y").set_value(2.5).run()
     assert not app.exception
     assert app.session_state["values"]["center_y"] == 2.5
+
+
+@pytest.mark.parametrize(("kind", "saved", "widget_key", "setting", "value"), [
+    ("tile_affinity_nesso", {"recycling_steps": 8, "gpu_device": "2"}, "tool-recycles", "recycling_steps", 12),
+    ("tile_generation_omtra", {"requested_count": 24, "engine_settings": {"integration_steps": 150}},
+     "tool-count", "requested_count", 32),
+])
+def test_ligand_canvas_controls_keep_saved_options_and_wired_inputs(kind, saved, widget_key, setting, value):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+source = {{"id": "source", "data": {{"label": "Saved structure"}}}}
+node = {{"id": "tool", "data": {{"kind": {kind!r}, "label": "Tool"}}}}
+graph = {{"nodes": [source, node], "edges": [{{"source": "source", "target": "tool", "targetHandle": "target"}}]}}
+st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_settings(
+    TILES[{kind!r}], {saved!r}, node, graph, "tool",
+)
+""").run()
+    assert not app.exception
+    assert app.number_input(key=widget_key).value == saved[setting]
+    assert not any(widget.key == "tool-target_pdb" for widget in app.text_input)
+    app.number_input(key=widget_key).set_value(value).run()
+    assert not app.exception
+    assert app.session_state["ready"]
+    assert app.session_state["values"] == {**saved, setting: value}
 
 
 def test_library_canvas_reuses_tile_sampling_and_clustering_controls():
