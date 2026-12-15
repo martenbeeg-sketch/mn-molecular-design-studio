@@ -244,8 +244,26 @@ def _residues(title,path,chains,key):
 
 def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
     from mn_molecular_design_studio.rfd4_settings_ui import (
-        render_sampler_settings, render_sampling_effort, render_sampling_steps, render_save_trajectory, render_seed,
+        render_deterministic, render_folding_sampling, render_sampling_steps,
+        render_save_trajectory, render_seed,
     )
+
+    if task != 'score_structures':
+        p['nsteps'] = render_sampling_steps(60, key='rfd4-steps-'+task)
+        p['seed'] = render_seed(None, key='rfd4-seed-'+task)
+    if folding:
+        o.update(render_folding_sampling(o, key='rfd4', cuda=cuda, suffix='-'+task))
+        return
+    if task != 'score_structures':
+        o['deterministic'] = render_deterministic(False, key='rfd4-deterministic-'+task)
+        if not cuda:
+            o['save_trajectory'] = render_save_trajectory(False, key='rfd4-trajectory-'+task)
+    with st.popover("Native model overrides"):
+        _native_design_options(task,o,p,path,chains,condition_spec=condition_spec,cuda=cuda)
+
+
+def _native_design_options(task,o,p,path,chains,*,condition_spec,cuda):
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sampler_overrides, render_sampling_effort
 
     antibody=task in ('nanobody','antibody','tcr')
     design_type=o.get('score_design_type',task)
@@ -294,19 +312,16 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
             if o.get('operation')=='diversify':
                 for key,title in [('helix_residues','Helix Residues'),('strand_residues','Strand Residues'),('loop_residues','Loop Residues')]:o[key]=_residues(title,path,chains,'rfd4-'+key)
         o['sampling_effort']=render_sampling_effort(o, key='rfd4-effort-'+task)
-        p['nsteps']=render_sampling_steps(60, key='rfd4-steps-'+task)
-        if task!='rna_design' and not folding and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
-        p['seed']=render_seed(None, key='rfd4-seed-'+task)
-        o.update(render_sampler_settings(o, key='rfd4', suffix='-'+task))
-        if task not in ('rna_design','custom_conditions') and not folding:
+        if task!='rna_design' and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
+        o.update(render_sampler_overrides(o, key='rfd4', suffix='-'+task))
+        if task not in ('rna_design','custom_conditions'):
             o['exclude_amino_acids']=st.multiselect('Exclude Amino Acids',list('ACDEFGHIKLMNPQRSTVWY'),key='rfd4-exclude-'+task)
         if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):
             o['favor_amino_acids']={r['amino_acid']:r['probability'] for r in _objects('Favor Amino Acids','rfd4-favor-'+task,'favor')}
-        if not folding:
-            if not cuda:o['cluster']=st.checkbox('Cluster Designs',key='rfd4-cluster-'+task)
-            o['filter_conditions']=st.checkbox('Drop Designs That Break Conditions',value=True,key='rfd4-filter-'+task)
-            if not cuda and task not in ('antibody','tcr','rna_design',inputs.CYCLIC_TASK):o['refold']=st.checkbox('Check Designs by Refolding',value=True,key='rfd4-refold-'+task)
-            else:o['refold']=False
+        if not cuda:o['cluster']=st.checkbox('Cluster Designs',key='rfd4-cluster-'+task)
+        o['filter_conditions']=st.checkbox('Drop Designs That Break Conditions',value=True,key='rfd4-filter-'+task)
+        if not cuda and task not in ('antibody','tcr','rna_design',inputs.CYCLIC_TASK):o['refold']=st.checkbox('Check Designs by Refolding',value=True,key='rfd4-refold-'+task)
+        else:o['refold']=False
     if o.get('refold'):
         fields=[]
         if design_type in ('protein_binder','nanobody','antibody','tcr','small_molecule_binder','dna_binder','enzyme'):fields.append(('interface_error_limit','Interface Error Limit'))
@@ -318,9 +333,7 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
         o['apo']=st.checkbox('Check Binders Fold Alone',key='rfd4-apo-'+task)
     if not cuda and task in ('protein_binder','small_molecule_binder'):
         o['energy']=st.checkbox('Score Interface Energy',key='rfd4-energy-'+task)
-    if not cuda and task not in ('antibody','tcr','rna_design','score_structures') and not folding:o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
-    if not cuda and task!='score_structures':
-        o['save_trajectory']=render_save_trajectory(o.get('save_trajectory', False), key='rfd4-trajectory-'+task)
+    if not cuda and task not in ('antibody','tcr','rna_design','score_structures'):o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
     if o.get('refold') or o.get('apo') or o.get('reward_search')=='Best by refolding':
         from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
         engines=compatible_engines(design_type)
@@ -480,9 +493,9 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         p['avoid_structures']=_source(owner_id,key='rfd4-avoid',label='Structures to Avoid',multiple=True)
         p['also_bind_structures']=_source(owner_id,key='rfd4-alsobind',label='Structures to Also Bind',multiple=True)
     if task=='idr_peptide_binder':
-        with st.expander('View Optional Settings'):_optional('protein_binder',o,p,path,chains,folding,condition_spec=True,cuda=cuda)
+        with st.expander('Advanced settings'):_optional('protein_binder',o,p,path,chains,folding,condition_spec=True,cuda=cuda)
     elif not preview_task:
-        with st.expander('View Optional Settings'):_optional(task,o,p,path,chains,folding,cuda=cuda)
+        with st.expander('Advanced settings'):_optional(task,o,p,path,chains,folding,cuda=cuda)
     if cuda and not folding:
         o['refold'] = not generation_only
         if not generation_only:
@@ -530,6 +543,8 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     if clicked:
         try:
             inputs.validate_options(p)
+            if cuda:
+                inputs.validate_cuda_option_support(o, refold=not folding and not generation_only)
             if folding:
                 params={k:v for k,v in p.items() if k in {'target_structure','protein_sequences','num_designs','nsteps','seed','options','cpu_cores','job_name','batch_size','compile_model'}}
                 workflow = inputs.CUDA_FOLDING_WORKFLOW if cuda else 'refolding.rfd4_proteina'

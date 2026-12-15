@@ -198,6 +198,11 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     expected = "h-NbBCII10" if mimosa else "hu-4D5-8_Fv"
     assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == expected
     assert app.number_input(key="tool-cpu_cores").value == app.number_input(key="rfab-cpus").value == 4
+    tile_regions_key = "rfab-mimosa-regions" if mimosa else "rfab-regions"
+    assert app.multiselect(key="tool-regions").value == app.multiselect(key=tile_regions_key).value
+    assert app.text_input(key="tool-loop-length-H1").label == app.text_input(key="rfab-loop-length-H1").label
+    assert not any(widget.key in {"tool-bias_aas", "rfab-bias-aas"} for widget in app.text_input)
+    assert not any(widget.key in {"tool-bias_by_res_json", "rfab-bias-by-res"} for widget in app.text_area)
     assert app.selectbox(key="rfab-gpu").value == "0"
     assert app.selectbox(key="tool-gpu_device").value == ("2,3" if mimosa else "0")
     if mimosa:
@@ -215,6 +220,7 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     else:
         assert app.session_state["applied"]["mimosa_enabled"] is False
         assert app.session_state["applied"]["mimosa_condition"] == "geometry_only"
+        assert not any(widget.key == "tool-mimosa-particles-v2" for widget in app.number_input)
         canvas_toggle = app.checkbox(key="tool-mimosa_enabled")
         tile_toggle = app.checkbox(key="rfab-mimosa-enabled")
         assert canvas_toggle.label == tile_toggle.label
@@ -223,6 +229,7 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
         app.button(key="tool-apply").click().run()
         assert not app.exception
         assert app.selectbox(key="tool-mimosa_condition").label == app.selectbox(key="rfab-mimosa-condition").label
+        assert app.number_input(key="tool-mimosa-particles-v2").value == app.number_input(key="rfab-mimosa-particles-v2").value
         assert app.session_state["applied"]["mimosa_enabled"] is True
         assert app.session_state["applied"]["mimosa_condition"] == "geometry_only"
         app.checkbox(key="tool-mimosa_enabled").uncheck()
@@ -237,12 +244,23 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert not any(widget.key in {"tool-framework-light-chain", "rfab-light-chain"} for widget in app.text_input)
     app.text_input(key="tool-framework-heavy-chain").set_value("B")
     app.number_input(key="tool-cpu_cores").set_value(6)
+    app.number_input(key="tool-rf2-seed").set_value(123)
+    app.text_input(key="tool-loop-length-H1").set_value("9")
     app.selectbox(key="tool-gpu_device").set_value("all")
     app.button(key="tool-apply").click().run()
     assert not app.exception
     assert app.session_state["applied"]["custom_heavy_chain"] == "B"
     assert app.session_state["applied"]["cpu_cores"] == 6
     assert app.session_state["applied"]["gpu_device"] == "all"
+    assert app.session_state["applied"]["rf2_seed"] == 123
+    assert app.session_state["applied"]["loop_lengths"] == {"H1": "9"}
+    app.checkbox(key="tool-generation_only").check()
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    assert app.session_state["applied"]["generation_only"] is True
+    assert "rf2_seed" not in app.session_state["applied"]
+    assert all(widget.key not in {"tool-rf2-seed", "tool-recycles", "tool-sequences"} for widget in app.number_input)
+    assert any(widget.key == "tool-trajectories" for widget in app.checkbox)
 
 
 def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset():

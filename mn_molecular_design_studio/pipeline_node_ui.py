@@ -15,7 +15,7 @@ from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 
 from mn_molecular_design_studio.pipeline_graph import (
-    NODE_CATALOG, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES,
+    NODE_CATALOG, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES, rfd4_node_options,
 )
 from mn_molecular_design_studio.rfd4_proteina_input import parse_task_options
 from mn_molecular_design_studio.studio_layout import render_tool_header
@@ -969,30 +969,59 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     parameter["default"] = rfantibody_input.default_framework(task)
                     break
         dormant_chains = {"custom_heavy_chain", "custom_light_chain"} - shared.keys()
-        descriptors = [parameter for parameter in descriptors if parameter["name"] not in dormant_chains]
+        unsupported = {"bias_aas", "bias_by_res_json"}
+        for name in unsupported:
+            values.pop(name, None)
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in dormant_chains | unsupported]
+        regions = rfantibody_ui.render_regions(task, values.get("regions"), key=key + "-regions")
+        shared["regions"] = regions
+        ready = ready and bool(regions)
         shared["number_of_designs"] = rfantibody_ui.render_design_count(
             values.get("number_of_designs", 1), key=key + "-count",
         )
-        with st.expander("Sequence design and prediction"):
-            shared.update(rfantibody_ui.render_sequence_settings(values, key=key))
-            shared.update(rfantibody_ui.render_prediction_settings(values, key=key))
-            st.markdown("**Compute**")
-            shared["cpu_cores"] = rfantibody_ui.render_cpu_cores(values.get("cpu_cores", 4), key=key + "-cpu_cores")
-            shared["gpu_device"] = rfantibody_ui.render_gpu_device(
-                values.get("gpu_device", "0"), key=key + "-gpu_device", allow_custom=True,
-            ) or None
+        with st.expander("Advanced settings"):
+            generation_only = st.checkbox(
+                "Generation only", value=values.get("generation_only") is True, key=key + "-generation_only",
+            )
+            shared["generation_only"] = generation_only
+            shared.update(rfantibody_ui.render_advanced_settings(
+                values, regions, key=key, pipeline=True, generation_only=generation_only,
+            ))
+            shared["gpu_device"] = shared["gpu_device"] or None
+            lengths = shared["loop_lengths"]
+            try:
+                rfantibody_input.normalize_loop_lengths(task, regions, lengths)
+            except ValueError as exc:
+                st.error(str(exc))
+                ready = False
+            if not lengths:
+                shared["loop_lengths"] = None
+        if generation_only:
+            for name in rfantibody_ui.DOWNSTREAM_SETTINGS:
+                values.pop(name, None)
+            descriptors = [parameter for parameter in descriptors if parameter["name"] not in rfantibody_ui.DOWNSTREAM_SETTINGS]
         if baseline or values["mimosa_enabled"]:
             with st.expander("MIMOSA settings" if baseline else "MIMOSA sampling"):
+                enabled = values.get("mimosa_enabled", False)
                 if baseline:
-                    shared["mimosa_enabled"] = rfantibody_ui.render_mimosa_enabled(
-                        values.get("mimosa_enabled", False), key=key + "-mimosa_enabled",
-                    )
-                    condition = values.get("mimosa_condition", "sequence_fixed")
-                    shared["mimosa_condition"] = rfantibody_ui.render_mimosa_condition(
-                        str(condition).strip().lower(), key=key + "-mimosa_condition", allow_unconstrained=True,
-                    )
-                shared.update(rfantibody_ui.render_mimosa_sampling(values, key=key + "-mimosa"))
-        if not shared["omit_aas"].strip():
+                    enabled = rfantibody_ui.render_mimosa_enabled(enabled, key=key + "-mimosa_enabled")
+                    shared["mimosa_enabled"] = enabled
+                    condition_key = key + "-mimosa_condition"
+                    if enabled:
+                        condition = values.get("mimosa_condition", "sequence_fixed")
+                        shared["mimosa_condition"] = rfantibody_ui.render_mimosa_condition(
+                            str(condition).strip().lower(), key=condition_key, allow_unconstrained=True,
+                        )
+                    elif condition_key in st.session_state:
+                        choice = st.session_state[condition_key]
+                        st.session_state[condition_key] = choice
+                        shared["mimosa_condition"] = choice
+                if enabled:
+                    shared.update(rfantibody_ui.render_mimosa_sampling(values, key=key + "-mimosa"))
+                else:
+                    descriptors = [parameter for parameter in descriptors
+                                   if not parameter["name"].startswith("mimosa_") or parameter["name"] in shared]
+        if "omit_aas" in shared and not shared["omit_aas"].strip():
             shared["omit_aas"] = None
     if tile.workflow == "design.rfdiffusion3":
         from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
@@ -2000,13 +2029,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
                     cuda = kind == "rfd4_fold_cuda"
                     initial = values["sampling_options"]
-                    with st.expander("Advanced sampling"):
-                        sampling = {"sampling_effort": rfd4_settings_ui.render_sampling_effort(initial, key=key + "-effort")}
-                        sampling.update(rfd4_settings_ui.render_sampler_settings(initial, key=key))
-                        if not cuda:
-                            sampling["save_trajectory"] = rfd4_settings_ui.render_save_trajectory(
-                                initial.get("save_trajectory", False), key=key + "-trajectory",
-                            )
+                    with st.expander("Advanced settings"):
+                        sampling = rfd4_settings_ui.render_folding_sampling(initial, key=key, cuda=cuda)
                     values["sampling_options"] = folding_sampling_overrides(sampling, cuda=cuda)
                     if not cuda:
                         optional = [field for field in optional if field["name"] not in {"batch_size", "compile_model"}]
@@ -2037,7 +2061,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 with st.expander("Optional settings"):
                     values.update(render_optional_sampling(values, key=key))
             if optional:
-                with st.expander("Optional settings", expanded=False):
+                design_options = None
+                if kind in RFD4_DESIGN_NODES:
+                    design_options = next(field for field in optional if field["name"] == "options_json")
+                with st.expander("Advanced settings" if design_options else "Optional settings"):
                     if kind == "kejia_idr":
                         from mn_molecular_design_studio.kejia_idr_ui import render_options
 
@@ -2048,14 +2075,23 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         values.update(render_options(values, key=key))
                     else:
                         columns = st.columns(2)
-                        for i,field in enumerate(optional):
-                            with columns[i%2]:
-                                values[field["name"]] = _render_field(field,values,key)
-                    if kind in RFD4_DESIGN_NODES and values["task"] != "score_structures":
-                        ready = rfd4_settings_ui.render_design_run_options(
-                            values["options_json"], key=key, json_key=key + "-options_json",
-                            cuda=kind not in RFD4_ORIGINAL_DESIGN_NODES,
-                        ) and ready
+                        for index, field in enumerate(item for item in optional if item is not design_options):
+                            with columns[index % 2]:
+                                values[field["name"]] = _render_field(field, values, key)
+                    if design_options:
+                        with st.popover("Native model overrides"):
+                            values["options_json"] = _render_field(design_options, values, key)
+                        try:
+                            options = rfd4_node_options(kind, values["options_json"])
+                        except ValueError as exc:
+                            st.error(f"Check the RFD4 task options JSON. {exc}")
+                            ready = False
+                        else:
+                            if values["task"] != "score_structures":
+                                ready = rfd4_settings_ui.render_design_run_options(
+                                    options, key=key, json_key=key + "-options_json",
+                                    cuda=kind not in RFD4_ORIGINAL_DESIGN_NODES,
+                                ) and ready
             if kind == "kejia_idr":
                 if values["template_library"] == "upload":
                     from mn_molecular_design_studio.kejia_idr_input import template_chains

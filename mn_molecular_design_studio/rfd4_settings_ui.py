@@ -84,12 +84,8 @@ def render_sampling_effort(initial, *, key):
     )
 
 
-def render_sampler_settings(initial, *, key, suffix=""):
-    settings = {
-        "deterministic": render_deterministic(
-            initial.get("deterministic", False), key=f"{key}-deterministic{suffix}",
-        ),
-    }
+def render_sampler_overrides(initial, *, key, suffix=""):
+    settings = {}
     widget_names = {"backbone_noise": "bbnoise", "latent_noise": "latnoise"}
     for name, (default, minimum, maximum) in SAMPLING_RANGES.items():
         label = name.replace("_", " ").title().replace("Tsr", "TSR").replace(" K", " k")
@@ -108,6 +104,19 @@ def render_save_trajectory(initial, *, key, on_change=None, args=()):
     return st.checkbox("Save Trajectory", value=initial, key=key, on_change=on_change, args=args)
 
 
+def render_folding_sampling(initial, *, key, cuda, suffix=""):
+    settings = {
+        "sampling_effort": render_sampling_effort(initial, key=f"{key}-effort{suffix}"),
+        "deterministic": render_deterministic(initial.get("deterministic", False), key=f"{key}-deterministic{suffix}"),
+    }
+    settings.update(render_sampler_overrides(initial, key=key, suffix=suffix))
+    if not cuda:
+        settings["save_trajectory"] = render_save_trajectory(
+            initial.get("save_trajectory", False), key=f"{key}-trajectory{suffix}",
+        )
+    return settings
+
+
 def _update_json_flag(json_key, option, widget_key):
     try:
         options = parse_task_options(st.session_state[json_key])
@@ -117,13 +126,8 @@ def _update_json_flag(json_key, option, widget_key):
     st.session_state[json_key] = json.dumps(options, indent=2)
 
 
-def render_design_run_options(text, *, key, json_key, cuda):
-    """Keep the original JSON field as the source of truth for both editors."""
-    try:
-        options = parse_task_options(text)
-    except ValueError as exc:
-        st.error(f"Check the RFD4 task options JSON. {exc}")
-        return False
+def render_design_run_options(options, *, key, json_key, cuda):
+    """Keep the native JSON field as the source of truth for the shared controls."""
     flags = {"deterministic": render_deterministic}
     if not cuda:
         flags["save_trajectory"] = render_save_trajectory

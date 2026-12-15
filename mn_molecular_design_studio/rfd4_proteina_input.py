@@ -517,6 +517,18 @@ def parse_task_options(text: str) -> dict:
     return options
 
 
+def validate_cuda_option_support(options: dict, *, refold: bool) -> None:
+    unsupported = (
+        "apo", "energy", "developability", "cluster", "save_trajectory", "native_phase_timing",
+        "interface_error_limit", "binder_rmsd_limit", "refold_backbone_rmsd_limit", "motif_rmsd_limit",
+    )
+    if (any(options.get(name) for name in unsupported)
+            or options.get("reward_search", "Off") != "Off"
+            or options.get("refold", refold) is not refold
+            or options.get("folding_engine", "openfold3_jax") != "openfold3_jax"):
+        raise ValueError("This CUDA entry uses its fixed OpenFold3 mode and native generation metrics. Use the original RFD4 workflow for additional evaluation settings.")
+
+
 def folding_sampling_overrides(options, *, cuda):
     """Keep only prediction sampling overrides; the graph supplies input lineage separately."""
     if not isinstance(options, dict):

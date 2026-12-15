@@ -165,6 +165,31 @@ def render_framework_chain_ids(task, initial, *, key):
     return settings
 
 
+def render_regions(task, initial, *, key):
+    choices = list(inputs.NANOBODY_REGIONS if task == "nanobody" else inputs.CDR_REGIONS)
+    selected = st.session_state.get(key, initial)
+    if not isinstance(selected, (list, tuple)) or any(region not in choices for region in selected):
+        selected = choices
+    if st.session_state.get(key) != selected:
+        st.session_state[key] = selected
+    st.markdown("**Regions to design**")
+    return st.multiselect("CDR regions", choices, key=key, label_visibility="collapsed")
+
+
+def render_loop_lengths(regions, initial, *, key):
+    if not regions:
+        return {}
+    st.markdown("**CDR loop lengths**")
+    st.caption("Auto uses the framework’s default loop lengths.")
+    lengths = {}
+    for region in regions:
+        length = st.text_input(f"{region[0]}CDR{region[1]} Length", str(initial.get(region) or "auto"),
+                               key=f"{key}-loop-length-{region}").strip()
+        if length and length.lower() != "auto":
+            lengths[region] = length
+    return lengths
+
+
 def select_mimosa_source(*, key, help_text=None):
     return select_dataset_files("Source interaction complex", formats=("pdb", "ent", "cif", "mmcif"),
                                 key=key, help=help_text)
@@ -238,16 +263,16 @@ def render_sequence_settings(initial, *, key):
                                              0.01, key=key + "-temperature"),
         "num_connections": st.number_input("ProteinMPNN neighbors", 1, 100, int(initial.get("num_connections", 48)),
                                             1, key=key + "-connections"),
+        "augment_eps": st.number_input("Backbone noise augmentation", 0.0, 1.0, float(initial.get("augment_eps", 0.05)),
+                                       0.01, key=key + "-augment"),
         "omit_aas": st.text_input("Omit amino acids", initial.get("omit_aas", "CX"), key=key + "-omit-aas",
                                  help="Use one-letter codes, for example CX."),
     }
 
 
 def render_prediction_settings(initial, *, key):
-    st.markdown("**Backbone and structure prediction**")
+    st.markdown("**Structure prediction**")
     return {
-        "augment_eps": st.number_input("Backbone noise augmentation", 0.0, 1.0, float(initial.get("augment_eps", 0.05)),
-                                       0.01, key=key + "-augment"),
         "num_recycles": st.number_input("RF2 recycles", 0, 20, int(initial.get("num_recycles", 3)), 1, key=key + "-recycles"),
         "rf2_repeats": st.number_input("Number of models (RF2)", 1, 20, int(initial.get("rf2_repeats", 5)), 1,
                                        key=key + "-repeats", help="Independent RF2 predictions with different random seeds."),
@@ -255,9 +280,36 @@ def render_prediction_settings(initial, *, key):
                                                  key=key + "-distance"),
         "hotspot_show_prop": st.number_input("Hotspot visibility", 0.0, 1.0, float(initial.get("hotspot_show_prop", 0.1)),
                                             0.05, key=key + "-hotspot-prop"),
-        "save_trajectories": st.checkbox("Save diffusion trajectories", value=initial.get("save_trajectories", False),
-                                        key=key + "-trajectories"),
+        "rf2_seed": st.number_input("RF2 seed", 0, 2_147_483_647, value=initial.get("rf2_seed"), key=key + "-rf2-seed",
+                                   placeholder="Automatic"),
     }
+
+
+DOWNSTREAM_SETTINGS = frozenset({
+    "number_of_sequences", "use_abmpnn", "mpnn_temperature", "num_connections", "augment_eps", "omit_aas",
+    "num_recycles", "rf2_repeats", "calculate_epitope_distance", "hotspot_show_prop", "rf2_seed",
+})
+
+
+def render_advanced_settings(initial, regions, *, key, pipeline=False, generation_only=False):
+    settings = {"loop_lengths": render_loop_lengths(regions, initial.get("loop_lengths") or {}, key=key)}
+    if not generation_only:
+        settings.update(render_sequence_settings(initial, key=key))
+        settings.update(render_prediction_settings(initial, key=key))
+    st.markdown("**Backbone generation**")
+    settings["diffusion_deterministic"] = st.checkbox(
+        "Deterministic diffusion", value=initial.get("diffusion_deterministic", False), key=key + "-diffusion-deterministic",
+    )
+    settings["save_trajectories"] = st.checkbox(
+        "Save diffusion trajectories", value=initial.get("save_trajectories", False), key=key + "-trajectories",
+    )
+    st.markdown("**Compute**")
+    cpu_key, gpu_key = ("cpu_cores", "gpu_device") if pipeline else ("cpus", "gpu")
+    settings["cpu_cores"] = render_cpu_cores(initial.get("cpu_cores", 4), key=f"{key}-{cpu_key}")
+    settings["gpu_device"] = render_gpu_device(
+        initial.get("gpu_device", "0"), key=f"{key}-{gpu_key}", allow_custom=pipeline,
+    )
+    return settings
 
 
 def render_cpu_cores(initial, *, key):
@@ -374,13 +426,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
                     st.error(f"Could not save custom framework: {exc}")
             framework_chains.update(render_framework_chain_ids(task, framework_chains, key="rfab"))
 
-    st.markdown("**Regions to design**")
-    available_regions = list(inputs.NANOBODY_REGIONS if task == "nanobody" else inputs.CDR_REGIONS)
     regions_key = "rfab-mimosa-regions" if mimosa_only else "rfab-regions"
-    previous_regions = st.session_state.get(regions_key)
-    if previous_regions is None or not set(previous_regions).issubset(available_regions):
-        st.session_state[regions_key] = available_regions
-    regions = st.multiselect("CDR regions", available_regions, key=regions_key, label_visibility="collapsed") or []
+    regions = render_regions(task, None, key=regions_key)
     st.caption("Choose which antibody loops RFdiffusion should design. Other framework regions stay fixed.")
 
     settings: dict = {}
@@ -573,29 +620,8 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     settings["number_of_designs"] = render_design_count(
         1, key="rfab-count", card_key="rfab-design-count-card", show_loop_hint=True,
     )
-    with st.expander("View Optional Settings", expanded=False):
-        if regions:
-            st.markdown("**CDR loop lengths**")
-            st.caption("Use auto for Chothia-defined boundaries, or specify a fixed length or range (1–40 residues).")
-            for region in regions:
-                chain, number = region[0], region[1]
-                settings["loop_lengths"][region] = st.text_input(
-                    f"{chain}CDR{number} Length", "auto", key=f"rfab-loop-length-{region}",
-                    placeholder="auto or 10-15",
-                )
-        else:
-            st.info("Select at least one CDR region before configuring loop lengths.")
-
-        settings.update(render_sequence_settings(settings, key="rfab"))
-        st.caption("The pinned RFantibody image does not yet support global or per-residue amino-acid bias in its ProteinMPNN interface.")
-        settings["bias_aas"] = st.text_input("Global amino-acid bias", "", key="rfab-bias-aas", placeholder="W:3.0,P:3.0,C:3.0,A:-3.0", disabled=True)
-        settings["bias_by_res_json"] = st.text_area("Per-residue bias JSON", "{}", height=90, key="rfab-bias-by-res", help='Use antibody chain IDs and 1-based sequence positions, e.g. {"H":{"31":{"W":2.0}}}.', disabled=True)
-
-        settings.update(render_prediction_settings(settings, key="rfab"))
-
-        st.markdown("**Compute**")
-        settings["cpu_cores"] = render_cpu_cores(4, key="rfab-cpus")
-        settings["gpu_device"] = render_gpu_device("0", key="rfab-gpu")
+    with st.expander("Advanced settings"):
+        settings.update(render_advanced_settings(settings, regions, key="rfab"))
         prioritize = st.checkbox("Prioritize in scheduler queue", key="rfab-priority")
     try:
         inputs.validate_request(settings, require_files=bool(target_file))

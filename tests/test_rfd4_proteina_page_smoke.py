@@ -254,6 +254,9 @@ st.session_state["values"] = render_node_form(
             app.text_area(key="tool-options_json").set_value("[").run()
             assert not app.exception
             assert app.button(key="tool-apply").disabled
+            app.text_area(key="tool-options_json").set_value(json.dumps({**expected, "refold": True})).run()
+            assert not app.exception
+            assert app.button(key="tool-apply").disabled
             app.text_area(key="tool-options_json").set_value(json.dumps(expected)).run()
             assert not app.exception
             assert not app.button(key="tool-apply").disabled

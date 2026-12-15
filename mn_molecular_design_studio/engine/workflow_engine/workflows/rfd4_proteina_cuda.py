@@ -32,15 +32,7 @@ def validate_options(parameters, *, refold):
     if task in inputs.CUDA_TASKS_EXCLUDED:
         raise ValueError(f"{inputs.TASKS[task]} is available in the original RFD4-Proteina workflow.")
     options = dict(inputs.validate_options(parameters))
-    unsupported = (
-        "apo", "energy", "developability", "cluster", "save_trajectory", "native_phase_timing",
-        "interface_error_limit", "binder_rmsd_limit", "refold_backbone_rmsd_limit", "motif_rmsd_limit",
-    )
-    if (any(options.get(name) for name in unsupported)
-            or options.get("reward_search", "Off") != "Off"
-            or options.get("refold", refold) != refold
-            or options.get("folding_engine", "openfold3_jax") != "openfold3_jax"):
-        raise ValueError("This CUDA entry uses its fixed OpenFold3 mode and native generation metrics. Use the original RFD4 workflow for additional evaluation settings.")
+    inputs.validate_cuda_option_support(options, refold=refold)
     return {**options, "refold": refold}
 
 

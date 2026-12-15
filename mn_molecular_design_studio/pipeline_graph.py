@@ -19,7 +19,7 @@ from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
     GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, MAX_MODEL_BATCH_SIZE, MAX_SEED, MODEL_COMPUTE_DEFAULTS,
-    folding_sampling_overrides, parse_task_options,
+    folding_sampling_overrides, parse_task_options, validate_cuda_option_support,
 )
 from mn_molecular_design_studio.workflow_modes import MODES, capability as workflow_capability
 from mn_molecular_design_studio.docking_preparation_protocols import (
@@ -41,7 +41,11 @@ def rfd4_node_options(kind: str, options_json: str) -> dict:
         if not refold and (options.get("apo") or options.get("reward_search") == "Best by refolding"):
             raise ValueError("Use a separate prediction node for refolding after RFD4-Proteina Engine.")
         return {**options, "refold": refold}
-    return {"refold": kind == "rfd4_cuda", **options}
+    if kind in {"rfd4_cuda", "rfd4_engine_cuda"}:
+        refold = kind == "rfd4_cuda"
+        validate_cuda_option_support(options, refold=refold)
+        return {**options, "refold": refold}
+    return {"refold": False, **options}
 
 
 def field(name, label, default, *, kind="number", minimum=None, maximum=None, options=None, section="optional", help=None):
