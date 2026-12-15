@@ -507,6 +507,13 @@ FOLDING_SAMPLING_DEFAULTS = {
 }
 
 
+def parse_task_options(text: str) -> dict:
+    options = json.loads(text)
+    if not isinstance(options, dict):
+        raise ValueError("RFD4 task options must be a JSON object.")
+    return options
+
+
 def folding_sampling_overrides(options, *, cuda):
     """Keep only prediction sampling overrides; the graph supplies input lineage separately."""
     if not isinstance(options, dict):

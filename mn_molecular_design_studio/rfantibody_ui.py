@@ -152,6 +152,24 @@ def render_framework(task, *, key, initial=None, help_text=None):
     return st.selectbox("Framework", choices, format_func=inputs.FRAMEWORKS.get, key=key, help=help_text)
 
 
+def render_framework_chain_ids(task, initial, *, key):
+    chains = {"custom_heavy_chain": ("Heavy", "H")}
+    if task == "antibody":
+        chains["custom_light_chain"] = ("Light", "L")
+    settings = {}
+    for name, (label, default) in chains.items():
+        value = str(initial.get(name) or default).strip()
+        settings[name] = st.text_input(
+            f"{label} chain ID", value, max_chars=1, key=f"{key}-{label.lower()}-chain",
+        ).strip() or default
+    return settings
+
+
+def select_mimosa_source(*, key, help_text=None):
+    return select_dataset_files("Source interaction complex", formats=("pdb", "ent", "cif", "mmcif"),
+                                key=key, help=help_text)
+
+
 def render_mimosa_condition(initial, *, key, allow_unconstrained, labels=None):
     choices = {"geometry_only": "Geometry-only", "sequence_fixed": "Sequence-fixed"}
     if allow_unconstrained:
@@ -204,6 +222,12 @@ def render_prediction_settings(initial, *, key):
         "save_trajectories": st.checkbox("Save diffusion trajectories", value=initial.get("save_trajectories", False),
                                         key=key + "-trajectories"),
     }
+
+
+def render_cpu_cores(initial, *, key):
+    value = initial if type(initial) is int and 1 <= initial <= 256 else None
+    return st.number_input("CPU cores", min_value=1, max_value=256, value=value,
+                           step=1, key=key, placeholder="Default (4)")
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
@@ -287,8 +311,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
             st.caption("Select a saved structure and its chains to choose residues.")
 
     custom_framework: Path | None = None
-    heavy_chain = "H"
-    light_chain = "L"
+    framework_chains = {"custom_heavy_chain": "H", "custom_light_chain": "L"}
     if framework == "custom":
         with st.container(key="rfab-framework-card"):
             st.markdown("**Custom framework**")
@@ -299,9 +322,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
                     custom_framework = _save_custom_framework(framework_upload, owner_id)
                 except OSError as exc:
                     st.error(f"Could not save custom framework: {exc}")
-            heavy_chain = st.text_input("Heavy chain ID", "H", max_chars=1, key="rfab-heavy-chain").strip() or "H"
-            if task == "antibody":
-                light_chain = st.text_input("Light chain ID", "L", max_chars=1, key="rfab-light-chain").strip() or "L"
+            framework_chains.update(render_framework_chain_ids(task, framework_chains, key="rfab"))
 
     st.markdown("**Regions to design**")
     available_regions = list(inputs.NANOBODY_REGIONS if task == "nanobody" else inputs.CDR_REGIONS)
@@ -357,7 +378,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         settings["mimosa_fk_lambda"] = 4.0
         settings["mimosa_resampling_interval"] = 3
         if settings["mimosa_enabled"]:
-            complex_upload = select_dataset_files('Source interaction complex', formats=['pdb', 'ent', 'cif', 'mmcif'], key='rfab-mimosa-complex', help='A known interaction structure, such as the complex whose motif you want the designed nanobody to mimic.')
+            complex_upload = select_mimosa_source(
+                key="rfab-mimosa-complex",
+                help_text="A known interaction structure, such as the complex whose motif you want the designed nanobody to mimic.",
+            )
             from mn_molecular_design_studio.mimosa_ui import (
                 PAPER_INTERACTION_TEMPLATES,
                 fetch_paper_interaction_template,
@@ -527,7 +551,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     settings.update({
         "task": task, "target_pdb": str(target_file) if target_file else None, "target_chains": target_chains,
         "hotspots": hotspots, "framework": framework, "framework_pdb": str(custom_framework) if custom_framework else None,
-        "custom_heavy_chain": heavy_chain, "custom_light_chain": light_chain, "regions": list(regions), "loop_lengths": {},
+        **framework_chains, "regions": list(regions), "loop_lengths": {},
         "job_name": job_name,
     })
     settings["number_of_designs"] = render_design_count(
@@ -554,7 +578,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         settings.update(render_prediction_settings(settings, key="rfab"))
 
         st.markdown("**Compute**")
-        settings["cpu_cores"] = int(st.number_input("CPU cores", min_value=1, max_value=256, value=4, step=1, key="rfab-cpus"))
+        settings["cpu_cores"] = render_cpu_cores(4, key="rfab-cpus")
         settings["gpu_device"] = st.selectbox("GPU device", ["0", "1", "all"], index=0, key="rfab-gpu", help="RFantibody requires an NVIDIA GPU.")
         prioritize = st.checkbox("Prioritize in scheduler queue", key="rfab-priority")
     try:

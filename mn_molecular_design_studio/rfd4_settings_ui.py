@@ -1,10 +1,12 @@
 """Sampling controls shared by RFD4 design and folding forms."""
 from __future__ import annotations
 
+import json
+
 import streamlit as st
 
 from mn_molecular_design_studio.rfd4_proteina_input import (
-    FOLDING_SAMPLING_DEFAULTS, SAMPLING_EFFORTS, SAMPLING_RANGES,
+    FOLDING_SAMPLING_DEFAULTS, SAMPLING_EFFORTS, SAMPLING_RANGES, parse_task_options,
 )
 
 
@@ -63,8 +65,8 @@ def render_sampling_effort(initial, *, key):
 
 def render_sampler_settings(initial, *, key, suffix=""):
     settings = {
-        "deterministic": st.checkbox(
-            "Deterministic Sampling", value=initial.get("deterministic", False), key=f"{key}-deterministic{suffix}",
+        "deterministic": render_deterministic(
+            initial.get("deterministic", False), key=f"{key}-deterministic{suffix}",
         ),
     }
     widget_names = {"backbone_noise": "bbnoise", "latent_noise": "latnoise"}
@@ -77,5 +79,39 @@ def render_sampler_settings(initial, *, key, suffix=""):
     return settings
 
 
-def render_save_trajectory(initial, *, key):
-    return st.checkbox("Save Trajectory", value=initial.get("save_trajectory", False), key=key)
+def render_deterministic(initial, *, key, on_change=None, args=()):
+    return st.checkbox("Deterministic Sampling", value=initial, key=key, on_change=on_change, args=args)
+
+
+def render_save_trajectory(initial, *, key, on_change=None, args=()):
+    return st.checkbox("Save Trajectory", value=initial, key=key, on_change=on_change, args=args)
+
+
+def _update_json_flag(json_key, option, widget_key):
+    try:
+        options = parse_task_options(st.session_state[json_key])
+    except ValueError:
+        return  # Keep a pending JSON edit intact so it can be corrected.
+    options[option] = st.session_state[widget_key]
+    st.session_state[json_key] = json.dumps(options, indent=2)
+
+
+def render_design_run_options(text, *, key, json_key, cuda):
+    """Keep the original JSON field as the source of truth for both editors."""
+    try:
+        options = parse_task_options(text)
+    except ValueError as exc:
+        st.error(f"Check the RFD4 task options JSON. {exc}")
+        return False
+    flags = {"deterministic": render_deterministic}
+    if not cuda:
+        flags["save_trajectory"] = render_save_trajectory
+    for option, render in flags.items():
+        initial = options.get(option, False)
+        if type(initial) is not bool:
+            st.error(f"The RFD4 option {option} must be true or false.")
+            return False
+        # A manual edit to this JSON value initializes the checkbox again.
+        widget_key = f"{key}-{option}-{int(initial)}"
+        render(initial, key=widget_key, on_change=_update_json_flag, args=(json_key, option, widget_key))
+    return True

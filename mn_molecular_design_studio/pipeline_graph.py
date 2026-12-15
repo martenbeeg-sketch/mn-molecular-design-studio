@@ -18,7 +18,7 @@ from mn_molecular_design_studio.binder_pipeline import (
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
-    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, folding_sampling_overrides,
+    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, folding_sampling_overrides, parse_task_options,
 )
 from mn_molecular_design_studio.workflow_modes import MODES, capability as workflow_capability
 from mn_molecular_design_studio.docking_preparation_protocols import (
@@ -32,9 +32,7 @@ RFD4_FOLDING_NODES = frozenset({"rfd4_fold", "rfd4_fold_cuda"})
 
 
 def rfd4_node_options(kind: str, options_json: str) -> dict:
-    options = json.loads(options_json)
-    if not isinstance(options, dict):
-        raise ValueError("RFD4 task options must be a JSON object.")
+    options = parse_task_options(options_json)
     if kind in {"rfd4_full", "rfd4_engine"}:
         refold = kind == "rfd4_full"
         if options.get("refold", refold) is not refold:

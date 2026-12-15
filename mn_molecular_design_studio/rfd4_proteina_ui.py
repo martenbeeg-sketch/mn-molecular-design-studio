@@ -320,7 +320,7 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
         o['energy']=st.checkbox('Score Interface Energy',key='rfd4-energy-'+task)
     if not cuda and task not in ('antibody','tcr','rna_design','score_structures') and not folding:o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
     if not cuda and task!='score_structures':
-        o['save_trajectory']=render_save_trajectory(o, key='rfd4-trajectory-'+task)
+        o['save_trajectory']=render_save_trajectory(o.get('save_trajectory', False), key='rfd4-trajectory-'+task)
     if o.get('refold') or o.get('apo') or o.get('reward_search')=='Best by refolding':
         from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
         engines=compatible_engines(design_type)

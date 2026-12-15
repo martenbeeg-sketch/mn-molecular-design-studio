@@ -17,6 +17,7 @@ from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CU
 from mn_molecular_design_studio.pipeline_graph import (
     NODE_CATALOG, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES,
 )
+from mn_molecular_design_studio.rfd4_proteina_input import parse_task_options
 from mn_molecular_design_studio.studio_layout import render_tool_header
 
 
@@ -897,10 +898,11 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         from mn_molecular_design_studio.target_editor import _target_storage_path
 
         if tile.workflow == "design.rfantibody_mimosa":
-            from mn_molecular_design_studio.rfantibody_ui import render_mimosa_condition
+            from mn_molecular_design_studio import rfantibody_ui
 
-            condition = render_mimosa_condition(values.get("mimosa_condition", "sequence_fixed"), key=key + "-guidance",
-                                                allow_unconstrained=True)
+            condition = rfantibody_ui.render_mimosa_condition(
+                values.get("mimosa_condition", "sequence_fixed"), key=key + "-guidance", allow_unconstrained=True,
+            )
         else:
             choices = {"sequence_fixed": "Sequence-fixed", "geometry_only": "Geometry-only", "unconstrained": "Unconstrained"}
             initial = values.get("mimosa_condition", "unconstrained")
@@ -913,7 +915,10 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             values.setdefault("framework", "h-NbBCII10")
         managed = {"task", "mimosa_condition", "mimosa_enabled", "mimosa_complex"}
         if condition != "unconstrained":
-            upload = select_dataset_files('Source interaction complex', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-motif')
+            if tile.workflow == "design.rfantibody_mimosa":
+                upload = rfantibody_ui.select_mimosa_source(key=key + "-motif")
+            else:
+                upload = select_dataset_files('Source interaction complex', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-motif')
             if upload:
                 try:
                     values["mimosa_complex"] = str(_target_storage_path(upload.getvalue(), upload.name, owner_id=owner_id))
@@ -952,16 +957,22 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 task = values["task"]
             framework = rfantibody_ui.render_framework(task, key=key + "-framework", initial=values.get("framework"))
             shared["framework"] = framework
+            if framework == "custom":
+                shared.update(rfantibody_ui.render_framework_chain_ids(task, values, key=key + "-framework"))
             for parameter in descriptors:
                 if parameter["name"] == "framework":
                     parameter["default"] = rfantibody_input.default_framework(task)
                     break
+        dormant_chains = {"custom_heavy_chain", "custom_light_chain"} - shared.keys()
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in dormant_chains]
         shared["number_of_designs"] = rfantibody_ui.render_design_count(
             values.get("number_of_designs", 1), key=key + "-count",
         )
         with st.expander("Sequence design and prediction"):
             shared.update(rfantibody_ui.render_sequence_settings(values, key=key))
             shared.update(rfantibody_ui.render_prediction_settings(values, key=key))
+            st.markdown("**Compute**")
+            shared["cpu_cores"] = rfantibody_ui.render_cpu_cores(values.get("cpu_cores", 4), key=key + "-cpu_cores")
         if not shared["omit_aas"].strip():
             shared["omit_aas"] = None
     if tile.workflow == "design.rfdiffusion3":
@@ -1973,7 +1984,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         sampling = {"sampling_effort": rfd4_settings_ui.render_sampling_effort(initial, key=key + "-effort")}
                         sampling.update(rfd4_settings_ui.render_sampler_settings(initial, key=key))
                         if not cuda:
-                            sampling["save_trajectory"] = rfd4_settings_ui.render_save_trajectory(initial, key=key + "-trajectory")
+                            sampling["save_trajectory"] = rfd4_settings_ui.render_save_trajectory(
+                                initial.get("save_trajectory", False), key=key + "-trajectory",
+                            )
                     values["sampling_options"] = folding_sampling_overrides(sampling, cuda=cuda)
             if kind == "rfdiffusion_beta_pairing":
                 from mn_molecular_design_studio.rfdiffusion_beta_pairing_ui import (
@@ -2009,6 +2022,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         for i,field in enumerate(optional):
                             with columns[i%2]:
                                 values[field["name"]] = _render_field(field,values,key)
+                    if kind in RFD4_DESIGN_NODES and values["task"] != "score_structures":
+                        ready = rfd4_settings_ui.render_design_run_options(
+                            values["options_json"], key=key, json_key=key + "-options_json",
+                            cuda=kind not in RFD4_ORIGINAL_DESIGN_NODES,
+                        ) and ready
             if kind == "kejia_idr":
                 if values["template_library"] == "upload":
                     from mn_molecular_design_studio.kejia_idr_input import template_chains
@@ -2039,9 +2057,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values["template_structure"] = ""
             if kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] in {"antibody", "tcr", "rna_design"} and values["input_mode"] == "guided":
                 try:
-                    options = json.loads(values["options_json"])
-                    if not isinstance(options, dict):
-                        raise ValueError("RFD4 task options must be a JSON object.")
+                    options = parse_task_options(values["options_json"])
                     if values["task"] == "rna_design":
                         options["rna_secondary_structure"] = st.text_input("RNA secondary structure (dot-bracket)",
                             value=options.get("rna_secondary_structure", ""), key=key + "-secondary-structure")

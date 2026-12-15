@@ -195,6 +195,7 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert not app.exception
     expected = "h-NbBCII10" if mimosa else "hu-4D5-8_Fv"
     assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == expected
+    assert app.number_input(key="tool-cpu_cores").value == app.number_input(key="rfab-cpus").value == 4
     if mimosa:
         assert app.selectbox(key="tool-guidance").value == app.selectbox(key="rfab-mimosa-condition-only").value == "unconstrained"
     else:
@@ -205,6 +206,17 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == "h-NbBCII10"
     assert app.session_state["applied"]["task"] == "nanobody"
     assert app.session_state["applied"]["framework"] == "h-NbBCII10"
+    app.selectbox(key="tool-framework").set_value("custom")
+    app.selectbox(key="rfab-framework").set_value("custom").run()
+    assert not app.exception
+    assert app.text_input(key="tool-framework-heavy-chain").value == app.text_input(key="rfab-heavy-chain").value == "H"
+    assert not any(widget.key in {"tool-framework-light-chain", "rfab-light-chain"} for widget in app.text_input)
+    app.text_input(key="tool-framework-heavy-chain").set_value("B")
+    app.number_input(key="tool-cpu_cores").set_value(6)
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    assert app.session_state["applied"]["custom_heavy_chain"] == "B"
+    assert app.session_state["applied"]["cpu_cores"] == 6
 
 
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():

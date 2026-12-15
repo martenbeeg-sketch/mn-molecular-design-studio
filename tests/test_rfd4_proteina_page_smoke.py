@@ -1,4 +1,5 @@
 """Streamlit page smoke coverage for the RFD4-Proteina setup form."""
+import json
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,28 @@ st.session_state["values"] = render_node_form(
         assert app.session_state["values"]["task"] == "unconditional"
         assert app.session_state["values"]["length_min"] == 71
         assert app.session_state["values"]["options_json"] == settings["options_json"]
+        cuda = kind.endswith("_cuda")
+        assert any(widget.label == "Save Trajectory" for widget in app.checkbox) == (not cuda)
+        raw = {"deterministic": False, "sampling_effort": "Balanced"}
+        app.text_area(key="tool-options_json").set_value(json.dumps(raw)).run()
+        assert not app.exception
+        assert app.checkbox(key="tool-deterministic-0").value is False
+        app.checkbox(key="tool-deterministic-0").check().run()
+        assert not app.exception
+        expected = {**raw, "deterministic": True}
+        assert json.loads(app.text_area(key="tool-options_json").value) == expected
+        assert json.loads(app.session_state["values"]["options_json"]) == expected
+        if not cuda:
+            app.checkbox(key="tool-save_trajectory-0").check().run()
+            assert not app.exception
+            assert json.loads(app.session_state["values"]["options_json"]) == {**expected, "save_trajectory": True}
+        if kind == "rfd4_engine_cuda":
+            app.text_area(key="tool-options_json").set_value("[").run()
+            assert not app.exception
+            assert app.button(key="tool-apply").disabled
+            app.text_area(key="tool-options_json").set_value(json.dumps(expected)).run()
+            assert not app.exception
+            assert not app.button(key="tool-apply").disabled
 
 
 def test_load_example_button_populates_page_inputs(tmp_path):
