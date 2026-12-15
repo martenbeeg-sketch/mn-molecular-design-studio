@@ -151,6 +151,30 @@ def test_shared_prediction_tiles_still_open_with_direct_molecular_inputs(api_dat
     assert any(field["key"] == setting for field in prediction["fields"])
 
 
+def test_legacy_rf3_tile_preserves_its_saved_run_inputs(api_data):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=20)
+    app.session_state["studio-session-token"] = api_data["student_token"]
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = "refolding.rf3"
+    app.run()
+    assert not app.exception
+    assert app.text_input(key="setup-refolding.rf3-required-source_run_dir").value == ""
+    assert app.text_area(key="setup-refolding.rf3-required-candidates_jsonl").value == ""
+    component = next(element for element in app.get("component_instance")
+                     if "molecular_complex_editor" in element.proto.component_name)
+    args = json.loads(component.proto.json_args)
+    assert args["initial"]["settings"]["samples"] == 5
+    capabilities = args["capabilities"]
+    assert capabilities["settings_only"]
+    assert not capabilities["pipeline_settings"]
+    assert capabilities["submit_label"] == "Run workflow"
+    assert capabilities["prediction"]["sample_max"] is None
+    assert next(field for field in capabilities["prediction"]["fields"] if field["key"] == "num_recycles")["min"] == 2
+
+
 @pytest.mark.parametrize(("workflow", "engine", "prefix", "picker", "setting", "value"), [
     ("ligand.docking.vina", "", "ligand-tool-ligand.docking.vina", "vina-target-dataset",
      "ligand-vina-job-name", "Student docking"),

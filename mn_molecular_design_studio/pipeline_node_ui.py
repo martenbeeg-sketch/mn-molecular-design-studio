@@ -413,9 +413,13 @@ def _render_field(field, values, key):
     label = {"timesteps":"Diffusion timesteps", "seed":"Random seed (0 = random)"}.get(name, label)
     kwargs = {"key": key+"-"+name, "help":field.get("help")}
     if name == "scaffold_ids" and field["type"] == "json":
-        from mn_molecular_design_studio.peptide_trap_input import SCAFFOLDS
-        return st.multiselect(label, list(SCAFFOLDS), default=list(value or []),
-                              format_func=lambda item: SCAFFOLDS[item]["label"], **kwargs)
+        from mn_molecular_design_studio.peptide_trap_ui import render_scaffold_selection
+
+        return render_scaffold_selection(value, key=kwargs["key"])
+    if name == "template_library" and field["type"] == "select":
+        from mn_molecular_design_studio.kejia_idr_ui import render_template_library
+
+        return render_template_library(value, key=kwargs["key"])
     if field["type"] in {"json", "object"}:
         text = st.text_area(label, value=json.dumps(value, indent=2), **kwargs)
         try:
@@ -713,6 +717,26 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     values = dict(settings)
     ready = True
+    if tile.workflow == "analysis.validation_acceptance":
+        from mn_molecular_design_studio.design_validation_ui import render_canvas_acceptance_policy
+
+        parameter = next((item for item in descriptors if item["name"] == "acceptance_policy"), None)
+        if parameter:
+            try:
+                with st.expander("Policy JSON"):
+                    st.caption("Load a policy to populate the measurement settings below.")
+                    initial_policy = _render_workflow_parameter(parameter, values.get("acceptance_policy"), key)
+            except ValueError as exc:
+                st.error(str(exc))
+                ready = False
+            else:
+                st.markdown("**Acceptance measurements**")
+                policy, ready = render_canvas_acceptance_policy(initial_policy, key=key + "-acceptance")
+                if policy is None:
+                    values.pop("acceptance_policy", None)
+                else:
+                    values["acceptance_policy"] = policy
+            descriptors = [item for item in descriptors if item["name"] != "acceptance_policy"]
     if tile.workflow == "ligand.complex.prepare":
         from mn_molecular_design_studio.complex_preparation_ui import render_preparation_settings
         from mn_molecular_design_studio.md_pipeline_inputs_ui import select_md_dataset_input
@@ -1883,10 +1907,19 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                             values[field["name"]] = _render_field(field, values, key)
             if optional:
                 with st.expander("Optional settings", expanded=False):
-                    columns = st.columns(2)
-                    for i,field in enumerate(optional):
-                        with columns[i%2]:
-                            values[field["name"]] = _render_field(field,values,key)
+                    if kind == "kejia_idr":
+                        from mn_molecular_design_studio.kejia_idr_ui import render_options
+
+                        values.update(render_options(values, key=key, library=values["template_library"]))
+                    elif kind == "peptide_trap":
+                        from mn_molecular_design_studio.peptide_trap_ui import render_options
+
+                        values.update(render_options(values, key=key))
+                    else:
+                        columns = st.columns(2)
+                        for i,field in enumerate(optional):
+                            with columns[i%2]:
+                                values[field["name"]] = _render_field(field,values,key)
             if kind == "kejia_idr":
                 if values["template_library"] == "upload":
                     from mn_molecular_design_studio.kejia_idr_input import template_chains

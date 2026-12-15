@@ -62,6 +62,30 @@ def _open_pipeline(parameters: dict, project: str, *, run_dir: Path | None = Non
     st.rerun()
 
 
+def render_template_library(initial, *, key, show_counts=False):
+    choices = ["upload", *inputs.LIBRARIES]
+    counts = inputs.library_counts() if show_counts else None
+    labels = {value: f"{value.title()} library" for value in inputs.LIBRARIES}
+    if counts is not None:
+        labels = {value: f"{label} · {counts[value]} templates" for value, label in labels.items()}
+    labels["upload"] = "Choose a saved template"
+    return st.selectbox("Template source", choices, index=choices.index(initial), format_func=labels.get, key=key)
+
+
+def render_options(initial, *, key, library):
+    left, right = st.columns(2)
+    return {
+        "max_templates": left.number_input("Maximum library templates", 1, 1000, int(initial.get("max_templates", 10)), disabled=library == "upload", key=key + "-max_templates"),
+        "flex_docking_repeats": right.number_input("Flexible docking repeats per register", 1, 100, int(initial.get("flex_docking_repeats", 3)), key=key + "-flex_docking_repeats"),
+        "min_seq_identity": left.number_input("Minimum sequence identity", 0., 1., float(initial.get("min_seq_identity", 0.)), key=key + "-min_seq_identity"),
+        "min_blosum": right.number_input("Minimum BLOSUM score", -100., 100., float(initial.get("min_blosum", -10.)), key=key + "-min_blosum"),
+        "max_farep": left.number_input("Maximum repulsive-energy increase", 0., 10000., float(initial.get("max_farep", 10.)), key=key + "-max_farep"),
+        "keep_bidentates": right.checkbox("Retain template bidentate contacts", bool(initial.get("keep_bidentates", False)), key=key + "-keep_bidentates"),
+        "seed": left.number_input("Random seed (0 = random)", 0, 2147483647, int(initial.get("seed", 0)), key=key + "-seed"),
+        "cpu_cores": right.number_input("CPU cores", 1, 256, int(initial.get("cpu_cores", 4)), key=key + "-cpu_cores"),
+    }
+
+
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     if st.button("← Back to All tools", key="kejia-back"):
         st.session_state["page"] = "All tools"
@@ -100,9 +124,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
             st.caption(f"{len(inputs.normalize_sequence(sequence))} residues")
         except ValueError as exc:
             st.error(str(exc))
-    counts = inputs.library_counts()
-    library = st.selectbox("Template source", ["upload", *inputs.LIBRARIES], key="kejia-source",
-                           format_func=lambda value: "Choose a saved template" if value == "upload" else f"{value.title()} library · {counts[value]} templates")
+    library = render_template_library("upload", key="kejia-source", show_counts=True)
     template, binder, peptide = None, "A", "B"
     if library == "upload":
         revision = st.session_state.get("kejia-upload-revision", 0)
@@ -137,19 +159,9 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
     elif library in {"mini", "strand"}:
         st.caption("This library emphasizes strand pairing. The authors recommend starting with Walle or Walle2 unless the target supports that binding geometry.")
     with st.expander("Optional settings"):
-        a, b = st.columns(2)
-        maximum = int(a.number_input("Maximum library templates", 1, 1000, 10, disabled=library == "upload"))
-        repeats = int(b.number_input("Flexible docking repeats per register", 1, 100, 3))
-        identity = a.number_input("Minimum sequence identity", 0.0, 1.0, 0.0)
-        blosum = b.number_input("Minimum BLOSUM score", -100.0, 100.0, -10.0)
-        farep = a.number_input("Maximum repulsive-energy increase", 0.0, 10000.0, 10.0)
-        keep = b.checkbox("Retain template bidentate contacts", False)
-        seed = int(a.number_input("Random seed (0 = random)", 0, 2147483647, 0))
-        cpus = int(b.number_input("CPU cores", 1, 256, 4))
+        options = render_options({}, key="kejia", library=library)
     parameters = dict(target_sequence=sequence, template_library=library, template_structure=str(template) if template else None,
-                      binder_chain=binder, peptide_chain=peptide, max_templates=maximum,
-                      flex_docking_repeats=repeats, min_seq_identity=float(identity), min_blosum=float(blosum),
-                      max_farep=float(farep), keep_bidentates=keep, seed=seed, cpu_cores=cpus, job_name=job_name or "kejia-idr")
+                      binder_chain=binder, peptide_chain=peptide, job_name=job_name or "kejia-idr", **options)
     error = None
     try:
         inputs.prepare_request(parameters)

@@ -109,7 +109,7 @@
     return `<section class="restraint" data-restraint-card="${index}" style="${restraintError(row)?'border-color:#ef5555':''}">${handle(index,true)}<div class="toolbar"><select class="restraint-type" aria-label="Restraint type" data-restraint-type="${index}">${[['contact','Contact'],['pocket','Pocket'],['bond','Covalent Bond']].map(([id,label])=>`<option value="${id}" ${kind===id?'selected':''}>${label}</option>`).join('')}</select><span class="spacer"></span><button class="icon" data-action="delete-restraint" data-index="${index}" aria-label="Remove restraint">${icon('trash')}</button></div><p class="restraint-description">${descriptions[kind]}</p>${body}<div class="error" data-restraint-error="${index}">${esc(restraintError(row))}</div></section>`;
   }
   function setting(title,description,content,toggle=false){return `<section class="setting ${toggle?'toggle-setting':''}"><h3 class="setting-title">${title}</h3><p class="setting-description">${description}</p>${content}</section>`;}
-  const sampleControl=(min,max,label='Number of Samples')=>`<label class="samples">${esc(label)} *${control('settings.samples',state.settings.samples,'number',`min="${min}" max="${max}"`)}</label>`;
+  const sampleControl=(min,max,label='Number of Samples')=>`<label class="samples">${esc(label)} *${control('settings.samples',state.settings.samples,'number',`min="${min}" max="${max??''}"`)}</label>`;
   const toggle=(key)=>`<input class="toggle" type="checkbox" role="switch" aria-label="${fields[key]||key}" data-path="settings.${key}" ${state.settings[key]?'checked':''}>`;
   function boltzOptions(){
     const s=state.settings;
@@ -144,11 +144,12 @@
     return '';
   }
   const minimumSamples=()=>cap.prediction.sample_min_modes?.[state.settings.optimization_mode]??cap.prediction.sample_min??1;
+  const maximumSamples=()=>cap.prediction.sample_max===undefined?5:cap.prediction.sample_max;
   const validationMessage=()=>error()||(!cap.can_submit&&!cap.pipeline_settings?'Select a project to submit.':'');
   function predictionOptions(){
     const config=cap.prediction,s=state.settings;
     const min=minimumSamples();
-    const max=config.sample_max||5;
+    const max=maximumSamples();
     const renderField=field=>{
       const path=`settings.${field.key}`,value=s[field.key]??field.default;
       let input;
@@ -218,15 +219,17 @@
   function error(){
     if(cap.prediction){
       const s=state.settings,min=minimumSamples();
-      const max=cap.prediction.sample_max||5;
-      if(!Number.isInteger(Number(s.samples))||s.samples<min||s.samples>max)return `Request between ${min} and ${max} samples for this inference mode.`;
+      const max=maximumSamples();
+      if(s.samples===''||!Number.isInteger(Number(s.samples))||s.samples<min||(max!=null&&s.samples>max)){
+        return max==null?`Request at least ${min} samples.`:`Request between ${min} and ${max} samples for this inference mode.`;
+      }
       for(const field of cap.prediction.fields){
         const value=s[field.key]??field.default;
         if(field.required&&!value)return field.key==='accept_helixfold3_terms'?'Review and accept HelixFold3’s published non-commercial weight terms.':'Review and accept AlphaFold3’s published weight terms.';
         if(['bool','select','text'].includes(field.type))continue;
         const number=Number(value);
         if(!Number.isFinite(number)||value===''||(field.min!=null&&number<field.min)||(field.max!=null&&number>field.max)
-          ||(cap.pipeline_settings&&field.type==='int'&&!Number.isInteger(number)))return `Enter a valid ${field.label.toLowerCase()}.`;
+          ||(field.type==='int'&&!Number.isInteger(number)))return `Enter a valid ${field.label.toLowerCase()}.`;
       }
     }
     if(cap.settings_only)return '';
@@ -242,7 +245,7 @@
   }
   function render(){
     if(!state)return;
-    if(cap.pipeline_settings)root.setAttribute('aria-label','Prediction settings');
+    if(cap.settings_only)root.setAttribute('aria-label','Prediction settings');
     let html='';
     if(cap.examples){const examples=[['7QF4','7QF4 - MiniSOG monomer'],['8JYR','8JYR - Antibody complex']];if(cap.ligand_examples)examples.push(['ligand',`Protein-Ligand Complex${cap.affinity?' + Affinity':''}`]);html=`<div class="caption">EXAMPLES</div><div class="examples">${examples.map(([name,label])=>`<button data-action="example" data-name="${name}">${label}</button>`).join('')}</div>`;}
     if(state.settings.use_yaml&&cap.boltz)html+=`<div class="yaml-notice">YAML input is enabled. ${state.yaml_text?`Using ${esc(state.yaml_name||'uploaded Boltz YAML')}.`:'Upload your file under Optional settings.'}</div>`+(hasLigand()?compoundIdentity():'');
@@ -255,7 +258,7 @@
       if(cap.affinity_control&&ligands.length)html+=`<div class="affinity">${check('settings.predict_affinity',state.settings.predict_affinity,'Predict affinity (small molecule ligand)')}${state.settings.predict_affinity?`<label>Binder chain <select data-path="settings.affinity_binder">${chainOptions(state.settings.affinity_binder,row=>['ccd','smiles'].includes(row.kind))}</select></label>`:''}</div>`;
     }
     if(!cap.boltz&&!cap.prediction&&(cap.templates||cap.msa))html+=`<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${cap.templates?templateControls():''}${cap.msa?setting('Custom A3M Files','Assign an alignment to its protein chain.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):''}</details>`;
-    if(cap.boltz||cap.prediction)html+=(cap.boltz?boltzOptions():predictionOptions())+`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${cap.pipeline_settings?'Apply to pipeline':'Submit'}</button><div class="validation">${esc(validationMessage())}</div></div>`;
+    if(cap.boltz||cap.prediction)html+=(cap.boltz?boltzOptions():predictionOptions())+`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${esc(cap.submit_label||(cap.pipeline_settings?'Apply to pipeline':'Submit'))}</button><div class="validation">${esc(validationMessage())}</div></div>`;
     root.innerHTML=html;
     root.querySelector('.optional')?.addEventListener('toggle',event=>{state.optional_open=event.target.open;notify();fit();});
     root.querySelectorAll('[data-sequence]').forEach(input=>input.addEventListener('blur',event=>{const card=state.cards[Number(input.dataset.sequence)];card.value=card.value.replace(/\s/g,'').toUpperCase();card.editing=false;notify();if(!cap.localfold&&!card.plain&&!root.contains(event.relatedTarget))render();}));

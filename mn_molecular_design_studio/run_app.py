@@ -3575,8 +3575,17 @@ def _render_workflow_setup() -> None:
     optional = [parameter for parameter in parameters if not parameter.get("required")]
     options = schema.get("options_schema", [])
     settings_error = ""
+    rf3_form = None
+    if workflow_id == "refolding.rf3":
+        from mn_molecular_design_studio.pipeline_prediction_ui import legacy_rf3_form, render_prediction_form
 
-    with st.form(key=f"workflow-setup-form-{workflow_id}"):
+        rf3_form = legacy_rf3_form()
+        rendered_parameters = {field["name"] for field in rf3_form[1].values()}
+        optional = [parameter for parameter in optional if parameter["name"] not in rendered_parameters]
+
+    # The prediction editor sends the settings and Run action together. Keep
+    # the legacy file inputs outside a Streamlit form so their state is available.
+    with st.container() if rf3_form else st.form(key=f"workflow-setup-form-{workflow_id}"):
         st.subheader("Required inputs" if required else "Workflow setup")
         if required:
             raw_values = _render_parameter_fields(required, workflow_id=workflow_id, group="required")
@@ -3622,14 +3631,20 @@ def _render_workflow_setup() -> None:
             help="Moves this job ahead of normal queued work when resources become available. Running jobs are never interrupted.",
         )
 
-        submitted = st.form_submit_button(
-            "Run workflow",
-            type="primary",
-            use_container_width=True,
-            disabled=not project_id
-            or (analysis_source_workflow and not selected_source_job)
-            or database_source_selection_invalid,
-        )
+        if rf3_form:
+            settings, submitted = render_prediction_form(
+                rf3_form, raw_values, key="setup-refolding.rf3", ready=bool(project_id), submit_label="Run workflow",
+            )
+            raw_values.update(settings)
+        else:
+            submitted = st.form_submit_button(
+                "Run workflow",
+                type="primary",
+                use_container_width=True,
+                disabled=not project_id
+                or (analysis_source_workflow and not selected_source_job)
+                or database_source_selection_invalid,
+            )
 
     if submitted:
         try:

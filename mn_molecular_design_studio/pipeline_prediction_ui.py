@@ -9,7 +9,7 @@ from mn_molecular_design_studio.cofolding_input import (
     _localfold_editor_profiles, family_prediction_settings, prediction_settings_for, render_prediction_settings_editor,
 )
 from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
-from mn_molecular_design_studio.pipeline_graph import OPTIMIZED_PREDICTION_NODE_ENGINES
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES
 
 
 def prediction_form(kind, node_fields):
@@ -36,6 +36,20 @@ def prediction_form(kind, node_fields):
     extra_fields = ({"key": "seed_count", "label": "Number of seeds", "default": 1},) if kind == "boltz2" else ()
     config = prediction_settings_for(ENGINE_PROFILES[engine], extra_fields=extra_fields)
     return _canvas_controls(config, node_fields, aliases, boltz=kind == "boltz2")
+
+
+def legacy_rf3_form():
+    """Use the canvas controls with the legacy workflow's numeric limits."""
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.refolding import RF3_MIN_RECYCLES
+
+    fields = [{key: value for key, value in field.items() if key != "max"}
+              for field in NODE_CATALOG["rf3"]["fields"]]
+    for field in fields:
+        if field["name"] == "n_recycles":
+            field["min"] = RF3_MIN_RECYCLES
+        elif field["name"] in {"num_steps", "seed"}:
+            field.pop("min", None)
+    return prediction_form("rf3", fields)
 
 
 def _colabfold_form():
@@ -90,7 +104,7 @@ def _canvas_controls(config, node_fields, aliases, *, boltz=False):
         fields.append(control)
 
     return {**config, "fields": fields, "samples": samples["default"], "sample_min": samples["min"],
-            "sample_max": samples["max"], "sample_label": samples["label"], "sample_min_modes": {},
+            "sample_max": samples.get("max"), "sample_label": samples["label"], "sample_min_modes": {},
             "boltz": boltz}, sources
 
 
@@ -112,13 +126,13 @@ def _read_value(value, field):
     raise ValueError(f"Enter a valid value for {field['label']}.")
 
 
-def render_prediction_form(form, values, *, key, ready):
+def render_prediction_form(form, values, *, key, ready, submit_label=None):
     config, sources = form
     initial = {name: values.get(field["name"], field["default"]) for name, field in sources.items()}
     config = dict(config)
     localfold_profiles = config.pop("localfold_profiles", None)
     settings, applied = render_prediction_settings_editor(
-        config, initial, key=key, can_apply=ready, localfold_profiles=localfold_profiles,
+        config, initial, key=key, can_apply=ready, localfold_profiles=localfold_profiles, submit_label=submit_label,
     )
     try:
         active = sources.keys()

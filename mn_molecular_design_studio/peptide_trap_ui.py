@@ -26,6 +26,24 @@ def _open_pipeline(parameters: dict, project: str, *, run_dir: Path | None = Non
     st.rerun()
 
 
+def render_scaffold_selection(selected, *, key):
+    return st.multiselect("Scaffold templates", list(inputs.SCAFFOLDS), default=list(selected or []),
+                          format_func=lambda value: inputs.SCAFFOLDS[value]["label"], key=key)
+
+
+def render_options(initial, *, key):
+    left, right = st.columns(2)
+    return {
+        "max_registers": left.number_input("Maximum matching placements", 1, 1000, int(initial.get("max_registers", 20)), key=key + "-max_registers"),
+        "designs_per_register": right.number_input("Designs per placement", 1, 100, int(initial.get("designs_per_register", 1)), key=key + "-designs_per_register"),
+        "design_repeats": left.number_input("Rosetta design repeats", 1, 5, int(initial.get("design_repeats", 2)), key=key + "-design_repeats"),
+        "relax_repeats": right.number_input("Rosetta relaxation repeats", 1, 5, int(initial.get("relax_repeats", 2)), key=key + "-relax_repeats"),
+        "max_backbone_rmsd": left.number_input("Maximum template backbone RMSD (Å)", .1, 10., float(initial.get("max_backbone_rmsd", 2.)), key=key + "-max_backbone_rmsd"),
+        "seed": right.number_input("Random seed (0 = random)", 0, 2147483647, int(initial.get("seed", 0)), key=key + "-seed"),
+        "cpu_cores": left.number_input("CPU cores", 1, 256, int(initial.get("cpu_cores", 4)), key=key + "-cpu_cores"),
+    }
+
+
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     if st.button("← Back to All tools", key="peptide-trap-back"):
         st.session_state["page"] = "All tools"
@@ -48,8 +66,7 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
         st.rerun()
     target = st.text_area("Target sequence / single-record FASTA", height=120, key="peptide-trap-sequence",
                           help="Matching windows are eight or ten residues long. Longer sequences are scanned for compatible regions.")
-    selected = st.multiselect("Scaffold templates", list(inputs.SCAFFOLDS), default=list(inputs.SCAFFOLDS),
-                              format_func=lambda key: inputs.SCAFFOLDS[key]["label"], key="peptide-trap-scaffolds")
+    selected = render_scaffold_selection(list(inputs.SCAFFOLDS), key="peptide-trap-scaffolds")
     error, prepared = None, None
     try:
         prepared = inputs.prepare_request({"target_sequence": target, "scaffold_ids": selected})
@@ -68,17 +85,8 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                       for row in prepared["all_matches"][:100]], hide_index=True, use_container_width=True)
         st.caption(f"{len(prepared['all_matches'])} compatible placement(s); showing up to 100. A matching pattern is an initial geometry screen, not a binding prediction.")
     with st.expander("Optional settings"):
-        a, b = st.columns(2)
-        maximum = int(a.number_input("Maximum matching placements", 1, 1000, 20))
-        designs = int(b.number_input("Designs per placement", 1, 100, 1))
-        design_repeats = int(a.number_input("Rosetta design repeats", 1, 5, 2))
-        relax_repeats = int(b.number_input("Rosetta relaxation repeats", 1, 5, 2))
-        rmsd = float(a.number_input("Maximum template backbone RMSD (Å)", 0.1, 10.0, 2.0))
-        seed = int(b.number_input("Random seed (0 = random)", 0, 2147483647, 0))
-        cpus = int(a.number_input("CPU cores", 1, 256, 4))
-    parameters = dict(target_sequence=target, scaffold_ids=selected, max_registers=maximum, designs_per_register=designs,
-                      design_repeats=design_repeats, relax_repeats=relax_repeats,
-                      max_backbone_rmsd=rmsd, seed=seed, cpu_cores=cpus, job_name=job_name or "peptide-trap")
+        options = render_options({}, key="peptide-trap")
+    parameters = dict(target_sequence=target, scaffold_ids=selected, job_name=job_name or "peptide-trap", **options)
     a, b = st.columns(2)
     if a.button("Generate peptide traps", type="primary", disabled=bool(error) or not project, key="peptide-trap-submit"):
         submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)

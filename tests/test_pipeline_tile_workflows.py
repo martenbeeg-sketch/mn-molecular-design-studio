@@ -781,6 +781,66 @@ def test_saved_run_uses_the_exact_candidate_manifest_for_acceptance():
     assert connection_compatibility("run_source", kind, target_handle="candidates")["compatible"]
 
 
+def test_canvas_acceptance_controls_preserve_and_edit_a_legacy_policy():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+policy = {"rules": [{"field": "calibration_error", "operator": "<=", "value": 0.123456789}],
+          "informational_scores": ["check_a"], "ranking_metric": "check_a", "note": "Inherited"}
+source = {"id": "source", "data": {"kind": "run_source", "label": "Existing Run", "params": {}}}
+node = {"id": "step", "data": {"kind": "tile_validation_acceptance", "label": "Acceptance", "params": {
+    "workflow_parameters": {"acceptance_policy": policy},
+}}}
+graph = {"nodes": [source, node], "edges": [{"source": "source", "target": "step", "targetHandle": "candidates"}]}
+values, _, action, _ = render_node_form(node, graph, key="test", render_input=None, owner_id="qa")
+st.session_state.update(original=policy, policy=values["workflow_parameters"]["acceptance_policy"], action=action)
+""").run()
+    assert not app.exception
+    assert app.session_state["policy"] == app.session_state["original"]
+    threshold_key = next(widget.key for widget in app.text_input if widget.key.endswith("-threshold-calibration_error"))
+    assert app.text_input(key=threshold_key).value == "0.123456789"
+    app.text_input(key=threshold_key).set_value("0.15").run()
+    app.button(key="test-apply").click().run()
+    assert not app.exception
+    assert app.session_state["action"] == "apply"
+    policy = app.session_state["policy"]
+    assert "rules" not in policy
+    assert policy["mandatory_filters"] == [{"field": "calibration_error", "operator": "<=", "value": 0.15, "metric_id": ""}]
+    assert policy["informational_scores"] == ["check_a"]
+    assert policy["ranking_metric"] == "check_a"
+    assert policy["note"] == "Inherited"
+
+
+@pytest.mark.parametrize(("kind", "source_setting", "source_value", "option"), [
+    ("peptide_trap", "scaffold_ids", ["C104.1"], "max_registers"),
+    ("kejia_idr", "template_library", "walle2", "max_templates"),
+])
+def test_template_nodes_keep_connected_inputs_and_shared_settings(kind, source_setting, source_value, option):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+target = {{"id": "target", "data": {{"kind": "target", "label": "Target", "params": {{"target_input": "idr"}}}}}}
+node = {{"id": "step", "data": {{"kind": {kind!r}, "label": "Template step", "params": {{
+    {source_setting!r}: {source_value!r}, {option!r}: 7,
+}}}}}}
+graph = {{"nodes": [target, node], "edges": [{{"source": "target", "target": "step", "targetHandle": "in"}}]}}
+st.session_state["params"] = render_node_form(node, graph, key="test", render_input=None, owner_id="qa")[0]
+""").run()
+    assert not app.exception
+    assert not any(widget.key == "test-target_sequence" for widget in app.text_area)
+    assert app.number_input(key=f"test-{option}").value == 7
+    app.number_input(key=f"test-{option}").set_value(8).run()
+    assert not app.exception
+    assert app.session_state["params"][option] == 8
+    assert app.session_state["params"][source_setting] == source_value
+
+
 def test_saved_run_rejects_outputs_the_batch_collector_cannot_merge():
     assert not connection_compatibility("run_source", "candidate_merge")["compatible"]
 

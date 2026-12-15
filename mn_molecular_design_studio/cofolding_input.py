@@ -445,11 +445,12 @@ def family_prediction_settings(profile, *, msa_max_depth=None):
     return prediction_settings_for(profile, extra_fields=tuple(extra_fields))
 
 
-def render_prediction_settings_editor(config, settings, *, key, can_apply, localfold_profiles=None):
-    """Use the prediction editor for a draft step without any molecular inputs."""
+def render_prediction_settings_editor(config, settings, *, key, can_apply, localfold_profiles=None, submit_label=None):
+    """Show prediction controls without a molecular input editor."""
     initial = {**default_model(), "cards": [], "settings": settings}
     capabilities = {"prediction": config, "boltz": config["boltz"], "settings_only": True,
-                    "pipeline_settings": True, "can_submit": can_apply}
+                    "pipeline_settings": submit_label is None, "can_submit": can_apply,
+                    "submit_label": submit_label}
     if localfold_profiles:
         capabilities.update(_localfold_selector_capabilities(), localfold_profiles=localfold_profiles)
     model = _get_editor()(

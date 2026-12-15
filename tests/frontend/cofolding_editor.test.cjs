@@ -99,3 +99,19 @@ test('LocalFold canvas switches models without resetting saved numbers or showin
   assert.equal(form.events.at(-1).settings.num_sampling_steps, 52);
   assert.ok(form.events.at(-1).submit_token);
 });
+
+test('legacy RosettaFold3 submits shared settings with its own limits and action', t => {
+  const form = editor(t, {settings_only: true, can_submit: true, submit_label: 'Run workflow', prediction: {
+    sample_min: 1, sample_max: null,
+    fields: [{key: 'num_recycles', label: 'Number of recycles', type: 'int', default: 10, min: 2}],
+  }}, {samples: 5, num_recycles: 10});
+  assert.equal(form.apply().textContent, 'Run workflow');
+  assert.equal(form.control('samples').max, '');
+  form.input('num_recycles', '1');
+  assert.equal(form.apply().disabled, true);
+  form.input('num_recycles', '2');
+  form.input('samples', '110');
+  form.apply().click();
+  assert.deepEqual(form.events.at(-1).settings, {samples: 110, num_recycles: 2});
+  assert.ok(form.events.at(-1).submit_token);
+});

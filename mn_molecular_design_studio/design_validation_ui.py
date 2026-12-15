@@ -1,4 +1,6 @@
 """Automatic collection inputs shared by all cofolding engine tiles."""
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +10,113 @@ from mn_molecular_design_studio.design_validation import (
     candidate_passes_filters, design_candidates, protein_chains, read_structure,
 )
 from mn_molecular_design_studio.cofolding_input import prediction_settings_for, render_molecule_editor
+
+
+def _render_acceptance_measurements(mandatory_options, information_options, *, key,
+                                    initial_rules=(), initial_scores=(), initial_ranking=""):
+    from mn_molecular_design_studio.validation_acceptance import COMPARISONS
+
+    initial_by_field = {rule["field"]: rule for rule in initial_rules}
+
+    def label(spec):
+        return f"{spec['label']} · {spec['unit']}" if spec['unit'] else spec['label']
+
+    selected_filters = st.multiselect(
+        "Mandatory acceptance measurements", list(mandatory_options),
+        default=[field for field in initial_by_field if field in mandatory_options],
+        format_func=lambda field: label(mandatory_options[field]), key=f"{key}-acceptance-filters",
+        help="Only selected mandatory filters can accept or reject a candidate. An unavailable measurement is unresolved.",
+    )
+    filters, errors = [], []
+    for field in selected_filters:
+        spec = mandatory_options[field]
+        initial = initial_by_field.get(field, {})
+        left, middle, right = st.columns([1.1, .7, 1.8])
+        left.caption(spec["label"])
+        direction = spec.get("direction")
+        operators = {"higher": [">=", ">"], "lower": ["<=", "<"]}.get(direction, list(COMPARISONS))
+        selected_operator = initial.get("operator", operators[0])
+        if selected_operator not in operators:
+            operators.append(selected_operator)
+        operator = middle.selectbox("Rule", operators, index=operators.index(selected_operator),
+                                    key=f"{key}-acceptance-operator-{field}", label_visibility="collapsed")
+        unit = spec["unit"]
+        threshold = right.text_input(f"Threshold ({unit})" if unit else "Threshold",
+                                     value=str(initial["value"]) if "value" in initial else "",
+                                     key=f"{key}-acceptance-threshold-{field}",
+                                     placeholder=f"Enter a {unit} threshold" if unit else "Enter a threshold")
+        if not threshold.strip():
+            errors.append(f"Enter a threshold for {spec['label']}.")
+            continue
+        try:
+            number = float(threshold)
+        except ValueError:
+            number = float("nan")
+        if not np.isfinite(number):
+            errors.append(f"Threshold for {spec['label']} must be a finite number.")
+            continue
+        filters.append({"field": field, "operator": operator, "value": number, "metric_id": initial.get("metric_id", "")})
+
+    score_fields = list(information_options)
+    scores = st.multiselect(
+        "Informational measurements", score_fields, default=list(initial_scores),
+        format_func=lambda field: label(information_options[field]), key=f"{key}-acceptance-information",
+        help="These values are recorded and never gate acceptance.",
+    )
+    ranks = [""] + score_fields
+    ranking = st.selectbox(
+        "Optional ranking measurement", ranks,
+        format_func=lambda field: "No ranking" if not field else label(information_options[field]),
+        index=ranks.index(initial_ranking), key=f"{key}-acceptance-ranking",
+    )
+    return {"mandatory_filters": filters, "informational_scores": scores, "ranking_metric": ranking}, errors
+
+
+def render_canvas_acceptance_policy(initial, *, key):
+    from mn_molecular_design_studio.validation_acceptance import BINDER_FORMATS, TARGET_TYPES, available_metrics, normalize_policy
+
+    try:
+        normalized = normalize_policy(initial)
+    except ValueError as exc:
+        st.error(str(exc))
+        return initial, False
+
+    # Reload form defaults when an imported policy changes.
+    revision = hashlib.sha256(json.dumps(initial, sort_keys=True).encode()).hexdigest()[:12]
+    key = f"{key}-{revision}"
+    left, right = st.columns(2)
+    binder_format = left.selectbox("Binder format", list(BINDER_FORMATS), format_func=BINDER_FORMATS.get,
+                                   index=list(BINDER_FORMATS).index(normalized["binder_format"]), key=key + "-binder-format")
+    target_type = right.selectbox("Target type", list(TARGET_TYPES), format_func=TARGET_TYPES.get,
+                                  index=list(TARGET_TYPES).index(normalized["target_type"]), key=key + "-target-type")
+
+    # A connection identifies the candidate source. Individual saved measurements
+    # are only known at run time, so avoid starting with preset rules.
+    measurements = available_metrics(binder_format, target_type, "complex")
+    information = available_metrics(binder_format, target_type, "complex", informational=True)
+    mandatory_options = {spec["field"]: spec for _, spec in measurements if spec["direction"] in {"higher", "lower"}}
+    information_options = {spec["field"]: spec for _, spec in [*measurements, *information]}
+    rules = normalized["mandatory_filters"]
+    scores = normalized["informational_scores"]
+    for rule in rules:
+        field = rule["field"]
+        mandatory_options.setdefault(field, {"label": field, "unit": ""})
+    for field in scores:
+        information_options.setdefault(field, {"label": field, "unit": ""})
+    settings, errors = _render_acceptance_measurements(
+        mandatory_options, information_options, key=f"{key}-{binder_format}-{target_type}", initial_rules=rules,
+        initial_scores=scores, initial_ranking=normalized["ranking_metric"],
+    )
+    settings.update(binder_format=binder_format, target_type=target_type)
+    if errors:
+        for error in errors:
+            st.error(error)
+        return initial, False
+    if all(normalized[name] == value for name, value in settings.items()):
+        return initial, True
+    policy = dict(initial or {})
+    policy.pop("rules", None)
+    return {**policy, **settings}, True
 
 
 def _acceptance_controls(key, engine_id, mode, source_tools=(), inferred_formats=(), inferred_target_types=(), evidence_only=False):
@@ -76,59 +185,20 @@ def _acceptance_controls(key, engine_id, mode, source_tools=(), inferred_formats
     mandatory_options = {spec["field"]: spec for _, spec in mandatory_rows
                          if spec["direction"] in {"higher", "lower"}}
     information_options = {spec["field"]: spec for _, spec in [*mandatory_rows, *information_rows]}
-    mandatory_fields = list(mandatory_options)
     criteria_key = f"{key}-{binder_format}-{target_type}-{mode}"
     reference_rules, inactive_reference = bindcraft2_reference_policy(
         binder_format, target_type, mode, dict([*mandatory_rows, *information_rows]))
     reference_by_field = {rule["field"]: rule for rule in reference_rules}
-    default_filters = [field for field in mandatory_fields if field in reference_by_field]
+    default_filters = [reference_by_field[field] for field in mandatory_options if field in reference_by_field]
     st.caption("Starting criteria follow the installed BindCraft2 format defaults where this evidence source provides a compatible measurement. Values and operators are editable; Results retain the source tool and exact measurement method.")
-    selected_filters = st.multiselect("Mandatory acceptance measurements", mandatory_fields,
-                                      default=default_filters,
-                                      format_func=lambda field: f"{mandatory_options[field]['label']} · {mandatory_options[field]['unit']}",
-                                      key=f"{criteria_key}-acceptance-filters",
-                                      help="Only selected mandatory filters can accept or reject a candidate. An unavailable measurement is unresolved.")
-    filters, errors = [], list(format_errors)
-    for index, field in enumerate(selected_filters):
-        spec = mandatory_options[field]
-        left, middle, right = st.columns([1.1, .7, 1.8])
-        with left:
-            st.caption(spec["label"])
-        with middle:
-            operators = [">=", ">"] if spec["direction"] == "higher" else ["<=", "<"]
-            operator = st.selectbox("Rule", operators,
-                                    index=operators.index(reference_by_field[field]["operator"]) if field in reference_by_field else 0,
-                                    key=f"{criteria_key}-acceptance-operator-{field}", label_visibility="collapsed")
-        with right:
-            preset = reference_by_field.get(field, {}).get("value")
-            raw_threshold = st.text_input(f"Threshold ({spec['unit']})", value="" if preset is None else f"{preset:g}", key=f"{criteria_key}-acceptance-threshold-{field}",
-                                           placeholder=f"Enter a {spec['unit']} threshold")
-        if not raw_threshold.strip():
-            errors.append(f"Enter a threshold for {spec['label']}.")
-            continue
-        try:
-            threshold = float(raw_threshold)
-        except ValueError:
-            threshold = float("nan")
-        if not np.isfinite(threshold):
-            errors.append(f"Threshold for {spec['label']} must be a finite number.")
-            continue
-        filters.append({"field": field, "operator": operator, "value": threshold,
-                        "metric_id": reference_by_field[field]["metric_id"] if field in reference_by_field else ""})
     source_only_bindcraft2 = bool(source_tools) and set(source_tools) == {"bindcraft2"}
     ipdae_field = next((spec["field"] for metric, spec in information_rows if metric == "bindcraft2_ipdae"), None)
     default_information = [ipdae_field] if source_only_bindcraft2 and ipdae_field else []
-    score_fields = list(information_options)
-    informational = st.multiselect("Informational measurements", score_fields,
-                                   default=default_information,
-                                   format_func=lambda field: f"{information_options[field]['label']} · {information_options[field]['unit']}",
-                                   key=f"{criteria_key}-acceptance-information",
-                                   help="These values are recorded and never gate acceptance.")
-    rank_options = [""] + score_fields
-    ranking_metric = st.selectbox("Optional ranking measurement", rank_options,
-                                  format_func=lambda field: "No ranking" if not field else f"{information_options[field]['label']} · {information_options[field]['unit']}",
-                                  index=rank_options.index(ipdae_field) if source_only_bindcraft2 and ipdae_field else 0,
-                                  key=f"{criteria_key}-acceptance-ranking")
+    measurements, errors = _render_acceptance_measurements(
+        mandatory_options, information_options, key=criteria_key, initial_rules=default_filters,
+        initial_scores=default_information, initial_ranking=ipdae_field if default_information else "",
+    )
+    errors = format_errors + errors
     if target_type == "fasta_idr":
         st.caption("FASTA / IDR mode does not filter target pLDDT or target-aligned pose RMSD: the target has no fixed reference structure. No confidence value is substituted for either measure.")
     measured_labels = [spec["label"] for _, spec in mandatory_rows]
@@ -146,9 +216,7 @@ def _acceptance_controls(key, engine_id, mode, source_tools=(), inferred_formats
     if errors:
         for error in errors:
             st.error(error)
-    policy = {"binder_format": binder_format, "target_type": target_type,
-              "mandatory_filters": filters, "informational_scores": informational,
-              "ranking_metric": ranking_metric,
+    policy = {"binder_format": binder_format, "target_type": target_type, **measurements,
               "reference_preset": {"tool": "BindCraft2", "source": BINDCRAFT2_REFERENCE["version"],
                                    "format": binder_format, "target_type": target_type,
                                    "compatible_defaults": reference_rules,
