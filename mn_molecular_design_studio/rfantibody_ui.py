@@ -152,6 +152,16 @@ def render_framework(task, *, key, initial=None, help_text=None):
     return st.selectbox("Framework", choices, format_func=inputs.FRAMEWORKS.get, key=key, help=help_text)
 
 
+def render_custom_framework_file(owner_id, *, key, project_id="", saved_path=None):
+    selected = select_dataset_files("Framework PDB", formats=("pdb", "ent"), key=key, project_id=project_id)
+    if selected:
+        return _save_custom_framework(selected, owner_id)
+    if saved_path:
+        st.caption(f"Framework file · {Path(saved_path).name}")
+        return Path(saved_path)
+    return None
+
+
 def render_framework_chain_ids(task, initial, *, key):
     chains = {"custom_heavy_chain": ("Heavy", "H")}
     if task == "antibody":
@@ -193,6 +203,34 @@ def render_loop_lengths(regions, initial, *, key):
 def select_mimosa_source(*, key, help_text=None):
     return select_dataset_files("Source interaction complex", formats=("pdb", "ent", "cif", "mmcif"),
                                 key=key, help=help_text)
+
+
+def render_mimosa_source_preview(settings, *, owner_id, key):
+    """Preview the supplied selection from a source snapshot owned by this user."""
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+    from mn_molecular_design_studio.mimosa_input import normalize_mimosa_source_positions
+    from mn_molecular_design_studio.mimosa_ui import render_source_motif_viewer
+
+    source = settings.get("mimosa_complex")
+    chain = settings.get("mimosa_binder_chain")
+    selected = settings.get("mimosa_source_positions")
+    if not (source and chain and selected):
+        return
+    try:
+        path = resolve_stored_path(source, must_exist=True)
+        input_root = user_input_root(owner_id).resolve()
+        if path is None:
+            return
+        path = path.resolve()
+        if (path.suffix.lower() not in {".pdb", ".ent", ".cif", ".mmcif"}
+                or not any(path.is_relative_to(input_root / folder) for folder in ("structures", "rfantibody"))):
+            return
+        positions = normalize_mimosa_source_positions(selected)
+        if positions:
+            with st.expander("Source motif preview"):
+                render_source_motif_viewer(path, chain, positions, key_prefix=key)
+    except (OSError, ValueError):
+        st.caption("The source motif preview is unavailable for the current selection.")
 
 
 def render_mimosa_enabled(initial, *, key):
@@ -418,12 +456,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         with st.container(key="rfab-framework-card"):
             st.markdown("**Custom framework**")
             st.caption("Upload a Chothia-numbered framework PDB. RFantibody converts selected chains into its H/L/T format.")
-            framework_upload = select_dataset_files('Framework PDB', formats=['pdb', 'ent'], key='rfab-framework-upload')
-            if framework_upload is not None:
-                try:
-                    custom_framework = _save_custom_framework(framework_upload, owner_id)
-                except OSError as exc:
-                    st.error(f"Could not save custom framework: {exc}")
+            try:
+                custom_framework = render_custom_framework_file(owner_id, key="rfab-framework-upload", project_id=project or "")
+            except OSError as exc:
+                st.error(f"Could not save custom framework: {exc}")
             framework_chains.update(render_framework_chain_ids(task, framework_chains, key="rfab"))
 
     regions_key = "rfab-mimosa-regions" if mimosa_only else "rfab-regions"

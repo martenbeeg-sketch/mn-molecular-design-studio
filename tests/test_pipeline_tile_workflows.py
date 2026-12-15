@@ -173,8 +173,24 @@ if action == "apply":
 
 
 @pytest.mark.parametrize("mimosa", [False, True])
-def test_rfantibody_framework_settings_match_on_canvas_and_tile(mimosa):
+def test_rfantibody_framework_settings_match_on_canvas_and_tile(mimosa, monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import rfantibody_ui
+    from mn_molecular_design_studio.dataset_structure_input import DatasetFile
+
+    fixture_path = tmp_path / "framework.pdb"
+    fixture_path.write_text("HEADER    FRAMEWORK FIXTURE\n")
+    saved_file = DatasetFile(fixture_path.name, fixture_path, "test-molecule", "test-structure")
+    select_dataset = rfantibody_ui.select_dataset_files
+
+    def pick_file(label, *, key, **options):
+        if label == "Framework PDB":
+            selected = rfantibody_ui.st.selectbox(label, ["", saved_file.name], key=key)
+            return saved_file if selected else None
+        return select_dataset(label, key=key, **options)
+
+    monkeypatch.setattr(rfantibody_ui, "select_dataset_files", pick_file)
+    monkeypatch.setattr(rfantibody_ui, "user_input_root", lambda _: tmp_path / "inputs")
 
     app = AppTest.from_string(f"""
 import streamlit as st
@@ -242,6 +258,13 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert not app.exception
     assert app.text_input(key="tool-framework-heavy-chain").value == app.text_input(key="rfab-heavy-chain").value == "H"
     assert not any(widget.key in {"tool-framework-light-chain", "rfab-light-chain"} for widget in app.text_input)
+    canvas_file = app.selectbox(key="tool-framework-file")
+    tile_file = app.selectbox(key="rfab-framework-upload")
+    assert canvas_file.label == tile_file.label == "Framework PDB"
+    assert canvas_file.value == tile_file.value == ""
+    canvas_file.set_value(saved_file.name)
+    tile_file.set_value(saved_file.name).run()
+    assert not app.button(key="tool-apply").disabled
     app.text_input(key="tool-framework-heavy-chain").set_value("B")
     app.number_input(key="tool-cpu_cores").set_value(6)
     app.number_input(key="tool-rf2-seed").set_value(123)
@@ -250,6 +273,7 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     app.button(key="tool-apply").click().run()
     assert not app.exception
     assert app.session_state["applied"]["custom_heavy_chain"] == "B"
+    assert Path(app.session_state["applied"]["framework_pdb"]).read_bytes() == fixture_path.read_bytes()
     assert app.session_state["applied"]["cpu_cores"] == 6
     assert app.session_state["applied"]["gpu_device"] == "all"
     assert app.session_state["applied"]["rf2_seed"] == 123
@@ -263,8 +287,17 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert any(widget.key == "tool-trajectories" for widget in app.checkbox)
 
 
-def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset():
+def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import mimosa_ui, rfantibody_ui
+
+    saved_source = tmp_path / "structures" / "example.cif"
+    saved_source.parent.mkdir()
+    saved_source.touch()
+    previews = []
+    monkeypatch.setattr(rfantibody_ui, "user_input_root", lambda _: tmp_path)
+    monkeypatch.setattr(mimosa_ui, "render_source_motif_viewer",
+                        lambda path, chain, labels, **_: previews.append((path, chain, labels)))
 
     app = AppTest.from_string("""
 import streamlit as st
@@ -272,14 +305,18 @@ from mn_molecular_design_studio.pipeline_node_ui import render_node_form
 from mn_molecular_design_studio.rfantibody_ui import render_setup
 
 node = {"id": "tool", "data": {"kind": "tile_design_rfantibody_mimosa", "label": "Design",
-    "params": {"workflow_parameters": {"mimosa_complex": "/test/example.cif", "mimosa_resampling_interval": 60}}}}
+    "params": {"workflow_parameters": {"mimosa_complex": st.session_state["saved-source"], "mimosa_resampling_interval": 60,
+                                       "mimosa_binder_chain": "A", "mimosa_source_positions": "1"}}}}
 values, _, action, _ = render_node_form(node, {"nodes": [node], "edges": []},
                                        key="tool", render_input=None, owner_id="qa")
 if action == "apply":
     st.session_state["applied"] = values["workflow_parameters"]
 render_setup({}, owner_id="qa", project_selector=lambda _: None, submit=lambda *args: None, mimosa_only=True)
-""").run()
+""")
+    app.session_state["saved-source"] = str(saved_source)
+    app.run()
     assert not app.exception
+    assert previews == [(saved_source, "A", ["1"])]
     assert app.number_input(key="tool-mimosa-resampling-interval-v2").value == 60
     canvas_particles = app.number_input(key="tool-mimosa-particles-v2")
     tile_particles = app.number_input(key="rfab-mimosa-particles-v2")
@@ -290,11 +327,20 @@ render_setup({}, owner_id="qa", project_selector=lambda _: None, submit=lambda *
     assert not app.exception
     assert app.session_state["applied"]["mimosa_num_particles"] == 7
     assert app.session_state["applied"]["mimosa_resampling_interval"] == 60
-    assert app.session_state["applied"]["mimosa_complex"] == "/test/example.cif"
+    assert app.session_state["applied"]["mimosa_complex"] == str(saved_source)
     app.button(key="rfab-mimosa-restore-defaults").click().run()
     assert not app.exception
     assert app.number_input(key="rfab-mimosa-particles-v2").value == 4
     assert app.number_input(key="tool-mimosa-particles-v2").value == 7
+    external_path = tmp_path / "external.cif"
+    external_path.touch()
+    blocked_source = saved_source.with_name("unowned.cif")
+    blocked_source.symlink_to(external_path)
+    previews.clear()
+    app.session_state["saved-source"] = str(blocked_source)
+    app.run()
+    assert not app.exception
+    assert previews == []
 
 
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():

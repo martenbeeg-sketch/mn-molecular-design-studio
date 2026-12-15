@@ -939,7 +939,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             positions = values.get("mimosa_source_positions") or ""
             values["mimosa_source_positions"] = st.text_input(
                 "Source motif residues", value=", ".join(positions) if isinstance(positions, list) else positions,
-                placeholder="H34, H35", key=key + "-motif-residues")
+                key=key + "-motif-residues")
             managed.add("mimosa_source_positions")
             ready = ready and bool(values.get("mimosa_complex"))
         else:
@@ -963,16 +963,29 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             framework = rfantibody_ui.render_framework(task, key=key + "-framework", initial=values.get("framework"))
             shared["framework"] = framework
             if framework == "custom":
+                try:
+                    framework_file = rfantibody_ui.render_custom_framework_file(
+                        owner_id, key=key + "-framework-file", project_id=project_id,
+                        saved_path=values.get("framework_pdb"),
+                    )
+                except OSError as exc:
+                    st.error(f"Could not save custom framework: {exc}")
+                    ready = False
+                else:
+                    shared["framework_pdb"] = str(framework_file) if framework_file else None
                 shared.update(rfantibody_ui.render_framework_chain_ids(task, values, key=key + "-framework"))
+            else:
+                shared["framework_pdb"] = None
             for parameter in descriptors:
                 if parameter["name"] == "framework":
                     parameter["default"] = rfantibody_input.default_framework(task)
                     break
-        dormant_chains = {"custom_heavy_chain", "custom_light_chain"} - shared.keys()
+        custom_framework_fields = {"framework_pdb", "custom_heavy_chain", "custom_light_chain"}
         unsupported = {"bias_aas", "bias_by_res_json"}
         for name in unsupported:
             values.pop(name, None)
-        descriptors = [parameter for parameter in descriptors if parameter["name"] not in dormant_chains | unsupported]
+        hidden_fields = (custom_framework_fields - shared.keys()) | unsupported
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in hidden_fields]
         regions = rfantibody_ui.render_regions(task, values.get("regions"), key=key + "-regions")
         shared["regions"] = regions
         ready = ready and bool(regions)
@@ -1152,6 +1165,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     values.pop(name, None)
                 elif required or name in settings or value != default:
                     values[name] = value
+    if tile.workflow in {"design.rfantibody", "design.rfantibody_mimosa"} and values.get("mimosa_enabled"):
+        rfantibody_ui.render_mimosa_source_preview(values, owner_id=owner_id, key=key + "-mimosa")
     if preparing_library:
         paths = values.get("source_files", [])
         sdf_only = bool(paths) and all(Path(path).suffix.lower() == ".sdf" for path in paths)
@@ -2088,10 +2103,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                             ready = False
                         else:
                             if values["task"] != "score_structures":
-                                ready = rfd4_settings_ui.render_design_run_options(
+                                _, options_ready = rfd4_settings_ui.render_design_run_options(
                                     options, key=key, json_key=key + "-options_json",
                                     cuda=kind not in RFD4_ORIGINAL_DESIGN_NODES,
-                                ) and ready
+                                )
+                                ready = ready and options_ready
             if kind == "kejia_idr":
                 if values["template_library"] == "upload":
                     from mn_molecular_design_studio.kejia_idr_input import template_chains

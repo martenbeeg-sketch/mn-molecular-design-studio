@@ -10,20 +10,22 @@ from mn_molecular_design_studio.rfd4_proteina_input import (
 )
 
 
-def _retain_pill_choice(key, default):
+def _retain_pill_choice(key, default, on_change=None, args=()):
     if st.session_state.get(key) is None:
         st.session_state[key] = st.session_state.get(key + "-last-choice", default)
     else:
         st.session_state[key + "-last-choice"] = st.session_state[key]
+    if on_change is not None:
+        on_change(*args)
 
 
-def render_pills(label, choices, default, *, key, labels=None, help=None):
+def render_pills(label, choices, default, *, key, labels=None, help=None, on_change=None, args=()):
     if st.session_state.get(key) in choices:
         st.session_state[key + "-last-choice"] = st.session_state[key]
     return st.pills(
         label, choices, default=default, key=key, format_func=labels.get if labels else str,
         help=help, label_visibility="collapsed" if label == "File format" else "visible",
-        on_change=_retain_pill_choice, args=(key, default),
+        on_change=_retain_pill_choice, args=(key, default, on_change, args),
     ) or default
 
 
@@ -77,11 +79,8 @@ def render_compile_model(initial, *, key):
     return st.checkbox("Compile Model", value=initial, key=key)
 
 
-def render_sampling_effort(initial, *, key):
-    return render_pills(
-        "Sampling Effort", SAMPLING_EFFORTS, initial.get("sampling_effort", FOLDING_SAMPLING_DEFAULTS["sampling_effort"]),
-        key=key,
-    )
+def render_sampling_effort(initial, *, key, on_change=None, args=()):
+    return render_pills("Sampling Effort", SAMPLING_EFFORTS, initial, key=key, on_change=on_change, args=args)
 
 
 def render_sampler_overrides(initial, *, key, suffix=""):
@@ -106,7 +105,9 @@ def render_save_trajectory(initial, *, key, on_change=None, args=()):
 
 def render_folding_sampling(initial, *, key, cuda, suffix=""):
     settings = {
-        "sampling_effort": render_sampling_effort(initial, key=f"{key}-effort{suffix}"),
+        "sampling_effort": render_sampling_effort(
+            initial.get("sampling_effort", FOLDING_SAMPLING_DEFAULTS["sampling_effort"]), key=f"{key}-effort{suffix}",
+        ),
         "deterministic": render_deterministic(initial.get("deterministic", False), key=f"{key}-deterministic{suffix}"),
     }
     settings.update(render_sampler_overrides(initial, key=key, suffix=suffix))
@@ -117,7 +118,7 @@ def render_folding_sampling(initial, *, key, cuda, suffix=""):
     return settings
 
 
-def _update_json_flag(json_key, option, widget_key):
+def _update_json_option(json_key, option, widget_key):
     try:
         options = parse_task_options(st.session_state[json_key])
     except ValueError:
@@ -126,17 +127,25 @@ def _update_json_flag(json_key, option, widget_key):
     st.session_state[json_key] = json.dumps(options, indent=2)
 
 
-def render_design_run_options(options, *, key, json_key, cuda):
-    """Keep the native JSON field as the source of truth for the shared controls."""
-    flags = {"deterministic": render_deterministic}
+def render_design_run_options(options, *, key, cuda, suffix="", json_key=None):
+    """Render common run controls and synchronize edits with the canvas JSON."""
+    controls = {
+        "sampling_effort": ("effort", render_sampling_effort, SAMPLING_EFFORTS),
+        "deterministic": ("deterministic", render_deterministic, (False, True)),
+    }
     if not cuda:
-        flags["save_trajectory"] = render_save_trajectory
-    for option, render in flags.items():
-        initial = options.get(option, False)
-        if type(initial) is not bool:
-            st.error(f"The RFD4 option {option} must be true or false.")
-            return False
-        # A manual edit to this JSON value initializes the checkbox again.
-        widget_key = f"{key}-{option}-{int(initial)}"
-        render(initial, key=widget_key, on_change=_update_json_flag, args=(json_key, option, widget_key))
-    return True
+        controls["save_trajectory"] = ("trajectory", render_save_trajectory, (False, True))
+    values = {}
+    for option, (widget, render, allowed) in controls.items():
+        initial = options.get(option, FOLDING_SAMPLING_DEFAULTS[option])
+        if type(initial) is not type(allowed[0]) or initial not in allowed:
+            st.error(f"Choose a supported value for the RFD4 option {option}.")
+            return {}, False
+        if json_key is None:
+            values[option] = render(initial, key=f"{key}-{widget}{suffix}")
+        else:
+            # A manual change to the JSON initializes the control with the new value.
+            widget_key = f"{key}-{option}-{allowed.index(initial)}"
+            values[option] = render(initial, key=widget_key, on_change=_update_json_option,
+                                    args=(json_key, option, widget_key))
+    return values, True

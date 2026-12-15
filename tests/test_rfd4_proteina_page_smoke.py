@@ -46,6 +46,7 @@ def test_each_design_task_page_renders(task):
         assert mode.options == ["Condition File", "Annotated CIF"]
         assert mode.value == "condition_spec"
         assert any(widget.label == "Condition specification" for widget in app.text_area)
+        assert pills(app, "rfd4-effort-custom_conditions").value == "Balanced"
     validate = app.button(key="rfd4-validate-prepare")
     submit = app.button(key="rfd4-submit")
     if task in {"idr_peptide_binder", "cyclic_peptide_binder"}:
@@ -245,6 +246,12 @@ st.session_state["values"] = render_node_form(
         assert not app.exception
         expected = {**raw, "deterministic": True}
         assert json.loads(app.text_area(key="tool-options_json").value) == expected
+        assert json.loads(app.session_state["values"]["options_json"]) == expected
+        effort = pills(app, "tool-sampling_effort-1")
+        assert effort.value == "Balanced"
+        effort.set_value("Fast").run()
+        assert not app.exception
+        expected["sampling_effort"] = "Fast"
         assert json.loads(app.session_state["values"]["options_json"]) == expected
         if not cuda:
             app.checkbox(key="tool-save_trajectory-0").check().run()

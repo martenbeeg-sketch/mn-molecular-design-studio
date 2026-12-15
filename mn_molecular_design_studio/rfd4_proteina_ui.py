@@ -244,8 +244,7 @@ def _residues(title,path,chains,key):
 
 def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
     from mn_molecular_design_studio.rfd4_settings_ui import (
-        render_deterministic, render_folding_sampling, render_sampling_steps,
-        render_save_trajectory, render_seed,
+        render_design_run_options, render_folding_sampling, render_sampling_steps, render_seed,
     )
 
     if task != 'score_structures':
@@ -255,15 +254,14 @@ def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
         o.update(render_folding_sampling(o, key='rfd4', cuda=cuda, suffix='-'+task))
         return
     if task != 'score_structures':
-        o['deterministic'] = render_deterministic(False, key='rfd4-deterministic-'+task)
-        if not cuda:
-            o['save_trajectory'] = render_save_trajectory(False, key='rfd4-trajectory-'+task)
+        settings, _ = render_design_run_options(o, key='rfd4', cuda=cuda, suffix='-'+task)
+        o.update(settings)
     with st.popover("Native model overrides"):
         _native_design_options(task,o,p,path,chains,condition_spec=condition_spec,cuda=cuda)
 
 
 def _native_design_options(task,o,p,path,chains,*,condition_spec,cuda):
-    from mn_molecular_design_studio.rfd4_settings_ui import render_sampler_overrides, render_sampling_effort
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sampler_overrides
 
     antibody=task in ('nanobody','antibody','tcr')
     design_type=o.get('score_design_type',task)
@@ -311,7 +309,6 @@ def _native_design_options(task,o,p,path,chains,*,condition_spec,cuda):
                 o['hold_kept_in_place']=st.checkbox('Hold Kept Residues In Place',value=True)
             if o.get('operation')=='diversify':
                 for key,title in [('helix_residues','Helix Residues'),('strand_residues','Strand Residues'),('loop_residues','Loop Residues')]:o[key]=_residues(title,path,chains,'rfd4-'+key)
-        o['sampling_effort']=render_sampling_effort(o, key='rfd4-effort-'+task)
         if task!='rna_design' and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
         o.update(render_sampler_overrides(o, key='rfd4', suffix='-'+task))
         if task not in ('rna_design','custom_conditions'):
