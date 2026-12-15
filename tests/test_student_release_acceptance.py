@@ -126,6 +126,31 @@ def test_shared_settings_render_on_the_standalone_tool_route(api_data, workflow,
     assert next(button for button in app.button if button.label == action).disabled
 
 
+@pytest.mark.parametrize(("workflow", "engine", "setting"), [
+    ("refolding.optimized_prediction", "localfold", "af2_num_models"),
+    ("refolding.af3_jax_cofolding", "", "msa_max_depth"),
+])
+def test_shared_prediction_tiles_still_open_with_direct_molecular_inputs(api_data, workflow, engine, setting):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=20)
+    app.session_state["studio-session-token"] = api_data["student_token"]
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = workflow
+    app.session_state["selected_workflow_engine"] = engine
+    app.run()
+    assert not app.exception
+    component = next(element for element in app.get("component_instance")
+                     if "molecular_complex_editor" in element.proto.component_name)
+    args = json.loads(component.proto.json_args)
+    assert args["initial"]["cards"][0]["kind"] == "protein"
+    capabilities = args["capabilities"]
+    assert not capabilities["settings_only"]
+    prediction = capabilities["localfold_profiles"]["af2_ptm"]["prediction"] if engine == "localfold" else capabilities["prediction"]
+    assert any(field["key"] == setting for field in prediction["fields"])
+
+
 @pytest.mark.parametrize(("workflow", "engine", "prefix", "picker", "setting", "value"), [
     ("ligand.docking.vina", "", "ligand-tool-ligand.docking.vina", "vina-target-dataset",
      "ligand-vina-job-name", "Student docking"),

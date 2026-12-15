@@ -130,8 +130,20 @@ for surface in ("tile", "canvas"):
         assert app.session_state[surface] == {"paths": ["one.csv", "two.csv"], "count": 7, "mode": "exact"}
 
 
-def test_localfold_canvas_form_preserves_numeric_choices():
+def test_localfold_canvas_form_preserves_numeric_choices(monkeypatch):
     from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import cofolding_input
+
+    changed = {}
+
+    def editor(*, initial, capabilities, **kwargs):
+        assert capabilities["localfold"] and capabilities["settings_only"]
+        fields = capabilities["localfold_profiles"]["af2_ptm"]["prediction"]["fields"]
+        assert (3, "3") in next(field["choices"] for field in fields if field["key"] == "af2_num_models")
+        assert "use_target_template" not in initial["settings"]
+        return {**initial, "settings": {**initial["settings"], **changed}}
+
+    monkeypatch.setattr(cofolding_input, "_get_editor", lambda: editor)
 
     app = AppTest.from_string("""
 import streamlit as st
@@ -139,16 +151,54 @@ from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
 from mn_molecular_design_studio.pipeline_node_ui import render_node_form
 
 spec = NODE_CATALOG["prediction_localfold"]
-node = {"id": "step", "data": {"kind": "prediction_localfold", "label": spec["label"], "params": {}}}
+node = {"id": "step", "data": {"kind": "prediction_localfold", "label": spec["label"], "params": {
+    "model": "af2_ptm", "num_recycles": 17, "max_msa_seqs": 400,
+}}}
 st.session_state["settings"] = render_node_form(
     node, {"nodes": [node], "edges": []}, key="test", render_input=lambda: {}, owner_id="qa"
 )[0]
 """).run()
     assert not app.exception
-    assert app.selectbox(key="test-af2_num_models").value == 1
-    app.selectbox(key="test-af2_num_models").select(3).run()
+    assert app.session_state["settings"]["af2_num_models"] == 1
+    changed.update(af2_num_models=3)
+    app.run()
     assert not app.exception
-    assert app.session_state["settings"]["af2_num_models"] == 3
+    settings = app.session_state["settings"]
+    assert settings["af2_num_models"] == 3
+    assert settings["num_recycles"] == 17
+    assert settings["max_msa_seqs"] == 400
+    assert app.checkbox(key="test-use_target_template").value is True
+
+
+def test_colabfold_canvas_applies_shared_controls_inside_workflow_parameters(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import cofolding_input
+
+    def editor(*, initial, capabilities, **kwargs):
+        assert capabilities["settings_only"]
+        assert initial["settings"]["samples"] == 2
+        assert "seeds" not in initial["settings"]
+        return {**initial, "submit_token": "update", "settings": {**initial["settings"], "num_recycles": 12}}
+
+    monkeypatch.setattr(cofolding_input, "_get_editor", lambda: editor)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "step", "data": {"kind": "tile_af3_jax", "label": "ColabFold", "params": {
+    "workflow_parameters": {"model_name": "openfold3", "num_diffusion_samples": 2, "seeds": [19, 23]},
+}}}
+st.session_state["form"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="test", render_input=None, owner_id="qa",
+)
+""").run()
+    assert not app.exception
+    assert app.selectbox(key="test-model_name").value == "openfold3"
+    params, _, action, _ = app.session_state["form"]
+    assert action == "apply"
+    assert params == {"workflow_parameters": {
+        "model_name": "openfold3", "num_diffusion_samples": 2, "num_recycles": 12, "seeds": [19, 23],
+    }}
 
 
 def test_registered_canvas_fields_keep_node_defaults_and_numeric_bounds():

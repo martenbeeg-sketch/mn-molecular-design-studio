@@ -2876,26 +2876,17 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
         search_jobs=search_jobs, submit=_submit_cofolding_job, allow_new_batch=False)
     if handled:
         return
-    extra_fields = [
-        {"key": "seed_count", "label": "Number of seeds", "default": 1, "min": 1, "max": 32,
-         "help": "Run each seed with the requested number of samples. Zero as the starting seed randomizes every run."},
-    ]
-    if is_jax or model == "full":
-        choices = [("reference_then_colabfold", "Saved alignment, then ColabFold server"),
-                   ("single_sequence", "Single sequence, no MSA")]
-        extra_fields.extend([
-            {"key": "msa_source", "type": "select", "label": "Protein MSA source", "choices": choices,
-             "default": choices[0][0], "help": "Reuse matching reference alignments before generating missing per-chain MSAs."},
-            {"key": "msa_max_depth", "label": "Maximum MSA rows per chain", "default": 1024, "min": 1, "max": 65536 if is_jax else 8192, "step": 128},
-        ])
-    else:
+    from mn_molecular_design_studio.cofolding_input import family_prediction_settings
+
+    if not is_jax and model == "fast":
         profile["fixed_settings"] = ("ESMFold2 Fast uses single-sequence input without an MSA.",)
+    msa_max_depth = 65536 if is_jax else 8192 if model == "full" else None
     values, settings, submitted = render_molecule_editor(
         f"{family}-cofold-{model}", ("dna_sequences", "rna_sequences", "ligand_ccd_codes", "ligand_smiles") if is_jax else (),
         supports_examples=True, supports_affinity=bool(profile.get("supports_affinity")),
         supports_templates=is_jax,
         modes=tuple(profile["modes"]), can_submit=bool(project_id),
-        prediction_settings=prediction_settings_for(profile, extra_fields=tuple(extra_fields)),
+        prediction_settings=family_prediction_settings(profile, msa_max_depth=msa_max_depth),
     )
     if not submitted:
         return

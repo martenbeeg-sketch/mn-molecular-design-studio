@@ -29,7 +29,7 @@ function editor(t, capabilities, settings) {
     control(key).dispatchEvent(new window.Event(event, {bubbles: true}));
   };
   render();
-  return {events, render, control, apply, input};
+  return {events, render, control, apply, input, find: selector => window.document.querySelector(selector)};
 }
 
 test('pipeline Apply sends the latest input and preserves numeric choices', t => {
@@ -71,4 +71,31 @@ test('Boltz uses the same sampling controls and reserves YAML input for the tile
     assert.equal(canvas.control(setting).max, tile.control(setting).max);
     assert.equal(canvas.control(setting).value, tile.control(setting).value);
   }
+});
+
+test('LocalFold canvas switches models without resetting saved numbers or showing upload controls', t => {
+  const numeric = (key, min, max) => ({key, label: key, type: 'int', default: min, min, max});
+  const af2Models = {key: 'af2_num_models', label: 'AF2 models', type: 'select', default: 1,
+    choices: [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, 'All 5']]};
+  const common = [numeric('num_recycles', 1, 100), numeric('max_msa_seqs', 1, 16384)];
+  const prediction = {sample_max: 1000, fields: [...common, numeric('num_sampling_steps', 0, 2000)]};
+  const form = editor(t, {
+    settings_only: true, pipeline_settings: true, can_submit: true, localfold: true, prediction,
+    localfold_model_groups: [['Models', [['openfold3', 'OpenFold3'], ['af2_ptm', 'AF2 pTM']]]],
+    localfold_models: {openfold3: {samples: 5}, af2_ptm: {samples: 1, recycles: 3, msa_depth: 512}},
+    localfold_profiles: {
+      openfold3: {templates: true, prediction},
+      af2_ptm: {templates: true, prediction: {sample_max: 1000, fields: [...common, af2Models]}},
+    },
+  }, {model: 'openfold3', samples: 1, num_recycles: 17, max_msa_seqs: 400, num_sampling_steps: 52, af2_num_models: 1});
+  assert.equal(form.find('[data-upload="templates"]'), null);
+  form.input('model', 'af2_ptm', 'change');
+  assert.equal(form.control('num_sampling_steps'), null);
+  assert.equal(form.control('num_recycles').value, '17');
+  assert.equal(form.control('max_msa_seqs').value, '400');
+  form.input('af2_num_models', '3', 'change');
+  form.apply().click();
+  assert.equal(form.events.at(-1).settings.af2_num_models, 3);
+  assert.equal(form.events.at(-1).settings.num_sampling_steps, 52);
+  assert.ok(form.events.at(-1).submit_token);
 });

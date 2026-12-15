@@ -642,7 +642,8 @@ def _render_registered_node_settings(spec, values, key):
             values[name] = _render_workflow_parameter(parameter, value, key)
 
 
-def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id=""):
+def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id="",
+                                   shared_parameters=()):
     from mn_molecular_design_studio import docking_settings_ui
     from mn_molecular_design_studio.pipeline_tile_workflows import (
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
@@ -672,7 +673,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 st.caption(f"{input_label.get(name, name.replace('_', ' ').capitalize())} · {label}")
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
-                   if parameter["name"] not in sources]
+                   if parameter["name"] not in sources and parameter["name"] not in shared_parameters]
     opengbsa = tile.workflow == "ligand.md.opengbsa"
     if opengbsa:
         source_fields = connected_parameter_names(tile, "trajectory")
@@ -1102,6 +1103,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
     kind = node["data"]["kind"]
     spec = NODE_CATALOG[kind]
     shared_prediction = prediction_form(kind, spec["fields"])
+    prediction_defaults = {field["name"]: field["default"] for field in shared_prediction[1].values()} if shared_prediction else {}
     values = {f["name"]:copy.deepcopy(node["data"]["params"].get(f["name"],f["default"])) for f in spec["fields"]}
     values.update({k:copy.deepcopy(v) for k,v in node["data"]["params"].items() if k in {"selected_candidate_ids", "configuration_migration", "prediction_config_version"}})
     if (kind in RFD4_ORIGINAL_DESIGN_NODES or kind == "bindcraft2") and "distributed_campaign" in node["data"]["params"]:
@@ -1168,6 +1170,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             values["workflow_parameters"], ready = _render_tile_workflow_settings(
                 tile, values["workflow_parameters"], node, graph, key, owner_id,
                 design_mode=values.get("ligand_design_mode", ""), project_id=project_id,
+                shared_parameters=prediction_defaults,
             )
         elif kind == "active_results":
             _render_connection_card(node, graph)
@@ -1816,8 +1819,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
         else:
             _render_connection_card(node, graph)
-            shared_names = {field["name"] for field in shared_prediction[1].values()} if shared_prediction else set()
-            native_fields = [field for field in spec["fields"] if field["name"] not in shared_names]
+            native_fields = [field for field in spec["fields"] if field["name"] not in prediction_defaults]
             primary = [f for f in native_fields if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
             optional = [f for f in native_fields if f not in primary
@@ -1832,8 +1834,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     from mn_molecular_design_studio import localfold
                     from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
 
-                    model = st.session_state.get(key + "-model", values.get("model", "alphafold3"))
-                    if not localfold.profile_for(ENGINE_PROFILES["localfold"], model)["supports_templates"]:
+                    draft = st.session_state.get(key + "-prediction-settings") or {}
+                    model = draft.get("settings", {}).get("model", values["model"])
+                    if (isinstance(model, str) and model in localfold.MODELS
+                            and not localfold.profile_for(ENGINE_PROFILES["localfold"], model)["supports_templates"]):
                         primary = [field for field in primary if field["name"] != "use_target_template"]
                         st.caption("The selected LocalFold model uses sequence input.")
             if kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] == "cyclic_peptide_binder":
@@ -1995,8 +1999,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         st.caption("Apply saves this step to the draft. The pipeline runs only when you choose Run pipeline on the canvas.")
         if shared_prediction:
             st.markdown("**Prediction settings**")
-            updates, applied = render_prediction_form(shared_prediction, values, key=key, ready=ready)
-            values.update(updates)
+            settings = values.get("workflow_parameters", values)
+            updates, applied = render_prediction_form(shared_prediction, settings, key=key, ready=ready)
+            settings.update({name: value for name, value in updates.items()
+                             if name in settings or value != prediction_defaults[name]})
             if applied and action is None:
                 action = "apply"
         buttons = st.columns([1.3, 1] if shared_prediction else [1.3, 1, 1.3])

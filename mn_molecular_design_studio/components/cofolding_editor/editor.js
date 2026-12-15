@@ -159,7 +159,7 @@
       return setting(esc(field.label),esc(field.help||''),input,field.type==='bool');
     };
     const fields=config.fields.filter(field=>!field.required&&!field.hidden);
-    const templates=cap.templates?templateControls():'';
+    const templates=cap.templates&&!cap.pipeline_settings?templateControls():'';
     if(cap.localfold){
       const model=String(s.model||'alphafold3'),meta=cap.localfold_models?.[model]||{};
       const isEsm=model.startsWith('esmfold2'),isAf2=model.startsWith('af2_'),isBioemu=model==='bioemu2';
@@ -172,9 +172,9 @@
         &&(field.key!=='af2_num_models'||isAf2)
         &&(field.key!=='bioemu2_mode'||isBioemu)
         &&(field.key!=='msa_mode'||!meta.no_msa)
-        &&(!['max_msa_seqs','max_extra_msa_seqs'].includes(field.key)||globalMsa))
+        &&(!['max_msa_seqs','max_extra_msa_seqs'].includes(field.key)||globalMsa||cap.pipeline_settings))
         .sort((left,right)=>primaryOrder.indexOf(left.key)-primaryOrder.indexOf(right.key));
-      const advanced=fields.filter(field=>!primaryKeys.has(field.key)&&field.key!=='model'&&(!['bioemu2_lag_ns','bioemu2_propagation_steps'].includes(field.key)||Boolean(s.bioemu2_structure_text)));
+      const advanced=fields.filter(field=>!primaryKeys.has(field.key)&&field.key!=='model'&&(!['bioemu2_lag_ns','bioemu2_propagation_steps'].includes(field.key)||Boolean(s.bioemu2_structure_text)||cap.pipeline_settings));
       const compactField=field=>{
         const path=`settings.${field.key}`,value=s[field.key]??field.default;
         let input;
@@ -202,13 +202,14 @@
       const primaryControls=primary.filter(field=>!['msa_mode','max_msa_seqs','max_extra_msa_seqs'].includes(field.key)).map(compactField).join('');
       const alignmentField=primary.find(field=>field.key==='msa_mode');
       const alignmentControl=alignmentField?compactField(alignmentField):'';
-      const bioemuSamples=isBioemu?`<label class="localfold-control" data-setting="samples"><span>Samples</span><select aria-label="BioEmu2 samples" data-path="settings.samples">${[1,2,3,5,8,10,25,50,100].map(value=>`<option value="${value}" ${Number(s.samples||1)===value?'selected':''}>${value}</option>`).join('')}</select></label>`:'';
+      const depthControls=cap.pipeline_settings?primary.filter(field=>['max_msa_seqs','max_extra_msa_seqs'].includes(field.key)).map(compactField).join(''):msaControl;
+      const bioemuSamples=isBioemu&&!cap.pipeline_settings?`<label class="localfold-control" data-setting="samples"><span>Samples</span><select aria-label="BioEmu2 samples" data-path="settings.samples">${[1,2,3,5,8,10,25,50,100].map(value=>`<option value="${value}" ${Number(s.samples||1)===value?'selected':''}>${value}</option>`).join('')}</select></label>`:'';
       const msaFiles=cap.msa&&globalMsa&&!cap.settings_only?setting('Custom A3M files','Upload an alignment and assign it to a protein chain. This skips MSA search for that chain.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):'';
-      const propagationUpload=isBioemu?setting('Initial structure for propagation (optional)','Upload an mmCIF of this input to propagate it in equilibrium mode.',upload('bioemu_structure','an initial mmCIF','.cif,.mmcif',false)+(s.bioemu2_structure_text?`<div class="file-row"><span>${esc(state.bioemu_structure_name||'Initial mmCIF')}</span><button data-action="remove-bioemu-structure">×</button></div>`:'')):'';
+      const propagationUpload=isBioemu&&!cap.pipeline_settings?setting('Initial structure for propagation (optional)','Upload an mmCIF of this input to propagate it in equilibrium mode.',upload('bioemu_structure','an initial mmCIF','.cif,.mmcif',false)+(s.bioemu2_structure_text?`<div class="file-row"><span>${esc(state.bioemu_structure_name||'Initial mmCIF')}</span><button data-action="remove-bioemu-structure">×</button></div>`:'')):'';
       const advancedOptions=advanced.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!advanced.some(field=>field.key==='use_msa')?templates:'');
-      const outputSamples=!isAf2&&!isBioemu?setting('Output samples','Number of structures to generate for this model and seed.',control('settings.samples',s.samples,'number',`min="${min}" max="${max}"`)):'';
+      const outputSamples=(cap.pipeline_settings||(!isAf2&&!isBioemu))?setting(esc(config.sample_label||'Output samples'),'Number of structures to generate for this model and seed.',control('settings.samples',s.samples,'number',`min="${min}" max="${max}"`)):'';
       const requiredOptions=config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('');
-      return `<div class="localfold-primary-settings">${modelControl}${primaryControls}${variantControl}${bioemuSamples}${alignmentControl}${msaControl}</div>${requiredOptions}<details class="optional" ${state.optional_open?'open':''}><summary>Advanced settings</summary>${outputSamples}${msaFiles}${propagationUpload}${advancedOptions}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>`;
+      return `<div class="localfold-primary-settings">${modelControl}${primaryControls}${variantControl}${bioemuSamples}${alignmentControl}${depthControls}</div>${requiredOptions}<details class="optional" ${state.optional_open?'open':''}><summary>Advanced settings</summary>${outputSamples}${msaFiles}${propagationUpload}${advancedOptions}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>`;
     }
     const options=fields.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!fields.some(field=>field.key==='use_msa')?templates:'');
     return `${sampleControl(min,max,config.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>${config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('')}`;
@@ -275,10 +276,10 @@
     if(node.type==='number')value=node.value===''?'':Number(node.value);
     if(cap.pipeline_settings&&node.tagName==='SELECT'){
       const field=cap.prediction.fields.find(field=>path===`settings.${field.key}`);
-      const selected=field?.choices.find(([id])=>String(id)===value);
+      const selected=field?.choices?.find(([id])=>String(id)===value);
       if(selected)value=selected[0];
     }
-    if(cap.localfold&&['settings.af2_num_models','settings.num_recycles','settings.num_sampling_steps','settings.samples'].includes(path))value=Number(value);
+    if(cap.localfold&&node.tagName==='SELECT'&&['settings.af2_num_models','settings.num_recycles','settings.num_sampling_steps','settings.samples'].includes(path))value=Number(value);
     if(cap.localfold&&/cards\.\d+\.(?:code|(?:atom[12]|token[12])\.2)$/.test(path))value=String(value).trim().toUpperCase();
     if(path.endsWith('.copies'))value=Math.max(1,Math.min(52,Number(value)||1));
     const modelPath=path==='settings.model'&&cap.localfold;
@@ -291,7 +292,7 @@
       const previousMeta=cap.localfold_models?.[previous]||{};
       const selected=cap.localfold_models?.[value];
       setPath(path,value);
-      if(selected){
+      if(selected&&!cap.pipeline_settings){
         if(!previousMeta.no_msa&&selected.no_msa){state.localfold_saved_msa_mode=state.settings.msa_mode||'automatic';state.settings.msa_mode='single_sequence';}
         else if(previousMeta.no_msa&&!selected.no_msa){state.settings.msa_mode=state.localfold_saved_msa_mode||'automatic';delete state.localfold_saved_msa_mode;}
         state.settings.samples=selected.samples;
@@ -300,7 +301,7 @@
         state.settings.max_msa_seqs=selected.msa_depth;
         state.settings.max_extra_msa_seqs=selected.extra_msa_depth??256;
       }
-      if(previous==='bioemu2'&&value!=='bioemu2')for(const field of cap.localfold_profiles?.bioemu2?.prediction.fields||[])if(field.key.startsWith('bioemu2_'))state.settings[field.key]=field.default;
+      if(!cap.pipeline_settings&&previous==='bioemu2'&&value!=='bioemu2')for(const field of cap.localfold_profiles?.bioemu2?.prediction.fields||[])if(field.key.startsWith('bioemu2_'))state.settings[field.key]=field.default;
       applyLocalfoldProfile();normalizePrediction();
     }else if(node.dataset.localfoldMsa!==undefined){
       if(String(value).includes(':')){

@@ -5,24 +5,66 @@ import math
 
 import streamlit as st
 
-from mn_molecular_design_studio.cofolding_input import prediction_settings_for, render_prediction_settings_editor
+from mn_molecular_design_studio.cofolding_input import (
+    _localfold_editor_profiles, family_prediction_settings, prediction_settings_for, render_prediction_settings_editor,
+)
 from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
 from mn_molecular_design_studio.pipeline_graph import OPTIMIZED_PREDICTION_NODE_ENGINES
 
 
 def prediction_form(kind, node_fields):
+    if kind == "tile_af3_jax":
+        return _colabfold_form()
     engine = {"af3": "alphafold3", "boltz2": "boltz2", "rf3": "rf3_foundry"}.get(
         kind, OPTIMIZED_PREDICTION_NODE_ENGINES.get(kind),
     )
-    if engine in {None, "localfold"}:
+    if engine is None:
         return None
 
     aliases = {"use_msa": "target_use_msa", "accept_terms": "accept_alphafold3_terms"}
     if kind == "rf3":
         aliases.update(samples="diffusion_batch_size", num_recycles="n_recycles")
     node_fields = {field["name"]: field for field in node_fields}
+    if engine == "localfold":
+        profiles, sources = {}, {}
+        for model, profile in _localfold_editor_profiles().items():
+            config, model_sources = _canvas_controls(profile["prediction"], node_fields, aliases)
+            profiles[model] = {"prediction": config}
+            sources.update(model_sources)
+        return {**profiles["alphafold3"]["prediction"], "localfold_profiles": profiles}, sources
+
     extra_fields = ({"key": "seed_count", "label": "Number of seeds", "default": 1},) if kind == "boltz2" else ()
     config = prediction_settings_for(ENGINE_PROFILES[engine], extra_fields=extra_fields)
+    return _canvas_controls(config, node_fields, aliases, boltz=kind == "boltz2")
+
+
+def _colabfold_form():
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.af3_jax_cofolding import MODEL_PROFILES
+
+    modes = tuple(dict.fromkeys(mode for profile in MODEL_PROFILES.values() for mode in profile["modes"]))
+    profile = {**MODEL_PROFILES["alphafold3"], "modes": modes, "default_recycles": 10}
+    config = family_prediction_settings(profile, msa_max_depth=65536)
+    aliases = {"samples": "num_diffusion_samples", "accept_terms": "accept_alphafold3_terms"}
+    samples = aliases["samples"]
+    fields = {samples: {"name": samples, "label": "Number of samples", "type": "number",
+                        "default": config["samples"], "min": 1, "max": config["sample_max"]}}
+    for shared in config["fields"]:
+        key = shared["key"]
+        if key in {"seed", "seed_count", "cpu_cores", "prioritize"}:
+            continue
+        name = aliases.get(key, key)
+        field = {"name": name, "label": shared["label"], "default": shared["default"], "type": "number"}
+        if shared.get("type") == "select":
+            field.update(type="select", options=[value for value, _ in shared["choices"]])
+        elif shared.get("type") == "bool":
+            field["type"] = "boolean"
+        else:
+            field.update(min=shared["min"], max=shared["max"])
+        fields[name] = field
+    return _canvas_controls(config, fields, aliases)
+
+
+def _canvas_controls(config, node_fields, aliases, *, boltz=False):
     samples = node_fields[aliases.get("samples", "samples")]
     sources = {"samples": samples}
     fields = []
@@ -47,10 +89,9 @@ def prediction_form(kind, node_fields):
                            step=1 if numeric_type == "int" else shared.get("step", 0.1))
         fields.append(control)
 
-    config.update(fields=fields, samples=samples["default"], sample_min=samples["min"],
-                  sample_max=samples["max"], sample_label=samples["label"], sample_min_modes={},
-                  boltz=kind == "boltz2")
-    return config, sources
+    return {**config, "fields": fields, "samples": samples["default"], "sample_min": samples["min"],
+            "sample_max": samples["max"], "sample_label": samples["label"], "sample_min_modes": {},
+            "boltz": boltz}, sources
 
 
 def _read_value(value, field):
@@ -73,10 +114,25 @@ def _read_value(value, field):
 
 def render_prediction_form(form, values, *, key, ready):
     config, sources = form
-    initial = {name: values[field["name"]] for name, field in sources.items()}
-    settings, applied = render_prediction_settings_editor(config, initial, key=key, can_apply=ready)
+    initial = {name: values.get(field["name"], field["default"]) for name, field in sources.items()}
+    config = dict(config)
+    localfold_profiles = config.pop("localfold_profiles", None)
+    settings, applied = render_prediction_settings_editor(
+        config, initial, key=key, can_apply=ready, localfold_profiles=localfold_profiles,
+    )
     try:
-        updated = {field["name"]: _read_value(settings[name], field) for name, field in sources.items()}
+        active = sources.keys()
+        if localfold_profiles:
+            model = _read_value(settings["model"], sources["model"])
+            profile = localfold_profiles[model]["prediction"]
+            active = {field["key"] for field in profile["fields"]} | {"samples"}
+        updated = {}
+        for name, field in sources.items():
+            try:
+                updated[field["name"]] = _read_value(settings[name], field)
+            except (KeyError, ValueError):
+                if name in active:
+                    raise
     except (KeyError, ValueError) as exc:
         if applied:
             st.error(str(exc) if isinstance(exc, ValueError) else "The prediction form is missing a setting.")

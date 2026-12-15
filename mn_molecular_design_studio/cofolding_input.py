@@ -51,6 +51,22 @@ def _localfold_editor_profiles(official_terms_accepted: bool = False) -> dict[st
     return profiles
 
 
+def _localfold_selector_capabilities():
+    from mn_molecular_design_studio import localfold
+
+    models = {
+        name: {**localfold.MODELS[name], "no_msa": name in {"esmfold2_lm600m", "esmfold2_lm300m"},
+               "samples": 1 if name.startswith("af2_") or name == "bioemu2" else 5}
+        for name in localfold.UI_MODEL_KEYS
+    }
+    return {
+        "localfold": True, "localfold_models": models,
+        "localfold_model_groups": localfold.MODEL_UI_GROUPS,
+        "localfold_esmfold2_variants": localfold.ESMFOLD2_VARIANTS,
+        "localfold_default_esmfold2_variant": localfold.DEFAULT_ESMFOLD2_VARIANT,
+    }
+
+
 @lru_cache(maxsize=128)
 def _smiles_preview(smiles: str) -> str:
     if not smiles or len(smiles) > 5000:
@@ -297,17 +313,6 @@ def render_molecule_editor(
         str(card["id"]): _smiles_preview(str(card["value"])) for card in initial.get("cards", [])
         if card.get("kind") == "ligand" and card.get("mode") == "smiles" and card.get("value")
     }
-    localfold_models = {}
-    if localfold:
-        from mn_molecular_design_studio import localfold as localfold_engine
-        for model_key in localfold_engine.UI_MODEL_KEYS:
-            spec = localfold_engine.MODELS[model_key]
-            no_msa = model_key in {'esmfold2_lm600m', 'esmfold2_lm300m'}
-            localfold_models[model_key] = {
-                **spec,
-                "no_msa": no_msa,
-                "samples": 1 if model_key.startswith("af2_") or model_key == "bioemu2" else 5,
-            }
     capabilities = {
         "types": ["protein", *[kind for kind, field in (("rna", "rna_sequences"), ("dna", "dna_sequences")) if field in supported_inputs],
                   *(["ligand"] if {"ligand_ccd_codes", "ligand_smiles"}.intersection(supported_inputs) else [])],
@@ -319,16 +324,16 @@ def render_molecule_editor(
         "cyclic": supports_cyclic, "modifications": supports_modifications,
         "restraints": supports_restraints, "msa": supports_msa_upload,
         "templates": supports_templates,
-        "localfold": localfold, "localfold_models": localfold_models,
-        "localfold_model": st.session_state.get('localfold-model', 'alphafold3') if localfold else '',
-        "localfold_profiles": _localfold_editor_profiles(official_terms_accepted) if localfold else {},
-        "localfold_crosslinkers": localfold_engine.CROSSLINKERS if localfold else (),
-        "localfold_model_groups": localfold_engine.MODEL_UI_GROUPS if localfold else (),
-        "localfold_esmfold2_variants": localfold_engine.ESMFOLD2_VARIANTS if localfold else (),
-        "localfold_default_esmfold2_variant": localfold_engine.DEFAULT_ESMFOLD2_VARIANT if localfold else "",
         "boltz": boltz_settings, "modes": modes, "can_submit": can_submit,
         "prediction": prediction_settings, "settings_only": settings_only,
     }
+    if localfold:
+        from mn_molecular_design_studio.localfold import CROSSLINKERS
+
+        capabilities.update(_localfold_selector_capabilities())
+        capabilities.update(localfold_model=st.session_state.get("localfold-model", "alphafold3"),
+                            localfold_profiles=_localfold_editor_profiles(official_terms_accepted),
+                            localfold_crosslinkers=CROSSLINKERS)
     model = _get_editor()(
         initial=initial, previews=previews, yaml_chains=yaml_chains, yaml_error=yaml_error,
         capabilities=capabilities,
@@ -423,13 +428,33 @@ def prediction_settings_for(
     return config
 
 
-def render_prediction_settings_editor(config, settings, *, key, can_apply):
+def family_prediction_settings(profile, *, msa_max_depth=None):
+    extra_fields = [
+        {"key": "seed_count", "label": "Number of seeds", "default": 1, "min": 1, "max": 32,
+         "help": "Run each seed with the requested number of samples. Zero as the starting seed randomizes every run."},
+    ]
+    if msa_max_depth is not None:
+        choices = [("reference_then_colabfold", "Saved alignment, then ColabFold server"),
+                   ("single_sequence", "Single sequence, no MSA")]
+        extra_fields.extend([
+            {"key": "msa_source", "type": "select", "label": "Protein MSA source", "choices": choices,
+             "default": choices[0][0], "help": "Reuse matching reference alignments before generating missing per-chain MSAs."},
+            {"key": "msa_max_depth", "label": "Maximum MSA rows per chain", "default": 1024,
+             "min": 1, "max": msa_max_depth, "step": 128},
+        ])
+    return prediction_settings_for(profile, extra_fields=tuple(extra_fields))
+
+
+def render_prediction_settings_editor(config, settings, *, key, can_apply, localfold_profiles=None):
     """Use the prediction editor for a draft step without any molecular inputs."""
     initial = {**default_model(), "cards": [], "settings": settings}
+    capabilities = {"prediction": config, "boltz": config["boltz"], "settings_only": True,
+                    "pipeline_settings": True, "can_submit": can_apply}
+    if localfold_profiles:
+        capabilities.update(_localfold_selector_capabilities(), localfold_profiles=localfold_profiles)
     model = _get_editor()(
         initial=initial, default=initial, key=f"{key}-prediction-settings",
-        capabilities={"prediction": config, "boltz": config["boltz"], "settings_only": True, "pipeline_settings": True,
-                      "can_submit": can_apply},
+        capabilities=capabilities,
     )
     token = model.get("submit_token")
     token_key = f"{key}-prediction-applied"
