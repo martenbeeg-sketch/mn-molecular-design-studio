@@ -91,7 +91,8 @@ def test_saved_occupancies_with_only_geometric_data_do_not_claim_classified_anal
 
 
 def test_occupancy_comparison_shares_row_axis_and_keeps_water_off_by_default():
-    from mn_molecular_design_studio.md_occupancy_ui import occupancy_matrices, render_occupancy_comparison
+    from mn_molecular_design_studio.md_occupancy_ui import occupancy_matrices
+    from mn_molecular_design_studio.md_trajectory_plots import render_trajectory_plots
 
     common = {"analysis_window": {"analyzed_frames": 800}}
     native = {**common, "methods": {"hydrogen_bond": "Native", "water_bridge": "Native"}, "contacts": {"residues": [
@@ -103,7 +104,11 @@ def test_occupancy_comparison_shares_row_axis_and_keeps_water_off_by_default():
     ]}}
     reports = {"native_ligand_interactions": native, "plip": plip}
     st = FakeStreamlit()
-    render_occupancy_comparison(st, reports, selected_frames=800, key_prefix="test")
+    render_trajectory_plots(st, {"selected_frame_count": 800}, reports, "native_ligand_interactions",
+        [{"time_ns": 1., "ligand_rmsd_angstrom": 0.4}], [], load_text=lambda *_: None, run_root=None, key_prefix="test")
+    menu = next(args[1] for name, args, _ in st.calls if name == "selectbox" and args[0] == "Trajectory plot")
+    assert menu[:2] == ["Interaction occupancy comparison", "RMSD over time"]
+    assert not any(name == "line_chart" for name, _, _ in st.calls)
     assert next(kwargs["value"] for name, args, kwargs in st.calls
                 if name == "checkbox" and args[0] == "Water bridges") is False
     figure = next(args[0] for name, args, _ in st.calls if name == "plotly_chart")
@@ -115,6 +120,35 @@ def test_occupancy_comparison_shares_row_axis_and_keeps_water_off_by_default():
     assert residues == ["A:52:ALA", "A:277:SER"]
     assert matrices == {"native_ligand_interactions": [[0.0, 10.0], [99.0, 20.0]],
                         "plip": [[0.0, None], [98.0, None]]}
+
+
+def test_trajectory_plot_counts_regions_once_per_frame_and_excludes_failed_frames():
+    from mn_molecular_design_studio.md_trajectory_plots import _region_figure, _timeline_figure, trajectory_events
+
+    pdb = ("ATOM      1  N   SER A   9       0.000   0.000   0.000  1.00 10.00           N\n"
+           "ATOM      2  OG  SER A   9       0.000   0.700   0.000  1.00 10.00           O\n"
+           "HETATM    3  O3  LIG L   1       2.770   0.000   0.000  1.00 10.00           O\n")
+    residue, kind = "A:277:SER", "hydrogen_bond"
+    archive = {"directory": "native", "count": 3, "frames_per_chunk": 2, "author_labels": {"A:9:SER": residue}}
+
+    def hit(atom):
+        return {"interaction_type": "hydrogen bond", "protein_chain": "A", "protein_residue_number": "9",
+                "protein_residue_name": "SER", "distance_angstrom": 2.77,
+                "native_fields_json": json.dumps({"protein_atom": atom, "ligand_atom": "O3"})}
+
+    artifacts = {"native/complex.pdb": pdb, "pandamap/000000.json": json.dumps([
+        {"source_index": 1, "time_ns": 1., "contacts": [hit("N"), hit("N"), hit("OG")]},
+        {"source_index": 2, "time_ns": 2., "error": "failed"},
+    ]), "pandamap/000001.json": json.dumps([{"source_index": 3, "time_ns": 3., "contacts": [hit("N")]}])}
+    scored, counts, bins = trajectory_events(lambda path, _: artifacts[path], archive, "pandamap",
+        {"analysis_window": {"analyzed_frames": 2}}, "pandamap")
+    assert scored == 2
+    assert counts == {(residue, kind, "BB"): 2, (residue, kind, "SC"): 1}
+    region_chart = _region_figure(scored, counts, [residue], kind)
+    assert [bar.x[0] for bar in region_chart.data] == pytest.approx([200 / 3, 100 / 3])
+    assert [bar.customdata[0] for bar in region_chart.data] == [100, 50]
+    timeline = _timeline_figure(bins, [residue], kind)
+    assert list(timeline.data[0].z[0]) == [100, None, 100]
 
 
 def _study_manifest():

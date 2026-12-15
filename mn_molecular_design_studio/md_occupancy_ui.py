@@ -89,22 +89,18 @@ def _comparison_figure(reports, kinds, residues, matrices):
     return figure
 
 
-def render_occupancy_comparison(st, reports, *, selected_frames, key_prefix):
-    if len(reports) < 2:
-        return
+def trajectory_interaction_filters(st, reports, *, key_prefix):
     supported = {kind for report in reports.values() for kind, method in (report.get("methods") or {}).items() if method}
     kinds = [kind for kind in INTERACTIONS if kind in supported]
     if not kinds:
-        return
-    st.markdown("**Interaction occupancy comparison**")
-    st.caption("Occupancy is the percentage of scored frames with at least one interaction of that type at the residue. "
-               "The plots share a 0–100% scale. Gray means unavailable.")
-    if any(_scored_frames(report) != selected_frames for report in reports.values()):
-        st.caption("Each panel uses the frames its method scored. Check the frame counts above the plots when comparing occupancies.")
+        return []
     slots = st.columns(min(4, len(kinds)))
-    enabled = [kind for index, kind in enumerate(kinds) if slots[index % len(slots)].checkbox(
+    return [kind for index, kind in enumerate(kinds) if slots[index % len(slots)].checkbox(
         "Water bridges" if kind == "water_bridge" else INTERACTIONS[kind][0],
         value=kind != "water_bridge", key=f"{key_prefix}-occupancy-type-{kind}")]
+
+
+def render_occupancy_comparison(st, reports, enabled, *, selected_frames, key_prefix):
     if not enabled:
         st.info("Select an interaction type to show the occupancy plots.")
         return
@@ -112,6 +108,10 @@ def render_occupancy_comparison(st, reports, *, selected_frames, key_prefix):
     if not residues:
         st.info("No residues had an interaction of the selected types.")
         return
+    st.caption("Occupancy is the percentage of scored frames with at least one interaction of that type at the residue. "
+               "The plots share a 0–100% scale. Gray means unavailable.")
+    if any(_scored_frames(report) != selected_frames for report in reports.values()):
+        st.caption("Each panel uses the frames its method scored. Check the frame counts above the plots when comparing occupancies.")
     figure = _comparison_figure(reports, enabled, residues, matrices)
     st.plotly_chart(figure, width="stretch", key=key_prefix + "-occupancy-comparison")
     if "pi" in enabled:

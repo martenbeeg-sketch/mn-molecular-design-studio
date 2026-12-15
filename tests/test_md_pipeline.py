@@ -349,10 +349,12 @@ st.json(values)
     assert app.selectbox[2].value == "system.pdb"
 
 
-def test_rmsf_and_rg_results_are_native_plots_not_just_report_download(tmp_path):
+def test_trajectory_plot_selector_displays_one_dynamics_chart_at_a_time(tmp_path):
     output = tmp_path / "run/artifacts/md_analysis"
     output.mkdir(parents=True)
-    (output / "timeseries.csv").write_text("time_ns,protein_aligned_backbone_rmsd_angstrom,ligand_rmsd_angstrom,protein_rg_angstrom\n0,0,0,10\n1,1,2,11\n")
+    (output / "timeseries.csv").write_text(
+        "time_ns,protein_aligned_backbone_rmsd_angstrom,ligand_rmsd_angstrom,protein_rg_angstrom,protein_ligand_minimum_distance_angstrom\n"
+        "0,0,0,10,3\n1,1,2,11,3.5\n")
     (output / "rmsf.csv").write_text("selection,atom_index,atom,residue,rmsf_angstrom\nprotein_ca,1,CA,A:1:ALA,0.5\nligand_heavy,5,C1,A:501:LIG,1.5\n")
     (output / "residue_contacts.csv").write_text("residue,contact_occupancy_fraction\nA:1:ALA,0.5\n")
     summary = {"success": True, "schema_version": 1, "artifacts": {"rmsf_csv": "artifacts/md_analysis/rmsf.csv"}}
@@ -363,4 +365,11 @@ from mn_molecular_design_studio.md_results_ui import _render_md_analysis_summary
 _render_md_analysis_summary(st, {summary!r}, run_root=Path({str(output.parents[1])!r}))
 ''').run()
     assert not app.exception
-    assert len(app.get("arrow_vega_lite_chart")) + len(app.get("vega_lite_chart")) == 4
+    plot = app.selectbox(key="md-results-trajectory-plot")
+    assert plot.value == "RMSD over time"
+    assert plot.options == ["RMSD over time", "Radius of gyration", "Minimum protein–ligand distance",
+                            "Protein Cα RMSF", "Ligand heavy-atom RMSF"]
+    for selected in plot.options:
+        app.selectbox(key="md-results-trajectory-plot").select(selected).run()
+        assert not app.exception
+        assert len(app.get("arrow_vega_lite_chart")) + len(app.get("vega_lite_chart")) == 1

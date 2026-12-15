@@ -89,7 +89,7 @@ def test_remote_manifest_fetch_is_lazy_selected_and_does_not_request_trajectory_
     assert "RMSD over time" in json.dumps(st.calls, default=str)
     assert "Geometric ligand contact occupancy" in json.dumps(st.calls, default=str)
     chart = next(call for call in st.calls if call[0] == "line_chart")
-    assert chart[1][0][0]["backbone_rmsd_angstrom"] == 0.2
+    assert chart[1][0][0]["Protein backbone"] == 0.2
     assert all("trajectory" not in path for path in paths)
 
 

@@ -32,6 +32,7 @@ else:  # The scheduler stages the scripts together in the MD image.
 
 
 _AKMA_PS = 0.04888821
+SITE_DISPLACEMENT_CUTOFF_ANGSTROM = 5.0
 
 
 def _dcd_timing(path: Path, *, frame_interval_ps: object = None, first_time_ps: object = None) -> dict[str, Any]:
@@ -228,15 +229,20 @@ def _periodic_molecules(topology, protein_indices, ligand_indices):
 
 
 def _measure_frame(coordinates, box, *, reference, backbone, ligand, protein_heavy, ligand_heavy,
-                   residue_indices, cutoff, fluctuation_indices, gyration_indices, gyration_masses, classifier):
+                   residue_indices, cutoff, reference_centroid, fluctuation_indices, gyration_indices,
+                   gyration_masses, classifier):
     aligned, protein_rmsd = kabsch_align(coordinates, reference, backbone)
     ligand_delta = aligned[ligand] - reference[ligand]
     ligand_rmsd = float(np.sqrt(np.mean(np.sum(ligand_delta * ligand_delta, axis=1))))
     distances = residue_contact_metrics(aligned[protein_heavy], aligned[ligand_heavy], residue_indices, cutoff)
+    displacement = float(np.linalg.norm(aligned[ligand_heavy].mean(axis=0) - reference_centroid))
+    minimum_distance = min(distances.values())
     row = {
         "protein_aligned_backbone_rmsd_angstrom": protein_rmsd,
         "ligand_rmsd_angstrom": ligand_rmsd,
-        "protein_ligand_minimum_distance_angstrom": min(distances.values()),
+        "protein_ligand_minimum_distance_angstrom": minimum_distance,
+        "ligand_centroid_displacement_angstrom": displacement,
+        "reference_site_retained": int(displacement <= SITE_DISPLACEMENT_CUTOFF_ANGSTROM and minimum_distance <= cutoff),
         "geometric_residue_contacts": sum(distance <= cutoff for distance in distances.values()),
         **{name + "_rg_angstrom": radius_of_gyration(aligned[indices], gyration_masses[name])
            for name, indices in gyration_indices.items()},
@@ -432,6 +438,7 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     frame_headers = [
         "frame_index_after_stride", "time_ns", "protein_aligned_backbone_rmsd_angstrom",
         "ligand_rmsd_angstrom", "protein_ligand_minimum_distance_angstrom",
+        "ligand_centroid_displacement_angstrom", "reference_site_retained",
         "geometric_residue_contacts",
         "protein_rg_angstrom", "ligand_rg_angstrom", "complex_rg_angstrom",
         *(kind + "_residues" for kind in KINDS if kind != "contact"),
@@ -509,7 +516,8 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             workers = min(cpu_cores, max(1, (128 * 1024**2) // (3 * reference.nbytes)))
             measure = partial(_measure_frame, reference=reference, backbone=backbone_indices, ligand=ligand_indices,
                               protein_heavy=protein_heavy, ligand_heavy=ligand_heavy, residue_indices=residue_indices,
-                              cutoff=cutoff, fluctuation_indices=fluctuation_indices, gyration_indices=gyration_indices,
+                              cutoff=cutoff, reference_centroid=reference[ligand_heavy].mean(axis=0),
+                              fluctuation_indices=fluctuation_indices, gyration_indices=gyration_indices,
                               gyration_masses=gyration_masses, classifier=interactions.classifier)
             with closing(_measure_in_order(chain((first_frame,), frames), measure, workers)) as measured:
                 for (source_index, time_ns, coordinates, _), (row, distances, rmsf_coordinates, hits) in measured:

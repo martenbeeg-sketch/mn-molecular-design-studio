@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from html import escape
 import math
+from xml.etree import ElementTree
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
@@ -196,6 +197,28 @@ def _region_marker(region, x, y, color):
     return ""
 
 
+def _atom_label_mask(svg):
+    depiction = ElementTree.fromstring(svg)
+    glyphs = []
+    for element in depiction:
+        tag = element.tag.rsplit("}", 1)[-1]
+        classes = element.get("class", "").split()
+        if tag not in {"path", "text"} or len(classes) != 1 or not classes[0].startswith("atom-"):
+            continue
+        # Mask the rendered letters and their margin, including charges and
+        # subscripts that can extend away from the atom's anchor.
+        element.tag = tag
+        element.set("style", element.get("style", "") +
+                    ";fill:black;stroke:black;stroke-width:12px;stroke-linejoin:round")
+        glyphs.append(ElementTree.tostring(element, encoding="unicode"))
+    if not glyphs:
+        return ""
+    x, y = float(depiction.get("x", 0)), float(depiction.get("y", 0))
+    return ('<mask id="atom-label-clearance" maskUnits="userSpaceOnUse" x="0" y="0" width="900" height="790">'
+            '<rect width="900" height="790" fill="white"/>'
+            f'<g transform="translate({x:g} {y:g})">{"".join(glyphs)}</g></mask>')
+
+
 def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", ligand_label="Ligand",
                               interaction="all", minimum_occupancy=0.1, residue_limit=12, scope="Selected production segment",
                               residue_labels=None, focused_residue=""):
@@ -250,6 +273,9 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         '<text x="450" y="35" text-anchor="middle" font-size="23" font-weight="bold">Ligand atom–residue associations</text>',
         '<text x="450" y="61" text-anchor="middle" font-size="14" fill="#475569">' +
         ("One saved pose · recorded atoms and groups" if pose else "Named atom = representative · % = residue occupancy") + '</text>']
+    mask = _atom_label_mask(drawing.svg) if drawing and drawing.svg and mapped else ""
+    if mask:
+        parts.extend([f'<defs>{mask}</defs>', '<g mask="url(#atom-label-clearance)">'])
     radius = 42 if len(selected) > 12 else 49
     markers = []
     group_markers = []
@@ -294,16 +320,19 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
                 x = (1 - t)**2 * atom[0] + 2 * t * (1 - t) * control_x + t**2 * end_x
                 y = (1 - t)**2 * atom[1] + 2 * t * (1 - t) * control_y + t**2 * end_y
                 markers.append(_region_marker(region, x, y, color))
-    parts.extend(markers)
+    parts.extend([*markers, *group_markers])
+    if mask:
+        parts.append('</g>')
     if drawing:
         parts.append(drawing.svg)
     else:
         parts.extend(['<circle cx="450" cy="365" r="65" fill="#e2ece8"/>',
-            '<text x="450" y="365" text-anchor="middle" font-size="20">Ligand</text>',
             '<text x="450" y="463" text-anchor="middle" font-size="14">Chemical depiction unavailable</text>'])
-    parts.extend(group_markers)
-    label = str(ligand_label)
-    parts.append(f'<text x="450" y="557" text-anchor="middle" font-size="14" font-weight="bold">{escape(label[:42] + ("…" if len(label) > 42 else ""))}</text>')
+    label = str(ligand_label).strip()
+    if label and label.casefold() != "ligand":
+        parts.append(f'<text x="450" y="557" text-anchor="middle" font-size="14" font-weight="bold" '
+                     f'paint-order="stroke" stroke="#f8fafc" stroke-width="5" stroke-linejoin="round">'
+                     f'{escape(label[:42] + ("…" if len(label) > 42 else ""))}</text>')
     for row, (node_x, node_y) in zip(selected, positions):
         values = row["occupancies"]
         dominant = max(values, key=values.get)
@@ -328,9 +357,6 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
                 f'<text x="{node_x:.2f}" y="{node_y + 16:.2f}" text-anchor="middle" font-size="14">{measure}</text>',
                 f'<text x="{node_x:.2f}" y="{node_y + 33:.2f}" text-anchor="middle" font-size="11">atom: {escape(atom_name[:16])}</text>'])
         parts.append('</g>')
-    for atom_name in sorted(atom_names & set(atom_positions)):
-        atom_x, atom_y = atom_positions[atom_name]
-        parts.append(f'<circle data-atom-name="{escape(atom_name)}" cx="{atom_x:.2f}" cy="{atom_y:.2f}" r="4" fill="none" stroke="#0f766e" stroke-width="1.5"/>')
     used_kinds = {kind for row in selected for kind in row["occupancies"]}
     legend = [value for kind, value in INTERACTIONS.items() if kind in used_kinds]
     for position, (title, _, color) in enumerate(legend):

@@ -91,11 +91,10 @@ def renumber_frame_atoms(template):
     return "\n".join([*renumbered, "END", ""])
 
 
-def frame_pdb(template, frame):
-    """Rebuild one imaged, unaligned pose on the saved dry topology."""
-    lines = [line for line in template.splitlines() if line.startswith(("ATOM  ", "HETATM"))]
+def frame_coordinates(frame, atom_count):
+    """Decode the imaged coordinates in archived atom order."""
     packed = zlib.decompressobj()
-    size = 12 * len(lines)
+    size = 12 * atom_count
     try:
         data = packed.decompress(base64.b64decode(frame["xyz"], validate=True), size + 1)
     except zlib.error as exc:
@@ -105,6 +104,13 @@ def frame_pdb(template, frame):
     xyz = np.frombuffer(data, dtype="<f4").reshape((-1, 3))
     if not np.all(np.isfinite(xyz)) or np.any((xyz <= -999.9995) | (xyz >= 9999.9995)):
         raise ValueError("The saved frame has coordinates outside the PDB format.")
+    return xyz
+
+
+def frame_pdb(template, frame):
+    """Rebuild one imaged, unaligned pose on the saved dry topology."""
+    lines = [line for line in template.splitlines() if line.startswith(("ATOM  ", "HETATM"))]
+    xyz = frame_coordinates(frame, len(lines))
     atom_lines = [
         line[:30] + "".join(f"{coordinate:8.3f}" for coordinate in point) + line[54:]
         for line, point in zip(lines, xyz, strict=True)

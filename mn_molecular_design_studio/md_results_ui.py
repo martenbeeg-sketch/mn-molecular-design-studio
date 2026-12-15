@@ -478,10 +478,8 @@ def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_pre
 
 def _render_additional_trajectory_report(st, summary, method, report, run_root, *, text_loader, key_prefix):
     from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
-    from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, render_interaction_diagram
+    from mn_molecular_design_studio.md_atom_interactions import render_interaction_diagram
 
-    info = summary["additional_interaction_methods"][method]
-    directory = info["directory"]
     window = report["analysis_window"]
     st.markdown(f"**{POSE_METHODS[method]} trajectory interactions**")
     st.caption(f"{window['analyzed_frames']} of {window['requested_frames']} selected frames scored. Occupancy uses scored frames. The input is the dry protein–ligand complex.")
@@ -496,13 +494,6 @@ def _render_additional_trajectory_report(st, summary, method, report, run_root, 
         ligand_pdb=(_artifact_text(run_root, ligand_pdb, text_loader=text_loader, description="Selected ligand") or "") if ligand_pdb else "",
         scope="Selected dry trajectory frames", key_prefix=key_prefix + "-" + method)
     _render_recorded_occupancies(st, report)
-    series = _csv_rows(_artifact_text(run_root, directory + "/timeseries.csv", text_loader=text_loader,
-                                    description=f"{POSE_METHODS[method]} contact counts over time"))
-    if series:
-        st.markdown("**Classified contacts over time**")
-        st.line_chart([{"Time (ns)": _finite(row.get("time_ns")), **{
-            INTERACTIONS[kind][0]: _finite(row.get(kind)) for kind in report["methods"]}}
-            for row in series], x="Time (ns)")
 
 
 def _trajectory_interaction_reports(st, summary, run_root, *, text_loader):
@@ -540,6 +531,8 @@ def _trajectory_interaction_reports(st, summary, run_root, *, text_loader):
 
 def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path | None = None, text_loader=None, key_prefix="md-results") -> None:
     """Render the standalone MDTraj summary and its small CSV outputs."""
+    from mn_molecular_design_studio.md_trajectory_plots import render_trajectory_plots
+
     if summary.get("success") is not True:
         st.warning(f"MD trajectory analysis did not report success: {summary.get('error') or 'status unavailable'}")
         return
@@ -567,42 +560,26 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
     if warnings:
         for warning in warnings if isinstance(warnings, list) else [warnings]:
             st.warning(str(warning))
-    time_path = "artifacts/md_analysis/timeseries.csv"
+    artifacts = summary.get("artifacts") if isinstance(summary.get("artifacts"), dict) else {}
+    time_path = artifacts.get("timeseries_csv") or "artifacts/md_analysis/timeseries.csv"
     timeseries = _csv_rows(_artifact_text(run_root, time_path, text_loader=text_loader, description="MD analysis timeseries CSV"))
     if len(timeseries) == 20000:
         st.caption("The inline view reads at most 20,000 recorded rows. The complete numerical output remains in Results files.")
-    if timeseries:
-        points = []
-        for row in timeseries:
-            time = _finite(row.get("time_ns"))
-            backbone = _finite(row.get("protein_aligned_backbone_rmsd_angstrom", row.get("backbone_rmsd_angstrom")))
-            ligand = _finite(row.get("ligand_rmsd_angstrom"))
-            if time is not None and (backbone is not None or ligand is not None):
-                points.append({"time_ns": time, "backbone_rmsd_angstrom": backbone, "ligand_rmsd_angstrom": ligand})
-        if points:
-            st.markdown("**RMSD over time (ns, Å)**")
-            st.line_chart(points, x="time_ns", y=["backbone_rmsd_angstrom", "ligand_rmsd_angstrom"])
-        gyration = [{"Time (ns)": _finite(row.get("time_ns")),
-            **{label: _finite(row.get(field)) for field, label in (
-                ("protein_rg_angstrom", "Protein Rg (Å)"), ("ligand_rg_angstrom", "Ligand Rg (Å)"),
-                ("complex_rg_angstrom", "Complex Rg (Å)"))}} for row in timeseries
-            if _finite(row.get("time_ns")) is not None]
-        if any(any(value is not None for key, value in row.items() if key != "Time (ns)") for row in gyration):
-            st.markdown("**Radius of gyration**")
-            st.caption(str(summary.get("radius_of_gyration_semantics") or "Recorded radius of gyration."))
-            st.line_chart(gyration, x="Time (ns)")
-    artifacts = summary.get("artifacts") if isinstance(summary.get("artifacts"), dict) else {}
     method = "native_ligand_interactions"
     available, reports = _trajectory_interaction_reports(st, summary, run_root, text_loader=text_loader)
-    if len(reports) > 1:
-        from mn_molecular_design_studio.md_occupancy_ui import render_occupancy_comparison
-
-        render_occupancy_comparison(st, reports, selected_frames=summary.get("selected_frame_count"), key_prefix=key_prefix)
     if len(available) > 1:
         from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
 
         method = st.selectbox("Trajectory interaction method", available, format_func=POSE_METHODS.get,
                               key=key_prefix + "-trajectory-method")
+    contacts_path = artifacts.get("residue_contacts_csv") or "artifacts/md_analysis/residue_contacts.csv"
+    contacts = _csv_rows(_artifact_text(run_root, contacts_path, text_loader=text_loader, description="MD residue contact CSV"))
+
+    def load_plot_artifact(path, description):
+        return _artifact_text(run_root, path, text_loader=text_loader, description=description)
+
+    render_trajectory_plots(st, summary, reports, method, timeseries, contacts,
+                            load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)
     _render_trajectory_frame_view(st, summary, run_root, text_loader=text_loader, key_prefix=key_prefix, method=method)
     classified_report = reports.get("native_ligand_interactions")
     if classified_report and method == "native_ligand_interactions":
@@ -616,14 +593,6 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
                 ligand_pdb=load_artifact("selected_ligand_pdb") or "",
                 ligand_smiles=summary.get("ligand_smiles", ""),
                 key_prefix=key_prefix + "-classified-contacts")
-            if timeseries:
-                columns = {kind + "_residues": kind.replace("_", " ").capitalize()
-                           for kind, description in classified_report["methods"].items() if description and kind != "contact"}
-                if columns:
-                    st.markdown("**Classified contacts over time**")
-                    st.line_chart([{"Time (ns)": _finite(row.get("time_ns")),
-                        **{label: _finite(row.get(field)) for field, label in columns.items()}}
-                        for row in timeseries], x="Time (ns)")
         except (OSError, ValueError, KeyError) as exc:
             st.warning(f"Classified interactions are unavailable: {exc}")
     if method != "native_ligand_interactions" and method in reports:
@@ -631,22 +600,7 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
             _render_additional_trajectory_report(st, summary, method, reports[method], run_root,
                                                  text_loader=text_loader, key_prefix=key_prefix)
         except (OSError, ValueError, KeyError) as exc:
-            st.warning(f"The method's trajectory plots are unavailable. {exc}")
-    if artifacts.get("rmsf_csv"):
-        rmsf = _csv_rows(_artifact_text(run_root, str(artifacts["rmsf_csv"]), text_loader=text_loader, description="MD RMSF CSV"))
-        st.caption(str(summary.get("rmsf_semantics") or "Recorded RMSF."))
-        for selection, title in (("protein_ca", "Protein Cα RMSF"), ("ligand_heavy", "Ligand heavy-atom RMSF")):
-            points = [{"Atom": str(row.get("residue", "")) + " · " + str(row.get("atom", "")) + " · " + str(row.get("atom_index", "")),
-                "RMSF (Å)": _finite(row.get("rmsf_angstrom"))} for row in rmsf
-                if row.get("selection") == selection and _finite(row.get("rmsf_angstrom")) is not None]
-            if points:
-                st.markdown("**" + title + "**")
-                st.bar_chart(points, x="Atom", y="RMSF (Å)")
-                st.dataframe(points, use_container_width=True, hide_index=True)
-        if not rmsf:
-            st.info("MD RMSF CSV is loading or unavailable.")
-    contacts_path = "artifacts/md_analysis/residue_contacts.csv"
-    contacts = _csv_rows(_artifact_text(run_root, contacts_path, text_loader=text_loader, description="MD residue contact CSV"))
+            st.warning(f"The method's trajectory interactions are unavailable. {exc}")
     if contacts and not classified_report:
         from mn_molecular_design_studio.md_atom_interactions import render_interaction_diagram
 

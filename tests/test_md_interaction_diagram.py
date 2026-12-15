@@ -50,7 +50,12 @@ def test_lines_end_at_named_source_atoms_not_smiles_indices_or_panel_boundary(re
     diagram = build_interaction_diagram(structural, ligand_smiles="CCO", ligand_pdb=pdb_text)
     assert diagram.mapped_residues == 2
     drawing = ligand_drawing("CCO", ligand_pdb=pdb_text, label_atoms={"C11", "O13"})
-    paths = [node for node in ET.fromstring(diagram.svg).iter() if node.get("data-ligand-atom")]
+    root = ET.fromstring(diagram.svg)
+    masked_links = root.find('.//{*}g[@mask="url(#atom-label-clearance)"]')
+    paths = [node for node in masked_links if node.get("data-ligand-atom")]
+    mask_glyphs = root.findall('.//{*}mask[@id="atom-label-clearance"]/{*}g/*')
+    assert mask_glyphs and all(glyph.get("class").startswith("atom-") for glyph in mask_glyphs)
+    assert not any(node.text == "Ligand" for node in root.iterfind(".//{*}text"))
     assert {path.get("data-ligand-atom") for path in paths} == {"C11", "O13"}
     for path in paths:
         atom_x, atom_y = drawing.atoms[path.get("data-ligand-atom")]

@@ -137,6 +137,8 @@ def test_streaming_analysis_writes_unit_labeled_outputs_and_exact_source_identit
     with (output_dir / "timeseries.csv").open() as handle:
         timeseries = list(csv.DictReader(handle))
     assert len(timeseries) == 3
+    assert [float(row["ligand_centroid_displacement_angstrom"]) for row in timeseries] == pytest.approx([0, 0, 2], abs=1e-5)
+    assert [int(row["reference_site_retained"]) for row in timeseries] == [1, 1, 1]
     assert all(float(row["protein_rg_angstrom"]) > 0 for row in timeseries)
     assert float(timeseries[0]["ligand_rg_angstrom"]) == pytest.approx(float(timeseries[2]["ligand_rg_angstrom"]), abs=1e-5)
     assert summary["trajectory_atom_count"] == 6
