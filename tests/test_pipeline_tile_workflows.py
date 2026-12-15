@@ -225,6 +225,40 @@ render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda
     assert app.session_state["applied"]["gpu_device"] == "all"
 
 
+def test_shared_mimosa_widgets_preserve_canvas_settings_and_tile_reset():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+from mn_molecular_design_studio.rfantibody_ui import render_setup
+
+node = {"id": "tool", "data": {"kind": "tile_design_rfantibody_mimosa", "label": "Design",
+    "params": {"workflow_parameters": {"mimosa_complex": "/test/example.cif", "mimosa_resampling_interval": 60}}}}
+values, _, action, _ = render_node_form(node, {"nodes": [node], "edges": []},
+                                       key="tool", render_input=None, owner_id="qa")
+if action == "apply":
+    st.session_state["applied"] = values["workflow_parameters"]
+render_setup({}, owner_id="qa", project_selector=lambda _: None, submit=lambda *args: None, mimosa_only=True)
+""").run()
+    assert not app.exception
+    assert app.number_input(key="tool-mimosa-resampling-interval-v2").value == 60
+    canvas_particles = app.number_input(key="tool-mimosa-particles-v2")
+    tile_particles = app.number_input(key="rfab-mimosa-particles-v2")
+    assert canvas_particles.label == tile_particles.label
+    canvas_particles.set_value(7)
+    tile_particles.set_value(8)
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    assert app.session_state["applied"]["mimosa_num_particles"] == 7
+    assert app.session_state["applied"]["mimosa_resampling_interval"] == 60
+    assert app.session_state["applied"]["mimosa_complex"] == "/test/example.cif"
+    app.button(key="rfab-mimosa-restore-defaults").click().run()
+    assert not app.exception
+    assert app.number_input(key="rfab-mimosa-particles-v2").value == 4
+    assert app.number_input(key="tool-mimosa-particles-v2").value == 7
+
+
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():
     from mn_molecular_design_studio.pipeline_graph import capability_contract
 

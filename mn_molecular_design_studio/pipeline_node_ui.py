@@ -976,6 +976,9 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             shared["gpu_device"] = rfantibody_ui.render_gpu_device(
                 values.get("gpu_device", "0"), key=key + "-gpu_device", allow_custom=True,
             ) or None
+        if tile.workflow == "design.rfantibody" or values["mimosa_enabled"]:
+            with st.expander("MIMOSA sampling"):
+                shared.update(rfantibody_ui.render_mimosa_sampling(values, key=key + "-mimosa"))
         if not shared["omit_aas"].strip():
             shared["omit_aas"] = None
     if tile.workflow == "design.rfdiffusion3":
@@ -1932,20 +1935,23 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         st.caption("The selected LocalFold model uses sequence input.")
             if kind in RFD4_DESIGN_NODES:
                 from mn_molecular_design_studio.rfd4_proteina_input import TASKS
-                from mn_molecular_design_studio.rfd4_settings_ui import render_design_task, render_length_limits
+                from mn_molecular_design_studio.rfd4_settings_ui import render_design_task, render_input_method, render_length_limits
 
-                task_field = next(field for field in primary if field["name"] == "task")
-                task_labels = {task: TASKS[task] for task in task_field["options"]}
+                selectors = {field["name"]: field["options"] for field in primary if field["name"] in {"task", "input_mode"}}
+                task_labels = {task: TASKS[task] for task in selectors["task"]}
                 with st.container(border=True):
                     values["task"] = render_design_task(values["task"], task_labels, key=key + "-task")
                     if values["task"] != "cyclic_peptide_binder":
+                        values["input_mode"] = render_input_method(
+                            values["input_mode"], selectors["input_mode"], key=key + "-input_mode",
+                        )
                         values["length_min"], values["length_max"] = render_length_limits(
                             values["length_min"], values["length_max"], keys=(key + "-length_min", key + "-length_max"),
                             binder=values["task"] in {"protein_binder", "small_molecule_binder", "dna_binder"},
                         )
-                primary = [field for field in primary if field["name"] not in {"task", "length_min", "length_max"}]
+                shared_fields = {"task", "input_mode", "length_min", "length_max"}
+                primary = [field for field in primary if field["name"] not in shared_fields]
             if kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] == "cyclic_peptide_binder":
-                primary = [field for field in primary if field["name"] != "input_mode"]
                 optional = [field for field in optional if field["name"] not in {"target_structure", "condition_spec", "input_files"}]
                 st.caption("Upload the annotated cyclic complex in the Target step. "
                            "The receptor, ring and design conditions come from that file.")

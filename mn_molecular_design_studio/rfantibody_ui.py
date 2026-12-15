@@ -179,6 +179,38 @@ def render_mimosa_condition(initial, *, key, allow_unconstrained, labels=None):
     return st.selectbox("MIMOSA condition", list(choices), format_func=(labels or choices).get, key=key)
 
 
+_MIMOSA_SAMPLING_WIDGETS = (
+    ("mimosa_guidance_scale", "Maximum coordinate guidance", "scale-v2", 0.3, 0.0, 2.0, 0.05),
+    ("mimosa_num_particles", "Particle trajectories", "particles-v2", 4, 1, 64, 1),
+    ("mimosa_fk_lambda", "Feynman–Kac lambda", "fk-lambda-v2", 4.0, 0.0, 20.0, 0.25),
+    ("mimosa_resampling_interval", "Resampling interval (steps)", "resampling-interval-v2", 3, 1, 50, 1),
+)
+
+
+def render_mimosa_sampling(initial, *, key, standalone=False):
+    if standalone:
+        defaults = {f"{key}-{suffix}": default for _, _, suffix, default, *_ in _MIMOSA_SAMPLING_WIDGETS}
+        if st.button("Restore paper defaults", key=f"{key}-restore-defaults"):
+            st.session_state.update(defaults)
+        else:
+            for widget_key, default in defaults.items():
+                st.session_state.setdefault(widget_key, default)
+
+    settings = {}
+    columns = st.columns(2)
+    for index, (name, label, suffix, default, minimum, maximum, step) in enumerate(_MIMOSA_SAMPLING_WIDGETS):
+        if standalone:
+            options = {"min_value": minimum, "max_value": maximum, "step": step}
+        else:
+            # Canvas drafts can contain values outside the standalone picker bounds.
+            value = initial.get(name, default)
+            allowed = (int,) if type(default) is int else (int, float)
+            options = {"value": type(default)(value) if type(value) in allowed else None,
+                       "step": 1 if type(default) is int else 0.1}
+        settings[name] = columns[index % 2].number_input(label, key=f"{key}-{suffix}", **options)
+    return settings
+
+
 def render_design_count(initial, *, key, card_key=None, show_loop_hint=False):
     with st.container(key=card_key, border=True):
         st.markdown("**Number of designs**")
@@ -523,39 +555,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
                     format_func=lambda value: "All three CDRs · scattered motif assignment" if value == "all_cdrs" else value,
                     key=loop_key,
                 )
-            defaults = {
-                "rfab-mimosa-scale-v2": 0.3,
-                "rfab-mimosa-particles-v2": 4,
-                "rfab-mimosa-fk-lambda-v2": 4.0,
-                "rfab-mimosa-resampling-interval-v2": 3,
-            }
-            for key, value in defaults.items():
-                st.session_state.setdefault(key, value)
-            if st.button("Restore paper defaults", key="rfab-mimosa-restore-defaults"):
-                for key, value in defaults.items():
-                    st.session_state[key] = value
-            c2, c3 = st.columns(2)
-            with c2:
-                settings["mimosa_guidance_scale"] = st.number_input(
-                    "Maximum coordinate guidance", min_value=0.0, max_value=2.0, step=0.05,
-                    key="rfab-mimosa-scale-v2",
-                )
-            with c3:
-                settings["mimosa_num_particles"] = int(st.number_input(
-                    "Particle trajectories", min_value=1, max_value=64, step=1,
-                    key="rfab-mimosa-particles-v2",
-                ))
-            c4, c5 = st.columns(2)
-            with c4:
-                settings["mimosa_fk_lambda"] = st.number_input(
-                    "Feynman–Kac lambda", min_value=0.0, max_value=20.0, step=0.25,
-                    key="rfab-mimosa-fk-lambda-v2",
-                )
-            with c5:
-                settings["mimosa_resampling_interval"] = int(st.number_input(
-                    "Resampling interval (steps)", min_value=1, max_value=50, step=1,
-                    key="rfab-mimosa-resampling-interval-v2",
-                ))
+            settings.update(render_mimosa_sampling(settings, key="rfab-mimosa", standalone=True))
             st.caption("Final sequence identities are fixed only for assigned motif residues within 2 Å of their source Cα positions.")
             st.caption("MIMOSA and SAbR run in Studio's local runtime image.")
 

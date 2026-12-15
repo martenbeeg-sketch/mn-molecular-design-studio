@@ -31,6 +31,11 @@ def render_design_task(initial, labels, *, key):
     return render_pills("Design Task", list(labels), initial, key=key, labels=labels)
 
 
+def render_input_method(initial, choices, *, key, label="Input method"):
+    labels = {"guided": "Guided", "annotated_cif": "Annotated CIF", "condition_spec": "Condition File"}
+    return render_pills(label, choices, initial if initial in choices else choices[0], key=key, labels=labels)
+
+
 def render_length_limits(minimum, maximum, *, keys, binder):
     label = " Binder Length" if binder else " Length"
     lower, upper = st.columns(2)
