@@ -1,0 +1,17 @@
+tool: openmm_omm_cuda_md
+group: ligand-md
+image: mn-md:openmm-8.6.1-omm-1063c96-cu128
+gpu: true
+description: Explicit-solvent OpenMM molecular dynamics with the OMM CUDA nonbonded force.
+inputs:
+  complex_pdb: {type: pdb, required: true}
+  ligand_sdf: {type: sdf, required: true}
+params:
+  production_ns: {type: float, default: 1.0}
+  timestep_fs: {type: float, default: 2.0}
+  temperature: {type: float, default: 300.0}
+  pressure: {type: float, default: 1.0}
+  seed: {type: int, default: 42}
+outputs:
+  trajectory_set: {path: artifacts/md, type: md_trajectory_set}
+  run_summary: {path: artifacts/md/result.json, type: md_run_summary}

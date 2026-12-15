@@ -156,6 +156,7 @@ _SPECS = (
     _spec("ligand.generation.pgmg", "ligand_tools", "run_ligand_pgmg", "ligand-generation", "pgmg_generation", "ligand_generation", "Generate compounds from a PGMG-compatible pharmacophore hypothesis."),
     _spec("ligand.md.gromacs", "ligand_tools", "run_ligand_gromacs_md", "ligand-md", "gromacs_md", "ligand_md", "Prepare a bound protein–ligand complex and run explicit-solvent GROMACS dynamics."),
     _spec("ligand.md.openmm", "ligand_tools", "run_ligand_openmm_md", "ligand-md", "openmm_md", "ligand_md", "Prepare a bound protein–ligand complex and run explicit-solvent OpenMM dynamics."),
+    _spec("ligand.md.openmm_omm_cuda", "ligand_tools", "run_ligand_openmm_omm_cuda_md", "ligand-md", "openmm_omm_cuda_md", "ligand_md", "Run explicit-solvent OpenMM dynamics with the OMM CUDA nonbonded force."),
     _spec("ligand.md.prepare_amber", "ligand_tools", "run_prepare_amber_md", "ligand-md-prep", "amber_md_preparation", "md_preparation", "Build one solvated Amber system for reuse across MD replicas."),
     _spec("ligand.md.analysis", "md_analysis", "run_md_analysis", "md-analysis", "md_analysis", "md_analysis", "Analyze a recorded MD segment with RMSD, RMSF, radius of gyration and classified protein–ligand interactions across frames."),
     _spec("target.prepare", "target_prep", "enqueue_target_preparation", "target-prep", "internal_pdb_cleaner", "target_preparation", "Clean, trim, and optionally prepare MSAs for a PDB target.", "target_prepare"),

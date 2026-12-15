@@ -2715,7 +2715,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
             amber_preparation = None
-            if kind == "tile_md_openmm" and "amber_system" in linked:
+            if kind in OPENMM_MD_NODES and "amber_system" in linked:
                 amber_preparation = nodes[linked["amber_system"]]["data"]["params"]["workflow_parameters"]
             try:
                 tile_workflows.validate_parameters(
@@ -3523,6 +3523,7 @@ SUPPORTED_TEMPLATE_IDS = (set(LEGACY_STARTER_TEMPLATES.values()) | set(STARTER_T
 
 
 from mn_molecular_design_studio import pipeline_tile_workflows as tile_workflows
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_NODES
 
 # These ports are available to both the manual editor and the executable graph.
 NODE_CATALOG["active_library"]["inputs"] = [
@@ -3576,6 +3577,7 @@ _MD_STEP_DESCRIPTIONS = {
     "tile_complex_prepare": "Select a protein–ligand PDB from Datasets, then repair or trim the protein for simulation.",
     "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
     "tile_md_openmm": "Equilibrate the system and run production MD. Use a connected Amber system or prepare the complex and ligand here.",
+    "tile_md_openmm_omm_cuda": "Equilibrate the system and run production MD with the OMM CUDA nonbonded force.",
 }
 for _kind, _tile in tile_workflows.TILES.items():
     _node = _spec(

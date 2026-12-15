@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import uuid
 
+from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
+
 
 def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection"):
     from pathlib import Path
@@ -212,7 +214,7 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None):
     import streamlit as st
     from mn_molecular_design_studio.auth import require_project_access
     require_project_access(user, project_id)
-    if workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
+    if workflow in MD_WORKFLOWS:
         if len(ids) != 1:
             raise ValueError("Select one bound docking pose for MD.")
         open_bound_pose_in_md(database, user, ids[0], workflow, project_id)
@@ -301,7 +303,7 @@ def open_bound_pose_in_md(database, user, molecule_id, workflow, project_id, *, 
     import streamlit as st
     from mn_molecular_design_studio.auth import require_project_access
     from mn_molecular_design_studio.bound_docking import prepare_bound_inputs
-    if workflow not in {"ligand.md.openmm", "ligand.md.gromacs"}:
+    if workflow not in MD_WORKFLOWS:
         raise ValueError("Choose OpenMM or GROMACS for bound-pose MD.")
     require_project_access(user, project_id)
     prepared = prepare_bound_inputs(database, user, molecule_id, structure_id=structure_id)

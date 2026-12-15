@@ -6,7 +6,15 @@ import hashlib
 import json
 from pathlib import Path
 
-MD_WORKFLOWS = {"ligand.md.openmm": "tile_md_openmm", "ligand.md.gromacs": "tile_md_gromacs"}
+OPENMM_WORKFLOW = "ligand.md.openmm"
+OMM_CUDA_WORKFLOW = "ligand.md.openmm_omm_cuda"
+OPENMM_MD_WORKFLOWS = frozenset({OPENMM_WORKFLOW, OMM_CUDA_WORKFLOW})
+MD_WORKFLOWS = {
+    OPENMM_WORKFLOW: "tile_md_openmm",
+    OMM_CUDA_WORKFLOW: "tile_md_openmm_omm_cuda",
+    "ligand.md.gromacs": "tile_md_gromacs",
+}
+OPENMM_MD_NODES = frozenset(MD_WORKFLOWS[workflow] for workflow in OPENMM_MD_WORKFLOWS)
 _PREPARATION_FIELDS = (
     "complex_pdb", "ligand_sdf", "ligand_key", "forcefield_method", "protein_forcefield_method",
     "water_model", "box_shape", "padding_nm", "ionic_strength", "charge_method", "cpu_cores",
@@ -54,7 +62,9 @@ def tile_submission(payload, project_id, request_dir):
     for key in ("cpu_cores", "gpu_device"):
         if key in resources:
             settings[key] = resources[key]
-    label = "OpenMM" if kind == "tile_md_openmm" else "GROMACS"
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+    label = TILES[kind].label
     name = f"{label} · {settings['replica_count']} MD replicas"
     identity = hashlib.sha256(json.dumps([project_id, kind, settings], sort_keys=True).encode()).hexdigest()[:32]
     graph = {"id": identity, "name": name, "nodes": [
@@ -103,7 +113,7 @@ def expand(graph):
         )
         if needs_preparation:
             preparation = {key: params[key] for key in _PREPARATION_FIELDS if key in params}
-            preparation["engine"] = "openmm" if kind == "tile_md_openmm" else "gromacs"
+            preparation["engine"] = "openmm" if kind in OPENMM_MD_NODES else "gromacs"
             if preparation["engine"] == "gromacs":
                 preparation["charge_method"] = "am1bcc"
             nodes[prepare_id] = _step(prepare_id, "tile_md_amber_prepare", "Shared Amber system",
@@ -122,7 +132,7 @@ def expand(graph):
             if replica_params.get("use_gpu", True) and replica_params.get("gpu_device") in {None, "", "all", "auto", "any"}:
                 replica_params["gpu_device"] = "auto"
             nodes[repeat_id] = replica
-            if not (needs_preparation and kind == "tile_md_openmm"):
+            if not (needs_preparation and kind in OPENMM_MD_NODES):
                 edges.extend({**edge, "id": f"{repeat_id}-in-{i}", "target": repeat_id} for i, edge in enumerate(incoming))
             if needs_preparation:
                 edges.append(_edge(f"{repeat_id}-system", prepare_id, repeat_id, "amber_system"))

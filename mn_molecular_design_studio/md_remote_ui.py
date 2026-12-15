@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from mn_molecular_design_studio.md_artifacts import safe_relative_parts
+from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 from mn_molecular_design_studio.md_results_ui import (
     _render_followup_button,
     _render_md_analysis_summary,
@@ -105,7 +106,7 @@ def render_remote_md_results(
         return
     if manifest is None:
         if (str(row.get("tool") or "").casefold() in {"openmm", "openmm_md", "gromacs", "gromacs_md", "bound_ligand_md"}
-                or row.get("workflow") in {"ligand.md.openmm", "ligand.md.gromacs"}):
+                or row.get("workflow") in MD_WORKFLOWS):
             _render_followup_button(st, {**row, "cluster_job_id": job_id}, key=f"{prefix}-analyze-native", remote=True)
         # This may be a standalone trajectory-analysis job with no linked study.
         try:

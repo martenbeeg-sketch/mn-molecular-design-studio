@@ -1,12 +1,13 @@
 """Assemble editable pipeline drafts from the Capabilities table."""
 
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_NODES
+from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
 from mn_molecular_design_studio.pipeline_extensions import EXTENSIONS, extend_copy
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, connection_compatibility, new_graph, validate_graph
 
 
-MD_ENGINES = ("tile_md_openmm", "tile_md_gromacs")
+MD_ENGINES = tuple(MD_WORKFLOWS.values())
 POSE_CONTACT_ANALYSES = ("native_ligand_interactions", "plip", "pandamap")
 POSE_ANALYSES = (*POSE_CONTACT_ANALYSES, "posebusters", "pharmit_pose_match", "ligand_pose_assessment")
 DOCKING = tuple(kind for kind in NODE_CATALOG if kind.startswith("tile_docking_"))

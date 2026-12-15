@@ -1667,6 +1667,16 @@ class SolvatedSystemBuilder:
         """Create simulation with platform fallback."""
         from openmm import Platform
         from openmm.app import Simulation
+
+        if os.environ.get("STUDIO_OPENMM_BACKEND") == "omm_cuda":
+            from ..omm_cuda import activate_nonbonded
+
+            platform = Platform.getPlatformByName("CUDA")
+            activate_nonbonded(system)
+            properties = {"Precision": "mixed", "DeviceIndex": "0"}
+            simulation = Simulation(topology, system, integrator, platform, properties)
+            logger.info("Using OMM CUDA nonbonded forces with the OpenMM integrator")
+            return simulation, "CUDA"
         
         simulation = None
         platform_name = None

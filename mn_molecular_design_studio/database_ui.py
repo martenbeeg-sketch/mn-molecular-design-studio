@@ -1675,7 +1675,9 @@ def render_use_selection(database, user, projects, ids, project_id="", *, struct
     if len(records) == 1:
         detail = database.list_molecules(user, molecule_ids=ids, collection="all")["items"][0]
         if any(is_bound_pose(structure) for structure in detail["structures"]):
-            options.update({"OpenMM · bound pose": "ligand.md.openmm", "GROMACS · bound pose": "ligand.md.gromacs"})
+            options.update({"OpenMM · bound pose": "ligand.md.openmm",
+                            "OpenMM (OMM CUDA) · bound pose": "ligand.md.openmm_omm_cuda",
+                            "GROMACS · bound pose": "ligand.md.gromacs"})
         if any(row["type"] == "protein" for row in records[0]["components"]) and detail["structures"]:
             options.update({name + " · receptor": workflow + ":receptor" for name, workflow in [("AutoDock Vina", "ligand.docking.vina"), ("GNINA", "ligand.docking.gnina"), ("Uni-Dock Pro", "ligand.docking.unidock_pro"), ("RosettaLigand", "ligand.docking.rosetta_ligand")]})
     if not options:

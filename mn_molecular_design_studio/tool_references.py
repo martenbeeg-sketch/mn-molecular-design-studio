@@ -160,6 +160,7 @@ WORKFLOW_REFERENCES = {
     "ligand.generation.pgmg": ["pgmg"],
     "ligand.md.gromacs": ["gromacs"],
     "ligand.md.openmm": ["openmm"],
+    "ligand.md.openmm_omm_cuda": ["openmm"],
     "ligand.md.analysis": ["mdtraj"],
     "analysis.sequence_qc": ["biopython"],
     "analysis.proteinsol": ["proteinsol"],

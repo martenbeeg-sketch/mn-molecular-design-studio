@@ -1,6 +1,8 @@
 """Canvas adapters for standalone tool workflows with typed inputs and results."""
 from __future__ import annotations
 
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
+
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -93,6 +95,8 @@ TILES = {
                                           "prepared_amber_system", MD_INPUTS, cpu=True),
     "tile_md_openmm": TileWorkflow("OpenMM", "ligand.md.openmm", "Molecular dynamics", "md_trajectory",
                                    MD_INPUTS + AMBER_SYSTEM),
+    "tile_md_openmm_omm_cuda": TileWorkflow("OpenMM (OMM CUDA)", OMM_CUDA_WORKFLOW, "Molecular dynamics",
+                                            "md_trajectory", MD_INPUTS + AMBER_SYSTEM),
     "tile_md_gromacs": TileWorkflow("GROMACS", "ligand.md.gromacs", "Molecular dynamics", "md_trajectory",
                                     MD_INPUTS + AMBER_SYSTEM),
     "tile_tmol": TileWorkflow("TMol", "structure.tmol", "Structure preparation", "candidates", CANDIDATES + LIGAND),
@@ -142,7 +146,7 @@ def connected_parameter_names(tile: TileWorkflow, port: str) -> set[str]:
     """Fields supplied by a connection without a manual override."""
     if tile.workflow == "structure.tmol" and port == "ligand":
         return {"structure_paths"}
-    if tile.workflow == "ligand.md.openmm" and port == "amber_system":
+    if tile.workflow in OPENMM_MD_WORKFLOWS and port == "amber_system":
         return OPENMM_AMBER_FIELDS.copy()
     names = {
         "target": {"target_pdb", "target_structure", "target_chains", "chain_ids"},
@@ -187,11 +191,11 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
             raise ValueError("Choose a source PDB from Datasets in Complex Preparation.")
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
     if runnable and tile.workflow in {
-        "ligand.complex.prepare", "ligand.md.openmm", "ligand.md.gromacs", "ligand.md.prepare_amber",
+        "ligand.complex.prepare", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs", "ligand.md.prepare_amber",
     }:
         from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import validate_ligand_tool_request
 
-        if tile.workflow == "ligand.md.openmm" and "amber_system" in connected_ports:
+        if tile.workflow in OPENMM_MD_WORKFLOWS and "amber_system" in connected_ports:
             preparation = amber_preparation or {}
             settings = {
                 **{name: value for name, value in settings.items() if name not in OPENMM_AMBER_FIELDS},
@@ -240,7 +244,7 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
 def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str, *, design_mode: str = "") -> dict:
     parameters = dict(settings)
     accepted = dict(parameters_for(tile.workflow))
-    inherit_amber = tile.workflow == "ligand.md.openmm" and "amber_system" in inputs
+    inherit_amber = tile.workflow in OPENMM_MD_WORKFLOWS and "amber_system" in inputs
     for handle, source in inputs.items():
         if inherit_amber and handle in {"complex", "ligand"}:
             continue

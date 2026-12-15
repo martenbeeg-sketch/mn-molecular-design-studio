@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ import numpy as np
 from mn_molecular_design_studio.md_settings import (
     AMBER_ENGINES, AMBER_PROTEIN_FORCE_FIELDS, LIGAND_CHARGES, OPENMM_PREPARATION_PROTOCOLS, SOLVENT_BOXES, WATER_MODELS,
 )
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OPENMM_WORKFLOW, OMM_CUDA_WORKFLOW
 from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
     ROE_BROOKS, builtin_protocol_snapshot, validate_recipe_version,
 )
@@ -112,7 +114,6 @@ def generation_required_references(engine: str, *, pharmacophore_conditioned: bo
 
 _ROSETTALIGAND_IMAGE = "mn-openvs:local"
 _GROMACS_MD_IMAGE = "mn-gromacs:2026.3-cu128"
-_OPENMM_MD_IMAGE = "mn-md:cu128"
 _AMBER_PREPARATION_RUNNER = r'''import json
 from pathlib import Path
 from mn_ligand.workflows.bound_ligand_md import _prepare_ambertools_topology_artifacts, parse_bound_ligands
@@ -851,7 +852,9 @@ def validate_ligand_tool_request(workflow_id: str, parameters: dict[str, Any], *
     if workflow_id == "ligand.md.gromacs":
         _validate_gromacs_md_request(parameters, require_files=require_files)
         return
-    if workflow_id == "ligand.md.openmm":
+    if workflow_id in OPENMM_MD_WORKFLOWS:
+        if workflow_id == OMM_CUDA_WORKFLOW and parameters.get("use_gpu", True) is False:
+            raise ValueError("OpenMM (OMM CUDA) requires a CUDA GPU.")
         _validate_gromacs_md_request(parameters, require_files=require_files, engine="openmm")
         return
     if workflow_id == "ligand.md.analysis":
@@ -1209,7 +1212,7 @@ def gromacs_md_runner_readiness() -> dict[str, Any]:
     }
 
 
-def openmm_md_runner_readiness() -> dict[str, Any]:
+def openmm_md_runner_readiness(*, manifest_name: str = "openmm_md") -> dict[str, Any]:
     """Check Studio's bundled source files mounted into the OpenMM image."""
     root = _studio_ligand_runtime_root()
     required = (
@@ -1219,7 +1222,7 @@ def openmm_md_runner_readiness() -> dict[str, Any]:
     return {
         "ready": all(path.is_file() for path in required),
         "source": str(root),
-        "image": _OPENMM_MD_IMAGE,
+        "image": load_manifest(manifest_name)["image"],
         "missing": [str(path) for path in required if not path.is_file()],
     }
 
@@ -3482,8 +3485,13 @@ def run_ligand_openmm_md(
     prepared_amber_system_file: Path | None = None,
     replica_count: int = 1,
     preparation_recipe: dict | None = None,
+    *,
+    _runtime: str = "openmm_md",
 ) -> Path:
     """Run bound protein–ligand OpenMM MD, optionally reusing a prepared Amber system."""
+    omm_cuda = _runtime == "openmm_omm_cuda_md"
+    workflow_id = OMM_CUDA_WORKFLOW if omm_cuda else OPENMM_WORKFLOW
+    openmm_backend = "omm_cuda" if omm_cuda else "stock"
     if replica_count != 1:
         raise ValueError("Submit repeated MD as a Studio experiment.")
     params = {
@@ -3508,9 +3516,9 @@ def run_ligand_openmm_md(
         residue_mapping = validate_residue_mapping(residue_mapping)
     if database_bound_source is not None:
         params["database_bound_source"] = database_bound_source
-    _validate_gromacs_md_request(
+    validate_ligand_tool_request(
+        workflow_id,
         {**params, "complex_pdb": str(complex_pdb), "ligand_sdf": str(ligand_sdf)},
-        require_files=True, engine="openmm",
     )
     protocol_snapshot = (
         validate_recipe_version(preparation_recipe) if preparation_recipe is not None
@@ -3525,9 +3533,9 @@ def run_ligand_openmm_md(
             prepared_amber_system_file, complex_pdb, ligand_sdf, params,
         )
         inputs["prepared_amber_system_file"] = str(prepared_amber_system_file)
-    readiness = openmm_md_runner_readiness()
+    readiness = openmm_md_runner_readiness(manifest_name=_runtime)
     runtime_root = Path(readiness["source"]).resolve()
-    job = create_job("ligand-md", "ligand_md", "openmm_md", inputs, params)
+    job = create_job("ligand-md", "ligand_md", _runtime, inputs, params)
     artifacts = job.run_dir / "artifacts"
     input_root = artifacts / "input"
     input_root.mkdir(parents=True, exist_ok=True)
@@ -3595,14 +3603,14 @@ def run_ligand_openmm_md(
     metadata_path = job.run_dir / "metadata.json"
     metadata = read_json(metadata_path)
     metadata.update({
-        "workflow": "ligand.md.openmm", "engine": "OpenMM",
+        "workflow": workflow_id, "engine": "OpenMM", "openmm_backend": openmm_backend,
         "result_type": "ligand_md_result/v1", "artifact_contract_version": 1,
         "selected_ligand_key": str(ligand_key), "production_ns": float(production_ns),
         "preparation_protocol_version": {key: protocol_snapshot[key] for key in ("id", "name", "version", "revision")},
     })
     write_json(metadata_path, metadata)
     write_json(job.run_dir / "artifact_contract.json", {
-        "schema_version": 1, "workflow": "ligand.md.openmm",
+        "schema_version": 1, "workflow": workflow_id,
         "input_type": "protein_ligand_complex/v1", "output_type": "ligand_md_result/v1",
         "inputs": [
             {"name": "protein_ligand_complex", "type": "protein_ligand_complex/pdb/v1", "path": "artifacts/input/complex.pdb"},
@@ -3615,13 +3623,16 @@ def run_ligand_openmm_md(
         ],
         "structure_output": True, "compound_set_id": "", "compound_count": 1,
     })
-    manifest = load_manifest("openmm_md")
+    manifest = load_manifest(_runtime)
+    environment = {"PYTHONPATH": "/studio-ligand-runtime"}
+    if omm_cuda:
+        environment["STUDIO_OPENMM_BACKEND"] = "omm_cuda"
     return_code = run_docker_job(
         job.run_dir, manifest,
         ["python", "/work/artifacts/input/openmm_tile_runner.py"],
         gpu_device=str(gpu_device if use_gpu else "none"),
         extra_mounts=[(runtime_root, "/studio-ligand-runtime", True)],
-        environment={"PYTHONPATH": "/studio-ligand-runtime"},
+        environment=environment,
     )
     result_path = md_root / "result.json"
     result = read_json(result_path) if result_path.is_file() else {}
@@ -3646,10 +3657,15 @@ def run_ligand_openmm_md(
                     "mmgbsa_status": endpoint.get("status"), "preparation_protocol": preparation_protocol,
                     "preparation_protocol_snapshot": protocol_path},
         "metrics": {
-            "engine": "OpenMM", "ligand_key": str(ligand_key),
+            "engine": "OpenMM", "openmm_backend": openmm_backend, "ligand_key": str(ligand_key),
             "production_ns": float(production_ns), "timestep_fs": float(timestep_fs),
             "return_code": return_code, "error": result.get("error", ""),
         },
         "downstream_artifacts": {"md_trajectory_set": "artifacts/md", "md_run_summary": "artifacts/md/result.json"},
     })
     return job.run_dir
+
+
+@wraps(run_ligand_openmm_md)
+def run_ligand_openmm_omm_cuda_md(*args, **parameters) -> Path:
+    return run_ligand_openmm_md(*args, **parameters, _runtime="openmm_omm_cuda_md")

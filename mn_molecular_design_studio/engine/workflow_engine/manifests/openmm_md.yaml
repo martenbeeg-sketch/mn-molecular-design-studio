@@ -1,6 +1,6 @@
 tool: openmm_md
 group: ligand-md
-image: mn-md:cu128
+image: mn-md:openmm-8.6.1-cu128
 gpu: true
 description: Bound protein–ligand system preparation and explicit-solvent OpenMM molecular dynamics.
 inputs:

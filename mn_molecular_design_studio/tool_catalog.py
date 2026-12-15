@@ -84,6 +84,7 @@ WORKFLOW_TITLES = {
     "Generation.Pgmg": "PGMG",
     "Md.Gromacs": "GROMACS",
     "Md.Openmm": "OpenMM",
+    "Md.Openmm Omm Cuda": "OpenMM (OMM CUDA)",
 }
 
 # Keep the Tools catalog focused on supported Studio tiles. Internal workflow
@@ -159,6 +160,7 @@ TOOL_CATALOG_WORKFLOW_IDS = {
     "ligand.generation.pgmg",
     "ligand.md.gromacs",
     "ligand.md.openmm",
+    "ligand.md.openmm_omm_cuda",
     "ligand.md.analysis",
     "simulation.bioemu2",
     "simulation.bioemu2_cuda",
@@ -192,7 +194,8 @@ TOOL_WORKFLOW_CODE_VERSIONS = {
     "ligand.generation.pocketflow": ("PocketFlow · Studio workflow adapter", False),
     "ligand.generation.pgmg": ("PGMG · Studio workflow adapter", False),
     "ligand.md.gromacs": ("GROMACS · Studio bundled runtime", False),
-    "ligand.md.openmm": ("OpenMM · Studio bundled runtime", False),
+    "ligand.md.openmm": ("OpenMM 8.6.1", False),
+    "ligand.md.openmm_omm_cuda": ("OpenMM 8.6.1 · OMM 1063c96", True),
     "ligand.md.analysis": ("MDTraj · Studio trajectory analysis", False),
     "sequence.esm_if1": ("ESM-IF1 · fair-esm 2.0.1 · 2b369911", False),
     "sequence.caliby": ("Caliby 0.1 · 41d31560", True),
@@ -344,6 +347,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.generation.pgmg": "Ligand Generation",
         "ligand.md.gromacs": "Molecular Dynamics",
         "ligand.md.openmm": "Molecular Dynamics",
+        "ligand.md.openmm_omm_cuda": "Molecular Dynamics",
         "ligand.md.analysis": "MD Analysis",
     }
     modalities_by_prefix = {
@@ -422,6 +426,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.generation.pgmg": ["Protein Structure (PDB)", "Pharmacophore Hypothesis (.posp)"],
         "ligand.md.gromacs": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.openmm": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
+        "ligand.md.openmm_omm_cuda": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.analysis": ["MD Trajectory", "Matching Topology"],
         "simulation.bioemu2": ["Target–Design Complexes (PDB/mmCIF)", "Protein–Ligand Complexes (PDB/mmCIF)", "Protein Sequences"],
         "simulation.bioemu2_cuda": ["Target–Design Complexes (PDB/mmCIF)", "Protein–Ligand Complexes (PDB/mmCIF)", "Protein Sequences"],

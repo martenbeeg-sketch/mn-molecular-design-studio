@@ -1506,9 +1506,9 @@ def test_openmm_md_tile_is_registered_with_typed_complex_and_trajectory_ports():
     }
 
 
-@pytest.mark.parametrize("workflow", ["ligand.md.openmm", "ligand.md.gromacs"])
+@pytest.mark.parametrize("workflow", ["ligand.md.openmm", "ligand.md.openmm_omm_cuda", "ligand.md.gromacs"])
 def test_repeated_md_enqueues_one_pipeline_with_shared_preparation_and_analysis(tmp_path, monkeypatch, workflow):
-    from mn_molecular_design_studio.md_repetition import tile_submission
+    from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS, OPENMM_MD_WORKFLOWS, tile_submission
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
     from mn_molecular_design_studio.engine.workflow_engine.core import workflow_queue
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import enqueue_graph_pipeline
@@ -1516,7 +1516,7 @@ def test_repeated_md_enqueues_one_pipeline_with_shared_preparation_and_analysis(
     pdb, sdf = _write_gromacs_inputs(tmp_path)
     settings = {"complex_pdb": str(pdb), "ligand_sdf": str(sdf), "ligand_key": "LIG|A|501|_",
                 "replica_count": 3, "seed": 2_147_483_646}
-    if workflow.endswith("openmm"):
+    if workflow in OPENMM_MD_WORKFLOWS:
         settings.update(mmgbsa_backend="ambertools_mmpbsa", forcefield_method="gaff2", protein_forcefield_method="ff14SB")
     request = {"schema_version": 1, "workflow": workflow, "parameters": settings}
     submission = tile_submission(request, "project", tmp_path)
@@ -1540,7 +1540,7 @@ def test_repeated_md_enqueues_one_pipeline_with_shared_preparation_and_analysis(
     for node in compiled["nodes"]:
         by_kind.setdefault(node["data"]["kind"], []).append(node)
     prepare, = by_kind["tile_md_amber_prepare"]
-    replicas = by_kind["tile_md_openmm" if workflow.endswith("openmm") else "tile_md_gromacs"]
+    replicas = by_kind[MD_WORKFLOWS[workflow]]
     assert {r["data"]["params"]["workflow_parameters"]["seed"] for r in replicas} == {1, 2, 2_147_483_646}
     assert {r["data"]["params"]["workflow_parameters"]["gpu_device"] for r in replicas} == {"auto"}
     for replica in replicas:
@@ -1551,11 +1551,12 @@ def test_repeated_md_enqueues_one_pipeline_with_shared_preparation_and_analysis(
     assert len(graph["nodes"]) == 3
 
 
-@pytest.mark.parametrize("duration_ns,steps,report_interval,custom", [
-    (0.1, 50_000, 5000, False), (0.005, 2500, 2500, False), (0.1, 50_000, 5000, True),
+@pytest.mark.parametrize("duration_ns,steps,report_interval,custom,omm_cuda", [
+    (0.1, 50_000, 5000, False, False), (0.005, 2500, 2500, False, False),
+    (0.1, 50_000, 5000, True, False), (0.005, 2500, 2500, False, True),
 ])
 def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_path, monkeypatch,
-                                                                         duration_ns, steps, report_interval, custom):
+                                                                         duration_ns, steps, report_interval, custom, omm_cuda):
     from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.openmm_protocols import (
         ROE_BROOKS, make_recipe_version, roe_brooks_recipe,
     )
@@ -1568,7 +1569,7 @@ def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_p
     (runtime_root / "mn_ligand" / "ligandx" / "services" / "md" / "service.py").write_text("# source")
     monkeypatch.setattr(jobs, "runs_root", lambda: tmp_path / "runs")
     monkeypatch.setattr(ligand_tools, "_studio_ligand_runtime_root", lambda: runtime_root)
-    monkeypatch.setattr(ligand_tools, "load_manifest", lambda _name: {"image": "mn-md:test", "gpu": True})
+    monkeypatch.setattr(ligand_tools, "load_manifest", lambda name: {"image": f"mn-md:test-{name}", "gpu": True})
     captured = {}
 
     def fake_docker(run_dir, manifest, args, *, gpu_device, extra_mounts, environment):
@@ -1589,14 +1590,16 @@ def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_p
     recipe["stages"][1]["steps"] = 17500
     version = make_recipe_version("a" * 32, 2, "Extended equilibration", recipe) if custom else None
     request_path = tmp_path / "request.json"
+    workflow = "ligand.md.openmm_omm_cuda" if omm_cuda else "ligand.md.openmm"
+    runner = ligand_tools.run_ligand_openmm_omm_cuda_md if omm_cuda else ligand_tools.run_ligand_openmm_md
     request_path.write_text(json.dumps({
-        "schema_version": 1, "workflow": "ligand.md.openmm", "parameters": {
+        "schema_version": 1, "workflow": workflow, "parameters": {
             "complex_pdb": str(complex_path), "ligand_sdf": str(sdf_path), "ligand_key": "LIG|A|501|_",
             "preparation_protocol": protocol, "preparation_recipe": version,
         },
     }))
     assert workflow_automation.validate_workflow_request(request_path)["valid"]
-    run_dir = ligand_tools.run_ligand_openmm_md(
+    run_dir = runner(
         complex_path, sdf_path, "LIG|A|501|_", production_ns=duration_ns, cpu_cores=2,
         database_bound_source={"schema": "studio.bound-pose-source.v1", "structure_id": "source-pose"},
         preparation_protocol=protocol, preparation_recipe=version,
@@ -1605,10 +1608,14 @@ def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_p
     result = jobs.read_json(run_dir / "result.json")
     config = json.loads((run_dir / "artifacts" / "input" / "openmm_config.json").read_text())
 
-    assert captured["manifest"]["image"] == "mn-md:test"
+    assert captured["manifest"]["image"] == ("mn-md:test-openmm_omm_cuda_md" if omm_cuda else "mn-md:test-openmm_md")
     assert captured["gpu_device"] == "0"
     assert captured["extra_mounts"] == [(runtime_root, "/studio-ligand-runtime", True)]
-    assert captured["environment"] == {"PYTHONPATH": "/studio-ligand-runtime"}
+    expected_environment = {"PYTHONPATH": "/studio-ligand-runtime"}
+    if omm_cuda:
+        expected_environment["STUDIO_OPENMM_BACKEND"] = "omm_cuda"
+    assert captured["environment"] == expected_environment
+    assert contract["workflow"] == workflow
     assert config["production_steps"] == steps
     assert config["production_report_interval"] == report_interval
     assert config["mmgbsa_enabled"] is False
@@ -1621,7 +1628,6 @@ def test_openmm_md_tile_uses_studio_bundled_runtime_and_records_trajectory(tmp_p
     else:
         assert snapshot["recipe"]["heating_steps_per_stage"] == config["heating_steps_per_stage"] == 250
     assert jobs.read_json(run_dir / "metadata.json")["preparation_protocol_version"]["revision"] == snapshot["revision"]
-    assert contract["workflow"] == "ligand.md.openmm"
     assert contract["outputs"][0]["type"] == "md_trajectory_set/v1"
     assert result["success"] is True
     assert jobs.read_json(run_dir / "input.json")["params"]["database_bound_source"]["structure_id"] == "source-pose"

@@ -16,6 +16,7 @@ from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
 from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 from mn_molecular_design_studio.md_settings import AMBER_PROTEIN_FORCE_FIELDS, WATER_MODELS
 from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
 from mn_molecular_design_studio.target_editor import TargetSource
@@ -305,7 +306,8 @@ def render_setup(
     is_pgmg = generator_engine == "pgmg"
     is_omtra = generator_engine == "omtra"
     is_gromacs = workflow_id == "ligand.md.gromacs"
-    is_openmm = workflow_id == "ligand.md.openmm"
+    is_openmm = workflow_id in OPENMM_MD_WORKFLOWS
+    is_omm_cuda = workflow_id == OMM_CUDA_WORKFLOW
     is_md = is_gromacs or is_openmm
     uses_compound_set = is_docking or is_nesso
     if not (uses_compound_set or is_generation or is_md or is_complex_prepare):
@@ -339,7 +341,7 @@ def render_setup(
             title=title,
         )
         return
-    render_tool_header(title, schema.get("description", ""))
+    render_tool_header("OpenMM (OMM CUDA)" if is_omm_cuda else title, schema.get("description", ""))
     if is_complex_prepare:
         _render_complex_preparation_setup(
             workflow_id,
@@ -650,7 +652,7 @@ def render_setup(
                 "scrub_skip_tautomer": scrub_skip_tautomer,
             })
     elif is_md:
-        engine_key = "openmm" if is_openmm else "gromacs"
+        engine_key = workflow_id.rsplit(".", 1)[-1]
         with st.expander("Simulation settings", expanded=True):
             replica_count = int(st.number_input("Replicas", min_value=1, max_value=16, value=1, step=1,
                 help="Replicas share one prepared system and appear under one experiment in My results.",
@@ -709,8 +711,8 @@ def render_setup(
                 key=f"ligand-{engine_key}-water", persist_state="session")
             hydrogen_mass_repartitioning = st.checkbox("Hydrogen-mass repartitioning for 4 fs", value=True,
                 disabled=timestep_fs != 4.0, key=f"ligand-{engine_key}-hmr", persist_state="session")
-            use_gpu = st.checkbox("Use GPU acceleration", value=True, key=f"ligand-{engine_key}-use-gpu",
-                persist_state="session")
+            use_gpu = is_omm_cuda or st.checkbox("Use GPU acceleration", value=True,
+                key=f"ligand-{engine_key}-use-gpu", persist_state="session")
             gpu_device = st.text_input("GPU device", value="auto" if replica_count > 1 else "0",
                 key=f"ligand-{engine_key}-gpu-{replica_count > 1}", persist_state="session") if use_gpu else "none"
             cpu_cores = int(st.number_input("CPU cores", min_value=1, max_value=256, value=8, step=1,

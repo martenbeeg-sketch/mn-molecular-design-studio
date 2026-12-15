@@ -10,6 +10,7 @@ import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, RFD4_ORIGINAL_DESIGN_NODES
 from mn_molecular_design_studio.studio_layout import render_tool_header
@@ -526,7 +527,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 sources[name] = parent["label"]
                 if name == "complex_pdb" and parent.get("kind") == "tile_complex_prepare":
                     prepared_source = parent.get("params", {}).get("workflow_parameters", {}).get("source_pdb") or ""
-    amber_source = sources.get("prepared_amber_system_file") if tile.workflow == "ligand.md.openmm" else None
+    amber_source = sources.get("prepared_amber_system_file") if tile.workflow in OPENMM_MD_WORKFLOWS else None
     if amber_source:
         with st.container(border=True):
             st.markdown("**Prepared Amber system**")
@@ -586,7 +587,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             return values, False
         return render_preparation_settings(pdb_data, values, key=key)
 
-    if tile.workflow in {"ligand.md.prepare_amber", "ligand.md.openmm", "ligand.md.gromacs"}:
+    if tile.workflow in {"ligand.md.prepare_amber", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs"}:
         from mn_molecular_design_studio.md_pipeline_inputs_ui import (
             MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs,
         )
@@ -602,7 +603,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             settings_ready = render_amber_parameters(values, defaults, key=key, preferred_engine=preferred_engine)
             return values, ready and settings_ready
         managed_fields = set(MOLECULAR_INPUT_FIELDS)
-        if tile.workflow == "ligand.md.openmm":
+        if tile.workflow in OPENMM_MD_WORKFLOWS:
             from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
 
             protocol, recipe = render_openmm_protocol(
@@ -616,7 +617,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 values.pop("preparation_recipe", None)
             managed_fields.update(("preparation_protocol", "preparation_recipe"))
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
-    if tile.workflow in {"ligand.md.openmm", "ligand.md.gromacs"}:
+    if tile.workflow in {*OPENMM_MD_WORKFLOWS, "ligand.md.gromacs"}:
         duration, replicas = st.columns(2)
         production = next(parameter for parameter in descriptors if parameter["name"] == "production_ns")
         with duration:
@@ -628,11 +629,14 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             value=int(settings.get("replica_count", 1)), step=1, key=f"{key}-replicas",
             help="Replicas share one prepared system and one Results entry. Connected MD Analysis runs on each trajectory.")
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in {"production_ns", "replica_count"}]
+        if tile.workflow == OMM_CUDA_WORKFLOW:
+            values["use_gpu"] = True
+            descriptors = [parameter for parameter in descriptors if parameter["name"] != "use_gpu"]
         if values["replica_count"] > 1:
             for parameter in descriptors:
                 if parameter["name"] == "gpu_device":
                     parameter["default"] = "auto"
-            if tile.workflow == "ligand.md.openmm" and not amber_source:
+            if tile.workflow in OPENMM_MD_WORKFLOWS and not amber_source:
                 st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
     if tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.tmol_ui import render_pipeline_inputs
