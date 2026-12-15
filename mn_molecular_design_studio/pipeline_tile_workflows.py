@@ -313,6 +313,10 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
     if "campaign_name" in accepted:
         parameters.setdefault("campaign_name", name)
     validate_parameters(tile, parameters, set(), runnable=True, design_mode=design_mode)
+    if tile.workflow == "ligand.md.opengbsa":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import solvation_options
+
+        parameters.update(solvation_options(parameters))
     if tile.workflow in {"design.bindcraft", "design.freebindcraft"} and Path(parameters["target_pdb"]).suffix.lower() not in {".pdb", ".ent"}:
         raise ValueError(f"{tile.label} needs a PDB target structure.")
     return {"schema_version": 1, "workflow": tile.workflow, "parameters": parameters}

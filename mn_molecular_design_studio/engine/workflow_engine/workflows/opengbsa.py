@@ -21,17 +21,46 @@ WORKFLOW = "ligand.md.opengbsa"
 TOOL = "opengbsa_analysis"
 GBModel = Literal["OBC2", "OBC1", "HCT", "GBn", "GBn2"]
 SurfaceModel = Literal["LCPO", "ACE"]
+LCPOTyping = Literal["amber", "element"]
 FrameSelection = Literal["sequential", "equidistant"]
 GB_MODELS = get_args(GBModel)
 SA_MODELS = get_args(SurfaceModel)
+LCPO_TYPES = get_args(LCPOTyping)
 _FRAME_ORDERS = get_args(FrameSelection)
+DEFAULT_GB_MODEL = "OBC1"
+DEFAULT_SA_MODEL = "LCPO"
+DEFAULT_SALT_CONCENTRATION = 0.15
 
 
-def validate_options(parameters: dict[str, Any]) -> None:
-    if parameters.get("gb_model", "OBC2") not in GB_MODELS:
+def solvation_options(parameters: dict[str, Any]) -> dict[str, Any]:
+    """Resolve the default Amber preset and preserve explicit solvation choices."""
+    gb_model = parameters.get("gb_model", DEFAULT_GB_MODEL)
+    sa_model = parameters.get("sa_model", DEFAULT_SA_MODEL)
+    typing = parameters.get("lcpo_typing")
+    amber_compatible = parameters.get("amber_compatible")
+    if amber_compatible is None:
+        amber_compatible = (
+            gb_model == DEFAULT_GB_MODEL and sa_model == DEFAULT_SA_MODEL and typing in (None, "amber")
+        )
+    if typing is None:
+        typing = "amber" if amber_compatible else "element"
+    return {
+        "gb_model": gb_model, "sa_model": sa_model, "lcpo_typing": typing,
+        "amber_compatible": amber_compatible,
+        "salt_concentration": parameters.get("salt_concentration", DEFAULT_SALT_CONCENTRATION),
+    }
+
+
+def validate_options(parameters: dict[str, Any]) -> dict[str, Any]:
+    solvation = solvation_options(parameters)
+    if solvation["gb_model"] not in GB_MODELS:
         raise ValueError("Choose a supported OpenGBSA generalized Born model.")
-    if parameters.get("sa_model", "LCPO") not in SA_MODELS:
+    if solvation["sa_model"] not in SA_MODELS:
         raise ValueError("Choose LCPO or ACE for the OpenGBSA surface area model.")
+    if solvation["lcpo_typing"] not in LCPO_TYPES:
+        raise ValueError("Choose Amber or element-based LCPO atom typing.")
+    if type(solvation["amber_compatible"]) is not bool:
+        raise ValueError("OpenGBSA Amber compatibility must be enabled or disabled.")
     if parameters.get("frame_selection", "equidistant") not in _FRAME_ORDERS:
         raise ValueError("Choose sequential or evenly spaced OpenGBSA frames.")
     first = parameters.get("frame_start", 0)
@@ -45,9 +74,10 @@ def validate_options(parameters: dict[str, Any]) -> None:
     cpu_cores = parameters.get("cpu_cores")
     if cpu_cores is not None and (type(cpu_cores) is not int or cpu_cores < 1):
         raise ValueError("OpenGBSA CPU cores must be a positive integer.")
-    salt = parameters.get("salt_concentration", 0.15)
+    salt = solvation["salt_concentration"]
     if type(salt) not in (int, float) or not 0 <= salt <= 2:
         raise ValueError("Choose an OpenGBSA salt concentration between 0 and 2 M.")
+    return solvation
 
 
 def _saved_topologies(source: Path, topology: Path, trajectory: Path, *, explicit_selection: bool) -> dict[str, Path]:
@@ -108,9 +138,11 @@ def run_opengbsa_analysis(
     trajectory_path: str | Path,
     ligand_selection: str = "",
     receptor_selection: str = "",
-    gb_model: GBModel = "OBC2",
-    sa_model: SurfaceModel = "LCPO",
-    salt_concentration: float = 0.15,
+    gb_model: GBModel = DEFAULT_GB_MODEL,
+    sa_model: SurfaceModel = DEFAULT_SA_MODEL,
+    lcpo_typing: LCPOTyping | None = None,
+    amber_compatible: bool | None = None,
+    salt_concentration: float = DEFAULT_SALT_CONCENTRATION,
     frame_start: int = 0,
     frame_end: int | None = None,
     frame_stride: int = 1,
@@ -124,7 +156,7 @@ def run_opengbsa_analysis(
     expected_source_sha256: dict[str, str] | None = None,
 ) -> Path:
     """Score binding enthalpy and optional residue contributions with OpenGBSA."""
-    validate_options(locals())
+    solvation = validate_options(locals())
     source, topology, trajectory = _resolve_source_paths(source_run_dir, topology_path, trajectory_path)
     ligand_selection = ligand_selection.strip()
     receptor_selection = receptor_selection.strip()
@@ -144,7 +176,7 @@ def run_opengbsa_analysis(
     cpu_cores = min(cpu_cores or cpu_limit, cpu_limit)
     threads_per_worker = cpu_cores
     analysis = {
-        "gb_model": gb_model, "sa_model": sa_model, "salt_concentration": salt_concentration,
+        **solvation,
         "frame_start": frame_start, "frame_end": frame_end, "frame_stride": frame_stride,
         "max_frames": max_frames, "frame_selection": frame_selection,
         "run_per_residue_decomposition": per_residue_decomposition, "decomp_frames": min(10, max_frames),
@@ -197,7 +229,7 @@ def run_opengbsa_analysis(
         frame_csv, = result_root.glob("fixed_enhanced_mmgbsa_results_*.csv")
         metrics = {"binding_enthalpy_kcal_mol": mean, "frames": int(native_summary["n_frames"]),
                    "platform": native_summary.get("platform_used") or platform,
-                   "gb_model": gb_model, "sa_model": sa_model}
+                   **solvation}
         deviation = native_summary.get("std_dev")
         if deviation is not None and math.isfinite(float(deviation)):
             metrics["frame_std_dev_kcal_mol"] = float(deviation)

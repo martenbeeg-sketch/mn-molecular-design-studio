@@ -3,7 +3,31 @@ from pathlib import Path
 import subprocess
 import sys
 
+from streamlit.testing.v1 import AppTest
+
 from mn_molecular_design_studio import md_analysis_ui, md_sources
+
+
+def test_opengbsa_tile_and_node_display_amber_compatible_defaults():
+    app = AppTest.from_string("""
+from mn_molecular_design_studio.md_analysis_ui import _opengbsa_options
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+_opengbsa_options("tile")
+node = {"id": "gbsa", "data": {"kind": "tile_opengbsa"}}
+_render_tile_workflow_settings(TILES["tile_opengbsa"], {}, node, {"nodes": [node], "edges": []}, "node")
+""").run()
+    assert not app.exception
+    for model_key, surface_key, typing_key, amber_key, salt_key in (
+        ("tile-gb", "tile-sa", "tile-lcpo-typing", "tile-amber", "tile-salt"),
+        ("node-gb_model", "node-sa_model", "node-lcpo_typing", "node-amber_compatible", "node-salt_concentration"),
+    ):
+        assert app.selectbox(key=model_key).value == "OBC1"
+        assert app.selectbox(key=surface_key).value == "LCPO"
+        assert app.selectbox(key=typing_key).value == "amber"
+        assert app.checkbox(key=amber_key).value is True
+        assert app.number_input(key=salt_key).value == 0.15
 
 
 def test_md_backend_imports_without_ui_modules():

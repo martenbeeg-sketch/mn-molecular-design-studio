@@ -173,28 +173,39 @@ def _source_parameters(selected, row, source_run_dir, topology_path, trajectory_
 
 
 def _opengbsa_options(key):
-    from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import GB_MODELS, SA_MODELS
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import (
+        GB_MODELS, LCPO_TYPES, SA_MODELS, solvation_options,
+    )
 
+    defaults = solvation_options({})
     columns = st.columns(3)
-    model = columns[0].selectbox("Generalized Born model", GB_MODELS, key=key + "-gb")
-    surface = columns[1].selectbox("Surface area model", SA_MODELS, key=key + "-sa",
-                                   help="Use ACE when LCPO lacks parameters for an atom, such as iodine in T3.")
+    model = columns[0].selectbox("Generalized Born model", GB_MODELS, index=GB_MODELS.index(defaults["gb_model"]),
+                                 key=key + "-gb")
+    surface = columns[1].selectbox("Surface area model", SA_MODELS, index=SA_MODELS.index(defaults["sa_model"]),
+                                   key=key + "-sa")
     platform = columns[2].selectbox("Compute platform", ("CUDA", "CPU"), key=key + "-platform")
     columns = st.columns(3)
     start = int(columns[0].number_input("First frame (zero-based)", min_value=0, step=1, key=key + "-first"))
     stride = int(columns[1].number_input("Frame stride", min_value=1, step=1, key=key + "-stride"))
     frames = int(columns[2].number_input("Maximum frames", min_value=1, value=50, step=1, key=key + "-frames"))
     decompose = st.checkbox("Per-residue decomposition", key=key + "-decompose")
-    with st.expander("Component selections and sampling"):
+    with st.expander("Solvent settings and frame selection"):
+        amber = st.checkbox("Amber-compatible solvent settings", value=defaults["amber_compatible"],
+                            key=key + "-amber", help="Use AmberTools conventions for Born radii and salt screening.")
+        typing = st.selectbox("LCPO atom typing", LCPO_TYPES, index=LCPO_TYPES.index(defaults["lcpo_typing"]),
+                              format_func={"amber": "Amber", "element": "Element and bonding"}.get,
+                              disabled=surface != "LCPO", key=key + "-lcpo-typing")
+        salt = st.number_input("Salt concentration (M)", min_value=0.0, max_value=2.0,
+                               value=defaults["salt_concentration"], step=0.01, key=key + "-salt")
+        order = st.selectbox("Frame selection", ("equidistant", "sequential"), key=key + "-order")
+    with st.expander("Component selections"):
         ligand = st.text_input("Ligand selection (MDTraj)", key=key + "-ligand",
                                help="Leave blank to use the saved topology's ligand identity, or enter a selection such as resname LIG.")
         receptor = st.text_input("Receptor selection (MDTraj)", key=key + "-receptor",
                                  help="Leave blank to use the rest of the dry complex.")
-        order = st.selectbox("Frame selection", ("equidistant", "sequential"), key=key + "-order")
-        salt = st.number_input("Salt concentration (M)", min_value=0.0, max_value=2.0,
-                               value=0.15, step=0.01, key=key + "-salt")
     return {"gb_model": model, "sa_model": surface, "frame_start": start, "frame_stride": stride,
             "max_frames": frames, "frame_selection": order, "salt_concentration": salt,
+            "amber_compatible": amber, "lcpo_typing": typing,
             "ligand_selection": ligand, "receptor_selection": receptor,
             "per_residue_decomposition": decompose, "use_gpu": platform == "CUDA",
             "gpu_device": "auto" if platform == "CUDA" else "none"}

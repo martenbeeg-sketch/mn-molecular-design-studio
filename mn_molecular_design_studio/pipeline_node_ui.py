@@ -548,6 +548,15 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         for field in descriptors:
             if field["name"] == "cpu_cores" and not field["required"]:
                 field["default"] = default_cpu_workers(tile.workflow)
+    if tile.workflow == "ligand.md.opengbsa":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import solvation_options
+
+        settings = {**settings, **solvation_options(settings)}
+        for field in descriptors:
+            if field["name"] == "lcpo_typing":
+                field.update(label="LCPO atom typing", help="Amber typing follows the AmberTools convention.")
+            if field["name"] == "amber_compatible":
+                field.update(label="Amber-compatible solvent settings", help="Use AmberTools conventions for Born radii and salt screening.")
     preparing_library = tile.workflow == "library.prepare"
     if preparing_library:
         from mn_molecular_design_studio.runtime import app_home, reference_root

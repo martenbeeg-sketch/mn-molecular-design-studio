@@ -951,7 +951,7 @@ def _validate_workflow_inputs(spec: WorkflowSpec, parameters: dict[str, Any]) ->
         from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import validate_options
 
         try:
-            validate_options(parameters)
+            parameters.update(validate_options(parameters))
         except ValueError as exc:
             raise AutomationError(str(exc)) from exc
     elif spec.workflow_id.startswith("ligand."):

@@ -44,7 +44,17 @@ def test_md_analysis_cpu_limit_uses_studio_settings_and_honors_lower_requests(mo
     assert "cpu_cores" not in md_pipeline.validate_analysis_parameters(node["data"]["params"])
 
 
-def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("overrides", "expected_solvation"),
+    [
+        ({}, {"gb_model": "OBC1", "sa_model": "LCPO", "lcpo_typing": "amber",
+              "amber_compatible": True, "salt_concentration": 0.15}),
+        ({"gb_model": "OBC2", "sa_model": "ACE", "salt_concentration": 0.2},
+         {"gb_model": "OBC2", "sa_model": "ACE", "lcpo_typing": "element",
+          "amber_compatible": False, "salt_concentration": 0.2}),
+    ],
+)
+def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch, overrides, expected_solvation):
     import yaml
 
     from mn_molecular_design_studio.engine.workflow_engine.core import jobs
@@ -68,9 +78,10 @@ def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
     assert pipeline_graph.connection_compatibility("tile_md_openmm_omm_cuda", "tile_opengbsa",
                                                    target_handle="trajectory")["compatible"]
     inputs = {"source_run_dir": str(source), "topology_path": str(topology), "trajectory_path": str(trajectory)}
-    request = runner.node_request("tile_opengbsa", {"workflow_parameters": {"sa_model": "ACE", "use_gpu": False}},
+    request = runner.node_request("tile_opengbsa", {"workflow_parameters": {**overrides, "use_gpu": False}},
                                   {"workflow_inputs": {"trajectory": {"md_source": inputs}}}, "OpenGBSA")
     assert request["workflow"] == "ligand.md.opengbsa"
+    assert {key: request["parameters"][key] for key in expected_solvation} == expected_solvation
     assert request["parameters"]["expected_source_sha256"]["complex_pdb"] == hashlib.sha256(native.read_bytes()).hexdigest()
 
     def fake_run(run_dir, manifest, args, *, extra_mounts, gpu_device, **kwargs):
@@ -79,13 +90,14 @@ def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
         assert extra_mounts == [(source, "/source", True)]
         config = yaml.safe_load((run_dir / "artifacts/input/opengbsa.yaml").read_text())
         assert config["input_files"] == {"complex_pdb": "/source/production.tpr", "trajectory": "/source/production.dcd"}
-        assert config["analysis_settings"]["sa_model"] == "ACE"
+        assert {key: config["analysis_settings"][key] for key in expected_solvation} == expected_solvation
         assert config["analysis_settings"]["max_workers"] == 16
         assert kwargs["environment"]["OPENMM_CPU_THREADS"] == "1"
         assert jobs.read_json(run_dir / "input.json")["params"]["cpu_cores"] == 16
         output = run_dir / "artifacts/opengbsa"
         (output / "results_summary.yaml").write_text("mmgbsa: {mean_binding_energy: -4.5, n_frames: 2, platform_used: CPU}\n")
-        (output / "fixed_enhanced_mmgbsa_results_obc2.csv").write_text("frame,binding_energy\n0,-4\n1,-5\n")
+        model = expected_solvation["gb_model"].lower()
+        (output / f"fixed_enhanced_mmgbsa_results_{model}.csv").write_text("frame,binding_energy\n0,-4\n1,-5\n")
         return 0
 
     monkeypatch.setattr(opengbsa, "run_docker_job", fake_run)
