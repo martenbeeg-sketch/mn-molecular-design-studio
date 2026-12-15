@@ -151,6 +151,52 @@ st.session_state["settings"] = render_node_form(
     assert app.session_state["settings"]["af2_num_models"] == 3
 
 
+def test_shared_boltz_canvas_form_applies_only_the_existing_graph_fields(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import cofolding_input
+
+    event = {}
+
+    def editor(*, initial, capabilities, **kwargs):
+        assert capabilities["settings_only"] and capabilities["boltz"]
+        assert capabilities["prediction"]["sample_max"] == 5
+        assert initial["cards"] == []
+        assert initial["settings"]["use_msa"] is True
+        assert initial["settings"]["samples"] == 2
+        assert "predict_affinity" not in initial["settings"]
+        return {**initial, **event, "settings": {**initial["settings"], **event.get("settings", {})}}
+
+    monkeypatch.setattr(cofolding_input, "_get_editor", lambda: editor)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "step", "data": {"kind": "boltz2", "label": "Boltz-2", "params": {"samples": 2}}}
+st.session_state["form"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="test", render_input=lambda: {}, owner_id="qa"
+)
+""").run()
+    assert not app.exception
+    assert app.session_state["form"][0]["samples"] == 2
+    assert app.checkbox(key="test-predict_affinity").value is False
+
+    event.update(submit_token="first", settings={"samples": 3, "use_msa": False, "cpu_cores": 100})
+    app.run()
+    assert not app.exception
+    params, _, action, _ = app.session_state["form"]
+    assert action == "apply"
+    assert params["samples"] == 3
+    assert params["target_use_msa"] is False
+    assert not {"use_msa", "cpu_cores"}.intersection(params)
+    assert app.run().session_state["form"][2] is None
+
+    event.update(submit_token="second", settings={"samples": 2.5})
+    app.run()
+    assert not app.exception
+    assert app.session_state["form"][2] is None
+    assert app.error
+
+
 def test_connection_catalog_matches_canvas_for_every_registered_port_pair():
     page = connection_catalog(view="connections", query="", operation="", direction="both",
                               artifact_type="", offset=0, limit=10000)

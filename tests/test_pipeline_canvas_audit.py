@@ -120,7 +120,9 @@ render_capabilities('cap', lambda _: None)
 """)
     app.session_state["cap-capability"] = "Molecular dynamics"
     app.run()
-    assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == ["tile_md_gromacs", "tile_md_openmm"]
+    assert re.findall(r'data-engine="([^"]+)"', app.text[0].value) == [
+        "tile_md_gromacs", "tile_md_openmm", "tile_md_openmm_omm_cuda",
+    ]
     app.selectbox(key="cap-capability").set_value("Structure preparation").run()
     assert 'data-engine="tile_md_amber_prepare"' in app.text[0].value
     assert "Build Amber topology and coordinates" in app.text[0].value

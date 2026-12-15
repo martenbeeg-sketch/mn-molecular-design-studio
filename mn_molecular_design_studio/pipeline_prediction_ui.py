@@ -1,0 +1,84 @@
+"""Display shared prediction settings using the canvas node's existing fields."""
+from __future__ import annotations
+
+import math
+
+import streamlit as st
+
+from mn_molecular_design_studio.cofolding_input import prediction_settings_for, render_prediction_settings_editor
+from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+from mn_molecular_design_studio.pipeline_graph import OPTIMIZED_PREDICTION_NODE_ENGINES
+
+
+def prediction_form(kind, node_fields):
+    engine = {"af3": "alphafold3", "boltz2": "boltz2", "rf3": "rf3_foundry"}.get(
+        kind, OPTIMIZED_PREDICTION_NODE_ENGINES.get(kind),
+    )
+    if engine in {None, "localfold"}:
+        return None
+
+    aliases = {"use_msa": "target_use_msa", "accept_terms": "accept_alphafold3_terms"}
+    if kind == "rf3":
+        aliases.update(samples="diffusion_batch_size", num_recycles="n_recycles")
+    node_fields = {field["name"]: field for field in node_fields}
+    extra_fields = ({"key": "seed_count", "label": "Number of seeds", "default": 1},) if kind == "boltz2" else ()
+    config = prediction_settings_for(ENGINE_PROFILES[engine], extra_fields=extra_fields)
+    samples = node_fields[aliases.get("samples", "samples")]
+    sources = {"samples": samples}
+    fields = []
+    for shared in config["fields"]:
+        name = shared["key"]
+        field = node_fields.get(aliases.get(name, name))
+        if field is None or shared.get("hidden"):
+            continue
+        sources[name] = field
+        control = {**shared, "default": field["default"], "required": False}
+        if "help" in field:
+            control["help"] = field["help"]
+        elif name == "use_msa":
+            control["help"] = field["label"]
+        if field["type"] == "select":
+            labels = dict(choice if isinstance(choice, (list, tuple)) else (choice, str(choice))
+                          for choice in shared["choices"])
+            control["choices"] = [(value, labels.get(value, str(value))) for value in field["options"]]
+        if field["type"] == "number":
+            numeric_type = "int" if isinstance(field["default"], int) else "float"
+            control.update(type=numeric_type, min=field.get("min"), max=field.get("max"),
+                           step=1 if numeric_type == "int" else shared.get("step", 0.1))
+        fields.append(control)
+
+    config.update(fields=fields, samples=samples["default"], sample_min=samples["min"],
+                  sample_max=samples["max"], sample_label=samples["label"], sample_min_modes={},
+                  boltz=kind == "boltz2")
+    return config, sources
+
+
+def _read_value(value, field):
+    kind = field["type"]
+    if kind == "boolean" and type(value) is bool:
+        return value
+    if kind == "text" and isinstance(value, str):
+        return value
+    if kind == "select" and any(type(value) is type(option) and value == option for option in field["options"]):
+        return value
+    if kind == "number" and type(value) in {int, float}:
+        in_range = field.get("min", -math.inf) <= value <= field.get("max", math.inf)
+        if in_range and (type(value) is int or math.isfinite(value)):
+            if not isinstance(field["default"], int):
+                return float(value)
+            if value == int(value):
+                return int(value)
+    raise ValueError(f"Enter a valid value for {field['label']}.")
+
+
+def render_prediction_form(form, values, *, key, ready):
+    config, sources = form
+    initial = {name: values[field["name"]] for name, field in sources.items()}
+    settings, applied = render_prediction_settings_editor(config, initial, key=key, can_apply=ready)
+    try:
+        updated = {field["name"]: _read_value(settings[name], field) for name, field in sources.items()}
+    except (KeyError, ValueError) as exc:
+        if applied:
+            st.error(str(exc) if isinstance(exc, ValueError) else "The prediction form is missing a setting.")
+        return {}, False
+    return updated, applied and ready

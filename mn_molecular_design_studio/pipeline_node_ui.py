@@ -1058,10 +1058,12 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
                      observed_candidates=(), tool_preset=None):
+    from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
     kind = node["data"]["kind"]
     spec = NODE_CATALOG[kind]
+    shared_prediction = prediction_form(kind, spec["fields"])
     values = {f["name"]:copy.deepcopy(node["data"]["params"].get(f["name"],f["default"])) for f in spec["fields"]}
     values.update({k:copy.deepcopy(v) for k,v in node["data"]["params"].items() if k in {"selected_candidate_ids", "configuration_migration", "prediction_config_version"}})
     if (kind in RFD4_ORIGINAL_DESIGN_NODES or kind == "bindcraft2") and "distributed_campaign" in node["data"]["params"]:
@@ -1446,14 +1448,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 if len(target_chains) != 1:
                     st.warning("ESMFold2 Binder Design requires exactly one selected target chain. Select one chain in the connected Target block.")
                     ready = False
-            from mn_molecular_design_studio.esmfold2_binder_ui import FRAMEWORKS, VHH_FRAMEWORK_OPTIONS, _template_from_text
-            modalities = {"Miniprotein": "miniprotein", "Antibody (scFv)": "scfv", "Nanobody (VHH)": "vhh"}
-            selected_modality = st.pills("Binder type", list(modalities), selection_mode="single",
-                default=next((label for label, value in modalities.items() if value == values.get("binder_type")), "Miniprotein"),
-                key=key + "-esm-binder-type") or "Miniprotein"
-            values["binder_type"] = modalities[selected_modality]
-            values["num_designs"] = st.number_input("Number of designs", min_value=1, max_value=128,
-                value=int(values.get("num_designs", 1)), step=1, key=key + "-esm-num-designs")
+            from mn_molecular_design_studio.esmfold2_binder_ui import (
+                FRAMEWORKS, VHH_FRAMEWORK_OPTIONS, _template_from_text, render_binder_type,
+                render_design_count, render_sampling_options,
+            )
+
+            values["binder_type"] = render_binder_type(values["binder_type"], key=key + "-esm-binder-type")
+            values["num_designs"] = render_design_count(values["num_designs"], key=key + "-esm-num-designs")
             if values["binder_type"] == "miniprotein":
                 values["binder_length"] = st.number_input("Binder length", min_value=40, max_value=200,
                     value=int(values.get("binder_length", 80)), step=1, key=key + "-esm-binder-length")
@@ -1479,8 +1480,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         st.error(str(exc))
                         ready = False
             with st.expander("Optional settings", expanded=False):
+                steps = next(field for field in spec["fields"] if field["name"] == "optimization_steps")
+                values.update(render_sampling_options(
+                    values, key=key, step_bounds=(steps["min"], steps["max"]), step_size=1,
+                ))
                 columns = st.columns(2)
-                optional = [f for f in spec["fields"] if f["name"] in {"optimization_steps", "seed", "learning_rate", "compile_model", "checkpoint_lm"}]
+                optional = [f for f in spec["fields"] if f["name"] in {"learning_rate", "compile_model", "checkpoint_lm"}]
                 for index, field in enumerate(optional):
                     with columns[index % 2]:
                         values[field["name"]] = _render_field(field, values, key)
@@ -1748,9 +1753,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
         else:
             _render_connection_card(node, graph)
-            primary = [f for f in spec["fields"] if f.get("section") == "basic"
+            shared_names = {field["name"] for field in shared_prediction[1].values()} if shared_prediction else set()
+            native_fields = [field for field in spec["fields"] if field["name"] not in shared_names]
+            primary = [f for f in native_fields if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
-            optional = [f for f in spec["fields"] if f not in primary
+            optional = [f for f in native_fields if f not in primary
                         and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds"}]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
@@ -1926,12 +1933,18 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             node_updates, execution_ready = _render_step_execution(node, graph, key)
         ready = ready and execution_ready
         st.caption("Apply saves this step to the draft. The pipeline runs only when you choose Run pipeline on the canvas.")
-        a,b,c = st.columns([1.3,1,1.3])
-        if a.button("Reset to tool defaults", key=key+"-defaults", disabled=kind in {"target","binder_context","design_source","generation_source","backbone_source","project_design_source","results"}, width="stretch"):
+        if shared_prediction:
+            st.markdown("**Prediction settings**")
+            updates, applied = render_prediction_form(shared_prediction, values, key=key, ready=ready)
+            values.update(updates)
+            if applied and action is None:
+                action = "apply"
+        buttons = st.columns([1.3, 1] if shared_prediction else [1.3, 1, 1.3])
+        if buttons[0].button("Reset to tool defaults", key=key+"-defaults", disabled=kind in {"target","binder_context","design_source","generation_source","backbone_source","project_design_source","results"}, width="stretch"):
             action="reset"
-        if b.button("Cancel", key=key+"-cancel", width="stretch"):
+        if buttons[1].button("Cancel", key=key+"-cancel", width="stretch"):
             action="cancel"
-        if c.button("Apply to pipeline", type="primary", key=key+"-apply", disabled=not ready, width="stretch"):
+        if not shared_prediction and buttons[2].button("Apply to pipeline", type="primary", key=key+"-apply", disabled=not ready, width="stretch"):
             action="apply"
     result = (values, label, action, replacement_kind)
     return (*result, node_updates) if include_node_updates else result

@@ -609,7 +609,12 @@ def _open_node_editor(prefix, node_id):
 def _close_node_editor(prefix):
     editor = st.session_state.pop(prefix+"-editor", None)
     if editor:
-        st.session_state.pop(f"{prefix}-editor-{editor['id']}-{editor['revision']}-filter-rows", None)
+        _clear_node_editor_state(f"{prefix}-editor-{editor['id']}-{editor['revision']}")
+
+
+def _clear_node_editor_state(key):
+    st.session_state.pop(key + "-filter-rows", None)
+    st.session_state.pop(key + "-prediction-applied", None)
 
 
 def _filter_observed_candidates(graph, node_id, run_dir):
@@ -733,7 +738,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 st.error(str(exc))
         if action == "reset":
             from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults
-            st.session_state.pop(key + "-filter-rows", None)
+            _clear_node_editor_state(key)
             editor["params"] = node_form_defaults(working["data"]["kind"])
             editor["revision"] += 1
             st.rerun(scope="fragment")

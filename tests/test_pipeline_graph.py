@@ -248,14 +248,13 @@ def test_target_source_materializes_selected_database_structure_without_reimport
     monkeypatch.setattr(target_editor.st, "selectbox", lambda _label, _choices, **_kwargs: "structure-pdl1")
     monkeypatch.setattr(target_editor, "_saved_target_options", lambda *_args: [option])
 
-    class FakeDatabase:
-        def structure_file(self, user, structure_id, *, materialize=False):
-            assert user == {"id": "user-1"}
-            assert structure_id == "structure-pdl1"
-            assert materialize is True
-            return structure_path
+    def structure_file(self, user, structure_id, *, materialize=False):
+        assert user == {"id": "user-1"}
+        assert structure_id == "structure-pdl1"
+        assert materialize is True
+        return structure_path
 
-    monkeypatch.setattr(molecular_database, "MolecularDatabase", FakeDatabase)
+    monkeypatch.setattr(molecular_database.MolecularDatabase, "structure_file", structure_file)
 
     source = target_editor.render_target_source(
         key_prefix="target-test", label="Target", owner_id="user-1", allow_cif=True,

@@ -27,6 +27,34 @@ VHH_FRAMEWORK_OPTIONS = {
     str(record["display_name"]): str(record["id"])
     for record in VHH_FRAMEWORKS
 }
+BINDER_TYPES = {"Miniprotein": "miniprotein", "Antibody (scFv)": "scfv", "Nanobody (VHH)": "vhh"}
+
+
+def render_binder_type(value, *, key, label_visibility="visible"):
+    default = next((label for label, kind in BINDER_TYPES.items() if kind == value), "Miniprotein")
+    choice = st.pills("Binder type", list(BINDER_TYPES), default=default, selection_mode="single",
+                      key=key, label_visibility=label_visibility) or "Miniprotein"
+    return BINDER_TYPES[choice]
+
+
+def render_design_count(value, *, key):
+    return st.number_input("Number of designs", min_value=1, max_value=128, value=int(value), step=1, key=key)
+
+
+def render_sampling_options(values, *, key, step_bounds=(10, 300), step_size=10):
+    steps, seed = st.columns(2)
+    minimum, maximum = step_bounds
+    return {
+        "optimization_steps": steps.number_input(
+            "Optimization steps", min_value=minimum, max_value=maximum,
+            value=int(values.get("optimization_steps", 150)), step=step_size,
+            key=key + "-optimization-steps",
+        ),
+        "seed": seed.number_input(
+            "Random seed (0 = random)", min_value=0, max_value=2_147_483_647,
+            value=int(values.get("seed", 0)), step=1, key=key + "-seed",
+        ),
+    }
 
 
 def _sequence_from_text(text: str) -> str:
@@ -86,16 +114,7 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
         st.session_state["esm2bd-hotspots"] = ""
         st.rerun()
 
-    modality_labels = {"Miniprotein": "miniprotein", "Antibody (scFv)": "scfv", "Nanobody (VHH)": "vhh"}
-    modality_label = st.pills(
-        "Binder type",
-        list(modality_labels),
-        selection_mode="single",
-        default="Miniprotein",
-        key="esm2bd-binder-type",
-        label_visibility="collapsed",
-    ) or "Miniprotein"
-    binder_type = modality_labels[modality_label]
+    binder_type = render_binder_type("miniprotein", key="esm2bd-binder-type", label_visibility="collapsed")
     st.caption({
         "miniprotein": "Design a de novo miniprotein binder with a fixed sequence length.",
         "scfv": "Design the six CDR loops on a single-chain VH–VL antibody framework.",
@@ -168,14 +187,10 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
 
     with st.container(key="esm2bd-sampling-card", border=True):
         st.markdown("**Design sampling**")
-        num_designs = int(st.number_input("Number of designs", min_value=1, max_value=128, value=1, step=1, key="esm2bd-num-designs"))
+        num_designs = render_design_count(1, key="esm2bd-num-designs")
 
     with st.expander("Optional settings"):
-        a, b = st.columns(2)
-        with a:
-            optimization_steps = int(st.number_input("Optimization steps", min_value=10, max_value=300, value=150, step=10, key="esm2bd-optimization-steps"))
-        with b:
-            seed = int(st.number_input("Random seed", min_value=0, max_value=2_147_483_647, value=0, step=1, key="esm2bd-seed"))
+        sampling = render_sampling_options({}, key="esm2bd")
     prioritize = st.checkbox("Prioritize in scheduler queue", key="esm2bd-prioritize")
 
     if input_error:
@@ -191,8 +206,7 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
             "binder_length": binder_length,
             "num_designs": num_designs,
             "campaign_name": job_name or "esmfold2-binder-design",
-            "optimization_steps": optimization_steps,
-            "seed": seed,
+            **sampling,
         }
         submit(
             schema,

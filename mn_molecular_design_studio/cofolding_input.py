@@ -421,3 +421,19 @@ def prediction_settings_for(
     if profile.get("terms") and official_terms_accepted:
         return _with_official_terms_accepted(config)
     return config
+
+
+def render_prediction_settings_editor(config, settings, *, key, can_apply):
+    """Use the prediction editor for a draft step without any molecular inputs."""
+    initial = {**default_model(), "cards": [], "settings": settings}
+    model = _get_editor()(
+        initial=initial, default=initial, key=f"{key}-prediction-settings",
+        capabilities={"prediction": config, "boltz": config["boltz"], "settings_only": True, "pipeline_settings": True,
+                      "can_submit": can_apply},
+    )
+    token = model.get("submit_token")
+    token_key = f"{key}-prediction-applied"
+    applied = bool(token and token != st.session_state.get(token_key))
+    if applied:
+        st.session_state[token_key] = token
+    return model.get("settings", {}), applied

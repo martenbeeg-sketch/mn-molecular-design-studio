@@ -9,14 +9,17 @@
     if(profile){const hasSettings=Boolean(cap.prediction);Object.assign(cap,clone(profile));if(!hasSettings)cap.prediction=null;}
   }
   const fields={samples:'Number of Samples',optimization_mode:'Claude-inspired inference optimization',use_yaml:'Use YAML file input',num_recycles:'Number of Recycles',step_scale:'Step Scale',seed_count:'Number of Seeds',seed:'Seed (0 for random)',output_format:'Output Format',boltz_version:'Boltz Version',method:'Method',template_distance_threshold:'Template Distance Threshold',use_potentials:'Use Potentials',use_msa:'Use Multiple Sequence Alignment',max_msa_seqs:'Max MSA Sequences',generate_ipsae:'Generate ipSAE metrics',sampling_steps:'Diffusion Steps',max_parallel_samples:'Parallel Samples',prioritize:'Prioritize in scheduler queue'};
-  const fieldName=path=>(cap.prediction?.fields||[]).find(field=>field.key===path.split('.').at(-1))?.label||fields[path.split('.').at(-1)]||path.split('.').at(-1).replaceAll('_',' ');
+  const fieldName=path=>{
+    const key=path.split('.').at(-1);
+    return (key==='samples'&&cap.prediction?.sample_label)||cap.prediction?.fields.find(field=>field.key===key)?.label||fields[key]||key.replaceAll('_',' ');
+  };
   const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const icon=name=>({trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 10v7m4-7v7"/></svg>',copy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 8h12v13H8zM16 8V3H3v13h5"/></svg>',file:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 2h8l4 4v16H6zM14 2v5h4M12 18v-7m-3 3 3-3 3 3"/></svg>'}[name]);
   const post=(type,fields={})=>parent.postMessage({isStreamlitMessage:true,type,...fields},'*');
   const fit=()=>requestAnimationFrame(()=>{const next=Math.ceil(root.getBoundingClientRect().height+4);if(next!==height){height=next;post('streamlit:setFrameHeight',{height:next});}});
   const notify=(immediate=false)=>{clearTimeout(timer);const send=()=>{const serialized=JSON.stringify(state);if(serialized!==lastSent){lastSent=serialized;post('streamlit:setComponentValue',{value:state});}};if(immediate)send();else timer=setTimeout(send,180);};
   const clone=x=>JSON.parse(JSON.stringify(x));
-  const normalizePrediction=()=>{for(const field of cap.prediction?.fields||[]){const value=state.settings[field.key];if(value==null||value===''&&['int','float'].includes(field.type||'int'))state.settings[field.key]=field.default;}};
+  const normalizePrediction=()=>{for(const field of cap.prediction?.fields||[]){const value=state.settings[field.key];if(value==null||!cap.pipeline_settings&&value===''&&['int','float'].includes(field.type||'int'))state.settings[field.key]=field.default;}};
   const fresh=()=>({id:Date.now()+Math.floor(Math.random()*1000),kind:'protein',value:'',copies:1,modifications:[]});
   const kindOf=card=>card.kind==='ligand'?(card.mode||(cap.ccd?'ccd':'smiles')):card.kind;
   const catalog=()=>{if(state.settings?.use_yaml&&yamlCatalog.length)return yamlCatalog;let rows=[];for(const kind of ['protein','dna','rna','ccd','smiles'])state.cards.forEach((card,index)=>{if(kindOf(card)!==kind)return;for(let copy=0;copy<card.copies;copy++)rows.push({id:ids[rows.length],kind,card:index,value:card.value||''});});return rows.filter(row=>row.id);};
@@ -106,30 +109,33 @@
     return `<section class="restraint" data-restraint-card="${index}" style="${restraintError(row)?'border-color:#ef5555':''}">${handle(index,true)}<div class="toolbar"><select class="restraint-type" aria-label="Restraint type" data-restraint-type="${index}">${[['contact','Contact'],['pocket','Pocket'],['bond','Covalent Bond']].map(([id,label])=>`<option value="${id}" ${kind===id?'selected':''}>${label}</option>`).join('')}</select><span class="spacer"></span><button class="icon" data-action="delete-restraint" data-index="${index}" aria-label="Remove restraint">${icon('trash')}</button></div><p class="restraint-description">${descriptions[kind]}</p>${body}<div class="error" data-restraint-error="${index}">${esc(restraintError(row))}</div></section>`;
   }
   function setting(title,description,content,toggle=false){return `<section class="setting ${toggle?'toggle-setting':''}"><h3 class="setting-title">${title}</h3><p class="setting-description">${description}</p>${content}</section>`;}
+  const sampleControl=(min,max,label='Number of Samples')=>`<label class="samples">${esc(label)} *${control('settings.samples',state.settings.samples,'number',`min="${min}" max="${max}"`)}</label>`;
   const toggle=(key)=>`<input class="toggle" type="checkbox" role="switch" aria-label="${fields[key]||key}" data-path="settings.${key}" ${state.settings[key]?'checked':''}>`;
   function boltzOptions(){
     const s=state.settings;
-    return `<label class="samples">Number of Samples *${control('settings.samples',s.samples,'number','min="1" max="5"')}</label><details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>
-    ${setting('Claude-inspired inference optimization','Choose the optimized inference profile for the local Boltz image.',select('settings.optimization_mode',s.optimization_mode,(cap.modes||[]).map(mode=>[mode,mode==='off'?'None':mode[0].toUpperCase()+mode.slice(1)])))}
-    ${setting('Use YAML file input','Upload a Boltz YAML configuration file instead of filling out the molecule cards. Missing protein MSAs are generated automatically when MSA is enabled.',toggle('use_yaml')+(s.use_yaml?upload('yaml','your yaml file','.yaml,.yml',false)+files('yaml_files',state.yaml_text?[{name:state.yaml_name||'Boltz YAML input'}]:[])+upload('yaml_files','files referenced by the YAML','.a3m,.txt,.pdb,.cif,.mmcif,.ent')+files('yaml_files',state.yaml_files):''),true)}
-    ${setting('Number of Recycles','Number of refinement rounds. Higher values may improve accuracy but take longer.',control('settings.num_recycles',s.num_recycles,'number','min="1" max="100"'))}
-    ${setting('Step Scale','Lower values increase diversity; recommended between 1 and 2.',control('settings.step_scale',s.step_scale,'number','min="0.1" max="3" step="0.1"'))}
-    ${setting('Number of Seeds','Number of prediction runs. Seed 0 chooses a random starting seed.',control('settings.seed_count',s.seed_count,'number','min="1" max="16"'))}
-    ${setting('Seed (0 for random)','Set a nonzero seed for reproducibility. The default, 0, chooses a fresh random seed.',`<div class="seed-controls">${control('settings.seed',s.seed,'number','min="0" max="2147483647"')}<button class="text-action" data-action="randomize">Randomize</button></div>`)}
-    ${setting('Output Format','File format used for predicted structures.',select('settings.output_format',s.output_format,[['pdb','PDB'],['mmcif','mmCIF']]))}
-    ${setting('Boltz Version','Model version installed in the selected Docker image.',select('settings.boltz_version',s.boltz_version,[['2.2.1','2.2.1']]))}
-    ${setting('Method','Experimental method bias for the prediction (optional).',select('settings.method',s.method,['','md','x-ray diffraction','electron microscopy','solution nmr','solid-state nmr','neutron diffraction','theoretical model','afdb','boltz-1','other'].map(value=>[value,value||'None'])))}
-    ${!cap.settings_only?setting('Templates','Upload template CIF or PDB files to guide the structure prediction.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates)):''}
-    ${!cap.settings_only?setting('Template Distance Threshold','Maximum deviation from a template in Å. A value enables template restraints with potentials; leave blank for an unforced template.',control('settings.template_distance_threshold',s.template_distance_threshold,'number','min="0.1" step="0.5"')):''}
-    ${setting('Use Potentials','Apply inference time potentials to improve the physical quality of predicted poses.',toggle('use_potentials'),true)}
-    ${setting('Use Multiple Sequence Alignment','Uses uploaded A3Ms first, then matching A3Ms in the shared reference files; remaining protein chains use the ColabFold server.',toggle('use_msa'),true)}
-    ${!cap.settings_only?setting('Custom A3M Files','Upload custom A3M alignments and assign each file to its protein chain. MSA generation is skipped for those chains.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):''}
-    ${setting('Max MSA Sequences','Limit the sequences used for each MSA. Leave blank to use the engine default (8192).',control('settings.max_msa_seqs',s.max_msa_seqs,'number','min="1" max="8192"'))}
-    ${setting('Generate ipSAE metrics','Calculate ipSAE for protein–protein interfaces after structure prediction.',toggle('generate_ipsae'),true)}
-    ${setting('Diffusion Steps','Number of diffusion sampling steps.',control('settings.sampling_steps',s.sampling_steps,'number','min="1" max="1000"'))}
-    ${setting('Parallel Samples','Maximum samples evaluated concurrently. Lower values reduce GPU memory use.',control('settings.max_parallel_samples',s.max_parallel_samples,'number','min="1" max="5"'))}
-    ${setting('Prioritize in scheduler queue','Move this job ahead of normal queued work when resources are available.',toggle('prioritize'),true)}
-    </details>`;
+    const config=cap.pipeline_settings?cap.prediction:null;
+    const options=[
+      ["optimization_mode",setting('Claude-inspired inference optimization','Choose the optimized inference profile for the local Boltz image.',select('settings.optimization_mode',s.optimization_mode,(cap.modes||[]).map(mode=>[mode,mode==='off'?'None':mode[0].toUpperCase()+mode.slice(1)])))],
+      ["use_yaml",setting('Use YAML file input','Upload a Boltz YAML configuration file instead of filling out the molecule cards. Missing protein MSAs are generated automatically when MSA is enabled.',toggle('use_yaml')+(s.use_yaml?upload('yaml','your yaml file','.yaml,.yml',false)+files('yaml_files',state.yaml_text?[{name:state.yaml_name||'Boltz YAML input'}]:[])+upload('yaml_files','files referenced by the YAML','.a3m,.txt,.pdb,.cif,.mmcif,.ent')+files('yaml_files',state.yaml_files):''),true)],
+      ["num_recycles",setting('Number of Recycles','Number of refinement rounds. Higher values may improve accuracy but take longer.',control('settings.num_recycles',s.num_recycles,'number','min="1" max="100"'))],
+      ["step_scale",setting('Step Scale','Lower values increase diversity; recommended between 1 and 2.',control('settings.step_scale',s.step_scale,'number','min="0.1" max="3" step="0.1"'))],
+      ["seed_count",setting('Number of Seeds','Number of prediction runs. Seed 0 chooses a random starting seed.',control('settings.seed_count',s.seed_count,'number','min="1" max="16"'))],
+      ["seed",setting('Seed (0 for random)','Set a nonzero seed for reproducibility. The default, 0, chooses a fresh random seed.',`<div class="seed-controls">${control('settings.seed',s.seed,'number','min="0" max="2147483647"')}<button class="text-action" data-action="randomize">Randomize</button></div>`)],
+      ["output_format",setting('Output Format','File format used for predicted structures.',select('settings.output_format',s.output_format,[['pdb','PDB'],['mmcif','mmCIF']]))],
+      ["boltz_version",setting('Boltz Version','Model version installed in the selected Docker image.',select('settings.boltz_version',s.boltz_version,[['2.2.1','2.2.1']]))],
+      ["method",setting('Method','Experimental method bias for the prediction (optional).',select('settings.method',s.method,['','md','x-ray diffraction','electron microscopy','solution nmr','solid-state nmr','neutron diffraction','theoretical model','afdb','boltz-1','other'].map(value=>[value,value||'None'])))],
+      ["templates",!cap.settings_only?setting('Templates','Upload template CIF or PDB files to guide the structure prediction.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates)):''],
+      ["template_distance_threshold",!cap.settings_only?setting('Template Distance Threshold','Maximum deviation from a template in Å. A value enables template restraints with potentials; leave blank for an unforced template.',control('settings.template_distance_threshold',s.template_distance_threshold,'number','min="0.1" step="0.5"')):''],
+      ["use_potentials",setting('Use Potentials','Apply inference time potentials to improve the physical quality of predicted poses.',toggle('use_potentials'),true)],
+      ["use_msa",setting('Use Multiple Sequence Alignment',esc(config?.fields.find(field=>field.key==='use_msa')?.help||'Uses uploaded A3Ms first, then matching A3Ms in the shared reference files; remaining protein chains use the ColabFold server.'),toggle('use_msa'),true)],
+      ["msa_files",!cap.settings_only?setting('Custom A3M Files','Upload custom A3M alignments and assign each file to its protein chain. MSA generation is skipped for those chains.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):''],
+      ["max_msa_seqs",setting('Max MSA Sequences','Limit the sequences used for each MSA. Leave blank to use the engine default (8192).',control('settings.max_msa_seqs',s.max_msa_seqs,'number','min="1" max="8192"'))],
+      ["generate_ipsae",setting('Generate ipSAE metrics','Calculate ipSAE for protein–protein interfaces after structure prediction.',toggle('generate_ipsae'),true)],
+      ["sampling_steps",setting('Diffusion Steps','Number of diffusion sampling steps.',control('settings.sampling_steps',s.sampling_steps,'number','min="1" max="1000"'))],
+      ["max_parallel_samples",setting('Parallel Samples','Maximum samples evaluated concurrently. Lower values reduce GPU memory use.',control('settings.max_parallel_samples',s.max_parallel_samples,'number','min="1" max="5"'))],
+      ["prioritize",setting('Prioritize in scheduler queue','Move this job ahead of normal queued work when resources are available.',toggle('prioritize'),true)],
+    ].filter(([key])=>!config||config.fields.some(field=>field.key===key)).map(([,html])=>html).join('');
+    return `${sampleControl(config?.sample_min??1,config?.sample_max??5,config?.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}</details>`;
   }
   function restraintError(row){
     const kind=Object.keys(row)[0],d=row[kind],known=new Set(catalog().map(chain=>chain.id));
@@ -137,9 +143,11 @@
     for(const key of kind==='contact'?['token1','token2']:['atom1','atom2']){const endpoint=d[key];if(!known.has(endpoint[0]))return 'Choose a chain for each endpoint.';if(!String(endpoint[1]).trim())return `Chain ${endpoint[0]} is missing a residue/atom.`;if(kind==='bond'&&!String(endpoint[2]).trim())return `Chain ${endpoint[0]} is missing an atom name.`;}
     return '';
   }
+  const minimumSamples=()=>cap.prediction.sample_min_modes?.[state.settings.optimization_mode]??cap.prediction.sample_min??1;
+  const validationMessage=()=>error()||(!cap.can_submit&&!cap.pipeline_settings?'Select a project to submit.':'');
   function predictionOptions(){
     const config=cap.prediction,s=state.settings;
-    const min=config.sample_min_modes?.[s.optimization_mode]||1;
+    const min=minimumSamples();
     const max=config.sample_max||5;
     const renderField=field=>{
       const path=`settings.${field.key}`,value=s[field.key]??field.default;
@@ -147,7 +155,7 @@
       if(field.type==='bool')input=`<input class="toggle" type="checkbox" role="switch" aria-label="${esc(field.label)}" data-path="${path}" ${value?'checked':''}>`;
       else if(field.type==='select')input=select(path,value,field.choices.map(choice=>Array.isArray(choice)?choice:[choice,choice]));
       else if(field.type==='text')input=field.multiline?`<textarea aria-label="${esc(field.label)}" data-path="${path}" rows="5">${esc(value)}</textarea>`:control(path,value,'text');
-      else input=control(path,value,'number',`min="${field.min}" max="${field.max}" step="${field.step||(field.type==='float'?0.1:1)}"`);
+      else input=control(path,value,'number',`min="${field.min??''}" max="${field.max??''}" step="${field.step||(field.type==='float'?0.1:1)}"`);
       return setting(esc(field.label),esc(field.help||''),input,field.type==='bool');
     };
     const fields=config.fields.filter(field=>!field.required&&!field.hidden);
@@ -203,15 +211,22 @@
       return `<div class="localfold-primary-settings">${modelControl}${primaryControls}${variantControl}${bioemuSamples}${alignmentControl}${msaControl}</div>${requiredOptions}<details class="optional" ${state.optional_open?'open':''}><summary>Advanced settings</summary>${outputSamples}${msaFiles}${propagationUpload}${advancedOptions}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>`;
     }
     const options=fields.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!fields.some(field=>field.key==='use_msa')?templates:'');
-    return `<label class="samples">Number of Samples *${control('settings.samples',s.samples,'number',`min="${min}" max="${max}"`)}</label><details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>${config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('')}`;
+    return `${sampleControl(min,max,config.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>${config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('')}`;
   }
   function templateControls(){return setting('Templates','Upload PDB or mmCIF structures. Protein chains are aligned by sequence; select a chain to restrict the template.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates));}
   function error(){
     if(cap.prediction){
-      const s=state.settings,min=cap.prediction.sample_min_modes?.[s.optimization_mode]||1;
+      const s=state.settings,min=minimumSamples();
       const max=cap.prediction.sample_max||5;
       if(!Number.isInteger(Number(s.samples))||s.samples<min||s.samples>max)return `Request between ${min} and ${max} samples for this inference mode.`;
-      for(const field of cap.prediction.fields){const value=s[field.key]??field.default;if(field.required&&!value)return field.key==='accept_helixfold3_terms'?'Review and accept HelixFold3’s published non-commercial weight terms.':'Review and accept AlphaFold3’s published weight terms.';if(!['bool','select','text'].includes(field.type)&&(!Number.isFinite(Number(value))||value===''||Number(value)<field.min||Number(value)>field.max))return `Enter a valid ${field.label.toLowerCase()}.`;}
+      for(const field of cap.prediction.fields){
+        const value=s[field.key]??field.default;
+        if(field.required&&!value)return field.key==='accept_helixfold3_terms'?'Review and accept HelixFold3’s published non-commercial weight terms.':'Review and accept AlphaFold3’s published weight terms.';
+        if(['bool','select','text'].includes(field.type))continue;
+        const number=Number(value);
+        if(!Number.isFinite(number)||value===''||(field.min!=null&&number<field.min)||(field.max!=null&&number>field.max)
+          ||(cap.pipeline_settings&&field.type==='int'&&!Number.isInteger(number)))return `Enter a valid ${field.label.toLowerCase()}.`;
+      }
     }
     if(cap.settings_only)return '';
     if(state.settings?.use_yaml){if(!state.yaml_text?.trim())return 'Upload a Boltz YAML file.';if(yamlError)return yamlError;if(hasLigand()&&!state.compound_name?.trim())return 'Enter a compound name for this ligand complex.';return '';}
@@ -226,6 +241,7 @@
   }
   function render(){
     if(!state)return;
+    if(cap.pipeline_settings)root.setAttribute('aria-label','Prediction settings');
     let html='';
     if(cap.examples){const examples=[['7QF4','7QF4 - MiniSOG monomer'],['8JYR','8JYR - Antibody complex']];if(cap.ligand_examples)examples.push(['ligand',`Protein-Ligand Complex${cap.affinity?' + Affinity':''}`]);html=`<div class="caption">EXAMPLES</div><div class="examples">${examples.map(([name,label])=>`<button data-action="example" data-name="${name}">${label}</button>`).join('')}</div>`;}
     if(state.settings.use_yaml&&cap.boltz)html+=`<div class="yaml-notice">YAML input is enabled. ${state.yaml_text?`Using ${esc(state.yaml_name||'uploaded Boltz YAML')}.`:'Upload your file under Optional settings.'}</div>`+(hasLigand()?compoundIdentity():'');
@@ -238,7 +254,7 @@
       if(cap.affinity_control&&ligands.length)html+=`<div class="affinity">${check('settings.predict_affinity',state.settings.predict_affinity,'Predict affinity (small molecule ligand)')}${state.settings.predict_affinity?`<label>Binder chain <select data-path="settings.affinity_binder">${chainOptions(state.settings.affinity_binder,row=>['ccd','smiles'].includes(row.kind))}</select></label>`:''}</div>`;
     }
     if(!cap.boltz&&!cap.prediction&&(cap.templates||cap.msa))html+=`<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${cap.templates?templateControls():''}${cap.msa?setting('Custom A3M Files','Assign an alignment to its protein chain.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):''}</details>`;
-    if(cap.boltz||cap.prediction)html+=(cap.boltz?boltzOptions():predictionOptions())+`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>Submit</button><div class="validation">${esc(error()||(!cap.can_submit?'Select a project to submit.':''))}</div></div>`;
+    if(cap.boltz||cap.prediction)html+=(cap.boltz?boltzOptions():predictionOptions())+`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${cap.pipeline_settings?'Apply to pipeline':'Submit'}</button><div class="validation">${esc(validationMessage())}</div></div>`;
     root.innerHTML=html;
     root.querySelector('.optional')?.addEventListener('toggle',event=>{state.optional_open=event.target.open;notify();fit();});
     root.querySelectorAll('[data-sequence]').forEach(input=>input.addEventListener('blur',event=>{const card=state.cards[Number(input.dataset.sequence)];card.value=card.value.replace(/\s/g,'').toUpperCase();card.editing=false;notify();if(!cap.localfold&&!card.plain&&!root.contains(event.relatedTarget))render();}));
@@ -257,6 +273,11 @@
     if(!path&&node.dataset.localfoldMsa===undefined)return;
     let value=node.type==='checkbox'?node.checked:node.value;
     if(node.type==='number')value=node.value===''?'':Number(node.value);
+    if(cap.pipeline_settings&&node.tagName==='SELECT'){
+      const field=cap.prediction.fields.find(field=>path===`settings.${field.key}`);
+      const selected=field?.choices.find(([id])=>String(id)===value);
+      if(selected)value=selected[0];
+    }
     if(cap.localfold&&['settings.af2_num_models','settings.num_recycles','settings.num_sampling_steps','settings.samples'].includes(path))value=Number(value);
     if(cap.localfold&&/cards\.\d+\.(?:code|(?:atom[12]|token[12])\.2)$/.test(path))value=String(value).trim().toUpperCase();
     if(path.endsWith('.copies'))value=Math.max(1,Math.min(52,Number(value)||1));
@@ -304,7 +325,7 @@
     const match=path.match(/^restraints\.(\d+)\.pocket\./);if(match)updatePocket(Number(match[1]));
     root.querySelectorAll('[data-restraint-card]').forEach(section=>{const index=Number(section.dataset.restraintCard),message=restraintError(state.restraints[index]);section.style.borderColor=message?'#ef5555':'';section.querySelector('[data-restraint-error]').textContent=message;});
     const validation=root.querySelector('.validation'),submit=root.querySelector('.submit');
-    if(validation)validation.textContent=error()||(!cap.can_submit?'Select a project to submit.':'');if(submit)submit.disabled=Boolean(error()||!cap.can_submit);
+    if(validation)validation.textContent=validationMessage();if(submit)submit.disabled=Boolean(error()||!cap.can_submit);
     notify();
   }
   root.addEventListener('input',event=>{if(event.target.tagName!=='SELECT')updateInput(event.target);});
@@ -370,7 +391,7 @@
     }
     render();if(state.message){const p=document.createElement('p');p.className='error';p.textContent=state.message;root.append(p);state.message='';fit();}notify(true);
   }
-  window.addEventListener('message',event=>{if(event.data.type!=='streamlit:render')return;const signature=JSON.stringify(event.data.args.capabilities),capabilitiesChanged=serverCapSignature!==signature;serverCapSignature=signature;cap=clone(event.data.args.capabilities);if(state)applyLocalfoldProfile();previews=event.data.args.previews||{};const changed=JSON.stringify(yamlCatalog)!==JSON.stringify(event.data.args.yaml_chains||[]);yamlCatalog=event.data.args.yaml_chains||[];yamlError=event.data.args.yaml_error||'';if(!state){state=clone(event.data.args.initial);state.settings||={};state.templates||=[];state.msa_files||=[];state.yaml_files||=[];state.compound_name||='';state.compound_id||='';applyLocalfoldProfile();normalizePrediction();render();}else {state.compound_name||='';state.compound_id||='';if(changed||capabilitiesChanged){applyLocalfoldProfile();normalizePrediction();render();return;}const submit=root.querySelector('.submit'),validation=root.querySelector('.validation');if(submit)submit.disabled=Boolean(error()||!cap.can_submit);if(validation)validation.textContent=error()||(!cap.can_submit?'Select a project to submit.':'');root.querySelectorAll('[data-preview-slot]').forEach(slot=>{const source=previews[slot.dataset.previewSlot];slot.innerHTML=source?`<img class="ligand-preview" alt="Ligand chemical structure" src="${esc(source)}">`:'';});fit();}});
+  window.addEventListener('message',event=>{if(event.data.type!=='streamlit:render')return;const signature=JSON.stringify(event.data.args.capabilities),capabilitiesChanged=serverCapSignature!==signature;serverCapSignature=signature;cap=clone(event.data.args.capabilities);if(state)applyLocalfoldProfile();previews=event.data.args.previews||{};const changed=JSON.stringify(yamlCatalog)!==JSON.stringify(event.data.args.yaml_chains||[]);yamlCatalog=event.data.args.yaml_chains||[];yamlError=event.data.args.yaml_error||'';if(!state){state=clone(event.data.args.initial);state.settings||={};state.templates||=[];state.msa_files||=[];state.yaml_files||=[];state.compound_name||='';state.compound_id||='';applyLocalfoldProfile();normalizePrediction();render();}else {state.compound_name||='';state.compound_id||='';if(changed||capabilitiesChanged){applyLocalfoldProfile();normalizePrediction();render();return;}const submit=root.querySelector('.submit'),validation=root.querySelector('.validation');if(submit)submit.disabled=Boolean(error()||!cap.can_submit);if(validation)validation.textContent=validationMessage();root.querySelectorAll('[data-preview-slot]').forEach(slot=>{const source=previews[slot.dataset.previewSlot];slot.innerHTML=source?`<img class="ligand-preview" alt="Ligand chemical structure" src="${esc(source)}">`:'';});fit();}});
   new ResizeObserver(fit).observe(root);
   post('streamlit:componentReady',{apiVersion:1});
 })();
