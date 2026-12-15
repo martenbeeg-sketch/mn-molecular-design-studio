@@ -361,7 +361,11 @@ def classify_pose(receptor_path, ligand_path):
     from rdkit import Chem
 
     structure = gemmi.read_structure(str(receptor_path))
-    molecule = Chem.MolFromMolFile(str(ligand_path), removeHs=False)
+    if Path(ligand_path).suffix.lower() == ".sdf":
+        poses = Chem.SDMolSupplier(str(ligand_path), removeHs=False)
+        molecule = poses[0] if len(poses) == 1 else None
+    else:
+        molecule = Chem.MolFromMolFile(str(ligand_path), removeHs=False)
     if not structure or molecule is None or molecule.GetNumConformers() != 1:
         raise ValueError("The selected protein and ligand coordinates could not be read.")
     atoms, xyz, protein, ligand, waters = [], [], [], [], []
@@ -372,7 +376,7 @@ def classify_pose(receptor_path, ligand_path):
             is_water = residue.is_water()
             if not is_water and not gemmi.find_tabulated_residue(name).is_amino_acid():
                 continue
-            label = f"{chain.name.strip()}:{residue.seqid}:{residue.name}"
+            label = f"{chain.name.strip() or '_'}:{residue.seqid}:{residue.name}"
             positions = {}
             hydrogens = []
             for atom in residue.first_conformer():

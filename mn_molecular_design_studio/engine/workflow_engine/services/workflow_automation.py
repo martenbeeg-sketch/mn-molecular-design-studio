@@ -1223,9 +1223,15 @@ def _prepare_selection(spec, payload, request_path):
                 requested_cpu = 1 if parameters.get("selected_structure_path") else default_cpu_workers(spec.workflow_id)
             worker_requests.append(requested_cpu)
         _apply_resource_parameters(spec, function, parameters, cpu_cores=requested_cpu, gpu_device=gpu)
+        if spec.workflow_id == "ligand.md.analysis":
+            from mn_molecular_design_studio.md_pipeline import md_analysis_cpu_cores
+
+            parameters["cpu_cores"] = md_analysis_cpu_cores(parameters.get("cpu_cores"))
         _validate_workflow_inputs(spec, parameters)
         normalized.append(parameters)
-    if worker_requests:
+    if spec.workflow_id == "ligand.md.analysis":
+        cpu = max(parameters["cpu_cores"] for parameters in normalized)
+    elif worker_requests:
         cpu = max(worker_requests)
     merged = coalesce_prediction_parameters(spec.workflow_id, normalized)
     if merged is not None:

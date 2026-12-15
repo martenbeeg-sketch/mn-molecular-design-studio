@@ -52,8 +52,15 @@ export type StructureVisualization = {
     transform_matrix?: number[][] | null;
     pocket_atoms?: number[] | null;
     focus_atoms?: number[] | null;
+    interaction_focus?: {
+        atoms: number[];
+        direction?: [number, number, number];
+        up?: [number, number, number];
+        revision: number;
+    } | null;
     interaction_distances?: {
-        atoms: [number, number];
+        atoms: number[];
+        centers?: [[number, number, number], [number, number, number]];
         color: string;
         label: string;
         selected: boolean;

@@ -146,6 +146,7 @@ class StructureVisualization:
     pocket_atoms: list[int] | None = None
     focus_atoms: list[int] | None = None
     interaction_distances: list[dict] | None = None
+    interaction_focus: dict | None = None
 
     def __post_init__(self):
         if self.transform_matrix is not None:

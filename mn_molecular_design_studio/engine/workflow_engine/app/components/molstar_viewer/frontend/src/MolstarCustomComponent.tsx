@@ -11,12 +11,14 @@ import { Script } from "molstar/lib/mol-script/script";
 import { Bundle } from "molstar/lib/mol-model/structure/structure/element/bundle";
 import { Color } from "molstar/lib/mol-util/color";
 import { StructureSelection, Structure, StructureProperties, Unit } from "molstar/lib/mol-model/structure";
+import { Loci } from "molstar/lib/mol-model/loci";
 import { DefaultSelectLociBindings, SelectLoci } from "molstar/lib/mol-plugin/behavior/dynamic/representation";
 import { Binding } from "molstar/lib/mol-util/binding";
 import { ButtonsType, ModifiersKeys } from "molstar/lib/mol-util/input/input-observer";
 import { PluginConfig } from "molstar/lib/mol-plugin/config";
 import { PluginCommands } from "molstar/lib/mol-plugin/commands";
 import { parseResidueSelections } from "./residueSelection";
+import { ChargedGroupDistance3D } from "./groupDistance";
 import { createStructureRepresentationParams } from "molstar/lib/mol-plugin-state/helpers/structure-representation-params";
 import { StructureElement } from "molstar/lib/mol-model/structure";
 import { PLDDTConfidenceColorThemeProvider } from "molstar/lib/extensions/model-archive/quality-assessment/color/plddt";
@@ -61,6 +63,7 @@ const DOCKING_BOX_PROVIDER_REF = "mnpd-vina-docking-box-provider";
 
 function MolstarCustomComponent(props: Props) {
   const interactionRefs = React.useRef<string[][]>([]);
+  const [structureLoad, setStructureLoad] = React.useState(0);
 
   const applySequenceHighlights = () => {
     const wrapper = document.getElementById(props.divName);
@@ -134,6 +137,9 @@ function MolstarCustomComponent(props: Props) {
     // Add a possibility to color by pLDDT
     plugin.representation.structure.themes.colorThemeRegistry.add(PLDDTConfidenceColorThemeProvider);
     if (props.minimalViewer) plugin.canvas3d?.setProps({ renderer: { backgroundColor: Color(0xffffff) } });
+    if (props.structures.some(structure => structure.interaction_distances != null)) {
+      plugin.canvas3d?.setProps({ cameraFog: { name: 'off', params: {} }, cameraClipping: { far: false } });
+    }
 
     // Turn on selection mode if requested
     if (props.pickResidue) {
@@ -195,6 +201,7 @@ function MolstarCustomComponent(props: Props) {
     innerProps.loadingPlugin = false;
     await loadData(props.structures);
     prevStructuresRef.current = props.structures;
+    setStructureLoad(load => load + 1);
     const box = props.structures[0]?.docking_box;
     if (props.minimalViewer && box) {
       plugin.managers.camera.focusSphere(Sphere3D.create(Vec3.create(...box.center), Math.max(35, Math.max(...box.size) * 1.8)), { durationMs: 0, extraRadius: 0 });
@@ -348,6 +355,7 @@ function MolstarCustomComponent(props: Props) {
         }
         await addInteractionPocket(structToLoad, i);
         await setInteractionDistances(structToLoad.interaction_distances, i);
+        if (structToLoad.interaction_focus) focusInteraction(structToLoad, i);
       }
     } finally {
       innerProps.loadingPdb = false;
@@ -783,19 +791,43 @@ function MolstarCustomComponent(props: Props) {
     }
     interactionRefs.current[index] = [];
     for (const distance of distances || []) {
+      const customText = distance.selected ? distance.label : ' ';
+      const visualParams = {
+        linesColor: Color.fromHexStyle(distance.color),
+        dashLength: distance.dash_length,
+        sizeFactor: distance.selected ? 1.8 : 1,
+      };
+      if (distance.centers) {
+        const [protein, ligand] = distance.centers;
+        const added = await plugin.build().to(innerProps.structures[index]).apply(ChargedGroupDistance3D, {
+          centers: [Vec3.create(...protein), Vec3.create(...ligand)], customText, offsetY: 0.6, ...visualParams,
+        }).commit();
+        interactionRefs.current[index].push(added.ref);
+        continue;
+      }
       const loci = distance.atoms.map(serial =>
         StructureSelection.toLociWithSourceUnits(getAtomSelection(plugin, [serial], undefined, index)));
-      if (loci.some(locus => StructureElement.Loci.size(locus) !== 1)) continue;
-      const added = await plugin.managers.structure.measurement.addDistance(loci[0], loci[1], {
-        customText: distance.selected ? distance.label : ' ',
-        visualParams: {
-          linesColor: Color.fromHexStyle(distance.color),
-          dashLength: distance.dash_length,
-          sizeFactor: distance.selected ? 1.8 : 1,
-          scaleByRadius: false,
-        },
-      });
+      if (loci.length !== 2 || loci.some(locus => StructureElement.Loci.size(locus) !== 1)) continue;
+      const added = await plugin.managers.structure.measurement.addDistance(loci[0], loci[1], { customText, visualParams });
       if (added) interactionRefs.current[index].push(added.selection.ref);
+    }
+  };
+
+  const focusInteraction = (structure: StructureVisualization, index: number) => {
+    const plugin = innerProps.plugin;
+    const canvas = plugin?.canvas3d;
+    const selection = structure.interaction_focus;
+    const atoms = selection?.atoms ?? structure.focus_atoms;
+    if (!plugin || !canvas || !atoms?.length) return;
+    const loci = StructureSelection.toLociWithSourceUnits(getAtomSelection(plugin, atoms, undefined, index));
+    if (selection?.direction && selection.up) {
+      const sphere = Loci.getBoundingSphere(loci);
+      if (!sphere) return;
+      const snapshot = canvas.camera.getInvariantFocus(sphere.center, Math.max(4.5, sphere.radius + 3.2),
+        Vec3.create(...selection.up), Vec3.create(...selection.direction));
+      canvas.requestCameraReset({ durationMs: 350, snapshot });
+    } else {
+      plugin.managers.camera.focusLoci(loci, { minRadius: selection ? 6 : 9, extraRadius: 4, durationMs: 350 });
     }
   };
 
@@ -871,9 +903,9 @@ function MolstarCustomComponent(props: Props) {
   const prevStructuresRef = React.useRef<Partial<StructureVisualization>[]>([]);
   useEffect(() => {
     const plugin = innerProps.plugin;
-    if (!plugin || innerProps.loadingPdb) return;
+    if (!plugin || innerProps.loadingPdb || prevStructuresRef.current === props.structures) return;
     const stripSelections = (structures: StructureVisualization[]) =>
-      structures.map(({ highlighted_selections, docking_box, interaction_distances, ...rest }) => rest as Partial<StructureVisualization>);
+      structures.map(({ highlighted_selections, docking_box, interaction_distances, interaction_focus, ...rest }) => rest as Partial<StructureVisualization>);
 
     const prevStripped = JSON.stringify(stripSelections(prevStructuresRef.current as StructureVisualization[]));
     const currStripped = JSON.stringify(stripSelections(props.structures));
@@ -883,6 +915,7 @@ function MolstarCustomComponent(props: Props) {
       if (prevStripped !== currStripped) {
         await removeLoadedData();
         await loadData(props.structures);
+        setStructureLoad(load => load + 1);
       } else {
         const oldBoxes = JSON.stringify(previous.map(s => s.docking_box));
         const newBoxes = JSON.stringify(props.structures.map(s => s.docking_box));
@@ -900,9 +933,13 @@ function MolstarCustomComponent(props: Props) {
           props.structures.forEach((s, idx) => addSelections(s.highlighted_selections, idx));
         }
         for (let index = 0; index < props.structures.length; index++) {
-          const distances = props.structures[index].interaction_distances;
+          const structure = props.structures[index];
+          const distances = structure.interaction_distances;
           if (JSON.stringify(previous[index]?.interaction_distances) !== JSON.stringify(distances)) {
             await setInteractionDistances(distances, index);
+          }
+          if (JSON.stringify(previous[index]?.interaction_focus) !== JSON.stringify(structure.interaction_focus)) {
+            focusInteraction(structure, index);
           }
         }
       }
@@ -911,7 +948,7 @@ function MolstarCustomComponent(props: Props) {
     void run();
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.structures]);
+  }, [props.structures, structureLoad]);
 
   // force reload of the component data if forceReload changed to true
   useEffect(() => {

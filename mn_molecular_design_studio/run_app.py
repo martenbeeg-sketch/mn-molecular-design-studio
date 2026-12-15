@@ -4930,9 +4930,11 @@ def _render_docking_pose_preview(
         if pose_path.stat().st_size > 50 * 1024 * 1024:
             st.info("This pose is over 50 MB; download it from the Files tab to inspect it locally.")
             return
-        pose_text = pose_path.read_text(encoding="utf-8", errors="replace")
+        pose_bytes = pose_path.read_bytes()
+        pose_text = pose_bytes.decode("utf-8", errors="replace")
         receptor_path = _docking_receptor_file(run_dir, artifact_paths)
-        receptor_text = receptor_path.read_text(encoding="utf-8", errors="replace") if receptor_path else None
+        receptor_bytes = receptor_path.read_bytes() if receptor_path else None
+        receptor_text = receptor_bytes.decode("utf-8", errors="replace") if receptor_bytes is not None else None
         structures = docking_results.pose_visualizations(
             pose_text,
             pose_path.name,
@@ -4951,6 +4953,14 @@ def _render_docking_pose_preview(
         st.caption(
             f"Pose: `{pose_path.name}` · "
             + (f"receptor: `{receptor_path.name}`" if receptor_path else "protein and docked ligand from the pose file")
+        )
+        from mn_molecular_design_studio.selected_pose_interactions_ui import render_docking_interactions
+
+        render_docking_interactions(
+            pose_path.name, pose_bytes, receptor_path.name if receptor_path else "", receptor_bytes,
+            str(pose_row.get("compound_id") or pose_row.get("compound") or "").strip(),
+            lambda: ligand_compounds.load_compound_set(run_dir / "artifacts/input/compound_set.json"),
+            key=f"docking-interactions-{run_id}-{selected}",
         )
     except (OSError, ValueError) as exc:
         st.warning(f"Could not load this docked complex: {exc}")
@@ -6662,6 +6672,12 @@ def _render_cofolding_prediction_results(
                 mime="chemical/x-pdb" if structure_path.suffix.casefold() in {".pdb", ".ent"} else "chemical/x-mmcif",
                 key=f"cofolding-structure-download-{run_id}-{candidate.get('candidate_id') or selected_index}",
                 on_click="ignore",
+            )
+            from mn_molecular_design_studio.selected_pose_interactions_ui import render_cofolding_interactions
+
+            render_cofolding_interactions(
+                structure_path.name, structure_path.read_bytes, candidate,
+                key=f"cofolding-interactions-{run_id}-{selected_index}-{structure_path.name}",
             )
 
         candidate_keys = {

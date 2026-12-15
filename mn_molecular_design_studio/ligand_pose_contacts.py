@@ -40,6 +40,13 @@ class PoseAtom:
 
 
 @dataclass(frozen=True)
+class ChargedGroups:
+    protein_atoms: tuple[PoseAtom, ...]
+    ligand_atoms: tuple[PoseAtom, ...]
+    centers: tuple[tuple[float, float, float], tuple[float, float, float]]
+
+
+@dataclass(frozen=True)
 class PoseContact:
     kind: str
     label: str
@@ -50,6 +57,7 @@ class PoseContact:
     evidence: str
     endpoints: tuple[int, int] | None = None
     protein_region: str = "unassigned"
+    groups: ChargedGroups | None = None
 
 
 def pose_atoms(pdb):
@@ -116,6 +124,37 @@ def _plip_atom_ids(kind, fields):
         return None
 
 
+def _plip_charged_group(fields, ids_key, center_key, atoms):
+    ids, center = fields.get(ids_key), fields.get(center_key)
+    if not isinstance(ids, list) or not ids or not isinstance(center, dict):
+        return None
+    try:
+        members = tuple(atoms[int(serial)] for serial in ids)
+        point = tuple(float(center[axis]) for axis in "xyz")
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    centroid = tuple(sum(coordinates) / len(members) for coordinates in zip(*(atom.position for atom in members)))
+    if len(set(members)) != len(members) or not all(math.isfinite(value) for value in point):
+        return None
+    if math.dist(centroid, point) > 0.06:
+        return None
+    return members, point
+
+
+def _plip_salt_bridge(fields, atoms, residue, distance):
+    protein = _plip_charged_group(fields, "prot_idx_list", "protcoo", atoms)
+    ligand = _plip_charged_group(fields, "lig_idx_list", "ligcoo", atoms)
+    if not protein or not ligand or distance is None:
+        return None
+    protein_atoms, protein_center = protein
+    ligand_atoms, ligand_center = ligand
+    if (any(atom.ligand or atom.residue != residue for atom in protein_atoms)
+            or any(not atom.ligand for atom in ligand_atoms)
+            or abs(math.dist(protein_center, ligand_center) - distance) > 0.06):
+        return None
+    return ChargedGroups(protein_atoms, ligand_atoms, (protein_center, ligand_center))
+
+
 def reported_residue(method, row):
     if method == "native_ligand_interactions":
         return row.get("protein_residue") or ""
@@ -141,8 +180,12 @@ def author_contact_csv(method, data, labels, reference_label, reference_sha256):
     return output.getvalue()
 
 
-def pose_contacts(method, data, atoms, *, limit=20000):
+def pose_contacts(method, data, atoms, *, limit=20000, plip_archive_order=False):
     """Retain group contacts with unknown endpoints and verify atom pairs against the PDB."""
+    # Trajectory PLIP scores consecutive atom IDs in archive order. Map them
+    # back to the original frame serials, where stripping TER can leave gaps.
+    plip_order = dict(enumerate(atoms.values(), start=1)) if method == "plip" else {}
+    plip_atoms = plip_order if plip_archive_order else atoms
     native_names = defaultdict(list)
     ligand_names = defaultdict(list)
     for atom in atoms.values():
@@ -179,14 +222,33 @@ def pose_contacts(method, data, atoms, *, limit=20000):
             reported_sidechain = str(fields.get("sidechain", "")).casefold() if method == "plip" else ""
         if not residue:
             continue
+        if method == "plip" and kind == "salt_bridge":
+            groups = _plip_salt_bridge(fields, plip_atoms, residue, distance)
+            if groups is None and not plip_archive_order:
+                # Archived static poses can have PDB serial gaps that PLIP closes.
+                groups = _plip_salt_bridge(fields, plip_order, residue, distance)
+            regions = {protein_atom_region(atom.name) for atom in groups.protein_atoms} if groups else set()
+            region = next(iter(regions)) if len(regions) == 1 else "unassigned"
+            contacts.append(PoseContact(kind, label, residue, "", "", distance, evidence,
+                                        protein_region=region, groups=groups))
+            continue
         if ids:
-            protein_point, ligand_point = (atoms.get(serial) for serial in ids)
+            protein_point, ligand_point = (plip_atoms.get(serial) for serial in ids)
             if kind == "halogen_bond" and protein_point and protein_point.ligand:
                 protein_point, ligand_point = ligand_point, protein_point
             if (protein_point and ligand_point and not protein_point.ligand and ligand_point.ligand
-                    and protein_point.residue == residue):
+                    and protein_point.residue == residue and (not plip_archive_order or (
+                        distance is not None and abs(math.dist(protein_point.position, ligand_point.position) - distance) <= 0.06
+                    ))):
                 protein, ligand = protein_point.name, ligand_point.name
         left, right = native_names[residue, protein], ligand_names[ligand]
+        if method == "native_ligand_interactions" and row.get("protein_atom_serial") and row.get("ligand_atom_serial"):
+            try:
+                first, second = (atoms.get(int(row[field])) for field in ("protein_atom_serial", "ligand_atom_serial"))
+                left = [first] if first and not first.ligand and (first.residue, first.name) == (residue, protein) else []
+                right = [second] if second and second.ligand and second.name == ligand else []
+            except ValueError:
+                left, right = [], []
         endpoints = None
         # Reported distances for bridges and group contacts are not direct atom-pair distances.
         if len(left) == len(right) == 1 and distance is not None and kind != "water_bridge":
@@ -201,19 +263,40 @@ def pose_contacts(method, data, atoms, *, limit=20000):
     return contacts
 
 
-def contact_diagram_data(contacts):
+def contact_diagram_data(contacts, selected_contact=None):
     """Project reported contacts onto the existing single-pose drawing."""
     residues = {}
-    ordered = sorted(contacts, key=lambda contact: (contact.endpoints is None,
+    ordered = sorted(contacts, key=lambda contact: (contact != selected_contact, not (contact.endpoints or contact.groups),
                     contact.distance if contact.distance is not None else math.inf))
     for contact in ordered:
-        row = residues.setdefault(contact.residue, {"residue": contact.residue, "atom_endpoints": {}, "protein_regions": set()})
+        row = residues.setdefault(contact.residue, {"residue": contact.residue, "atom_endpoints": {},
+                                                    "protein_regions": set(), "pose_links": {}})
         row["protein_regions"].add(contact.protein_region)
         row[INTERACTIONS[contact.kind][1]] = 1.0
-        row["atom_endpoints"].setdefault(contact.kind, {
+        if contact.groups:
+            protein = tuple(atom.name for atom in contact.groups.protein_atoms)
+            ligand = tuple(atom.name for atom in contact.groups.ligand_atoms)
+            row["pose_links"].setdefault((contact.kind, contact.protein_region, protein, ligand), {
+                "protein_group": protein, "ligand_group": ligand, "kind": contact.kind,
+                "protein_region": contact.protein_region, "selected": contact == selected_contact,
+            })
+            continue
+        water_bridge = contact.kind == "water_bridge" and contact.evidence in {"bonded hydrogen", "distance only"}
+        if not (contact.protein_atom and contact.ligand_atom and (contact.endpoints or water_bridge)):
+            continue
+        pair = {
             "ligand_atom": contact.ligand_atom, "protein_atom": contact.protein_atom, "evidence": contact.evidence,
-        })
+            "protein_region": contact.protein_region, "kind": contact.kind, "selected": contact == selected_contact,
+        }
+        # A geometric search can return hundreds of pairs. Show the closest
+        # pair in each region, with priority for the selected pair.
+        key = (contact.kind, contact.protein_region)
+        if contact.kind != "contact":
+            key += (contact.protein_atom, contact.ligand_atom)
+        row["pose_links"].setdefault(key, pair)
+        row["atom_endpoints"].setdefault(contact.kind, pair)
     for row in residues.values():
+        row["pose_links"] = list(row["pose_links"].values())
         row["protein_regions"] = " / ".join(region for region in ("BB", "SC", "Unassigned")
             if ("unassigned" if region == "Unassigned" else region) in row["protein_regions"])
     return {"input_type": "pose", "contacts": {"residues": list(residues.values())}}

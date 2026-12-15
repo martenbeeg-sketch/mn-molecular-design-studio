@@ -299,6 +299,21 @@ def ligand_analysis(item, tool, destination):
     row = next(csv.DictReader(summary.open()), {})
     if row.get("success", "True").lower() == "false" or row.get("input_preparation_error"):
         raise ValueError(row.get("error") or row.get("input_preparation_error") or "The native analysis adapter rejected this pose.")
+    if tool == "plip":
+        if __package__:
+            from ..tools.plip_report import restore_plip_salt_bridges
+        else:
+            from plip_report import restore_plip_salt_bridges
+
+        contacts = destination / "interactions.csv"
+        report_xml = destination / "native" / item["id"] / (item["id"] + ".complex_report.xml")
+        if contacts.is_file():
+            saved = contacts.read_text()
+            restored = restore_plip_salt_bridges(saved, report_xml.read_bytes)
+            if restored != saved:
+                temporary = contacts.with_suffix(".csv.tmp")
+                temporary.write_text(restored)
+                temporary.replace(contacts)
     metrics = {}
     for key, value in row.items():
         if value.lower() in {"true", "false"}:

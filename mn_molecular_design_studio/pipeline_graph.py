@@ -231,8 +231,10 @@ NODE_CATALOG = {
         field("dcd_first_time_ps", "DCD timing override: first frame (ps)", "", kind="text"),
         field("ligand_formal_charges_json", "Ligand formal charges by atom name (optional JSON)", "", kind="text",
               help='For known topology atom identities, enter e.g. {"N1": 1, "O2": -1}. Leave blank to use explicit topology charges.'),
+        field("run_plip", "Run PLIP on the selected dry frames", False, kind="boolean"),
+        field("run_pandamap", "Run PandaMap on the selected dry frames", False, kind="boolean"),
         field("chunk_size", "Frames per chunk", 100, minimum=1, maximum=10000),
-        field("cpu_cores", "CPU threads", 8, minimum=1, maximum=256)]),
+        field("cpu_cores", "CPU worker limit (0 uses Studio settings)", 0, minimum=0, maximum=256)]),
     "results": _spec("results", "Results & comparison", "Results", "Collect candidate structures, measurements and linked runs from connected branches.", accepts=["backbone", "sequence", "prediction", "candidates", "analysis", "md_analysis", "md_trajectory"], output=None, color="#5d7b6c", fields=[
         field("attach_surface_predictions", "Attach surface predictions to the Dataset structure", False, kind="boolean"),
         field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean")]),

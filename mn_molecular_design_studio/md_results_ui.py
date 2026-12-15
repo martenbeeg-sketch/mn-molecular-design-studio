@@ -416,6 +416,128 @@ def render_classified_interactions(st, report, *, pairs_csv="", ligand_pdb="", l
             st.caption(source)
 
 
+def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_prefix, method="native_ligand_interactions"):
+    from mn_molecular_design_studio.engine.workflow_engine.tools.md_contact_frames import frame_pose
+    from mn_molecular_design_studio.ligand_pose_interactions_ui import render_pose_interactions
+
+    frames = summary.get("interaction_frames")
+    if not isinstance(frames, dict):
+        return
+    if frames.get("error"):
+        st.caption(f"Per-frame interaction view unavailable. {frames['error']}")
+        return
+    count, group = frames.get("count"), frames.get("frames_per_chunk")
+    if type(count) is not int or count < 1 or type(group) is not int or group < 1:
+        return
+    if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame"):
+        return
+    index = st.number_input("Analyzed frame", min_value=1, max_value=count, step=1,
+                            key=key_prefix + "-frame-number") - 1
+    directory = frames.get("directory") or ""
+    try:
+        safe_relative_parts(directory)
+        template = _artifact_text(run_root, directory + "/complex.pdb", text_loader=text_loader,
+                                  description="MD interaction-view complex topology")
+        raw = _artifact_text(run_root, f"{directory}/{index // group:06d}.json", text_loader=text_loader,
+                             description="Analyzed trajectory frames")
+        if template is None or raw is None:
+            return
+        frame = json.loads(raw)[index % group]
+        pdb, contacts = frame_pose(template, frame)
+        st.caption(f"Trajectory frame index {frame['source_index']} · {frame['time_ns']:.6g} ns")
+        if method != "native_ligand_interactions":
+            from mn_molecular_design_studio.md_trajectory_interactions import contact_csv
+
+            relative = summary["additional_interaction_methods"][method]["directory"]
+            scored = _artifact_text(run_root, f"{relative}/{index // group:06d}.json", text_loader=text_loader,
+                                    description="Frame interactions")
+            if scored is None:
+                return
+            measured = json.loads(scored)[index % group]
+            if measured["source_index"] != frame["source_index"]:
+                raise ValueError("The method output does not match the selected trajectory frame.")
+            if "error" in measured:
+                st.warning(f"This frame could not be scored. {measured['error']}")
+                return
+            contacts = contact_csv(measured["contacts"])
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+        st.warning(f"The selected trajectory frame is unavailable. {exc}")
+        return
+    labels = frames.get("author_labels")
+    provenance = summary.get("residue_numbering") or {}
+    numbering = {"residues": labels, "reference_label": provenance.get("source_label") or "Saved MD source",
+                 "reference_sha256": provenance.get("target_reference_sha256") or provenance.get("source_coordinate_sha256") or ""
+                 } if labels else None
+    if method == "native_ligand_interactions":
+        st.caption("The contact table includes any water bridges Native recorded. The structure view shows the dry complex.")
+    render_pose_interactions(method, pdb, contacts, numbering=numbering,
+                             smiles=summary.get("ligand_smiles", ""), key=f"{key_prefix}-frame-{method}-{index}",
+                             contact_filter_key=f"{key_prefix}-frame-contact-types-{method}",
+                             plip_archive_order=method == "plip")
+
+
+def _render_additional_trajectory_report(st, summary, method, report, run_root, *, text_loader, key_prefix):
+    from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
+    from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, render_interaction_diagram
+
+    info = summary["additional_interaction_methods"][method]
+    directory = info["directory"]
+    window = report["analysis_window"]
+    st.markdown(f"**{POSE_METHODS[method]} trajectory interactions**")
+    st.caption(f"{window['analyzed_frames']} of {window['requested_frames']} selected frames scored. Occupancy uses scored frames. The input is the dry protein–ligand complex.")
+    if report["failed_frames"]:
+        with st.expander("Frames the method could not score"):
+            st.dataframe(report["failed_frames"], hide_index=True)
+    if not report["methods"]:
+        st.info("No residue interactions were recorded by this method.")
+        return
+    ligand_pdb = summary.get("artifacts", {}).get("selected_ligand_pdb")
+    render_interaction_diagram(st, report, ligand_smiles=summary.get("ligand_smiles", ""),
+        ligand_pdb=(_artifact_text(run_root, ligand_pdb, text_loader=text_loader, description="Selected ligand") or "") if ligand_pdb else "",
+        scope="Selected dry trajectory frames", key_prefix=key_prefix + "-" + method)
+    _render_recorded_occupancies(st, report)
+    series = _csv_rows(_artifact_text(run_root, directory + "/timeseries.csv", text_loader=text_loader,
+                                    description=f"{POSE_METHODS[method]} contact counts over time"))
+    if series:
+        st.markdown("**Classified contacts over time**")
+        st.line_chart([{"Time (ns)": _finite(row.get("time_ns")), **{
+            INTERACTIONS[kind][0]: _finite(row.get(kind)) for kind in report["methods"]}}
+            for row in series], x="Time (ns)")
+
+
+def _trajectory_interaction_reports(st, summary, run_root, *, text_loader):
+    from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
+
+    native = "native_ligand_interactions"
+    available = [native]
+    paths = {native: (summary.get("artifacts") or {}).get("ligand_interactions_json")}
+    additional = summary.get("additional_interaction_methods") or {}
+    for method in ("plip", "pandamap"):
+        info = additional.get(method)
+        if not info:
+            continue
+        if info.get("error"):
+            st.warning(f"{POSE_METHODS[method]} trajectory analysis was unavailable. {info['error']}")
+        else:
+            available.append(method)
+            paths[method] = info["directory"] + "/report.json"
+    reports = {}
+    for method, path in paths.items():
+        if not path:
+            continue
+        try:
+            raw = _artifact_text(run_root, path, text_loader=text_loader,
+                                 description=f"{POSE_METHODS[method]} trajectory occupancy")
+            if raw:
+                report = json.loads(raw)
+                if not isinstance(report, dict):
+                    raise ValueError("The saved report must be a JSON object.")
+                reports[method] = report
+        except (OSError, ValueError) as exc:
+            st.warning(f"{POSE_METHODS[method]} trajectory occupancy is unavailable. {exc}")
+    return available, reports
+
+
 def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path | None = None, text_loader=None, key_prefix="md-results") -> None:
     """Render the standalone MDTraj summary and its small CSV outputs."""
     if summary.get("success") is not True:
@@ -428,6 +550,8 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
     render_result_details(st, {
         "Analysis": summary.get("analysis", "not recorded"),
         "Selected frames": summary.get("selected_frame_count", "not recorded"),
+        **({"Native frame workers": summary["native_frame_execution"]["workers"]}
+           if summary.get("native_frame_execution", {}).get("workers") else {}),
         "Selected time range (ns)": summary.get("selected_time_range_ns", "not recorded"),
         "Trajectory atoms": summary.get("trajectory_atom_count", "not recorded"),
         "Units": units,
@@ -468,31 +592,46 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
             st.caption(str(summary.get("radius_of_gyration_semantics") or "Recorded radius of gyration."))
             st.line_chart(gyration, x="Time (ns)")
     artifacts = summary.get("artifacts") if isinstance(summary.get("artifacts"), dict) else {}
-    classified_report = None
-    if artifacts.get("ligand_interactions_json"):
+    method = "native_ligand_interactions"
+    available, reports = _trajectory_interaction_reports(st, summary, run_root, text_loader=text_loader)
+    if len(reports) > 1:
+        from mn_molecular_design_studio.md_occupancy_ui import render_occupancy_comparison
+
+        render_occupancy_comparison(st, reports, selected_frames=summary.get("selected_frame_count"), key_prefix=key_prefix)
+    if len(available) > 1:
+        from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
+
+        method = st.selectbox("Trajectory interaction method", available, format_func=POSE_METHODS.get,
+                              key=key_prefix + "-trajectory-method")
+    _render_trajectory_frame_view(st, summary, run_root, text_loader=text_loader, key_prefix=key_prefix, method=method)
+    classified_report = reports.get("native_ligand_interactions")
+    if classified_report and method == "native_ligand_interactions":
         try:
             def load_artifact(key):
                 path = artifacts.get(key)
                 return _artifact_text(run_root, path, text_loader=text_loader, description=key) if path else None
 
-            raw = load_artifact("ligand_interactions_json")
-            classified_report = json.loads(raw) if raw else None
-            if classified_report:
-                render_classified_interactions(st, classified_report,
-                    pairs_csv=load_artifact("ligand_atom_pairs_csv") or "",
-                    ligand_pdb=load_artifact("selected_ligand_pdb") or "",
-                    ligand_smiles=summary.get("ligand_smiles", ""),
-                    key_prefix=key_prefix + "-classified-contacts")
-                if timeseries:
-                    columns = {kind + "_residues": kind.replace("_", " ").capitalize()
-                               for kind, method in classified_report["methods"].items() if method and kind != "contact"}
-                    if columns:
-                        st.markdown("**Classified contacts over time**")
-                        st.line_chart([{"Time (ns)": _finite(row.get("time_ns")),
-                            **{label: _finite(row.get(field)) for field, label in columns.items()}}
-                            for row in timeseries], x="Time (ns)")
+            render_classified_interactions(st, classified_report,
+                pairs_csv=load_artifact("ligand_atom_pairs_csv") or "",
+                ligand_pdb=load_artifact("selected_ligand_pdb") or "",
+                ligand_smiles=summary.get("ligand_smiles", ""),
+                key_prefix=key_prefix + "-classified-contacts")
+            if timeseries:
+                columns = {kind + "_residues": kind.replace("_", " ").capitalize()
+                           for kind, description in classified_report["methods"].items() if description and kind != "contact"}
+                if columns:
+                    st.markdown("**Classified contacts over time**")
+                    st.line_chart([{"Time (ns)": _finite(row.get("time_ns")),
+                        **{label: _finite(row.get(field)) for field, label in columns.items()}}
+                        for row in timeseries], x="Time (ns)")
         except (OSError, ValueError, KeyError) as exc:
             st.warning(f"Classified interactions are unavailable: {exc}")
+    if method != "native_ligand_interactions" and method in reports:
+        try:
+            _render_additional_trajectory_report(st, summary, method, reports[method], run_root,
+                                                 text_loader=text_loader, key_prefix=key_prefix)
+        except (OSError, ValueError, KeyError) as exc:
+            st.warning(f"The method's trajectory plots are unavailable. {exc}")
     if artifacts.get("rmsf_csv"):
         rmsf = _csv_rows(_artifact_text(run_root, str(artifacts["rmsf_csv"]), text_loader=text_loader, description="MD RMSF CSV"))
         st.caption(str(summary.get("rmsf_semantics") or "Recorded RMSF."))
@@ -558,6 +697,50 @@ def _endpoint_rows(endpoint: dict[str, Any], manifest_row: dict[str, Any]) -> li
     for label, payload, key in fields:
         row[f"{label} (kcal/mol)"] = _finite(payload.get(key)) if isinstance(payload, dict) else None
     return [row]
+
+
+def _render_mmgbsa_interaction_view(st, endpoint, run_root, *, text_loader=None, key_prefix):
+    view = endpoint.get("interaction_view")
+    if not isinstance(view, dict):
+        return
+    if view.get("error"):
+        st.caption(f"3D ligand interactions unavailable. {view['error']}")
+        return
+    if not view.get("path"):
+        return
+    try:
+        report = _artifact_text(run_root, view["path"], text_loader=text_loader, description="3D ligand interactions")
+    except (OSError, ValueError):
+        st.caption("The saved 3D ligand interaction view is unavailable.")
+        return
+    if report is None:
+        return
+    from html import escape
+    import streamlit.components.v1 as components
+    from mn_molecular_design_studio.pandamap_view import with_interaction_filters
+
+    report = with_interaction_filters(report)
+    frame = view.get("source_frame")
+    label = f"PandaMap · first scored frame (trajectory index {frame})" if isinstance(frame, int) else "PandaMap · first scored frame"
+    st.markdown("**3D ligand interactions**")
+    st.caption(label)
+    # Keep scripts in the report outside the Studio application's origin.
+    csp = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+           'script-src \'unsafe-inline\' https://ajax.googleapis.com https://3dmol.org https://3dmol.csb.pitt.edu; '
+           'style-src \'unsafe-inline\'; img-src data: blob:; worker-src blob:; form-action \'none\'">')
+    if "<head>" in report:
+        report_document = report.replace("<head>", f"<head>{csp}", 1)
+    else:
+        report_document = csp + report
+    viewer = escape(report_document, quote=True)
+    components.html(
+        f'<iframe title="PandaMap ligand interactions" sandbox="allow-scripts allow-downloads" '
+        f'referrerpolicy="no-referrer" style="border:0;width:100%;height:620px" srcdoc="{viewer}"></iframe>',
+        height=630,
+        scrolling=False,
+    )
+    st.download_button("Download interactive HTML", report, "structure_3d.html", "text/html",
+                       key=f"{key_prefix}-interaction-html")
 
 
 def _render_endpoint_details(st, endpoint: dict[str, Any], record: dict[str, Any], production: dict[str, Any] | None = None) -> None:
@@ -675,6 +858,10 @@ def _render_study(st, run_root: Path, study: dict[str, Any], *, json_loader=None
             source_id = str(item.get("source_production_run_id") or "")
             source_production = next((row for row in production if str(row.get("run_id") or "") == source_id), None)
             _render_endpoint_details(st, endpoint_result, item, source_production)
+            _render_mmgbsa_interaction_view(
+                st, _mmgbsa_payload(endpoint_result) or endpoint_result, run_root, text_loader=text_loader,
+                key_prefix=f"{key_prefix}-{study.get('study_id', 'study')}-{item['result_path']}",
+            )
         superseded = [item for item in endpoints if item.get("superseded_by_run_id")]
         if superseded:
             st.info(f"{len(superseded)} endpoint result(s) are marked superseded; their original values remain visible above.")
@@ -746,19 +933,18 @@ def _render_study(st, run_root: Path, study: dict[str, Any], *, json_loader=None
                         st.info("This production result has no recorded structural-dynamics or RMSD fields.")
 
 
-def _render_legacy_result(st, run_root: Path, result: dict[str, Any]) -> None:
+def _render_legacy_result(st, run_root: Path | None, result: dict[str, Any], *, text_loader=None, key_prefix="md-results") -> None:
     """Render direct result JSONs used by non-aggregate MD jobs."""
     candidates = [result]
-    try:
-        md_result_path = run_root / "artifacts" / "md" / "result.json"
-        if md_result_path.resolve(strict=True).is_relative_to(run_root):
-            md_payload = json.loads(md_result_path.read_text(encoding="utf-8"))
+    if run_root is not None:
+        try:
+            md_payload = read_json_artifact(run_root, "artifacts/md/result.json")
             if isinstance(md_payload, dict):
                 candidates.insert(0, md_payload)
-    except (OSError, ValueError, TypeError):
-        pass
+        except (OSError, ValueError, TypeError):
+            pass
     rendered = False
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
         md_result = candidate.get("md_result") if isinstance(candidate.get("md_result"), dict) else {}
         analytics = md_result.get("analytics") if isinstance(md_result.get("analytics"), dict) else {}
         if analytics:
@@ -783,6 +969,8 @@ def _render_legacy_result(st, run_root: Path, result: dict[str, Any]) -> None:
             st.caption(f"Status: {mmgbsa.get('status') or 'unknown'}")
             _render_endpoint_details(st, candidate, {})
             st.dataframe(_endpoint_rows(candidate, {"run_id": candidate.get("run_id"), "status": mmgbsa.get("status")}), use_container_width=True, hide_index=True)
+            _render_mmgbsa_interaction_view(st, mmgbsa, run_root, text_loader=text_loader,
+                                           key_prefix=f"{key_prefix}-{index}")
             rendered = True
     if not rendered:
         st.info("No MD analysis or endpoint values are available in this result.")

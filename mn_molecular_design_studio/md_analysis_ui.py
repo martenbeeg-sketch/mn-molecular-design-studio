@@ -423,7 +423,13 @@ def render_md_analysis_setup(
         }[value],
         key=f"md-analysis-pbc-{selected['option_id']}",
     )
-    cpu_cores = int(st.number_input("CPU threads", min_value=1, max_value=256, value=8, step=1, key="md-analysis-cpu-cores"))
+    cpu_cores = int(st.number_input("CPU worker limit (0 uses Studio settings)", min_value=0, max_value=256,
+                                    value=0, step=1, key="md-analysis-cpu-cores",
+                                    help="Applies to frame analysis on the workstation running the job."))
+    with st.expander("Additional trajectory interaction methods"):
+        st.caption("PLIP and PandaMap score the same selected frames using the dry protein–ligand complex. Native analysis includes its water bridges when available.")
+        run_plip = st.checkbox("Run PLIP", key=f"md-analysis-plip-{selected['option_id']}")
+        run_pandamap = st.checkbox("Run PandaMap", key=f"md-analysis-pandamap-{selected['option_id']}")
     if pbc_mode == "auto":
         st.caption("If the source has a periodic cell but its topology cannot safely unwrap protein/ligand molecules, the workflow fails instead of silently analyzing broken coordinates.")
 
@@ -464,7 +470,9 @@ def render_md_analysis_setup(
                 "contact_cutoff_angstrom": cutoff,
                 "pbc_mode": pbc_mode,
                 "chunk_size": chunk_size,
-                "cpu_cores": cpu_cores,
+                **({"cpu_cores": cpu_cores} if cpu_cores else {}),
+                "run_plip": run_plip,
+                "run_pandamap": run_pandamap,
             }
             submit(schema, workflow_id, parameters, str(project_id), settings, title)
         except (OSError, ValueError, RuntimeError) as exc:

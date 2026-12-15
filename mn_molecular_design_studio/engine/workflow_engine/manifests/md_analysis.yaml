@@ -18,7 +18,9 @@ params:
   dcd_frame_interval_ps: {type: float, default: null}
   dcd_first_time_ps: {type: float, default: null}
   chunk_size: {type: int, default: 100}
-  cpu_cores: {type: int, default: 8}
+  cpu_cores: {type: int, default: null}
+  run_plip: {type: bool, default: false}
+  run_pandamap: {type: bool, default: false}
 outputs:
   analysis_summary: {path: artifacts/md_analysis/summary.json, type: md_analysis_summary}
   timeseries: {path: artifacts/md_analysis/timeseries.csv, type: md_analysis_timeseries_csv}

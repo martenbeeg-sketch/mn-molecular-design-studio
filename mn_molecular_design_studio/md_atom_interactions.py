@@ -49,10 +49,15 @@ def interaction_residues(structural):
             continue
         values = {kind: value for kind, (_, field, _) in INTERACTIONS.items()
             if (value := _occupancy(row.get(field))) is not None}
+        endpoints = row.get("atom_endpoints") if isinstance(row.get("atom_endpoints"), dict) else {}
+        representative = max((kind for kind in values if isinstance(endpoints.get(kind), dict)
+                              and endpoints[kind].get("ligand_atom")), key=values.get, default=None)
+        pair = endpoints.get(representative, {})
         grouped.setdefault(residue, []).append({"residue": residue, "occupancies": values,
-            "ligand_atom": str(row.get("top_ligand_atom") or "").strip(),
-            "atom_endpoints": row.get("atom_endpoints") if isinstance(row.get("atom_endpoints"), dict) else {},
-            "protein_atom": str(row.get("top_protein_atom") or "").strip(),
+            "ligand_atom": str(row.get("top_ligand_atom") or pair.get("ligand_atom") or "").strip(),
+            "atom_endpoints": endpoints,
+            "protein_atom": str(row.get("top_protein_atom") or pair.get("protein_atom") or "").strip(),
+            "pose_links": row.get("pose_links") if isinstance(row.get("pose_links"), list) else None,
             "protein_regions": str(row.get("protein_regions") or "").strip()})
     return [rows[0] for _, rows in sorted(grouped.items()) if all(row == rows[0] for row in rows)]
 
@@ -146,39 +151,78 @@ def _node_positions(rows, drawing):
     from mn_molecular_design_studio.md_interaction_layout import distribute_labels, reduce_crossings
 
     atoms = drawing.atoms if drawing else {}
-    anchors = [(atoms[row["ligand_atom"]][0] - 450, atoms[row["ligand_atom"]][1] - 365)
-        if row["ligand_atom"] in atoms else (0, 0) for row in rows]
+    anchors = []
+    for row in rows:
+        anchor = atoms.get(row["ligand_atom"]) or next((link["position"] for link in row["mapped_links"]), (450, 365))
+        anchors.append((anchor[0] - 450, anchor[1] - 365))
     positions = distribute_labels(anchors, x_radius=350, y_radius=255)
     return reduce_crossings(anchors, positions) + (450, 365)
 
 
+def _diagram_links(row):
+    if row["pose_links"] is not None:
+        return [link for link in row["pose_links"] if link["kind"] in row["occupancies"]]
+    pairs = row["atom_endpoints"]
+    return [{**(pairs.get(kind) or {"ligand_atom": "" if pairs else row["ligand_atom"]}), "kind": kind}
+            for kind in row["occupancies"]]
+
+
+def _ligand_link_atoms(link):
+    if group := link.get("ligand_group"):
+        return group
+    name = link.get("ligand_atom")
+    return (name,) if name else ()
+
+
+def _pose_region_labels(links):
+    pairs = {}
+    for link in links:
+        region = link.get("protein_region")
+        if region in {"BB", "SC"}:
+            pair = "/".join(link["protein_group"]) if link.get("protein_group") else f'{link["protein_atom"]} → {link["ligand_atom"]}'
+            names = pairs.setdefault(region, [])
+            if pair not in names:
+                names.append(pair)
+    return [f"{region} {names[0]}" + (f" +{len(names) - 1}" if len(names) > 1 else "")
+            for region in ("BB", "SC") if (names := pairs.get(region))]
+
+
+def _region_marker(region, x, y, color):
+    style = f'fill="white" stroke="{color}" stroke-width="1.7"'
+    if region == "BB":
+        return f'<rect x="{x - 3.5:.2f}" y="{y - 3.5:.2f}" width="7" height="7" {style}/>'
+    if region == "SC":
+        return f'<circle cx="{x:.2f}" cy="{y:.2f}" r="3.5" {style}/>'
+    return ""
+
+
 def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", ligand_label="Ligand",
                               interaction="all", minimum_occupancy=0.1, residue_limit=12, scope="Selected production segment",
-                              residue_labels=None):
+                              residue_labels=None, focused_residue=""):
     residue_labels = residue_labels or {}
     if interaction != "all" and interaction not in INTERACTIONS:
         raise ValueError("Unknown recorded interaction type.")
     threshold = _occupancy(minimum_occupancy)
     if threshold is None or isinstance(residue_limit, bool) or not isinstance(residue_limit, int) or not 1 <= residue_limit <= 16:
         raise ValueError("Invalid diagram occupancy threshold or residue limit.")
+    pose = structural.get("input_type") == "pose"
     selected = []
     for row in interaction_residues(structural):
         values = {kind: value for kind, value in row["occupancies"].items()
             if value > 0 and value >= threshold and (interaction == "all" or kind == interaction)}
-        if interaction == "all" and any(kind != "contact" for kind in values):
+        if not pose and interaction == "all" and any(kind != "contact" for kind in values):
             values.pop("contact", None)
         if values:
-            selected.append({**row, "occupancies": values})
+            included = {**row, "occupancies": values}
+            selected.append({**included, "links": _diagram_links(included)})
     selected.sort(key=lambda row: (-max(row["occupancies"].values()), row["residue"]))
     eligible = len(selected)
+    focused = next((row for row in selected[residue_limit:] if row["residue"] == focused_residue), None)
     selected = selected[:residue_limit]
-    def ligand_atom(row, kind):
-        endpoint = row["atom_endpoints"].get(kind) or {}
-        return endpoint.get("ligand_atom") or row["ligand_atom"]
-
-    atom_names = {ligand_atom(row, kind) for row in selected for kind in row["occupancies"]}
-    drawing = ligand_drawing(ligand_smiles, ligand_pdb=ligand_pdb, label_atoms=atom_names) if selected else None
-    pose = structural.get("input_type") == "pose"
+    if focused is not None:
+        selected[-1] = focused
+    atom_names = {name for row in selected for link in row["links"] for name in _ligand_link_atoms(link)}
+    drawing = ligand_drawing(ligand_smiles, ligand_pdb=ligand_pdb, label_atoms=atom_names) if selected or pose else None
     if pose:
         description = "Interactions in one static pose."
     elif structural.get("method_version"):
@@ -188,7 +232,14 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
                        "Percentages are residue-level occupancies, not atom-pair occupancies or atom-specific bonds.")
     note = drawing.atom_mapping_note if drawing else "Chemical depiction and atom-name mapping are unavailable."
     atom_positions = drawing.atoms if drawing else {}
-    mapped = sum(any(ligand_atom(row, kind) in atom_positions for kind in row["occupancies"]) for row in selected)
+    for row in selected:
+        row["mapped_links"] = []
+        for link in row["links"]:
+            names = _ligand_link_atoms(link)
+            if names and all(name in atom_positions for name in names):
+                center = tuple(sum(coordinates) / len(names) for coordinates in zip(*(atom_positions[name] for name in names)))
+                row["mapped_links"].append({**link, "position": center})
+    mapped = sum(bool(row["mapped_links"]) for row in selected)
     positions = _node_positions(selected, drawing)
     parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="900" height="790" viewBox="0 0 900 790" role="img">',
         '<title>Recorded ligand atom–residue associations</title>',
@@ -198,37 +249,59 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         '<g font-family="Arial, sans-serif" fill="#1e293b">',
         '<text x="450" y="35" text-anchor="middle" font-size="23" font-weight="bold">Ligand atom–residue associations</text>',
         '<text x="450" y="61" text-anchor="middle" font-size="14" fill="#475569">' +
-        ("One saved pose · named atoms from the interaction pairs" if pose else "Named atom = representative · % = residue occupancy") + '</text>']
+        ("One saved pose · recorded atoms and groups" if pose else "Named atom = representative · % = residue occupancy") + '</text>']
     radius = 42 if len(selected) > 12 else 49
+    markers = []
+    group_markers = []
     for row, (node_x, node_y) in zip(selected, positions):
-        for offset, (kind, occupancy) in enumerate(row["occupancies"].items()):
-            name = ligand_atom(row, kind)
-            atom = atom_positions.get(name)
-            if atom is None:
-                continue
+        links = row["mapped_links"]
+        for offset, link in enumerate(links):
+            kind = link["kind"]
+            occupancy = row["occupancies"][kind]
+            atom = link["position"]
             direction_x, direction_y = node_x - atom[0], node_y - atom[1]
             distance = math.hypot(direction_x, direction_y)
             if distance <= radius:
                 continue
             end_x, end_y = node_x - radius * direction_x / distance, node_y - radius * direction_y / distance
-            bend = (offset - (len(row["occupancies"]) - 1) / 2) * 24
+            bend = (offset - (len(links) - 1) / 2) * min(24, 108 / len(links))
             control_x = (atom[0] + end_x) / 2 - direction_y / distance * bend
             control_y = (atom[1] + end_y) / 2 + direction_x / distance * bend
             color = INTERACTIONS[kind][2]
-            distance_only = (row["atom_endpoints"].get(kind) or {}).get("evidence") in {"distance_only", "distance only"}
+            distance_only = link.get("evidence") in {"distance_only", "distance only"}
             dash = "8 6" if kind == "hydrogen_bond" and distance_only else "5 4"
             measure = "" if pose else f" {occupancy:.1%} residue occupancy"
             label = residue_labels.get(row["residue"], row["residue"])
-            title = escape(f'{label} · {INTERACTIONS[kind][0]}{measure} · ligand atom {name}')
-            parts.append(f'<path data-ligand-atom="{escape(name)}" data-residue="{escape(row["residue"])}" '
+            region = link.get("protein_region", "")
+            if group := link.get("ligand_group"):
+                ligand_names, protein_names = "/".join(group), "/".join(link["protein_group"])
+                description = f"ligand group {ligand_names} · {region} group {protein_names}"
+                attributes = f'data-ligand-group="{escape(ligand_names)}" data-protein-group="{escape(protein_names)}"'
+                group_markers.append(f'<rect x="{atom[0]-4:.2f}" y="{atom[1]-4:.2f}" width="8" height="8" '
+                                     f'transform="rotate(45 {atom[0]:.2f} {atom[1]:.2f})" fill="white" stroke="{color}" stroke-width="2"/>')
+            else:
+                name, protein = link["ligand_atom"], link.get("protein_atom", "")
+                partner = f" · {region} {protein}" if pose and protein else ""
+                description = f"ligand atom {name}{partner}"
+                attributes = f'data-ligand-atom="{escape(name)}" data-protein-atom="{escape(protein)}"'
+            title = escape(f'{label} · {INTERACTIONS[kind][0]}{measure} · {description}')
+            width = 4.5 if link.get("selected") else 1.2 + 2.5 * occupancy
+            parts.append(f'<path {attributes} data-residue="{escape(row["residue"])}" data-protein-region="{escape(region)}" '
                 f'd="M {atom[0]:.2f},{atom[1]:.2f} Q {control_x:.2f},{control_y:.2f} {end_x:.2f},{end_y:.2f}" '
-                f'stroke="{color}" stroke-width="{1.2 + 2.5 * occupancy:.2f}" stroke-dasharray="{dash}" opacity="0.72" fill="none"><title>{title}</title></path>')
+                f'stroke="{color}" stroke-width="{width:.2f}" stroke-dasharray="{dash}" opacity="0.72" fill="none"><title>{title}</title></path>')
+            if pose:
+                t = 0.84
+                x = (1 - t)**2 * atom[0] + 2 * t * (1 - t) * control_x + t**2 * end_x
+                y = (1 - t)**2 * atom[1] + 2 * t * (1 - t) * control_y + t**2 * end_y
+                markers.append(_region_marker(region, x, y, color))
+    parts.extend(markers)
     if drawing:
         parts.append(drawing.svg)
     else:
         parts.extend(['<circle cx="450" cy="365" r="65" fill="#e2ece8"/>',
             '<text x="450" y="365" text-anchor="middle" font-size="20">Ligand</text>',
             '<text x="450" y="463" text-anchor="middle" font-size="14">Chemical depiction unavailable</text>'])
+    parts.extend(group_markers)
     label = str(ligand_label)
     parts.append(f'<text x="450" y="557" text-anchor="middle" font-size="14" font-weight="bold">{escape(label[:42] + ("…" if len(label) > 42 else ""))}</text>')
     for row, (node_x, node_y) in zip(selected, positions):
@@ -236,18 +309,25 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         dominant = max(values, key=values.get)
         display_label = residue_labels.get(row["residue"], row["residue"])
         residue, separator, chain = display_label.partition(" · ")
-        mapped_names = sorted({ligand_atom(row, kind) for kind in values} & set(atom_positions))
+        mapped_names = sorted({name for link in row["mapped_links"] for name in _ligand_link_atoms(link)})
         atom_name = ", ".join(mapped_names) or "unmapped"
         title = escape(display_label + ": " + "; ".join(
             INTERACTIONS[kind][0] if pose else f"{INTERACTIONS[kind][0]} {value:.1%}" for kind, value in values.items()
         ))
         measure = "" if pose else f"{max(values.values()):.1%}"
         sublabel = row["protein_regions"] if pose and row["protein_regions"] else chain[:18] if separator else "Residue"
+        region_labels = _pose_region_labels(row["mapped_links"]) if pose else []
         parts.extend([f'<g><title>{title}</title><circle cx="{node_x:.2f}" cy="{node_y:.2f}" r="{radius}" fill="white" stroke="{INTERACTIONS[dominant][2]}" stroke-width="2"/>',
-            f'<text x="{node_x:.2f}" y="{node_y - 18:.2f}" text-anchor="middle" font-size="14" font-weight="bold">{escape(residue[:17])}</text>',
-            f'<text x="{node_x:.2f}" y="{node_y - 1:.2f}" text-anchor="middle" font-size="11" fill="#64748b">{escape(sublabel)}</text>',
-            f'<text x="{node_x:.2f}" y="{node_y + 16:.2f}" text-anchor="middle" font-size="14">{measure}</text>',
-            f'<text x="{node_x:.2f}" y="{node_y + 33:.2f}" text-anchor="middle" font-size="11">atom: {escape(atom_name[:16])}</text></g>'])
+            f'<text x="{node_x:.2f}" y="{node_y - 18:.2f}" text-anchor="middle" font-size="14" font-weight="bold">{escape(residue[:17])}</text>'])
+        if region_labels:
+            for index, text in enumerate(region_labels):
+                parts.append(f'<text x="{node_x:.2f}" y="{node_y + 4 + 17 * index:.2f}" '
+                             f'text-anchor="middle" font-size="10">{escape(text)}</text>')
+        else:
+            parts.extend([f'<text x="{node_x:.2f}" y="{node_y - 1:.2f}" text-anchor="middle" font-size="11" fill="#64748b">{escape(sublabel)}</text>',
+                f'<text x="{node_x:.2f}" y="{node_y + 16:.2f}" text-anchor="middle" font-size="14">{measure}</text>',
+                f'<text x="{node_x:.2f}" y="{node_y + 33:.2f}" text-anchor="middle" font-size="11">atom: {escape(atom_name[:16])}</text>'])
+        parts.append('</g>')
     for atom_name in sorted(atom_names & set(atom_positions)):
         atom_x, atom_y = atom_positions[atom_name]
         parts.append(f'<circle data-atom-name="{escape(atom_name)}" cx="{atom_x:.2f}" cy="{atom_y:.2f}" r="4" fill="none" stroke="#0f766e" stroke-width="1.5"/>')
@@ -257,11 +337,18 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         legend_x, legend_y = 80 + (position % 3) * 275, 690 + (position // 3) * 28
         parts.append(f'<line x1="{legend_x}" y1="{legend_y}" x2="{legend_x + 26}" y2="{legend_y}" stroke="{color}" stroke-width="3" stroke-dasharray="5 4"/>'
             f'<text x="{legend_x + 35}" y="{legend_y + 5}" font-size="14">{escape(title)}</text>')
-    parts.extend([f'<text x="450" y="759" text-anchor="middle" font-size="13" fill="#64748b">{len(selected)} of {eligible} residues · {mapped} named-atom endpoints · no guessed atom links</text>', '</g></svg>'])
+    if pose and any(markers):
+        parts.extend([_region_marker("BB", 314, 777, "#475569"), _region_marker("SC", 489, 777, "#475569"),
+            '<text x="324" y="781" font-size="12" fill="#475569">Backbone (BB)</text>',
+            '<text x="499" y="781" font-size="12" fill="#475569">Side chain (SC)</text>'])
+    endpoint_summary = f"{mapped} residues with mapped links" if pose else f"{mapped} named-atom endpoints · no guessed atom links"
+    parts.extend([f'<text x="450" y="759" text-anchor="middle" font-size="13" fill="#64748b">{len(selected)} of {eligible} residues · {endpoint_summary}</text>', '</g></svg>'])
     atom_rows = tuple({"Residue": residue_labels.get(row["residue"], row["residue"]), "Recorded representative ligand atom": row["ligand_atom"] or "not recorded",
         "Reported protein atom (separate statistic)": row["protein_atom"] or "not recorded",
         "Atom endpoint": "mapped" if row["ligand_atom"] in atom_positions else "unavailable / ambiguous",
-        **({INTERACTIONS[kind][0]: ligand_atom(row, kind) for kind in row["occupancies"]} if pose else
+        **({INTERACTIONS[kind][0]: ", ".join(dict.fromkeys(link.get("ligand_atom", "") for link in row["links"]
+                                                         if link["kind"] == kind and link.get("ligand_atom")))
+            for kind in row["occupancies"]} if pose else
            {INTERACTIONS[kind][0] + " residue occupancy (%)": 100 * value for kind, value in row["occupancies"].items()})}
         for row in selected)
     nodes = tuple((row["residue"], float(x), float(y), radius) for row, (x, y) in zip(selected, positions))
@@ -287,6 +374,8 @@ def render_interaction_diagram(st, structural, *, ligand_smiles="", ligand_pdb="
         return
     if structural.get("input_type") == "pose":
         caption = scope + ". Dashed lines link the residue to a measured ligand atom. The pair table identifies distance-only evidence."
+    elif structural.get("method") in {"plip", "pandamap"}:
+        caption = scope + ". Percentages show residue occupancy. Lines connect residues to ligand atoms from the most frequent resolved pairs."
     elif structural.get("method_version"):
         caption = scope + ". Each line ends at the most frequent ligand atom for that interaction type. The pair table lists occupancies for individual atom pairs."
     else:

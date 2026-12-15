@@ -32,6 +32,18 @@ def test_md_pipeline_declares_real_trajectory_ports_and_executable_tool():
         pipeline_graph.validate_graph(graph, require_inputs=True)
 
 
+def test_md_analysis_cpu_limit_uses_studio_settings_and_honors_lower_requests(monkeypatch):
+    from mn_molecular_design_studio import workspace
+
+    monkeypatch.setattr(workspace, "parallel_cpu_workers", lambda: 16)
+    assert md_pipeline.md_analysis_cpu_cores() == 16
+    assert md_pipeline.md_analysis_cpu_cores(24) == 16
+    assert md_pipeline.md_analysis_cpu_cores(2) == 2
+    graph = pipeline_graph.new_graph("md_analysis")
+    node = next(node for node in graph["nodes"] if node["data"]["kind"] == "md_analysis")
+    assert "cpu_cores" not in md_pipeline.validate_analysis_parameters(node["data"]["params"])
+
+
 def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
     import yaml
 
@@ -153,7 +165,7 @@ def test_openmm_mmgbsa_reports_ace_once_and_preserves_polar_energy():
 
 
 @pytest.mark.parametrize("field,value", [("stride", 1.5), ("stride", True), ("start_ns", float("nan")),
-    ("end_ns", "0"), ("end_ns", "invalid"), ("cpu_cores", 0), ("dcd_frame_interval_ps", "10"),
+    ("end_ns", "0"), ("end_ns", "invalid"), ("cpu_cores", -1), ("dcd_frame_interval_ps", "10"),
     ("ligand_selection", "")])
 def test_md_pipeline_rejects_invalid_analysis_configuration(field, value):
     graph = pipeline_graph.new_graph("md_analysis")

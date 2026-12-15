@@ -178,6 +178,38 @@ def test_native_geometric_contact_diagram_never_claims_classified_interactions()
     assert "Hydrogen bond (%)" not in table[0]
 
 
+def test_pose_map_shows_each_enabled_type_for_the_same_residue():
+    structural = {"input_type": "pose", "contacts": {"residues": [{
+        "residue": "A:42:SER",
+        "contact_occupancy": 1.0,
+        "hydrogen_bond_occupancy": 1.0,
+        "top_ligand_atom": "O13",
+    }]}}
+    diagram = build_interaction_diagram(structural, ligand_smiles="CCO", ligand_pdb=_ligand_pdb())
+    assert "Geometric contact · ligand atom O13" in diagram.svg
+    assert "Hydrogen bond · ligand atom O13" in diagram.svg
+
+
+def test_pose_map_shows_separate_backbone_and_side_chain_links_for_the_same_type():
+    from mn_molecular_design_studio.ligand_pose_contacts import PoseContact, contact_diagram_data
+
+    residue = "A:277:SER"
+    backbone = PoseContact("hydrogen_bond", "Hydrogen bond", residue, "N", "O13", 2.77,
+                          "bonded hydrogen", (20, 33), "BB")
+    side_chain = PoseContact("hydrogen_bond", "Hydrogen bond", residue, "OG", "C11", 2.80,
+                            "bonded hydrogen", (24, 31), "SC")
+    unverified = PoseContact("salt_bridge", "Salt bridge", residue, "OG", "C12", 3.1, "PLIP")
+    diagram = build_interaction_diagram(contact_diagram_data([backbone, side_chain, unverified], side_chain),
+                                        ligand_smiles="CCO", ligand_pdb=_ligand_pdb(), minimum_occupancy=0)
+    root = ET.fromstring(diagram.svg)
+    paths = [node for node in root.iter() if node.get("data-ligand-atom")]
+    assert {(p.get("data-protein-region"), p.get("data-protein-atom"), p.get("data-ligand-atom"))
+            for p in paths} == {("BB", "N", "O13"), ("SC", "OG", "C11")}
+    assert "BB N → O13" in diagram.svg and "SC OG → C11" in diagram.svg
+    assert next(p.get("stroke-width") for p in paths if p.get("data-protein-region") == "SC") == "4.50"
+    assert diagram.nodes[0][0] == residue
+
+
 def test_streamlit_controls_and_enlarged_dialog_render_without_recalculation():
     source = f'''import streamlit as st
 from mn_molecular_design_studio.md_atom_interactions import render_interaction_diagram

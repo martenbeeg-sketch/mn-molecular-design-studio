@@ -1651,6 +1651,10 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
                 st.warning(f"Could not build the prediction preview: {exc}")
             if not has_confidence:
                 st.caption("This model has no confidence head.")
+            from mn_molecular_design_studio.selected_pose_interactions_ui import render_cofolding_interactions
+
+            render_cofolding_interactions(Path(relative).name, lambda: content, candidate,
+                                          key=f"{model_key}-interactions")
 
     st.subheader(f"Model quality · {prediction.complex_label(candidate, input_labels=labels)}")
     table = pd.DataFrame([{"Model": label, **(prediction.model_scores(item) if manifest_available else {})}
@@ -1793,6 +1797,21 @@ def _render_remote_docking_preview(jid, row, data, token):
     st.caption(
         f"Pose: `{pose_name}` · "
         + (f"receptor: `{Path(receptor_relative).name}`" if receptor_relative else "protein and ligand from the docked pose file")
+    )
+    from mn_molecular_design_studio.selected_pose_interactions_ui import render_docking_interactions
+
+    def load_compounds():
+        payload = _fetch_remote_artifact_text(
+            jid, "artifacts/input/compound_set.json", token, f"cluster-docking-compounds-{jid}",
+            label="consumed compound set",
+        )
+        return json.loads(payload) if payload is not None else None
+
+    render_docking_interactions(
+        pose_name, pose_text.encode("utf-8"), Path(receptor_relative).name if receptor_relative else "",
+        receptor_text.encode("utf-8") if receptor_text is not None else None,
+        str(pose_row.get("compound_id") or pose_row.get("compound") or "").strip(), load_compounds,
+        key=f"cluster-docking-interactions-{jid}-{selected}",
     )
 
 

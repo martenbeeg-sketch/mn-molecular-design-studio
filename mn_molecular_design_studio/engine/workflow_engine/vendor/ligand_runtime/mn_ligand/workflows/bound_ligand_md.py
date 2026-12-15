@@ -495,6 +495,16 @@ def _prepare_openmm_mmgbsa_ligand(config: dict[str, Any], output_dir: Path) -> P
     return ligand_sdf_path
 
 
+def _load_openmm_mmgbsa_script():
+    script_path = Path(__file__).resolve().parents[2] / "scripts" / "openmm_mmgbsa.py"
+    spec = importlib.util.spec_from_file_location("openmm_mmgbsa_script", str(script_path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load MM/GBSA script: {script_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _compute_mmgbsa_openmm(
     config: dict[str, Any],
     selected: dict[str, Any],
@@ -571,14 +581,7 @@ def _compute_mmgbsa_openmm(
             pass
 
     try:
-        script_path = Path(__file__).resolve().parents[2] / "scripts" / "openmm_mmgbsa.py"
-        if not script_path.exists():
-            return {"status": "failed", "error": f"MM/GBSA script not found: {script_path}"}
-        spec = importlib.util.spec_from_file_location("openmm_mmgbsa_script", str(script_path))
-        if spec is None or spec.loader is None:
-            return {"status": "failed", "error": "Failed to load MM/GBSA script module spec."}
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = _load_openmm_mmgbsa_script()
 
         prefix = str(output_dir / "mmgbsa")
         ligand_resname = str(selected.get("resname") or "LIG")
@@ -622,6 +625,11 @@ def _compute_mmgbsa_openmm(
         "selected_ligand_key": selected["key"],
         "forcefield_method": forcefield_method,
         "metadata": metadata,
+        "interaction_pose": {
+            "path": str(output_dir / "mmgbsa_complex_frame0.pdb"),
+            "ligand_resname": metadata.get("interaction_ligand_resname", ligand_resname),
+            "source_frame": metadata["first_source_frame"],
+        },
         "artifacts": {
             "per_frame_csv": str(output_dir / "mmgbsa_mmgbsa_per_frame.csv"),
             "summary_csv": str(output_dir / "mmgbsa_mmgbsa_summary.csv"),
@@ -883,6 +891,14 @@ def _compute_mmgbsa_ambertools(
     if gb_parsed is None and pb_parsed is None:
         return {"status": "failed", "error": "Could not parse AmberTools GB/PB final result files."}
 
+    pose_path = mmpbsa_dir / "interaction_pose.pdb"
+    try:
+        script = _load_openmm_mmgbsa_script()
+        ligand_resname = script.save_amber_interaction_pose(frame_slice[0], top_set, pose_path)
+        interaction_pose = {"path": str(pose_path), "ligand_resname": ligand_resname, "source_frame": start_frame}
+    except Exception as exc:
+        interaction_pose = {"error": str(exc)}
+
     kcal_to_kj = 4.184
     primary = gb_parsed or pb_parsed
     assert primary is not None
@@ -922,6 +938,7 @@ def _compute_mmgbsa_ambertools(
         "topology_path": str(top_file),
         "selected_ligand_key": ligand_key,
         "forcefield_method": str(config.get("forcefield_method", "")),
+        "interaction_pose": interaction_pose,
         "artifacts": {
             "mmpbsa_dir": str(mmpbsa_dir),
             "final_results_gb": str(gb_results_file),

@@ -529,11 +529,12 @@ def test_real_container_batch(tool, tmp_path, design_source_factory):
         manifest["settings"]["pharmacophore_query"] = "/work/query.json"
     (work / "manifest.json").write_text(json.dumps(manifest))
     module = Path(quality_runner.__file__).parent
-    if tool == "native_ligand_interactions":
+    if tool in {"native_ligand_interactions", "plip"}:
         runtime = work / "runtime"
         runtime.mkdir()
         shutil.copyfile(module / "quality_runner.py", runtime / "quality_runner.py")
-        shutil.copyfile(module.parent / "tools/ligand_interactions.py", runtime / "ligand_interactions.py")
+        adapter = "plip_report.py" if tool == "plip" else "ligand_interactions.py"
+        shutil.copyfile(module.parent / "tools" / adapter, runtime / adapter)
         module = runtime
     result = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", TOOLS[tool].get("python", "python3"), "--cpus", "2", *quality.docker_user_args(),
         "-e", "OPENBLAS_NUM_THREADS=1", "-e", "OMP_NUM_THREADS=1", "-v", f"{work}:/work", "-v", f"{module}:/opt/studio-qc:ro", "-w", "/work",

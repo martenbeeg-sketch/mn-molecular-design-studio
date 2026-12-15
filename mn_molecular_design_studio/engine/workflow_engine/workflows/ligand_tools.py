@@ -3656,6 +3656,11 @@ def run_ligand_openmm_md(
     if success and mmgbsa_enabled and endpoint.get("status") != "success":
         success = False
         result["error"] = endpoint.get("error") or endpoint.get("reason") or "MM/GBSA did not complete."
+    if success and endpoint.get("interaction_pose"):
+        from mn_molecular_design_studio.md_endpoint_interactions import add_mmgbsa_interaction_view
+
+        add_mmgbsa_interaction_view(job.run_dir, endpoint)
+        write_json(result_path, result)
     finish_job(job.run_dir, success, {
         "outputs": {"trajectory_set": "artifacts/md", "run_summary": "artifacts/md/result.json",
                     "mmgbsa_status": endpoint.get("status"), "preparation_protocol": preparation_protocol,

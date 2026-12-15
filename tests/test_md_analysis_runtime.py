@@ -79,7 +79,7 @@ def test_streaming_analysis_writes_unit_labeled_outputs_and_exact_source_identit
     output_dir = tmp_path / "analysis"
     source_segments = [{"run_id": "continuation", "segment_duration_ns": 99.0, "predecessor_run_id": "production"}]
 
-    summary = analyze({
+    config = {
         "topology_path": str(topology_path),
         "trajectory_path": str(trajectory_path),
         "topology_source_path": "artifacts/legacy/prep/system.pdb",
@@ -93,7 +93,15 @@ def test_streaming_analysis_writes_unit_labeled_outputs_and_exact_source_identit
         "pbc_mode": "auto",
         "chunk_size": 1,
         "source_segments": source_segments,
-    })
+    }
+    summary = analyze(config)
+    parallel_output = tmp_path / "parallel"
+    parallel = analyze({**config, "output_dir": str(parallel_output), "cpu_cores": 2})
+    assert parallel["native_frame_execution"] == {"cpu_budget": 2, "workers": 2}
+    assert parallel["metrics"] == summary["metrics"]
+    for relative in ("timeseries.csv", "rmsf.csv", "residue_contacts.csv", "ligand_atom_pairs.csv",
+                     "ligand_interactions.json", "interaction_frames/000000.json"):
+        assert (parallel_output / relative).read_bytes() == (output_dir / relative).read_bytes()
 
     assert summary["units"] == {
         "time": "ns", "distance": "angstrom", "rmsd": "angstrom",
@@ -103,6 +111,18 @@ def test_streaming_analysis_writes_unit_labeled_outputs_and_exact_source_identit
     }
     assert summary["success"] is True
     assert summary["analysis_version"] == 2
+    from mn_molecular_design_studio.engine.workflow_engine.tools.md_contact_frames import frame_pose
+
+    archive = output_dir / "interaction_frames"
+    template = (archive / "complex.pdb").read_text()
+    frames = json.loads((archive / "000000.json").read_text())
+    assert summary["interaction_frames"]["count"] == 3
+    assert [frame["source_index"] for frame in frames] == [0, 1, 2]
+    assert [frame["time_ns"] for frame in frames] == [0, 1, 2]
+    pdb, frame_pairs = frame_pose(template, frames[2])
+    ligand_line = next(line for line in pdb.splitlines() if line.startswith("HETATM"))
+    assert float(ligand_line[30:38]) == pytest.approx(5.5)
+    assert "protein_atom_serial,ligand_atom_serial" in frame_pairs
     interaction_report = json.loads((output_dir / "ligand_interactions.json").read_text())
     assert interaction_report["analysis_window"]["analyzed_frames"] == 3
     assert interaction_report["contacts"]["residues"][0]["contact_occupancy"] == pytest.approx(1.0)

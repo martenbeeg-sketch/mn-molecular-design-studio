@@ -39,6 +39,8 @@ class FakeStreamlit:
                 return kwargs.get("default", [])
             if name == "slider":
                 return args[3]
+            if name == "checkbox":
+                return kwargs.get("value", False)
             return None
 
         return record
@@ -86,6 +88,33 @@ def test_saved_occupancies_with_only_geometric_data_do_not_claim_classified_anal
     st = FakeStreamlit()
     _render_recorded_occupancies(st, {"contacts": {"residues": [{"residue": "INVALID", "contact_occupancy": 75}]}})
     assert not st.calls
+
+
+def test_occupancy_comparison_shares_row_axis_and_keeps_water_off_by_default():
+    from mn_molecular_design_studio.md_occupancy_ui import occupancy_matrices, render_occupancy_comparison
+
+    common = {"analysis_window": {"analyzed_frames": 800}}
+    native = {**common, "methods": {"hydrogen_bond": "Native", "water_bridge": "Native"}, "contacts": {"residues": [
+        {"residue": "A:277:SER", "hydrogen_bond_occupancy": 0.99, "water_bridge_occupancy": 0.2},
+        {"residue": "A:52:ALA", "hydrogen_bond_occupancy": 0, "water_bridge_occupancy": 0.1},
+    ]}}
+    plip = {**common, "methods": {"hydrogen_bond": "PLIP"}, "contacts": {"residues": [
+        {"residue": "A:277:SER", "hydrogen_bond_occupancy": 0.98},
+    ]}}
+    reports = {"native_ligand_interactions": native, "plip": plip}
+    st = FakeStreamlit()
+    render_occupancy_comparison(st, reports, selected_frames=800, key_prefix="test")
+    assert next(kwargs["value"] for name, args, kwargs in st.calls
+                if name == "checkbox" and args[0] == "Water bridges") is False
+    figure = next(args[0] for name, args, _ in st.calls if name == "plotly_chart")
+    assert len(figure.data) == 2
+    assert [trace.x for trace in figure.data] == [("H-bond",)] * 2
+    assert [trace.y for trace in figure.data] == [("A:277:SER",)] * 2
+    assert (figure.layout.coloraxis.cmin, figure.layout.coloraxis.cmax) == (0, 100)
+    residues, matrices = occupancy_matrices(reports, ["hydrogen_bond", "water_bridge"])
+    assert residues == ["A:52:ALA", "A:277:SER"]
+    assert matrices == {"native_ligand_interactions": [[0.0, 10.0], [99.0, 20.0]],
+                        "plip": [[0.0, None], [98.0, None]]}
 
 
 def _study_manifest():
@@ -296,6 +325,44 @@ def test_legacy_result_fallback_shows_direct_analysis_and_endpoint(tmp_path):
     assert "not_requested" in json.dumps(st.calls, default=str)
     occupancies = next(call[1][0] for call in st.calls if call[0] == "dataframe" and "Water bridge (%)" in str(call[1][0]))
     assert occupancies[0]["Water bridge (%)"] == 9
+
+
+@pytest.mark.parametrize("method", ["single-trajectory_openmm_mmgbsa_script", "ambertools_mmpbsa_mpi"])
+def test_native_mmgbsa_results_show_downloadable_sandboxed_pandamap(tmp_path, monkeypatch, method):
+    import streamlit.components.v1 as components
+    from mn_molecular_design_studio.pandamap_view import with_interaction_filters
+
+    frames = []
+    monkeypatch.setattr(components, "html", lambda html, **kwargs: frames.append(html))
+    html = """<html><head></head><body><script>
+    var interactionList = [{id: 4, label: 'Hydrogen Bonds 2.89 Å'}];
+    viewer.addSphere({radius: 0.3});
+    viewer.addCylinder({color: 'green'});
+    viewer.addSphere({callback: function() { selectInteraction(4); }});
+    var legend = document.createElement('div');
+    document.getElementById('container').appendChild(legend);
+    </script></body></html>"""
+    result_path = _json(tmp_path / "artifacts/md/result.json", {"mmgbsa": {
+        "status": "success",
+        "method": method,
+        "interaction_view": {"path": "artifacts/md/structure_3d.html", "source_frame": 2000},
+    }})
+    result_path.with_name("structure_3d.html").write_text(html, encoding="utf-8")
+    st = FakeStreamlit()
+
+    render_md_results(st, tmp_path)
+
+    frame, = frames
+    assert 'sandbox="allow-scripts allow-downloads"' in frame
+    assert "allow-same-origin" not in frame
+    assert "registerStudioInteraction(4," in frame
+    assert "addStudioInteractionFilters(legend);" in frame
+    assert any("trajectory index 2000" in str(args) for name, args, _ in st.calls if name == "caption")
+    download, = [args for name, args, _ in st.calls if name == "download_button"]
+    updated = download[1]
+    assert updated == with_interaction_filters(html) == with_interaction_filters(updated)
+    assert "viewer.addSphere({radius: 0.3});" in updated
+    assert download[2:] == ("structure_3d.html", "text/html")
 
 
 def test_preloaded_manifest_uses_validated_loader_and_job_scoped_widget_keys():

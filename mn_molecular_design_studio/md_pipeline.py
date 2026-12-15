@@ -22,6 +22,15 @@ def parse_ligand_formal_charges(value):
     return value
 
 
+def md_analysis_cpu_cores(requested: int | None = None) -> int:
+    from mn_molecular_design_studio.workspace import parallel_cpu_workers
+
+    if requested is not None and (type(requested) is not int or not 1 <= requested <= 256):
+        raise ValueError("CPU cores must be between 1 and 256.")
+    limit = parallel_cpu_workers()
+    return min(requested, limit) if requested is not None else limit
+
+
 def validate_analysis_parameters(params):
     params = dict(params)
     charges = parse_ligand_formal_charges(params.pop("ligand_formal_charges_json", None))
@@ -37,10 +46,15 @@ def validate_analysis_parameters(params):
     for field in ("ligand_selection", "protein_selection"):
         if not str(params.get(field) or "").strip():
             raise ValueError("MD Analysis needs explicit protein and ligand selections.")
-    for field, maximum in (("stride", 100000), ("chunk_size", 10000), ("cpu_cores", 256)):
+    for field, maximum in (("stride", 100000), ("chunk_size", 10000)):
         value = params.get(field)
         if type(value) is not int or not 1 <= value <= maximum:
             raise ValueError("MD Analysis " + field + " must be a positive integer within its supported range.")
+    cpu_cores = params.get("cpu_cores", 0)
+    if type(cpu_cores) is not int or not 0 <= cpu_cores <= 256:
+        raise ValueError("MD Analysis CPU cores must be between 0 and 256.")
+    if cpu_cores == 0:
+        params.pop("cpu_cores", None)
     for field in ("start_ns", "contact_cutoff_angstrom", "end_ns", "dcd_frame_interval_ps", "dcd_first_time_ps"):
         value = params.get(field)
         if value is None and field in {"end_ns", "dcd_frame_interval_ps", "dcd_first_time_ps"}:

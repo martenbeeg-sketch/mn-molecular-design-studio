@@ -10,6 +10,7 @@ from mn_molecular_design_studio.md_artifacts import safe_relative_parts
 from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 from mn_molecular_design_studio.md_results_ui import (
     _render_followup_button,
+    _render_legacy_result,
     _render_md_analysis_summary,
     render_md_results,
 )
@@ -105,9 +106,17 @@ def render_remote_md_results(
         st.warning(str(exc))
         return
     if manifest is None:
-        if (str(row.get("tool") or "").casefold() in {"openmm", "openmm_md", "gromacs", "gromacs_md", "bound_ligand_md"}
+        if (str(row.get("tool") or "").casefold() in {"openmm", "openmm_md", "openmm_omm_cuda_md", "gromacs", "gromacs_md", "bound_ligand_md"}
                 or row.get("workflow") in MD_WORKFLOWS):
             _render_followup_button(st, {**row, "cluster_job_id": job_id}, key=f"{prefix}-analyze-native", remote=True)
+            try:
+                native_result = load_json("artifacts/md/result.json", "MD run result")
+            except ValueError as exc:
+                st.warning(str(exc))
+                return
+            if native_result is not None:
+                _render_legacy_result(st, None, native_result, text_loader=load_text, key_prefix=prefix)
+                return
         # This may be a standalone trajectory-analysis job with no linked study.
         try:
             summary = load_json("artifacts/md_analysis/summary.json", "MD analysis summary")

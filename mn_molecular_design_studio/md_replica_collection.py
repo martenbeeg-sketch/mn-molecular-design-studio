@@ -207,12 +207,25 @@ def collect_md_replicas(snapshots, study_identity, destination, *, owner_id, pro
             artifacts[relative] = data
             paths[name] = relative
         summary["artifacts"] = {key: paths[key] for key in inventory}
+        summary.pop("interaction_frames", None)
+        summary.pop("additional_interaction_methods", None)
         artifacts[prefix + "/summary.json"] = summary
         endpoint_path = prefix + "/mmgbsa.json"
-        artifacts[endpoint_path] = {"success": True, "mmgbsa": {
+        endpoint = {
             key: value for key, value in native["mmgbsa"].items()
             if key in {"status", "method", "units", "units_secondary", "execution", "delta", "gb", "pb"}
-        }}
+        }
+        view = native["mmgbsa"].get("interaction_view")
+        if isinstance(view, dict) and isinstance(view.get("path"), str) and view["path"]:
+            try:
+                html = _read(production, view["path"])
+            except (OSError, ValueError):
+                pass
+            else:
+                view_path = prefix + "/structure_3d.html"
+                artifacts[view_path] = html
+                endpoint["interaction_view"] = {**view, "path": view_path}
+        artifacts[endpoint_path] = {"success": True, "mmgbsa": endpoint}
         source_ref = {"node_id": row["node_id"], "pipeline_reference": row["pipeline_reference"],
                       "task_group": "ligand-md", "run_id": run_id, "analysis_run_id": analysis_id}
         production_runs.append({"run_id": run_id, "repeat_index": number, "status": "completed",

@@ -24,6 +24,7 @@ from mn_molecular_design_studio.engine.workflow_engine.workflows.analysis import
 
 
 _INTERACTION_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "ligand_interactions.py"
+_PLIP_REPORT_SCRIPT = _INTERACTION_SCRIPT.with_name("plip_report.py")
 _POSE_ASSESSMENT_SCRIPTS = tuple(Path(__file__).with_name(name)
                                  for name in ("ligand_pose_assessment.py", "ligand_torsions.py"))
 
@@ -40,7 +41,7 @@ def protocol_revision():
     runtime_files = [module / "quality.py", module / "quality_runner.py", module / "quality_ligands.py",
                      *sorted((module / "qc_ovo").glob("*.py")), *sorted((module / "qc_ovo").glob("*.json"))]
     source_root = module.parents[2]
-    runtime_files.extend((_INTERACTION_SCRIPT, *_POSE_ASSESSMENT_SCRIPTS, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
+    runtime_files.extend((_INTERACTION_SCRIPT, _PLIP_REPORT_SCRIPT, *_POSE_ASSESSMENT_SCRIPTS, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
                           source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py",
                           source_root / "docked_pose_shortlist.py"))
     digest = hashlib.sha256()
@@ -340,6 +341,8 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
     shutil.copyfile(module / "quality_ligands.py", runtime / "quality_ligands.py")
     if tool == "native_ligand_interactions":
         shutil.copyfile(_INTERACTION_SCRIPT, runtime / _INTERACTION_SCRIPT.name)
+    if tool == "plip":
+        shutil.copyfile(_PLIP_REPORT_SCRIPT, runtime / _PLIP_REPORT_SCRIPT.name)
     if tool == "pharmit_pose_match":
         shutil.copyfile(module / "pharmit_pose.py", runtime / "pharmit_pose.py")
     if tool == "rosetta_fastrelax":

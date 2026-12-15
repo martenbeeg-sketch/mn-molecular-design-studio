@@ -154,6 +154,11 @@ def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, sourc
                 return True
     if pairs is None or (pdb is None and artifact_loader):
         return False
+    if method == "plip" and pdb:
+        from mn_molecular_design_studio.engine.workflow_engine.tools.plip_report import restore_plip_salt_bridges
+
+        pairs = restore_plip_salt_bridges(pairs, lambda: read(
+            f"{directory}/native/{item_id}/{item_id}.complex_report.xml", "PLIP report", 8 * 1024 * 1024))
     ligand_pdb = read(f"artifacts/input/{item_id}/selected_ligand.pdb", "selected ligand", 256 * 1024) if native and not pdb else None
     item = items[item_id]
     smiles = item.get("smiles") or (item.get("ligand_identity") or {}).get("smiles") or ""
@@ -170,7 +175,8 @@ def render_ligand_pose_results(run_dir, method, key, *, candidate_id=None, sourc
             except ValueError as exc:
                 st.caption(str(exc))
     render_pose_interactions(method, pdb or "", pairs, smiles=smiles, numbering=numbering,
-                             ligand_pdb=ligand_pdb or "", key=item_key, features=features, add_contact_rule=add_contact_rule)
+                             ligand_pdb=ligand_pdb or "", key=item_key, features=features,
+                             add_contact_rule=add_contact_rule)
     return True
 
 

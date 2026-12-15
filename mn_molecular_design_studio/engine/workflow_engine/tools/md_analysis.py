@@ -12,6 +12,12 @@ import json
 import math
 import struct
 import traceback
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
+from functools import partial
+from itertools import chain
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -19,8 +25,10 @@ import numpy as np
 
 if __package__:
     from .ligand_interactions import KINDS, PAIR_COLUMNS, trajectory_classifier
-else:  # The scheduler stages these two scripts together in the MD image.
+    from .md_contact_frames import ContactFrameArchive
+else:  # The scheduler stages the scripts together in the MD image.
     from ligand_interactions import KINDS, PAIR_COLUMNS, trajectory_classifier
+    from md_contact_frames import ContactFrameArchive
 
 
 _AKMA_PS = 0.04888821
@@ -123,7 +131,7 @@ def residue_contact_metrics(
     protein = np.asarray(protein_coordinates_angstrom, dtype=np.float64)
     ligand = np.asarray(ligand_coordinates_angstrom, dtype=np.float64)
     residue_ids = np.asarray(atom_residue_indices, dtype=np.int64)
-    cutoff = _finite_positive(cutoff_angstrom, "Contact cutoff")
+    _finite_positive(cutoff_angstrom, "Contact cutoff")
     if protein.ndim != 2 or protein.shape[1] != 3 or not len(protein):
         raise ValueError("Protein contact selection contains no atoms.")
     if ligand.ndim != 2 or ligand.shape[1] != 3 or not len(ligand):
@@ -201,6 +209,78 @@ def radius_of_gyration(coordinates, masses):
     return float(np.sqrt(np.average(np.sum((coordinates - center) ** 2, axis=1), weights=masses)))
 
 
+def _periodic_molecules(topology, protein_indices, ligand_indices):
+    molecules = topology.find_molecules()
+    groups = [{int(atom.index) for atom in molecule} for molecule in molecules]
+    protein = set(map(int, protein_indices))
+    ligand = set(map(int, ligand_indices))
+    anchor_indices = [i for i, group in enumerate(groups) if len(protein.intersection(group)) > 1]
+    connected_protein = set().union(*(protein.intersection(groups[i]) for i in anchor_indices))
+    if connected_protein != protein:
+        raise ValueError("Topology lacks bond connectivity for every selected protein atom; cannot safely unwrap periodic coordinates.")
+    connected_ligand = set().union(*(ligand.intersection(group) for group in groups if len(ligand.intersection(group)) > 1))
+    if len(ligand) > 1 and connected_ligand != ligand:
+        raise ValueError("Topology lacks bond connectivity for every selected ligand atom; cannot safely unwrap periodic coordinates.")
+    if not anchor_indices:
+        raise ValueError("Topology has no bonded protein molecule for PBC imaging.")
+    anchor_set = set(anchor_indices)
+    return [molecules[i] for i in anchor_indices], [molecule for i, molecule in enumerate(molecules) if i not in anchor_set]
+
+
+def _measure_frame(coordinates, box, *, reference, backbone, ligand, protein_heavy, ligand_heavy,
+                   residue_indices, cutoff, fluctuation_indices, gyration_indices, gyration_masses, classifier):
+    aligned, protein_rmsd = kabsch_align(coordinates, reference, backbone)
+    ligand_delta = aligned[ligand] - reference[ligand]
+    ligand_rmsd = float(np.sqrt(np.mean(np.sum(ligand_delta * ligand_delta, axis=1))))
+    distances = residue_contact_metrics(aligned[protein_heavy], aligned[ligand_heavy], residue_indices, cutoff)
+    row = {
+        "protein_aligned_backbone_rmsd_angstrom": protein_rmsd,
+        "ligand_rmsd_angstrom": ligand_rmsd,
+        "protein_ligand_minimum_distance_angstrom": min(distances.values()),
+        "geometric_residue_contacts": sum(distance <= cutoff for distance in distances.values()),
+        **{name + "_rg_angstrom": radius_of_gyration(aligned[indices], gyration_masses[name])
+           for name, indices in gyration_indices.items()},
+    }
+    return row, distances, aligned[fluctuation_indices], classifier.frame(coordinates, box=box)
+
+
+_WORKER_MEASURE = None
+
+
+def _init_frame_worker(measure):
+    global _WORKER_MEASURE
+    _WORKER_MEASURE = measure
+
+
+def _worker_measure_frame(coordinates, box):
+    return _WORKER_MEASURE(coordinates, box)
+
+
+def _measure_in_order(frames, measure, workers):
+    if workers == 1:
+        for frame in frames:
+            yield frame, measure(frame[2], frame[3])
+        return
+
+    # Keep a bounded queue across read chunks. Results reduce in source order
+    # even when workers finish out of order, so scalar and occupancy sums agree.
+    pending = deque()
+    # A standalone, single-threaded Linux worker can share its topology and
+    # reference by copy-on-write. Embedded callers may already have native threads.
+    task_dir = Path("/proc/self/task")
+    context = get_context("fork" if task_dir.is_dir() and len(list(task_dir.iterdir())) == 1 else "spawn")
+    with ProcessPoolExecutor(max_workers=workers, mp_context=context,
+                             initializer=_init_frame_worker, initargs=(measure,)) as pool:
+        for frame in frames:
+            pending.append((frame, pool.submit(_worker_measure_frame, frame[2], frame[3])))
+            if len(pending) >= 2 * workers:
+                oldest, result = pending.popleft()
+                yield oldest, result.result()
+        while pending:
+            oldest, result = pending.popleft()
+            yield oldest, result.result()
+
+
 def analyze(config: dict[str, Any]) -> dict[str, Any]:
     """Analyze a source trajectory in streaming chunks and write tabular outputs."""
     try:
@@ -229,6 +309,9 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     chunk_size = config.get("chunk_size", 100)
     if type(chunk_size) is not int or chunk_size < 1:
         raise ValueError("Chunk size must be a positive integer.")
+    cpu_cores = config.get("cpu_cores", 1)
+    if type(cpu_cores) is not int or not 1 <= cpu_cores <= 256:
+        raise ValueError("CPU cores must be between 1 and 256.")
     pbc_mode = str(config.get("pbc_mode") or "auto").lower()
     if pbc_mode not in {"auto", "none", "require"}:
         raise ValueError("PBC mode must be 'auto', 'none', or 'require'.")
@@ -314,6 +397,13 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        frame_archive = ContactFrameArchive(output_dir / "interaction_frames", first, protein_heavy, ligand_heavy,
+                                            author_labels=source_labels)
+        frame_view_error = None
+    except (OSError, ValueError) as exc:
+        frame_archive = None
+        frame_view_error = str(exc)
     before_hashes = {}
     for name, path in (("topology", topology_path), ("trajectory", trajectory_path)):
         digest, size = _sha256(path)
@@ -324,7 +414,6 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             or any(before_hashes[name]["sha256"] != expected_hashes[name] for name in before_hashes)):
         raise ValueError("MD source bytes changed after the pipeline selected them; submit a fresh source selection.")
 
-    reference = None
     first_selected = None
     contacts: dict[int, dict[str, float | int]] = {
         resid: {"minimum_distance_angstrom": math.inf, "distance_sum_angstrom": 0.0, "contact_frames": 0}
@@ -338,7 +427,6 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     pbc_observed = False
     pbc_applied = False
     pbc_notes: list[str] = []
-    previous_time_ns: float | None = None
     raw_frame_index = 0
     frame_path = output_dir / "timeseries.csv"
     frame_headers = [
@@ -348,134 +436,116 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
         "protein_rg_angstrom", "ligand_rg_angstrom", "complex_rg_angstrom",
         *(kind + "_residues" for kind in KINDS if kind != "contact"),
     ]
-    frame_handle = frame_path.open("w", newline="", encoding="utf-8")
-    frame_writer = csv.DictWriter(frame_handle, fieldnames=frame_headers)
-    frame_writer.writeheader()
+    def selected_frames():
+        nonlocal first_selected, total_frame_count, pbc_observed, pbc_applied, raw_frame_index
+        previous_time_ns = None
+        periodic_molecules = None
+        # Decode and validate the source stream in order. Only selected frames
+        # need periodic imaging and per-frame measurements.
+        for chunk in md.iterload(str(trajectory_path), top=str(topology_path), chunk=chunk_size, stride=1):
+            if int(chunk.n_atoms) != atom_count:
+                raise ValueError("Trajectory atom count changed between chunks.")
+            total_frame_count += int(chunk.n_frames)
+            has_cell = chunk.unitcell_vectors is not None
+            pbc_observed = pbc_observed or has_cell
+            if pbc_mode == "require" and not has_cell:
+                raise ValueError("PBC mode is 'require' but the trajectory has no periodic box vectors.")
+            image = has_cell and pbc_mode != "none"
+            if image and periodic_molecules is None:
+                try:
+                    periodic_molecules = _periodic_molecules(chunk.topology, protein_indices, ligand_indices)
+                except Exception as exc:
+                    raise ValueError(f"Periodic imaging failed; coordinates were not analyzed: {exc}") from exc
+            elif not has_cell and pbc_mode == "auto" and not pbc_notes:
+                pbc_notes.append("Trajectory has no unit-cell vectors; used stored coordinates without PBC correction.")
 
-    # Read every frame in bounded chunks and apply stride ourselves. This keeps
-    # source frame indices exact across chunk boundaries for DCD header timing.
-    for chunk in md.iterload(str(trajectory_path), top=str(topology_path), chunk=chunk_size, stride=1):
-        if int(chunk.n_atoms) != atom_count:
-            raise ValueError("Trajectory atom count changed between chunks.")
-        total_frame_count += int(chunk.n_frames)
-        has_cell = chunk.unitcell_vectors is not None
-        pbc_observed = pbc_observed or has_cell
-        if pbc_mode == "require" and not has_cell:
-            raise ValueError("PBC mode is 'require' but the trajectory has no periodic box vectors.")
-        if has_cell and pbc_mode != "none":
-            try:
-                protein_set = set(int(index) for index in protein_indices)
-                molecules = chunk.topology.find_molecules()
-                protein_molecules = [
-                    molecule
-                    for molecule in molecules
-                    if len(protein_set.intersection(int(atom.index) for atom in molecule)) > 1
-                ]
-                connected_protein_atoms = set().union(*(
-                    protein_set.intersection(int(atom.index) for atom in molecule)
-                    for molecule in protein_molecules
-                )) if protein_molecules else set()
-                if connected_protein_atoms != protein_set:
-                    raise ValueError(
-                        "Topology lacks bond connectivity for every selected protein atom; "
-                        "cannot safely unwrap periodic coordinates."
-                    )
-                ligand_set = set(int(index) for index in ligand_indices)
-                ligand_molecules = [
-                    molecule for molecule in molecules
-                    if len(ligand_set.intersection(int(atom.index) for atom in molecule)) > 1
-                ]
-                connected_ligand_atoms = set().union(*(
-                    ligand_set.intersection(int(atom.index) for atom in molecule)
-                    for molecule in ligand_molecules
-                )) if ligand_molecules else set()
-                if len(ligand_indices) > 1 and connected_ligand_atoms != ligand_set:
-                    raise ValueError(
-                        "Topology lacks bond connectivity for every selected ligand atom; "
-                        "cannot safely unwrap periodic coordinates."
-                    )
-                # MDTraj expects each molecule as a set of TopologyAtom objects,
-                # not integer indices. Its implementation dereferences atom.index.
-                anchors = protein_molecules
-                if not anchors:
-                    raise ValueError("Topology has no bonded protein molecule for PBC imaging.")
-                other_molecules = [molecule for molecule in molecules if molecule not in anchors]
-                chunk.image_molecules(
-                    inplace=True,
-                    anchor_molecules=anchors,
-                    other_molecules=other_molecules,
-                )
-                pbc_applied = True
-            except Exception as exc:
-                raise ValueError(f"Periodic imaging failed; coordinates were not analyzed: {exc}") from exc
-        elif not has_cell and pbc_mode == "auto" and not pbc_notes:
-            pbc_notes.append("Trajectory has no unit-cell vectors; used stored coordinates without PBC correction.")
-
-        for frame_index in range(int(chunk.n_frames)):
-            if is_dcd:
-                assert dcd_timing is not None
-                time_ps = dcd_timing["first_time_ps"] + raw_frame_index * dcd_timing["frame_interval_ps"]
-            else:
-                # XTC/TRR and other supported formats retain native timestamps
-                # in MDTraj, in picoseconds.
-                time_ps = float(chunk.time[frame_index])
-            time_ns = time_ps / 1000.0
-            if not math.isfinite(time_ns):
-                raise ValueError("Trajectory contains a non-finite frame time.")
-            if previous_time_ns is not None and time_ns <= previous_time_ns:
-                raise ValueError("Trajectory frame times must be strictly increasing.")
-            previous_time_ns = time_ns
-            select_by_stride = raw_frame_index % stride == 0
-            raw_frame_index += 1
-            # DCD DELTA and XTC timestamps use single precision. Include a
-            # nominal boundary frame despite its encoding roundoff.
-            time_tolerance_ns = max(1e-9, 1e-7 * max(abs(time_ns), abs(start_ns), abs(end_ns or 0.0)))
-            if not select_by_stride or time_ns + time_tolerance_ns < start_ns or (end_ns is not None and time_ns > end_ns + time_tolerance_ns):
+            picked = []
+            for local_index in range(int(chunk.n_frames)):
+                source_index = raw_frame_index
+                raw_frame_index += 1
+                if is_dcd:
+                    assert dcd_timing is not None
+                    time_ps = dcd_timing["first_time_ps"] + source_index * dcd_timing["frame_interval_ps"]
+                else:
+                    time_ps = float(chunk.time[local_index])
+                time_ns = time_ps / 1000.0
+                if not math.isfinite(time_ns):
+                    raise ValueError("Trajectory contains a non-finite frame time.")
+                if previous_time_ns is not None and time_ns <= previous_time_ns:
+                    raise ValueError("Trajectory frame times must be strictly increasing.")
+                previous_time_ns = time_ns
+                # Include nominal boundary frames despite single precision timestamps.
+                tolerance = max(1e-9, 1e-7 * max(abs(time_ns), abs(start_ns), abs(end_ns or 0.0)))
+                in_window = time_ns + tolerance >= start_ns and (end_ns is None or time_ns <= end_ns + tolerance)
+                if source_index % stride == 0 and in_window:
+                    picked.append((local_index, source_index, time_ns))
+            if not picked:
                 continue
-            coordinates_angstrom = np.asarray(chunk.xyz[frame_index], dtype=np.float64) * 10.0
-            if reference is None:
-                reference = coordinates_angstrom.copy()
-                selected_start_ns = time_ns
-                first_selected = chunk[frame_index]
-            aligned, protein_rmsd = kabsch_align(coordinates_angstrom, reference, backbone_indices)
-            fluctuations.update(aligned[fluctuation_indices])
-            if selected_start_ns is None:
-                selected_start_ns = time_ns
-            ligand_delta = aligned[ligand_indices] - reference[ligand_indices]
-            ligand_rmsd = float(np.sqrt(np.mean(np.sum(ligand_delta * ligand_delta, axis=1))))
-            residue_distances = residue_contact_metrics(
-                aligned[protein_heavy], aligned[ligand_heavy], residue_indices, cutoff
-            )
-            for residue_index, distance in residue_distances.items():
-                aggregate = contacts[residue_index]
-                aggregate["minimum_distance_angstrom"] = min(float(aggregate["minimum_distance_angstrom"]), distance)
-                aggregate["distance_sum_angstrom"] = float(aggregate["distance_sum_angstrom"]) + distance
-                if distance <= cutoff:
-                    aggregate["contact_frames"] = int(aggregate["contact_frames"]) + 1
-            row = {
-                "frame_index_after_stride": selected_frame_count,
-                "time_ns": time_ns,
-                "protein_aligned_backbone_rmsd_angstrom": protein_rmsd,
-                "ligand_rmsd_angstrom": ligand_rmsd,
-                "protein_ligand_minimum_distance_angstrom": min(residue_distances.values()),
-                "geometric_residue_contacts": sum(distance <= cutoff for distance in residue_distances.values()),
-                **{name + "_rg_angstrom": radius_of_gyration(aligned[indices], gyration_masses[name])
-                    for name, indices in gyration_indices.items()},
-            }
-            box = np.asarray(chunk.unitcell_vectors[frame_index]) * 10.0 if has_cell and pbc_mode != "none" else None
-            classified = interactions.update(interactions.classifier.frame(coordinates_angstrom, box=box))
-            row.update({key: value for key, value in classified.items() if key != "contact_residues"})
-            frame_writer.writerow(row)
-            backbone_rmsd_sum += protein_rmsd
-            ligand_rmsd_sum += ligand_rmsd
-            backbone_rmsd_max = max(backbone_rmsd_max, protein_rmsd)
-            ligand_rmsd_max = max(ligand_rmsd_max, ligand_rmsd)
-            contact_count_sum += row["geometric_residue_contacts"]
-            selected_frame_count += 1
-            selected_end_ns = time_ns
+            if len(picked) != chunk.n_frames:
+                chunk = chunk[[item[0] for item in picked]]
+            if image:
+                try:
+                    anchors, others = periodic_molecules
+                    chunk.image_molecules(inplace=True, anchor_molecules=anchors, other_molecules=others)
+                except Exception as exc:
+                    raise ValueError(f"Periodic imaging failed; coordinates were not analyzed: {exc}") from exc
+                pbc_applied = True
+            if first_selected is None:
+                first_selected = chunk[0]
+            boxes = np.asarray(chunk.unitcell_vectors) * 10.0 if image else None
+            for index, (_, source_index, time_ns) in enumerate(picked):
+                coordinates = np.asarray(chunk.xyz[index], dtype=np.float64) * 10.0
+                yield source_index, time_ns, coordinates, boxes[index] if boxes is not None else None
 
-    frame_handle.flush()
-    frame_handle.close()
+    workers = 1
+    with frame_path.open("w", newline="", encoding="utf-8") as frame_handle, closing(selected_frames()) as frames:
+        frame_writer = csv.DictWriter(frame_handle, fieldnames=frame_headers)
+        frame_writer.writeheader()
+        first_frame = next(frames, None)
+        if first_frame is not None:
+            selected_start_ns = first_frame[1]
+            reference = first_frame[2]
+            # Bound additional frame copies in the parent and IPC queues for large systems.
+            workers = min(cpu_cores, max(1, (128 * 1024**2) // (3 * reference.nbytes)))
+            measure = partial(_measure_frame, reference=reference, backbone=backbone_indices, ligand=ligand_indices,
+                              protein_heavy=protein_heavy, ligand_heavy=ligand_heavy, residue_indices=residue_indices,
+                              cutoff=cutoff, fluctuation_indices=fluctuation_indices, gyration_indices=gyration_indices,
+                              gyration_masses=gyration_masses, classifier=interactions.classifier)
+            with closing(_measure_in_order(chain((first_frame,), frames), measure, workers)) as measured:
+                for (source_index, time_ns, coordinates, _), (row, distances, rmsf_coordinates, hits) in measured:
+                    fluctuations.update(rmsf_coordinates)
+                    for residue_index, distance in distances.items():
+                        aggregate = contacts[residue_index]
+                        aggregate["minimum_distance_angstrom"] = min(float(aggregate["minimum_distance_angstrom"]), distance)
+                        aggregate["distance_sum_angstrom"] = float(aggregate["distance_sum_angstrom"]) + distance
+                        if distance <= cutoff:
+                            aggregate["contact_frames"] = int(aggregate["contact_frames"]) + 1
+                    classified = interactions.update(hits)
+                    if frame_archive is not None:
+                        try:
+                            frame_archive.add(source_index, time_ns, coordinates, hits)
+                        except OSError as exc:
+                            frame_archive = None
+                            frame_view_error = str(exc)
+                    row.update(frame_index_after_stride=selected_frame_count, time_ns=time_ns)
+                    row.update({key: value for key, value in classified.items() if key != "contact_residues"})
+                    frame_writer.writerow(row)
+                    backbone_rmsd = row["protein_aligned_backbone_rmsd_angstrom"]
+                    ligand_rmsd = row["ligand_rmsd_angstrom"]
+                    backbone_rmsd_sum += backbone_rmsd
+                    ligand_rmsd_sum += ligand_rmsd
+                    backbone_rmsd_max = max(backbone_rmsd_max, backbone_rmsd)
+                    ligand_rmsd_max = max(ligand_rmsd_max, ligand_rmsd)
+                    contact_count_sum += row["geometric_residue_contacts"]
+                    selected_frame_count += 1
+                    selected_end_ns = time_ns
+
+    if frame_archive is not None:
+        try:
+            frame_archive.flush()
+        except OSError as exc:
+            frame_archive = None
+            frame_view_error = str(exc)
 
     if dcd_timing is not None and dcd_timing.get("nset") is not None and raw_frame_index != dcd_timing["nset"]:
         raise ValueError(
@@ -579,6 +649,13 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
         "trajectory_frames_seen": total_frame_count,
         "trajectory_frames_seen_after_stride": (total_frame_count + stride - 1) // stride,
         "selected_frame_count": selected_frame_count,
+        "native_frame_execution": {"cpu_budget": cpu_cores, "workers": min(workers, selected_frame_count)},
+        "interaction_frames": ({
+            "directory": "artifacts/md_analysis/interaction_frames",
+            "count": frame_archive.count,
+            "frames_per_chunk": frame_archive.frames_per_chunk,
+            **({"author_labels": frame_archive.author_labels} if frame_archive.author_labels else {}),
+        } if frame_archive is not None else {"error": frame_view_error}),
         "selected_time_range_ns": {"start": selected_start_ns, "end": selected_end_ns},
         "selection": {"ligand": ligand_selection, "protein": protein_selection, "alignment": f"({protein_selection}) and backbone"},
         "parameters": {

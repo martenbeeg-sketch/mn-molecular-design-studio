@@ -240,6 +240,36 @@ def amber_atom_indices(parent, child):
     return np.array([index for residue in matches for index in residue], dtype=int)
 
 
+def save_amber_interaction_pose(frame, amber_topologies, output_path):
+    """Save the dry complex from the exact first AmberTools scoring frame."""
+    import mdtraj as md
+
+    solvated, dry, ligand = (
+        AmberPrmtopFile(str(amber_topologies[name])).topology for name in ("complex", "com", "lig")
+    )
+    ligand_residues = list(ligand.residues())
+    if len(ligand_residues) != 1:
+        raise ValueError("The PandaMap view requires a single saved ligand residue.")
+    if frame.n_atoms != solvated.getNumAtoms():
+        raise ValueError("The scoring frame atom count differs from the saved Amber topology.")
+    dry_indices = amber_atom_indices(solvated, dry)
+    amber_atom_indices(dry, ligand)
+    ligand_resname = ligand_residues[0].name
+    if dry.getNumAtoms() == solvated.getNumAtoms():
+        # Older AmberTools results can use the solvated topology for both files.
+        receptor = AmberPrmtopFile(str(amber_topologies["rec"])).topology
+        receptor_indices = amber_atom_indices(solvated, receptor)
+        ligand_indices = amber_atom_indices(solvated, ligand)
+        dry_indices = np.sort(np.concatenate((receptor_indices, ligand_indices)))
+        if len(np.unique(dry_indices)) != len(dry_indices):
+            raise ValueError("The saved Amber receptor and ligand atom selections overlap.")
+        pose = md.Trajectory(frame.xyz, md.Topology.from_openmm(solvated)).atom_slice(dry_indices)
+    else:
+        pose = md.Trajectory(frame.xyz[:, dry_indices], md.Topology.from_openmm(dry))
+    pose.save_pdb(str(output_path))
+    return ligand_resname
+
+
 def load_amber_trajectory(md, production_dcd, amber_topologies, start, stop, stride):
     solvated, complex_topology, receptor, ligand = (
         AmberPrmtopFile(str(amber_topologies[name])) for name in ("complex", "com", "rec", "lig")
@@ -516,6 +546,10 @@ def run_single_trajectory_mmgbsa_from_files(
 
     metadata["n_frames_total"] = n_frames_total
     metadata["n_frames_analyzed"] = n_frames
+    metadata["first_source_frame"] = source_frames[0]
+    ligand_residues = list(trajectories[2].topology.residues)
+    if len(ligand_residues) == 1:
+        metadata["interaction_ligand_resname"] = ligand_residues[0].name
     metadata["complex_atoms"] = trajectories[0].n_atoms
     metadata["protein_atoms"] = trajectories[1].n_atoms
     metadata["ligand_atoms"] = trajectories[2].n_atoms

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
 import shutil
 from pathlib import Path
@@ -18,12 +19,34 @@ from mn_molecular_design_studio.engine.workflow_engine.core.jobs import (
 )
 from mn_molecular_design_studio.engine.workflow_engine.core.manifests import load_manifest
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+from mn_molecular_design_studio.engine.workflow_engine.core.scheduler import CPU_THREAD_ENV_VARS
 from mn_molecular_design_studio.engine.workflow_engine.runtime import runs_root
 from mn_molecular_design_studio import md_residue_numbering
+from mn_molecular_design_studio.md_pipeline import md_analysis_cpu_cores, parse_ligand_formal_charges
 
 
 _RUNTIME_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "md_analysis.py"
 _INTERACTION_SCRIPT = _RUNTIME_SCRIPT.with_name("ligand_interactions.py")
+
+
+def saved_ligand_depiction_smiles(source_run: Path, selected_ligand: Path) -> str:
+    """Recover the source MD ligand identity only when it matches the selected atoms."""
+    try:
+        ligand = (source_run / "artifacts/input/ligand.sdf").resolve(strict=True)
+        ligand.relative_to(source_run.resolve())
+        if ligand.stat().st_size > 256 * 1024 or not selected_ligand.is_file():
+            return ""
+        from rdkit import Chem
+        from mn_molecular_design_studio.md_atom_interactions import _named_ligand
+
+        molecules = Chem.SDMolSupplier(str(ligand))
+        if len(molecules) != 1 or molecules[0] is None:
+            return ""
+        smiles = Chem.MolToSmiles(molecules[0], isomericSmiles=True)
+        _named_ligand(smiles, selected_ligand.read_text(encoding="utf-8"))
+        return smiles
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return ""
 
 
 def _source_study(
@@ -124,10 +147,12 @@ def run_md_analysis(
     dcd_frame_interval_ps: float | None = None,
     dcd_first_time_ps: float | None = None,
     chunk_size: int = 100,
-    cpu_cores: int = 8,
+    cpu_cores: int | None = None,
     source_segments: list[dict[str, Any]] | None = None,
     expected_source_sha256: dict[str, str] | None = None,
     ligand_formal_charges: dict[str, int] | None = None,
+    run_plip: bool = False,
+    run_pandamap: bool = False,
 ) -> Path:
     """Run streamed trajectory dynamics and classified ligand interactions.
 
@@ -146,8 +171,9 @@ def run_md_analysis(
         raise ValueError("Stride must be a positive integer.")
     if type(chunk_size) is not int or not 1 <= chunk_size <= 10000:
         raise ValueError("Chunk size must be between 1 and 10000 frames.")
-    if type(cpu_cores) is not int or not 1 <= cpu_cores <= 256:
-        raise ValueError("CPU cores must be between 1 and 256.")
+    cpu_cores = md_analysis_cpu_cores(cpu_cores)
+    if type(run_plip) is not bool or type(run_pandamap) is not bool:
+        raise ValueError("PLIP and PandaMap options must be true or false.")
     if pbc_mode not in {"auto", "none", "require"}:
         raise ValueError("PBC mode must be 'auto', 'none', or 'require'.")
     if (dcd_frame_interval_ps is None) != (dcd_first_time_ps is None):
@@ -184,8 +210,6 @@ def run_md_analysis(
             or any(not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
                 for value in expected_source_sha256.values())):
         raise ValueError("Expected MD source hashes must identify exactly the topology and trajectory SHA-256 values.")
-    from mn_molecular_design_studio.md_pipeline import parse_ligand_formal_charges
-
     ligand_formal_charges = parse_ligand_formal_charges(ligand_formal_charges)
     source, topology, trajectory = _resolve_source_paths(source_run_dir, topology_path, trajectory_path)
     residue_mapping = md_residue_numbering.source_residue_mapping(source, trajectory)
@@ -207,6 +231,8 @@ def run_md_analysis(
         "source_segments": source_segments or [],
         "expected_source_sha256": expected_source_sha256,
         "ligand_formal_charges": ligand_formal_charges,
+        "run_plip": run_plip,
+        "run_pandamap": run_pandamap,
     }
     inputs = {
         "source_run_dir": str(source),
@@ -232,13 +258,25 @@ def run_md_analysis(
     staged_runtime = input_root / "md_analysis.py"
     shutil.copy2(_RUNTIME_SCRIPT, staged_runtime)
     shutil.copy2(_INTERACTION_SCRIPT, input_root / _INTERACTION_SCRIPT.name)
+    shutil.copy2(_RUNTIME_SCRIPT.with_name("md_contact_frames.py"), input_root / "md_contact_frames.py")
+    methods = [method for method, enabled in (("plip", run_plip), ("pandamap", run_pandamap)) if enabled]
+    if methods:
+        script = _RUNTIME_SCRIPT.with_name("md_frame_interactions.py")
+        shutil.copy2(script, input_root / script.name)
+        shutil.copy2(script.with_name("plip_report.py"), input_root / "plip_report.py")
     shutil.copy2(Path(md_residue_numbering.__file__), input_root / "md_residue_numbering.py")
     if residue_mapping:
         write_json(input_root / "residue_mapping.json", residue_mapping)
     source_study = _source_study(source, source_segments or [], source_ref)
     source_smiles = (source_study or {}).get("ligand_smiles") or (source_study or {}).get("identity_smiles") or ""
+    metadata_path = job.run_dir / "metadata.json"
+    metadata = read_json(metadata_path)
+    allocation = (metadata.get("resource_allocation") or {}).get("cpu_cores")
+    scheduler_cores = int(allocation or os.getenv("MN_MOLECULAR_DESIGN_STUDIO_JOB_CPU_CORES") or cpu_cores)
+    worker_budget = min(cpu_cores, max(1, scheduler_cores))
     config = {
         **params,
+        "cpu_cores": worker_budget,
         "source_ligand_smiles": source_smiles,
         "residue_mapping": residue_mapping,
         "topology_path": f"/source/{topology_rel}",
@@ -250,8 +288,6 @@ def run_md_analysis(
     }
     config_path = input_root / "md_analysis_config.json"
     write_json(config_path, config)
-    metadata_path = job.run_dir / "metadata.json"
-    metadata = read_json(metadata_path)
     metadata.update({
         "workflow": "ligand.md.analysis",
         "engine": "MDTraj (mn-md:cu128)",
@@ -289,7 +325,7 @@ def run_md_analysis(
         ["python", "/work/artifacts/input/md_analysis.py", "--config", "/work/artifacts/input/md_analysis_config.json"],
         gpu_device="none",
         extra_mounts=[(run_dir_for_mount, "/source", True)],
-        environment={"PYTHONUNBUFFERED": "1"},
+        environment={"PYTHONUNBUFFERED": "1", **dict.fromkeys(CPU_THREAD_ENV_VARS, "1")},
     )
     summary_path = artifact_root / "summary.json"
     summary = read_json(summary_path) if summary_path.is_file() else {}
@@ -297,9 +333,16 @@ def run_md_analysis(
     summary["success"] = success
     if success and residue_mapping:
         summary.setdefault("artifacts", {})["residue_mapping_json"] = "artifacts/input/residue_mapping.json"
+    if success:
+        depiction_smiles = source_smiles or saved_ligand_depiction_smiles(source, artifact_root / "selected_ligand.pdb")
+        if depiction_smiles:
+            summary["ligand_smiles"] = depiction_smiles
+    if success and methods:
+        from mn_molecular_design_studio.md_trajectory_interactions import run_methods
+
+        summary["additional_interaction_methods"] = run_methods(job.run_dir, summary, methods, cpu_cores=worker_budget)
     if success and source_study is not None:
         summary["source_study_id"] = source_study["study_id"]
-        summary["ligand_smiles"] = source_smiles
         analysis_manifest = {
             "schema_version": 1,
             "studies": [source_study],
