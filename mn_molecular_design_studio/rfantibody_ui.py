@@ -136,6 +136,31 @@ def _load_mimosa_paper_example_from_button(owner_id: str, example_id: str) -> No
         st.session_state["rfab-mimosa-example-load-error"] = str(exc)
 
 
+def render_design_task(initial, *, key):
+    initial = initial if initial in inputs.TASKS else "antibody"
+    return st.pills(
+        "Task", list(inputs.TASKS), format_func=inputs.TASKS.get, selection_mode="single", default=initial,
+        key=key, label_visibility="collapsed",
+    ) or initial
+
+
+def render_framework(task, *, key, initial=None, help_text=None):
+    builtin = inputs.default_framework(task)
+    choices = (builtin, "custom")
+    if st.session_state.get(key) not in choices:
+        st.session_state[key] = initial if initial in choices else builtin
+    return st.selectbox("Framework", choices, format_func=inputs.FRAMEWORKS.get, key=key, help=help_text)
+
+
+def render_mimosa_condition(initial, *, key, allow_unconstrained, labels=None):
+    choices = {"geometry_only": "Geometry-only", "sequence_fixed": "Sequence-fixed"}
+    if allow_unconstrained:
+        choices["unconstrained"] = "Unconstrained"
+    if st.session_state.get(key) not in choices:
+        st.session_state[key] = initial if initial in choices else "sequence_fixed"
+    return st.selectbox("MIMOSA condition", list(choices), format_func=(labels or choices).get, key=key)
+
+
 def render_design_count(initial, *, key, card_key=None, show_loop_hint=False):
     with st.container(key=card_key, border=True):
         st.markdown("**Number of designs**")
@@ -216,14 +241,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         task = "nanobody"
         st.info("The paper’s MIMOSA validation starts with VHH nanobody design.")
     else:
-        task = st.pills("Task", list(inputs.TASKS), format_func=inputs.TASKS.get, selection_mode="single", default="antibody", key="rfab-task", label_visibility="collapsed") or "antibody"
-    framework_choices = ["hu-4D5-8_Fv", "custom"] if task == "antibody" else ["h-NbBCII10", "custom"]
-    framework_default = framework_choices[0]
-    selected_framework = st.session_state.get("rfab-framework")
-    if selected_framework not in framework_choices:
-        st.session_state["rfab-framework"] = framework_default
-    framework = st.selectbox("Framework", framework_choices, format_func=inputs.FRAMEWORKS.get, key="rfab-framework",
-                             help="Choose an RFantibody framework or upload a custom Chothia-numbered framework.")
+        task = render_design_task("antibody", key="rfab-task")
+    framework = render_framework(
+        task, key="rfab-framework", help_text="Choose an RFantibody framework or upload a custom Chothia-numbered framework.",
+    )
 
     with st.container(key="rfab-input-card", border=True):
         st.markdown("**Target antigen**")
@@ -300,16 +321,13 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         )
         settings["mimosa_condition"] = "unconstrained"
         if mimosa_only:
-            st.session_state.setdefault("rfab-mimosa-condition-only", "sequence_fixed")
-            condition = st.selectbox(
-                "MIMOSA condition",
-                ["geometry_only", "sequence_fixed", "unconstrained"],
-                format_func={
+            condition = render_mimosa_condition(
+                "sequence_fixed", key="rfab-mimosa-condition-only", allow_unconstrained=True,
+                labels={
                     "geometry_only": "Geometry-only · guide motif geometry; redesign all CDR identities",
                     "sequence_fixed": "Sequence-fixed · guide geometry; keep placed motif identities",
                     "unconstrained": "Unconstrained · BoltzGen/RFantibody baseline without motif guidance",
-                }.get,
-                key="rfab-mimosa-condition-only",
+                },
             )
             settings["mimosa_condition"] = condition
             settings["mimosa_enabled"] = condition != "unconstrained"
@@ -318,15 +336,12 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
                 "Enable MIMOSA motif guidance", key="rfab-mimosa-enabled"
             )
             if settings["mimosa_enabled"]:
-                condition = st.selectbox(
-                    "MIMOSA condition",
-                    ["geometry_only", "sequence_fixed"],
-                    index=1,
-                    format_func={
+                condition = render_mimosa_condition(
+                    "sequence_fixed", key="rfab-mimosa-condition", allow_unconstrained=False,
+                    labels={
                         "geometry_only": "Geometry-only · redesign all CDR identities",
                         "sequence_fixed": "Sequence-fixed · keep placed motif identities",
-                    }.get,
-                    key="rfab-mimosa-condition",
+                    },
                 )
                 settings["mimosa_condition"] = condition
         settings["mimosa_complex"] = None

@@ -153,8 +153,13 @@ def test_folding_page_switches_between_sequence_and_structure():
     assert not app.button(key="rfd4-submit").disabled
 
 
-@pytest.mark.parametrize("kind", ["rfd4_full", "rfd4_engine_cuda", "rfd4_fold", "rfd4_fold_cuda"])
-def test_canvas_variants_use_the_shared_rfd4_sampling_controls(kind):
+@pytest.mark.parametrize("kind", [
+    "rfd4_full", "rfd4_engine", "rfd4_cuda", "rfd4_engine_cuda", "rfd4_fold", "rfd4_fold_cuda",
+])
+def test_canvas_variants_use_shared_rfd4_settings(kind):
+    settings = {"num_designs": 2, "nsteps": 90, "seed": 17}
+    if "fold" not in kind:
+        settings.update(length_min=65, length_max=96, options_json='{"deterministic": true}')
     app = AppTest.from_string(f"""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
@@ -162,7 +167,7 @@ from mn_molecular_design_studio.pipeline_node_ui import render_node_form
 
 kind = {kind!r}
 node = {{"id": "test", "data": {{"kind": kind, "label": NODE_CATALOG[kind]["label"],
-                                  "params": {{"num_designs": 2, "nsteps": 90, "seed": 17}}}}}}
+                                  "params": {settings!r}}}}}
 st.session_state["values"] = render_node_form(
     node, {{"nodes": [node], "edges": []}}, key="tool", render_input=None, owner_id="qa"
 )[0]
@@ -179,6 +184,19 @@ st.session_state["values"] = render_node_form(
         app.checkbox(key="tool-deterministic").check().run()
         assert not app.exception
         assert app.session_state["values"]["sampling_options"] == {"deterministic": True}
+    else:
+        task = pills(app, "tool-task")
+        assert inputs.TASKS["score_structures"] not in task.options
+        assert (inputs.TASKS[inputs.CYCLIC_TASK] in task.options) == (kind == "rfd4_engine")
+        assert app.number_input(key="tool-length_min").label == "Minimum Binder Length"
+        assert app.number_input(key="tool-length_max").value == 96
+        task.set_value("unconditional")
+        app.number_input(key="tool-length_min").set_value(71).run()
+        assert not app.exception
+        assert app.number_input(key="tool-length_min").label == "Minimum Length"
+        assert app.session_state["values"]["task"] == "unconditional"
+        assert app.session_state["values"]["length_min"] == 71
+        assert app.session_state["values"]["options_json"] == settings["options_json"]
 
 
 def test_load_example_button_populates_page_inputs(tmp_path):

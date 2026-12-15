@@ -135,12 +135,16 @@ def normalize_hotspots(hotspots: object, target_chains: list[str]) -> list[str]:
     return result
 
 
+def default_framework(task: str) -> str:
+    return "h-NbBCII10" if task == "nanobody" else "hu-4D5-8_Fv"
+
+
 def validate_request(parameters: dict, *, require_files: bool = True) -> dict:
     """Validate user/API inputs without creating jobs or running the model."""
     task = str(parameters.get("task", "antibody"))
     if task not in TASKS:
         raise ValueError("Choose Antibody or Nanobody.")
-    framework = str(parameters.get("framework", "h-NbBCII10" if task == "nanobody" else "hu-4D5-8_Fv"))
+    framework = str(parameters.get("framework", default_framework(task)))
     if framework not in FRAMEWORKS:
         raise ValueError("Choose a supported framework or upload a custom framework.")
     if task == "nanobody" and framework == "hu-4D5-8_Fv":

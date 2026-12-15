@@ -13,7 +13,9 @@ from mn_molecular_design_studio.dataset_structure_input import register_example,
 
 from mn_molecular_design_studio import rfd4_proteina_input as inputs
 from mn_molecular_design_studio.auth import user_input_root
-from mn_molecular_design_studio.rfd4_settings_ui import render_pills as _pills
+from mn_molecular_design_studio.rfd4_settings_ui import (
+    render_design_task, render_length_limits, render_pills as _pills,
+)
 from mn_molecular_design_studio.target_editor import render_saved_protein_source, render_target_editor, render_target_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
     StructureVisualization,
@@ -353,7 +355,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     if cuda:
         task_labels = {key: label for key, label in task_labels.items() if key not in inputs.CUDA_TASKS_EXCLUDED}
     task_key = 'rfd4-cuda-task-pills' if cuda else 'rfd4-task-pills'
-    task='existing_structure' if folding else _pills('Design Task',list(task_labels),'protein_binder',key=task_key,labels=task_labels)
+    task='existing_structure' if folding else render_design_task('protein_binder', task_labels, key=task_key)
     preview_task=task in PREVIEW_TASKS
     if not folding:
         st.markdown(PREVIEW_TASKS[task]['description'] if preview_task else inputs.TASK_HELP[task])
@@ -444,9 +446,9 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         if set(o['design_chains'])&set(p['target_chains']):st.error('Target and design chains must be separate.');ready=False
     if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):
         low,high={'small_molecule_binder':(100,155),'dna_binder':(120,150),'unconditional':(100,100)}.get(task,(60,120))
-        suffix='' if task=='unconditional' else ' Binder'
-        p['length_min']=st.number_input('Minimum'+suffix+' Length',20,1024,low,key='rfd4-min-'+task)
-        p['length_max']=st.number_input('Maximum'+suffix+' Length',20,1024,high,key='rfd4-max-'+task)
+        p['length_min'],p['length_max']=render_length_limits(
+            low,high,keys=('rfd4-min-'+task,'rfd4-max-'+task),binder=task!='unconditional',
+        )
         ready=ready and p['length_min']<=p['length_max']
     if task in ('protein_binder','nanobody','antibody','tcr'):
         p['hotspots']=_residues('Hotspot Residues',path,p['target_chains'],'rfd4-hotspots-'+task)

@@ -171,6 +171,42 @@ if action == "apply":
     assert settings["seed"] == 17
 
 
+@pytest.mark.parametrize("mimosa", [False, True])
+def test_rfantibody_framework_settings_match_on_canvas_and_tile(mimosa):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+from mn_molecular_design_studio.rfantibody_ui import render_setup
+
+mimosa = {mimosa!r}
+kind = "tile_design_rfantibody_mimosa" if mimosa else "tile_design_rfantibody"
+settings = {{"mimosa_condition": "unconstrained"}} if mimosa else {{"framework": "hu-4D5-8_Fv"}}
+node = {{"id": "tool", "data": {{"kind": kind, "label": "Design", "params": {{"workflow_parameters": settings}}}}}}
+values, _, action, _ = render_node_form(node, {{"nodes": [node], "edges": []}},
+                                       key="tool", render_input=None, owner_id="qa")
+if action == "apply":
+    st.session_state["applied"] = values["workflow_parameters"]
+if mimosa:
+    st.session_state.setdefault("rfab-mimosa-condition-only", "unconstrained")
+render_setup({{}}, owner_id="qa", project_selector=lambda _: None, submit=lambda *args: None, mimosa_only=mimosa)
+""").run()
+    assert not app.exception
+    expected = "h-NbBCII10" if mimosa else "hu-4D5-8_Fv"
+    assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == expected
+    if mimosa:
+        assert app.selectbox(key="tool-guidance").value == app.selectbox(key="rfab-mimosa-condition-only").value == "unconstrained"
+    else:
+        for key in ("tool-task", "rfab-task"):
+            next(pill for pill in app.get("button_group") if pill.key == key).set_value("nanobody")
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    assert app.selectbox(key="tool-framework").value == app.selectbox(key="rfab-framework").value == "h-NbBCII10"
+    assert app.session_state["applied"]["task"] == "nanobody"
+    assert app.session_state["applied"]["framework"] == "h-NbBCII10"
+
+
 def test_rosetta_ligand_reference_is_a_separate_canvas_input():
     from mn_molecular_design_studio.pipeline_graph import capability_contract
 

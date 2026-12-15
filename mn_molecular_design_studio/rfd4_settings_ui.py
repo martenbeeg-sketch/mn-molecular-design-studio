@@ -24,6 +24,20 @@ def render_pills(label, choices, default, *, key, labels=None, help=None):
         on_change=_retain_pill_choice, args=(key, default),
     ) or default
 
+
+def render_design_task(initial, labels, *, key):
+    return render_pills("Design Task", list(labels), initial, key=key, labels=labels)
+
+
+def render_length_limits(minimum, maximum, *, keys, binder):
+    label = " Binder Length" if binder else " Length"
+    lower, upper = st.columns(2)
+    return (
+        lower.number_input("Minimum" + label, 20, 1024, int(minimum), key=keys[0]),
+        upper.number_input("Maximum" + label, 20, 1024, int(maximum), key=keys[1]),
+    )
+
+
 def render_sample_count(initial, *, key, folding, maximum):
     return st.number_input(
         "Predictions per input" if folding else "Designs per input", 1, maximum, int(initial), key=key,
