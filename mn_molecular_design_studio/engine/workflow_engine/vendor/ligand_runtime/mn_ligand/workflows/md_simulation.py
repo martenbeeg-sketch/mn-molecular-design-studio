@@ -2226,9 +2226,10 @@ def _mmgbsa_command(
     stride: int,
     backend: str,
     engine: str,
+    cpu_threads: int,
 ) -> list[str]:
     selected = str(gpu_device).strip().lower().removeprefix("gpu ") or "all"
-    gpu_ids = None if selected in {"all", "auto", "automatic"} else (
+    gpu_ids = None if not use_gpu or selected in {"all", "auto", "automatic"} else (
         int(selected.removeprefix("device=")),
     )
     spec = md_engine_spec(engine)
@@ -2286,12 +2287,15 @@ def _mmgbsa_command(
                 read_only=True,
             )
         )
+    environment = {"PYTHONPATH": "/mn-ligand"}
+    if backend == "openmm_gbsa" and not use_gpu:
+        environment["OMP_NUM_THREADS"] = str(cpu_threads)
     return build_docker_command(
         DockerRunSpec(
             tool=registered_tool(spec.tool_id, image=image),
             command=command,
             mounts=tuple(mounts),
-            environment={"PYTHONPATH": "/mn-ligand"},
+            environment=environment,
             gpu_enabled=use_gpu,
             gpu_devices=gpu_ids if use_gpu else None,
             shm_size=os.getenv("MN_MD_DOCKER_SHM_SIZE", "64g").strip(),
@@ -2413,6 +2417,14 @@ def create_mmgbsa_analysis_job(
         ),
         cpu_process_limit(),
     )
+    if backend == "openmm_gbsa" and not selected_use_gpu:
+        try:
+            from mn_molecular_design_studio.workspace import parallel_cpu_workers
+        except ModuleNotFoundError as exc:
+            if exc.name != "mn_molecular_design_studio":
+                raise
+        else:
+            analysis_process_limit = min(analysis_process_limit, parallel_cpu_workers())
     staged_input.update(
         {
             "mmgbsa_enabled": True,
@@ -2424,6 +2436,9 @@ def create_mmgbsa_analysis_job(
             "mmpbsa_mpi_cores": analysis_process_limit,
         }
     )
+    if backend == "openmm_gbsa":
+        staged_input["mmgbsa_platform"] = "CUDA" if selected_use_gpu else "CPU"
+        staged_input["mmgbsa_cpu_threads"] = analysis_process_limit
     _write_json(run_dir / "source_input.json", staged_input)
     _write_json(run_dir / "source_result.json", _rewrite_source_paths(source_result, source_dir))
     command = _mmgbsa_command(
@@ -2438,6 +2453,7 @@ def create_mmgbsa_analysis_job(
         stride=int(stride),
         backend=backend,
         engine=source_engine,
+        cpu_threads=analysis_process_limit,
     )
     selected_gpu_ids = (
         []

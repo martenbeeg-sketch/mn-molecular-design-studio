@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import numpy as np
@@ -112,14 +113,10 @@ def create_gbsa_system(topology, ligand=None, ligand_ff="openff-2.2.0", label="s
     return system, gbsa_force_indices
 
 
-def make_context(system, platform_name="CUDA"):
+def make_context(system, platform, cpu_threads):
     integrator = openmm.VerletIntegrator(1.0 * unit.femtosecond)
-    try:
-        platform = openmm.Platform.getPlatformByName(platform_name)
-    except Exception:
-        platform = openmm.Platform.getPlatformByName("CPU")
-    context = openmm.Context(system, integrator, platform)
-    return context, integrator, platform
+    properties = {"Threads": str(cpu_threads)} if cpu_threads is not None else {}
+    return openmm.Context(system, integrator, platform, properties)
 
 
 def group_mask_from_indices(indices):
@@ -129,16 +126,39 @@ def group_mask_from_indices(indices):
     return mask
 
 
-def get_group_energy_kjmol(context, positions_nm, group_indices):
+def get_group_energy_kjmol(context, positions_nm, group_mask):
     context.setPositions(positions_nm * unit.nanometer)
-    state = context.getState(getEnergy=True, groups=group_mask_from_indices(group_indices))
+    state = context.getState(getEnergy=True, groups=group_mask)
     return state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
 
 
-def get_single_group_energy_kjmol(context, positions_nm, group_index):
-    context.setPositions(positions_nm * unit.nanometer)
-    state = context.getState(getEnergy=True, groups={group_index})
-    return state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+def frame_energy_terms(contexts, positions):
+    deltas = []
+    for component in contexts:
+        complex_energy, protein_energy, ligand_energy = (
+            get_group_energy_kjmol(context, xyz, mask)
+            for (context, mask), xyz in zip(component, positions)
+        )
+        deltas.append(complex_energy - protein_energy - ligand_energy)
+    return deltas
+
+
+def trajectory_energy_terms(context_sets, coordinates):
+    if len(context_sets) == 1:
+        for positions in zip(*coordinates):
+            yield frame_energy_terms(context_sets[0], positions)
+        return
+
+    batches = np.array_split(np.arange(len(coordinates[0])), len(context_sets))
+
+    def score_batch(contexts, indices):
+        return [frame_energy_terms(contexts, tuple(xyz[index] for xyz in coordinates)) for index in indices]
+
+    # OpenMM releases Python's GIL while evaluating energy. Each worker
+    # exclusively uses its own contexts and reuses them across its frames.
+    with ThreadPoolExecutor(max_workers=len(context_sets)) as executor:
+        for results in executor.map(score_batch, context_sets, batches):
+            yield from results
 
 
 def total_sasa_A2(traj):
@@ -178,6 +198,7 @@ def run_single_trajectory_mmgbsa_from_files(
     sasa_beta_kcal=0.92,
     sasa_beta_mode="binding",
     platform_name="CUDA",
+    cpu_threads=None,
 ):
     """
     Same as run_single_trajectory_mmgbsa(), but does not require an active
@@ -187,6 +208,7 @@ def run_single_trajectory_mmgbsa_from_files(
       production_dcd: trajectory file
       topology_pdb: PDB with same atom order as DCD
       ligand_sdf: refined ligand SDF used for OpenFF template generation
+      cpu_threads: total OpenMM CPU thread budget across independent frames
     """
     from openff.toolkit import Molecule
 
@@ -295,20 +317,47 @@ def run_single_trajectory_mmgbsa_from_files(
     system_protein_elec, group_protein_elec = make_nonbonded_component_system(system_protein, "elec")
     system_ligand_elec, group_ligand_elec = make_nonbonded_component_system(system_ligand, "elec")
 
-    print("Creating contexts...")
-    ctx_complex_gb, int_complex_gb, platform = make_context(system_complex, platform_name)
-    ctx_protein_gb, int_protein_gb, _ = make_context(system_protein, platform_name)
-    ctx_ligand_gb, int_ligand_gb, _ = make_context(system_ligand, platform_name)
-
-    ctx_complex_vdw, int_complex_vdw, _ = make_context(system_complex_vdw, platform_name)
-    ctx_protein_vdw, int_protein_vdw, _ = make_context(system_protein_vdw, platform_name)
-    ctx_ligand_vdw, int_ligand_vdw, _ = make_context(system_ligand_vdw, platform_name)
-
-    ctx_complex_elec, int_complex_elec, _ = make_context(system_complex_elec, platform_name)
-    ctx_protein_elec, int_protein_elec, _ = make_context(system_protein_elec, platform_name)
-    ctx_ligand_elec, int_ligand_elec, _ = make_context(system_ligand_elec, platform_name)
-
+    try:
+        platform = openmm.Platform.getPlatformByName(platform_name)
+    except Exception:
+        platform = openmm.Platform.getPlatformByName("CPU")
+    frame_workers = 1
+    threads_per_worker = None
+    if platform.getName() == "CPU" and cpu_threads is not None:
+        cpu_threads = max(1, int(cpu_threads))
+        # A second native thread per worker reduces the number of copies of
+        # the nine contexts while still distributing frames independently.
+        frame_workers = min(cpu_threads, max(2, cpu_threads // 2), traj_full.n_frames)
+        threads_per_worker = cpu_threads // frame_workers
+    component_systems = (
+        (
+            (system_complex, gbsa_groups_complex),
+            (system_protein, gbsa_groups_protein),
+            (system_ligand, gbsa_groups_ligand),
+        ),
+        (
+            (system_complex_vdw, (group_complex_vdw,)),
+            (system_protein_vdw, (group_protein_vdw,)),
+            (system_ligand_vdw, (group_ligand_vdw,)),
+        ),
+        (
+            (system_complex_elec, (group_complex_elec,)),
+            (system_protein_elec, (group_protein_elec,)),
+            (system_ligand_elec, (group_ligand_elec,)),
+        ),
+    )
+    print(f"Creating contexts for {frame_workers} frame worker(s)...")
+    context_sets = [
+        [
+            [(make_context(system, platform, threads_per_worker), group_mask_from_indices(groups))
+             for system, groups in component]
+            for component in component_systems
+        ]
+        for _ in range(frame_workers)
+    ]
     print("Using platform:", platform.getName())
+    if threads_per_worker is not None:
+        print(f"CPU frame scoring: {frame_workers} worker(s) x {threads_per_worker} OpenMM thread(s)")
 
     print("Computing SASA...")
     sasa_complex_A2 = total_sasa_A2(traj_complex)
@@ -325,22 +374,8 @@ def run_single_trajectory_mmgbsa_from_files(
     print("Evaluating energies...")
     rows = []
 
-    for frame_idx in range(traj_full.n_frames):
-        g_complex_gb = get_group_energy_kjmol(ctx_complex_gb, traj_complex.xyz[frame_idx], gbsa_groups_complex)
-        g_protein_gb = get_group_energy_kjmol(ctx_protein_gb, traj_protein.xyz[frame_idx], gbsa_groups_protein)
-        g_ligand_gb = get_group_energy_kjmol(ctx_ligand_gb, traj_ligand.xyz[frame_idx], gbsa_groups_ligand)
-        delta_gb = g_complex_gb - g_protein_gb - g_ligand_gb
-
-        e_complex_vdw = get_single_group_energy_kjmol(ctx_complex_vdw, traj_complex.xyz[frame_idx], group_complex_vdw)
-        e_protein_vdw = get_single_group_energy_kjmol(ctx_protein_vdw, traj_protein.xyz[frame_idx], group_protein_vdw)
-        e_ligand_vdw = get_single_group_energy_kjmol(ctx_ligand_vdw, traj_ligand.xyz[frame_idx], group_ligand_vdw)
-        delta_vdw = e_complex_vdw - e_protein_vdw - e_ligand_vdw
-
-        e_complex_elec = get_single_group_energy_kjmol(ctx_complex_elec, traj_complex.xyz[frame_idx], group_complex_elec)
-        e_protein_elec = get_single_group_energy_kjmol(ctx_protein_elec, traj_protein.xyz[frame_idx], group_protein_elec)
-        e_ligand_elec = get_single_group_energy_kjmol(ctx_ligand_elec, traj_ligand.xyz[frame_idx], group_ligand_elec)
-        delta_elec = e_complex_elec - e_protein_elec - e_ligand_elec
-
+    coordinates = (traj_complex.xyz, traj_protein.xyz, traj_ligand.xyz)
+    for frame_idx, (delta_gb, delta_vdw, delta_elec) in enumerate(trajectory_energy_terms(context_sets, coordinates)):
         delta_np_kcal = float(delta_nonpolar_kcal[frame_idx])
         delta_np_kj = delta_np_kcal * 4.184
 
@@ -380,12 +415,7 @@ def run_single_trajectory_mmgbsa_from_files(
                 f"total={delta_total_kcal:.2f} kcal/mol"
             )
 
-    del ctx_complex_gb, ctx_protein_gb, ctx_ligand_gb
-    del ctx_complex_vdw, ctx_protein_vdw, ctx_ligand_vdw
-    del ctx_complex_elec, ctx_protein_elec, ctx_ligand_elec
-    del int_complex_gb, int_protein_gb, int_ligand_gb
-    del int_complex_vdw, int_protein_vdw, int_ligand_vdw
-    del int_complex_elec, int_protein_elec, int_ligand_elec
+    del context_sets
 
     per_frame_df = pd.DataFrame(rows)
 
@@ -404,6 +434,9 @@ def run_single_trajectory_mmgbsa_from_files(
     metadata["protein_atoms"] = int(len(protein_indices))
     metadata["ligand_atoms"] = int(len(ligand_indices))
     metadata["platform"] = platform.getName()
+    metadata["frame_workers"] = frame_workers
+    if threads_per_worker is not None:
+        metadata["openmm_threads_per_worker"] = threads_per_worker
 
     per_frame_csv = f"{output_prefix}_mmgbsa_per_frame.csv"
     summary_csv = f"{output_prefix}_mmgbsa_summary.csv"

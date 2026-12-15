@@ -46,6 +46,7 @@ def uses_parallel_cpu(workflow):
         "ligand.docking.vina", "ligand.docking.autodock_gpu", "ligand.docking.gnina",
         "ligand.docking.unidock_pro", "ligand.docking.rosetta_ligand",
         "ligand.docking.unidock_pro_assessment", "ligand.docking.redock_assess",
+        "ligand.md.opengbsa",
         "library.prepare", "library.centroids", "library.seed_dock",
     }:
         return True

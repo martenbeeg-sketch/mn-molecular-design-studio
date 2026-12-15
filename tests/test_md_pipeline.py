@@ -49,6 +49,7 @@ def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
     native.write_text("parameterized topology")
     monkeypatch.setattr(md_analysis, "runs_root", lambda: runs)
     monkeypatch.setattr(jobs, "runs_root", lambda: runs)
+    monkeypatch.setattr(opengbsa, "parallel_cpu_workers", lambda: 16)
 
     graph = pipeline_graph.new_graph("opengbsa_analysis")
     assert pipeline_graph.validate_graph(graph)["order"] == ["md_source", "tile_opengbsa", "results"]
@@ -67,6 +68,9 @@ def test_opengbsa_scores_one_connected_md_segment(tmp_path, monkeypatch):
         config = yaml.safe_load((run_dir / "artifacts/input/opengbsa.yaml").read_text())
         assert config["input_files"] == {"complex_pdb": "/source/production.tpr", "trajectory": "/source/production.dcd"}
         assert config["analysis_settings"]["sa_model"] == "ACE"
+        assert config["analysis_settings"]["max_workers"] == 16
+        assert kwargs["environment"]["OPENMM_CPU_THREADS"] == "1"
+        assert jobs.read_json(run_dir / "input.json")["params"]["cpu_cores"] == 16
         output = run_dir / "artifacts/opengbsa"
         (output / "results_summary.yaml").write_text("mmgbsa: {mean_binding_energy: -4.5, n_frames: 2, platform_used: CPU}\n")
         (output / "fixed_enhanced_mmgbsa_results_obc2.csv").write_text("frame,binding_energy\n0,-4\n1,-5\n")

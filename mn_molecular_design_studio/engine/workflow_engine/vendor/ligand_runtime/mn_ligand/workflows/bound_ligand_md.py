@@ -392,7 +392,7 @@ def _compute_mmgbsa_openmm(
     md_result: dict[str, Any],
     output_dir: Path,
 ) -> dict[str, Any]:
-    """Single-snapshot endpoint MM/GBSA via OpenMM implicit solvent (OBC2)."""
+    """Single-trajectory endpoint MM/GBSA via OpenMM implicit solvent (OBC2)."""
     output_files = (md_result.get("output_files") or {})
     trajectory_path = str(
         output_files.get("production_trajectory")
@@ -545,6 +545,9 @@ def _compute_mmgbsa_openmm(
             start_frame=mmgbsa_start_frame,
             stop_frame=None if mmgbsa_stop_frame < 0 else mmgbsa_stop_frame,
             stride=mmgbsa_stride,
+            platform_name=config.get("mmgbsa_platform") or ("CPU" if config.get("use_gpu") is False else "CUDA"),
+            cpu_threads=int(config.get("mmgbsa_cpu_threads") or config.get("cpu_cores")
+                            or config.get("mmpbsa_mpi_cores") or cpu_process_limit()),
         )
     except Exception as exc:
         return {"status": "failed", "error": f"MM/GBSA script execution failed: {exc}"}

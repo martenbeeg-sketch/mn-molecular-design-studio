@@ -3579,6 +3579,10 @@ def run_ligand_openmm_md(
         "density_plateau_required": False, "density_sample_interval_ps": 4.0,
         **params,
     }
+    if mmgbsa_enabled and mmgbsa_backend == "openmm_gbsa" and not use_gpu:
+        from mn_molecular_design_studio.workspace import parallel_cpu_workers
+
+        config["mmgbsa_cpu_threads"] = min(cpu_cores, parallel_cpu_workers())
     if preparation_protocol == ROE_BROOKS:
         recipe = protocol_snapshot["recipe"]
         density = recipe["density"]

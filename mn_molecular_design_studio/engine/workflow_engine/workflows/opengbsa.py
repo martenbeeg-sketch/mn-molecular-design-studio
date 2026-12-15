@@ -15,6 +15,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_j
 from mn_molecular_design_studio.engine.workflow_engine.core.manifests import load_manifest
 from mn_molecular_design_studio.engine.workflow_engine.tools import opengbsa as opengbsa_runtime
 from mn_molecular_design_studio.engine.workflow_engine.workflows.md_analysis import _resolve_source_paths
+from mn_molecular_design_studio.workspace import parallel_cpu_workers
 
 WORKFLOW = "ligand.md.opengbsa"
 TOOL = "opengbsa_analysis"
@@ -37,10 +38,13 @@ def validate_options(parameters: dict[str, Any]) -> None:
     stop = parameters.get("frame_end")
     if type(first) is not int or first < 0 or (stop is not None and (type(stop) is not int or stop <= first)):
         raise ValueError("OpenGBSA needs a nonnegative start frame and an exclusive end frame greater than the start.")
-    for name, default in (("max_frames", 50), ("frame_stride", 1), ("cpu_cores", 8)):
+    for name, default in (("max_frames", 50), ("frame_stride", 1)):
         value = parameters.get(name, default)
         if type(value) is not int or value < 1:
             raise ValueError(f"OpenGBSA {name.replace('_', ' ')} must be a positive integer.")
+    cpu_cores = parameters.get("cpu_cores")
+    if cpu_cores is not None and (type(cpu_cores) is not int or cpu_cores < 1):
+        raise ValueError("OpenGBSA CPU cores must be a positive integer.")
     salt = parameters.get("salt_concentration", 0.15)
     if type(salt) not in (int, float) or not 0 <= salt <= 2:
         raise ValueError("Choose an OpenGBSA salt concentration between 0 and 2 M.")
@@ -115,7 +119,7 @@ def run_opengbsa_analysis(
     per_residue_decomposition: bool = False,
     use_gpu: bool = True,
     gpu_device: str = "auto",
-    cpu_cores: int = 8,
+    cpu_cores: int | None = None,
     source_segments: list[dict[str, Any]] | None = None,
     expected_source_sha256: dict[str, str] | None = None,
 ) -> Path:
@@ -136,12 +140,19 @@ def run_opengbsa_analysis(
     if not use_gpu or str(gpu_device).lower() in {"none", "cpu"}:
         gpu_device = "none"
     platform = "CPU" if gpu_device == "none" else "CUDA"
+    cpu_limit = parallel_cpu_workers()
+    cpu_cores = min(cpu_cores or cpu_limit, cpu_limit)
+    threads_per_worker = cpu_cores
     analysis = {
         "gb_model": gb_model, "sa_model": sa_model, "salt_concentration": salt_concentration,
         "frame_start": frame_start, "frame_end": frame_end, "frame_stride": frame_stride,
         "max_frames": max_frames, "frame_selection": frame_selection,
         "run_per_residue_decomposition": per_residue_decomposition, "decomp_frames": min(10, max_frames),
     }
+    if platform == "CPU":
+        candidate_frames = max_frames if frame_end is None else min(max_frames, len(range(frame_start, frame_end, frame_stride)))
+        analysis["max_workers"] = min(cpu_cores, candidate_frames)
+        threads_per_worker = cpu_cores // analysis["max_workers"]
     if ligand_selection:
         analysis["ligand_selection"] = ligand_selection
     if receptor_selection:
@@ -172,7 +183,7 @@ def run_opengbsa_analysis(
         return_code = run_docker_job(
             job.run_dir, load_manifest(TOOL), ["python", "/work/artifacts/input/run_opengbsa.py"], gpu_device=gpu_device,
             extra_mounts=[(source, "/source", True)], use_host_user=True, working_dir="/work",
-            environment={"OPENMM_CPU_THREADS": str(cpu_cores), "MPLCONFIGDIR": "/tmp"},
+            environment={"OPENMM_CPU_THREADS": str(threads_per_worker), "MPLCONFIGDIR": "/tmp"},
         )
         if return_code:
             stderr = (job.run_dir / "stderr.log").read_text(encoding="utf-8", errors="replace")
