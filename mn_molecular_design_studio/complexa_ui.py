@@ -40,6 +40,51 @@ def job_parameters(parameters, jobs):
     return result
 
 
+def render_binder_length(value, *, key):
+    parts = str(value).split("-", 1)
+    if not all(part.isascii() and part.isdecimal() and len(part) <= 4 for part in parts):
+        return st.text_input("Binder length", value=value, key=key + "-length")
+    minimum, maximum = int(parts[0]), int(parts[-1])
+    if not 1 <= minimum <= maximum <= 3000:
+        return st.text_input("Binder length", value=value, key=key + "-length")
+    left, right = st.columns(2)
+    low = left.number_input("Binder length (min)", 1, 3000, minimum, key=key + "-length-min")
+    high = right.number_input("Binder length (max)", 1, 3000, maximum, key=key + "-length-max")
+    return value if (low, high) == (minimum, maximum) else f"{low}-{high}"
+
+
+def render_design_count(value, *, key, include_jobs=False, maximum=16):
+    return st.number_input("Designs per job" if include_jobs else "Number of designs", 1, maximum,
+                           int(value), key=key + "-designs")
+
+
+def render_sampling_options(initial, *, task, key, generation_only=False, search_options=None,
+                            max_replicas=8, max_batch_size=16):
+    settings = {}
+    left, right = st.columns(2)
+    with left:
+        if not generation_only:
+            modes = search_options or (["single-pass"] if task == "motif_ligand" else ["best-of-n", "single-pass"])
+            labels = {"auto": "Automatic", "best-of-n": "Best of N", "single-pass": "Single Pass"}
+            current = initial.get("search_strategy", modes[0])
+            settings["search_strategy"] = st.selectbox(
+                "Search strategy", modes, index=modes.index(current) if current in modes else 0,
+                format_func=labels.get, key=key + "-search",
+            )
+            settings["replicas"] = st.number_input(
+                "Candidates per design", 1, max_replicas, int(initial.get("replicas", 2)),
+                disabled=settings["search_strategy"] == "single-pass", key=key + "-replicas",
+            )
+        settings["n_steps"] = st.number_input("Sampling steps", 50, 1000, int(initial.get("n_steps", 400)), key=key + "-steps")
+        settings["batch_size"] = st.number_input("GPU batch size", 1, max_batch_size, int(initial.get("batch_size", 1)), key=key + "-batch")
+    with right:
+        settings["guidance_weight"] = st.number_input("Guidance weight", 0., 1., float(initial.get("guidance_weight", 1.)), .1, key=key + "-guidance")
+        settings["sampling_noise"] = st.number_input("Sampling noise", 0., 1., float(initial.get("sampling_noise", .1)), .05, key=key + "-noise")
+        settings["deduplicate_sequences"] = st.checkbox("Remove duplicate sequences", bool(initial.get("deduplicate_sequences", True)), key=key + "-dedup")
+        settings["seed"] = st.number_input("Random seed (0 = random)", 0, 2147483647, int(initial.get("seed", 0)), key=key + "-seed")
+    return settings
+
+
 def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, initial=None, connected_target=None, include_jobs=True):
     """The same task/structure/sampling form in a tool page or canvas node."""
     initial = copy.deepcopy(initial or {})
@@ -54,7 +99,7 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
                     "motif_ligand":"Preserve selected motif atoms around a ligand while designing the surrounding protein."}
     st.write(descriptions[task])
     prefix=key_prefix+"-"+task
-    lo,hi,default_count,strategy=inputs.DEFAULTS[task]
+    lo,hi,default_count,_=inputs.DEFAULTS[task]
     p={"pipeline_task":task,"target_chains":[]}
     error=None
     fallback={**(connected_target or {}), **{k:v for k,v in defaults.items() if v not in (None,"",[])}}
@@ -108,31 +153,16 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
                     with st.expander("Structure preview",expanded=False):
                         molstar_custom_component([StructureVisualization(pdb=source.path.read_text(),color="molecule-type",representation_type="cartoon+ball-and-stick")],key=prefix+"-preview-"+source.path.stem,height=430,show_structure_tools=False)
             except (ValueError,OSError,KeyError) as exc:error=str(exc)
-        lengths=str(defaults.get("binder_length",f"{lo}-{hi}")).split("-",1)
-        a,b=st.columns(2)
-        minimum=int(a.number_input("Binder length (min)",1,3000,int(lengths[0]),key=prefix+"-length-min"))
-        maximum=int(b.number_input("Binder length (max)",1,3000,int(lengths[-1]),key=prefix+"-length-max"))
-        p["binder_length"]=f"{minimum}-{maximum}"
+        p["binder_length"] = render_binder_length(defaults.get("binder_length",f"{lo}-{hi}"), key=prefix)
     with st.container(key=key_prefix+"-sampling-card", border=True):
         st.markdown("**Design sampling**")
         a,b=st.columns(2)
         jobs=int(a.number_input("Number of jobs",1,100,1,key=prefix+"-jobs",help="Independent jobs, each scheduled on an available GPU.")) if include_jobs else 1
-        p["num_designs"]=int(b.number_input("Designs per job" if include_jobs else "Number of designs",1,16,int(defaults.get("num_designs",default_count)),key=prefix+"-designs"))
+        with b:
+            p["num_designs"] = render_design_count(defaults.get("num_designs", default_count), key=prefix, include_jobs=include_jobs)
         st.caption(f"{jobs*p['num_designs']} requested designs across {jobs} job(s). Removing duplicate sequences can reduce the result count." if generation_only else f"{jobs*p['num_designs']} requested designs across {jobs} job(s). Best of N can sample additional candidates per design.")
     with st.expander("Optional settings"):
-        a,b=st.columns(2)
-        with a:
-            if not generation_only:
-                modes=["single-pass"] if task=="motif_ligand" else ["best-of-n","single-pass"]
-                p["search_strategy"]=st.selectbox("Search strategy",modes,format_func=lambda s:"Best of N" if s=="best-of-n" else "Single Pass",key=prefix+"-search")
-                p["replicas"]=int(st.number_input("Candidates per design",1,8,2,disabled=p["search_strategy"]=="single-pass",key=prefix+"-replicas"))
-            p["n_steps"]=int(st.number_input("Sampling steps",50,1000,int(defaults.get("n_steps",400)),key=prefix+"-steps"))
-            p["batch_size"]=int(st.number_input("GPU batch size",1,16,int(defaults.get("batch_size",1)),key=prefix+"-batch"))
-        with b:
-            p["guidance_weight"]=st.number_input("Guidance weight",0.,1.,float(defaults.get("guidance_weight",1.)),.1,key=prefix+"-guidance")
-            p["sampling_noise"]=st.number_input("Sampling noise",0.,1.,float(defaults.get("sampling_noise",.1)),.05,key=prefix+"-noise")
-            p["deduplicate_sequences"]=st.checkbox("Remove duplicate sequences",bool(defaults.get("deduplicate_sequences",True)),key=prefix+"-dedup")
-            p["seed"]=int(st.number_input("Random seed (0 = random)",0,2147483647,int(defaults.get("seed",0)),key=prefix+"-seed"))
+        p.update(render_sampling_options(defaults, task=task, key=prefix, generation_only=generation_only))
         if generation_only:st.caption("Single Pass sampling generates backbone and sequence. Choose sequence redesign and structure prediction steps on the pipeline canvas.")
         elif task=="motif_ligand":st.caption("Motif + Ligand uses Single Pass because its native pipeline has no search reward configured.")
     if not error:

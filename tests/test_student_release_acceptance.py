@@ -107,6 +107,25 @@ def test_boltzgen_tile_renders_shared_settings_without_a_target(api_data, workfl
     assert submit.disabled
 
 
+@pytest.mark.parametrize(("workflow", "setting", "value", "action"), [
+    ("refolding.af2_initial_guess", "af2-ig-num-recycles", 3, "Run AlphaFold2 prediction"),
+    ("analysis.docked_pose_assess", "setup-analysis.docked_pose_assess-advanced-relax_repeats", 1, "Run workflow"),
+    ("design.esmfold2_binder", "esm2bd-binder-length", 80, "Submit"),
+])
+def test_shared_settings_render_on_the_standalone_tool_route(api_data, workflow, setting, value, action):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=20)
+    app.session_state["studio-session-token"] = api_data["student_token"]
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = workflow
+    app.run()
+    assert not app.exception
+    assert app.number_input(key=setting).value == value
+    assert next(button for button in app.button if button.label == action).disabled
+
+
 @pytest.mark.parametrize(("workflow", "engine", "prefix", "picker", "setting", "value"), [
     ("ligand.docking.vina", "", "ligand-tool-ligand.docking.vina", "vina-target-dataset",
      "ligand-vina-job-name", "Student docking"),

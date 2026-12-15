@@ -82,6 +82,43 @@ def _template_from_text(text: str) -> str:
     return template
 
 
+def render_binder_shape(binder_type, initial, *, key, show_framework_summary=False):
+    if binder_type == "miniprotein":
+        length = st.number_input("Binder length", min_value=40, max_value=200,
+                                 value=int(initial.get("binder_length", 80)), step=1, key=key + "-binder-length")
+        return {"binder_length": length}, ""
+
+    if binder_type == "scfv":
+        label, suffix, frameworks = "Antibody framework", "-scfv-framework", FRAMEWORKS
+    else:
+        label, suffix = "VHH framework", "-vhh-framework"
+        frameworks = {**VHH_FRAMEWORK_OPTIONS, "Custom masked template": "custom"}
+    current = initial.get("binder_framework")
+    selected_index = next((index for index, value in enumerate(frameworks.values()) if value == current), 0)
+    choice = st.selectbox(label, list(frameworks), index=selected_index, key=key + suffix)
+    framework = frameworks[choice]
+    settings = {"binder_framework": framework}
+    if framework == "custom":
+        template = st.text_area(
+            "VHH framework template", value=str(initial.get("binder_template") or ""),
+            key=key + "-vhh-template", height=120,
+            placeholder="Paste a single-domain VHH sequence and replace its three CDRs with #…",
+            help="Mark exactly the three CDR runs to redesign with # characters. Keep framework residues as amino-acid letters.",
+        )
+        try:
+            settings["binder_template"] = _template_from_text(template)
+        except ValueError as exc:
+            return {**settings, "binder_template": template}, str(exc)
+    elif show_framework_summary and binder_type == "vhh":
+        record = get_vhh_framework(framework)
+        cdr_summary = ", ".join(
+            f"{name.upper()}: {bounds['min']}–{bounds['max']} aa"
+            for name, bounds in record["cdr_lengths"].items()
+        )
+        st.caption(f"{record['source_target']} framework · variable CDR lengths: {cdr_summary}.")
+    return settings, ""
+
+
 def render_setup(schema: dict, *, project_selector, submit) -> None:
     with st.container(key="esm2bd-surface"):
         _render_setup_content(schema, project_selector=project_selector, submit=submit)
@@ -145,45 +182,10 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
             help="Enter 1-based positions in the sequence. The residue letter is inferred and checked automatically.",
         )
 
-        binder_length = 80
-        binder_framework = ""
-        binder_template = ""
-        if binder_type == "miniprotein":
-            binder_length = int(st.number_input("Binder length", min_value=40, max_value=200, value=80, step=1, key="esm2bd-binder-length"))
-        elif binder_type == "scfv":
-            framework_label = st.selectbox("Antibody framework", list(FRAMEWORKS), key="esm2bd-scfv-framework")
-            binder_framework = FRAMEWORKS[framework_label]
-        else:
-            framework_options = {**VHH_FRAMEWORK_OPTIONS, "Custom masked template": "custom"}
-            framework_label = st.selectbox(
-                "VHH framework",
-                list(framework_options),
-                key="esm2bd-vhh-framework",
-            )
-            binder_framework = framework_options[framework_label]
-            if binder_framework == "custom":
-                binder_template = st.text_area(
-                    "VHH framework template",
-                    key="esm2bd-vhh-template",
-                    height=120,
-                    placeholder="Paste a single-domain VHH sequence and replace its three CDRs with #…",
-                    help="Mark exactly the three CDR runs to redesign with # characters. Keep framework residues as amino-acid letters.",
-                )
-                try:
-                    binder_template = _template_from_text(binder_template)
-                except ValueError as exc:
-                    input_error = input_error or str(exc)
-            else:
-                record = get_vhh_framework(binder_framework)
-                cdr_ranges = record["cdr_lengths"]
-                cdr_summary = ", ".join(
-                    f"{name.upper()}: {bounds['min']}–{bounds['max']} aa"
-                    for name, bounds in cdr_ranges.items()
-                )
-                st.caption(
-                    f"{record['source_target']} framework · variable CDR lengths: {cdr_summary}. "
-                    "The CDRs are redesigned; this is not transfer of the source antibody's binding sequence."
-                )
+        shape = {"binder_length": 80, "binder_framework": "", "binder_template": ""}
+        settings, shape_error = render_binder_shape(binder_type, shape, key="esm2bd", show_framework_summary=True)
+        shape.update(settings)
+        input_error = input_error or shape_error
 
     with st.container(key="esm2bd-sampling-card", border=True):
         st.markdown("**Design sampling**")
@@ -200,10 +202,8 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
         parameters = {
             "target_sequence": target_sequence,
             "binder_type": binder_type,
-            "binder_framework": binder_framework,
-            "binder_template": binder_template,
             "hotspots": hotspots,
-            "binder_length": binder_length,
+            **shape,
             "num_designs": num_designs,
             "campaign_name": job_name or "esmfold2-binder-design",
             **sampling,

@@ -2766,49 +2766,20 @@ def _render_af2_initial_guess_setup(schema: dict) -> None:
     mixed_monomer_complex = input_mode == "target_template" and any(partner_presence) and not all(partner_presence)
     if mixed_monomer_complex:
         st.error("For one batch, either enter a partner sequence for every prediction or leave every partner sequence blank.")
+    from mn_molecular_design_studio import af2_settings_ui
+
     if target_only_batch:
-        model_family = "ptm"
+        multimer = False
         st.caption("Target-only input uses AF2 monomer (PTM) parameters.")
     else:
-        model_family = st.selectbox(
-            "AF2 parameter set",
-            ["multimer_v3", "ptm"],
-            format_func=lambda value: "AF2 Multimer v3" if value == "multimer_v3" else "AF2 monomer (PTM)",
-            key=f"af2-ig-model-family-{input_mode}",
-            help="Multimer v3 is the usual setting for complexes; PTM uses the AF2 monomer parameter family.",
-        )
-
-    model_count = int(st.number_input(
-        "Number of models *", min_value=1, max_value=5, value=1, step=1,
-        key="af2-ig-model-count",
-    ))
+        multimer = af2_settings_ui.render_parameter_family(True, key=f"af2-ig-model-family-{input_mode}")
+    model_count = af2_settings_ui.render_model_count(1, key="af2-ig-model-count")
     with st.expander("Optional settings", expanded=False):
-        num_recycles = int(st.number_input(
-            "Number of recycles", min_value=1, max_value=20, value=3, step=1,
-            key="af2-ig-num-recycles",
-        ))
-        msa_col, depth_col = st.columns(2, gap="large")
-        with msa_col:
-            msa_default = "reference_then_colabfold" if input_mode == "target_template" and not target_only_batch else "single_sequence"
-            msa_choices = ["reference_then_colabfold", "single_sequence"]
-            msa_source = st.selectbox(
-                "Protein MSA source",
-                msa_choices,
-                index=msa_choices.index(msa_default),
-                format_func=lambda value: (
-                    "Reference folder, then ColabFold 1.6.1 opt"
-                    if value == "reference_then_colabfold"
-                    else "Single sequence (no MSA)"
-                ),
-                key=f"af2-ig-msa-source-{input_mode}-{'target-only' if target_only_batch else 'complex'}",
-                help="Exact-sequence reference MSAs are reused first. Missing alignments are generated and saved for later jobs.",
-            )
-        with depth_col:
-            msa_max_depth = int(st.number_input(
-                "Maximum MSA rows per chain", min_value=1, max_value=4096, value=1024, step=32,
-                key="af2-ig-msa-depth",
-                disabled=msa_source == "single_sequence",
-            ))
+        msa_source = "reference_then_colabfold" if input_mode == "target_template" and not target_only_batch else "single_sequence"
+        prediction_settings = af2_settings_ui.render_optional_settings(
+            {"msa_source": msa_source}, key="af2-ig",
+            msa_key=f"af2-ig-msa-source-{input_mode}-{'target-only' if target_only_batch else 'complex'}",
+        )
 
     st.caption("AF2 initial guess supports protein chains only. Ligands, DNA, RNA, and affinity scoring are not part of this workflow.")
     submitted = st.button(
@@ -2826,11 +2797,9 @@ def _render_af2_initial_guess_setup(schema: dict) -> None:
     parameters: dict[str, Any] = {
         "input_mode": input_mode,
         "batch_inputs": batch_inputs,
-        "num_recycles": num_recycles,
         "model_count": model_count,
-        "multimer": model_family == "multimer_v3",
-        "msa_source": msa_source,
-        "msa_max_depth": msa_max_depth,
+        "multimer": multimer,
+        **prediction_settings,
         "docker_image": "mn-colabdesign:latest",
         "gpu_device": "0",
     }
@@ -3614,6 +3583,7 @@ def _render_workflow_setup() -> None:
     required = [parameter for parameter in parameters if parameter.get("required")]
     optional = [parameter for parameter in parameters if not parameter.get("required")]
     options = schema.get("options_schema", [])
+    settings_error = ""
 
     with st.form(key=f"workflow-setup-form-{workflow_id}"):
         st.subheader("Required inputs" if required else "Workflow setup")
@@ -3635,7 +3605,18 @@ def _render_workflow_setup() -> None:
             with st.expander(f"Advanced settings · {len(optional) + len(options)} options"):
                 if optional:
                     st.markdown("#### Workflow options")
-                    raw_values.update(_render_parameter_fields(optional, workflow_id=workflow_id, group="advanced"))
+                    shared_settings = {}
+                    if workflow_id == "analysis.docked_pose_assess":
+                        from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+
+                        shared_settings, settings_error = render_assessment_settings(
+                            {item["name"]: item.get("default") for item in optional},
+                            key=f"setup-{workflow_id}-advanced",
+                        )
+                        raw_values.update(shared_settings)
+                    remaining = [parameter for parameter in optional if parameter["name"] not in shared_settings]
+                    if remaining:
+                        raw_values.update(_render_parameter_fields(remaining, workflow_id=workflow_id, group="advanced"))
                 if options:
                     st.markdown("#### Analysis options")
                     raw_options = _render_parameter_fields(options, workflow_id=workflow_id, group="options")
@@ -3661,6 +3642,8 @@ def _render_workflow_setup() -> None:
 
     if submitted:
         try:
+            if settings_error:
+                raise ValueError(settings_error)
             values = {
                 parameter["name"]: read_workflow_input(parameter, raw_values.get(parameter["name"]), standalone=True)
                 for parameter in parameters

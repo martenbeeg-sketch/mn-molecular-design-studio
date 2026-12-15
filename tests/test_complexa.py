@@ -228,3 +228,29 @@ render_setup(workflow_schema("design.proteina_complexa"),owner_id="test",project
         app.button_group(key='complexa-task').set_value(task).run()
         assert not app.exception
         assert any(b.label=='Submit 1 job' and b.disabled for b in app.button)
+
+
+def test_native_canvas_form_preserves_fixed_length_and_uses_shared_sampling():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "step", "data": {"kind": "complexa", "label": "Complexa", "params": {
+    "binder_length": "80", "num_designs": 24, "seed": 13, "search_strategy": "auto",
+}}}
+st.session_state["params"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="canvas", render_input=None, owner_id="qa",
+)[0]
+""").run()
+    assert not app.exception
+    assert app.session_state["params"]["binder_length"] == "80"
+    assert app.number_input(key="canvas-designs").value == 24
+    assert app.selectbox(key="canvas-search").value == "auto"
+    app.number_input(key="canvas-length-max").set_value(90).run()
+    app.number_input(key="canvas-steps").set_value(350).run()
+    assert not app.exception
+    assert app.session_state["params"]["binder_length"] == "80-90"
+    assert app.session_state["params"]["n_steps"] == 350
+    assert app.session_state["params"]["seed"] == 13

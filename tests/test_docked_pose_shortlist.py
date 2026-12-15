@@ -4,6 +4,35 @@ from mn_molecular_design_studio.docked_pose_shortlist import check_selection, pa
 from mn_molecular_design_studio.pipeline_graph import new_graph, validate_graph
 
 
+def test_assessment_settings_keep_contact_method_validation_on_both_surfaces():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+initial = {"contact_rule_method": "plip", "pocket_radius": 7.5}
+st.session_state["tile"] = render_assessment_settings(initial, key="tile")
+node = {"id": "pose", "data": {"kind": "docked_pose_assess", "label": "Assess poses", "params": initial}}
+st.session_state["canvas"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="canvas", render_input=None, owner_id="qa",
+)[0]
+""").run()
+    assert not app.exception
+    tile, error = app.session_state["tile"]
+    assert not error
+    assert tile.items() <= app.session_state["canvas"].items()
+    app.checkbox(key="tile-run_plip").uncheck().run()
+    app.checkbox(key="canvas-run_plip").uncheck().run()
+    assert not app.exception
+    assert app.session_state["tile"][1] == "Enable the interaction method selected for contact filtering."
+    assert app.button(key="canvas-apply").proto.disabled
+    app.selectbox(key="canvas-contact_rule_method").select("pandamap").run()
+    assert not app.exception
+    assert not app.button(key="canvas-apply").proto.disabled
+
+
 def test_ranked_csv_is_available_before_pipeline_completion(tmp_path):
     from streamlit.testing.v1 import AppTest
 
@@ -240,8 +269,12 @@ def test_worker_local_shortlist_uses_every_qualifying_pose_by_default():
     validate_graph(graph, require_inputs=True)
 
 
-def test_manual_docking_shortlist_keeps_controller_at_source_workstation():
+@pytest.mark.parametrize("cluster_enabled, batch_placement", [(False, "local"), (True, "auto")])
+def test_manual_docking_shortlist_keeps_controller_at_source_workstation(monkeypatch, cluster_enabled, batch_placement):
     from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.cluster import config
+
+    monkeypatch.setattr(config, "enabled", lambda: cluster_enabled)
 
     app = AppTest.from_string('''
 import streamlit as st
@@ -265,7 +298,7 @@ _render_pipeline_run_setup("test", "project", st.session_state["test-graph"], su
     app.button(key="test-preflight").click().run()
     validated = app.session_state["/api/v1/pipelines/validate"]
     assert validated["execution"] == {"placement": "local"}
-    assert validated["graph"]["candidate_execution"]["placement"] == "auto"
+    assert validated["graph"]["candidate_execution"]["placement"] == batch_placement
     app.button(key="test-submit-run").click().run()
     assert not app.exception
     assert app.session_state["/api/v1/pipelines/run"] == validated

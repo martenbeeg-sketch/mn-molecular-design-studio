@@ -1349,11 +1349,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
 
             if kind == "docked_pose_assess":
-                for field in spec["fields"]:
-                    if field["name"] != "pharmacophore_query":
-                        values[field["name"]] = _render_field(field, values, key)
-                if values.get("contact_rule_method") in {"plip", "pandamap"} and not values.get(f"run_{values['contact_rule_method']}"):
-                    st.warning("Enable the interaction method selected for contact filtering.")
+                from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+
+                _render_connection_card(node, graph)
+                settings, error = render_assessment_settings(values, key=key)
+                values.update(settings)
+                if error:
+                    st.warning(error)
                     ready = False
             st.caption("Compare enabled feature positions while keeping the ligand in its saved pose.")
             query = st.file_uploader("Pharmit query", type=["json"], key=key + "-pharmit-query",
@@ -1483,6 +1485,25 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             with st.container(border=True):
                 st.markdown("**Workflow options**")
                 _render_registered_node_settings(spec, values, key)
+        elif kind == "af2":
+            from mn_molecular_design_studio import af2_settings_ui
+            from mn_molecular_design_studio.prediction_configuration import AF2_MODES
+
+            _render_connection_card(node, graph)
+            fields = {field["name"]: field for field in spec["fields"]}
+            with st.container(border=True):
+                st.markdown("**Prediction settings**")
+                values["af2_validation_mode"] = _render_field(fields["af2_validation_mode"], values, key)
+                st.caption(AF2_MODES[values["af2_validation_mode"]])
+                values["multimer"] = af2_settings_ui.render_parameter_family(values["multimer"], key=key + "-multimer")
+                values["model_count"] = af2_settings_ui.render_model_count(values["model_count"], key=key + "-model_count")
+            with st.expander("Optional settings"):
+                values.update(af2_settings_ui.render_optional_settings(
+                    values, key=key + "-af2", max_recycles=fields["num_recycles"]["max"],
+                    max_depth=fields["msa_max_depth"]["max"], depth_step=1,
+                ))
+                for name in ("seed", "use_binder_template", "use_interface_template"):
+                    values[name] = _render_field(fields[name], values, key)
         elif kind == "esm_binder":
             _render_connection_card(node, graph)
             st.caption("Uses the selected target chain’s sequence; no MSA is required. The output contains designed sequences and ESMFold2-predicted complexes for downstream ProteinMPNN or structure-prediction steps.")
@@ -1495,36 +1516,16 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     st.warning("ESMFold2 Binder Design requires exactly one selected target chain. Select one chain in the connected Target block.")
                     ready = False
             from mn_molecular_design_studio.esmfold2_binder_ui import (
-                FRAMEWORKS, VHH_FRAMEWORK_OPTIONS, _template_from_text, render_binder_type,
-                render_design_count, render_sampling_options,
+                render_binder_shape, render_binder_type, render_design_count, render_sampling_options,
             )
 
             values["binder_type"] = render_binder_type(values["binder_type"], key=key + "-esm-binder-type")
             values["num_designs"] = render_design_count(values["num_designs"], key=key + "-esm-num-designs")
-            if values["binder_type"] == "miniprotein":
-                values["binder_length"] = st.number_input("Binder length", min_value=40, max_value=200,
-                    value=int(values.get("binder_length", 80)), step=1, key=key + "-esm-binder-length")
-            elif values["binder_type"] == "scfv":
-                choices = {**FRAMEWORKS}
-                current = values.get("binder_framework")
-                default_label = next((label for label, framework in choices.items() if framework == current), next(iter(choices)))
-                framework_label = st.selectbox("Antibody framework", list(choices), index=list(choices).index(default_label), key=key + "-esm-scfv-framework")
-                values["binder_framework"] = choices[framework_label]
-            else:
-                choices = {**VHH_FRAMEWORK_OPTIONS, "Custom masked template": "custom"}
-                current = values.get("binder_framework")
-                default_label = next((label for label, framework in choices.items() if framework == current), next(iter(choices)))
-                framework_label = st.selectbox("VHH framework", list(choices), index=list(choices).index(default_label), key=key + "-esm-vhh-framework")
-                values["binder_framework"] = choices[framework_label]
-                if values["binder_framework"] == "custom":
-                    values["binder_template"] = st.text_area("VHH framework template", value=str(values.get("binder_template") or ""),
-                        height=110, placeholder="Paste a VHH sequence and replace its three CDRs with #…", key=key + "-esm-vhh-template",
-                        help="Mark exactly three CDR runs with # characters; keep framework residues as amino-acid letters.")
-                    try:
-                        values["binder_template"] = _template_from_text(values["binder_template"])
-                    except ValueError as exc:
-                        st.error(str(exc))
-                        ready = False
+            shape, shape_error = render_binder_shape(values["binder_type"], values, key=key + "-esm")
+            values.update(shape)
+            if shape_error:
+                st.error(shape_error)
+                ready = False
             with st.expander("Optional settings", expanded=False):
                 steps = next(field for field in spec["fields"] if field["name"] == "optimization_steps")
                 values.update(render_sampling_options(
@@ -1673,6 +1674,22 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             values.update({k:('' if v is None else v) for k,v in updated.items() if k in allowed})
             ready=not error
             if error:st.caption(error)
+        elif kind == "complexa":
+            from mn_molecular_design_studio import complexa_ui
+
+            _render_connection_card(node, graph)
+            fields = {field["name"]: field for field in spec["fields"]}
+            with st.container(border=True):
+                st.markdown("**Design sampling**")
+                values["binder_length"] = complexa_ui.render_binder_length(values["binder_length"], key=key)
+                values["num_designs"] = complexa_ui.render_design_count(
+                    values["num_designs"], key=key, maximum=fields["num_designs"]["max"],
+                )
+            with st.expander("Optional settings"):
+                values.update(complexa_ui.render_sampling_options(
+                    values, task="protein_binder", key=key, search_options=fields["search_strategy"]["options"],
+                    max_replicas=fields["replicas"]["max"], max_batch_size=fields["batch_size"]["max"],
+                ))
         elif kind=='complexa_generator':
             from mn_molecular_design_studio.complexa_ui import render_inputs
             parents,upstream=_connected_inputs(graph,node['id'])
@@ -1919,9 +1936,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 for notice in values.get("configuration_migration", []):
                     st.warning(notice)
                 st.caption("Samples and recycles are the effective Boltz settings. The installed engine always writes full PAE, retained for ipSAE; confidence scores are not experimental binding probabilities.")
-            if kind == "af2":
-                from mn_molecular_design_studio.prediction_configuration import AF2_MODES
-                st.caption(AF2_MODES[values.get("af2_validation_mode", "conditioned_self_consistency")])
             if kind == "results":
                 parents, _ = _connected_inputs(graph, node["id"])
                 if values["attach_surface_predictions"] or any(

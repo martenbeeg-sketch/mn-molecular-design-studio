@@ -3,6 +3,34 @@
 import streamlit as st
 
 
+def render_assessment_settings(initial, *, key):
+    from mn_molecular_design_studio.docked_pose_shortlist import CONTACT_METHODS, assessment_tools
+
+    repeats, radius = st.columns(2)
+    plip, pandamap = st.columns(2)
+    method = initial.get("contact_rule_method", "native_ligand_interactions")
+    settings = {
+        "relax_repeats": repeats.number_input(
+            "Relax repeats", min_value=1, max_value=5, value=int(initial.get("relax_repeats", 1)), step=1,
+            key=key + "-relax_repeats",
+        ),
+        "pocket_radius": radius.number_input(
+            "Flexible side-chain radius (Å)", min_value=0., max_value=12.,
+            value=float(initial.get("pocket_radius", 6.)), step=.1, key=key + "-pocket_radius",
+        ),
+        "run_plip": plip.checkbox("Run PLIP", value=initial.get("run_plip", True), key=key + "-run_plip"),
+        "run_pandamap": pandamap.checkbox("Run PandaMap", value=initial.get("run_pandamap", True), key=key + "-run_pandamap"),
+        "contact_rule_method": st.selectbox(
+            "Evaluate contact rules with", list(CONTACT_METHODS), index=list(CONTACT_METHODS).index(method),
+            format_func=CONTACT_METHODS.get, key=key + "-contact_rule_method",
+        ),
+    }
+    error = ""
+    if settings["contact_rule_method"] not in assessment_tools(settings):
+        error = "Enable the interaction method selected for contact filtering."
+    return settings, error
+
+
 def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False, screen_connected=False):
     from mn_molecular_design_studio.auth import accessible_project_ids, development_user, list_users
     from mn_molecular_design_studio.docked_pose_shortlist import dataset_targets, source_info

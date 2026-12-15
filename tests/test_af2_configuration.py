@@ -86,3 +86,33 @@ def test_af2_dependent_starters_preserve_conditioned_default(template):
 def test_af2_editor_has_unique_controls():
     fields = [f['name'] for f in catalog.NODE_CATALOG['af2']['fields']]
     assert len(fields) == len(set(fields))
+
+
+def test_af2_canvas_preserves_prediction_settings_beyond_tile_limits():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "af2", "data": {"kind": "af2", "label": "AF2", "params": {
+    "num_recycles": 27, "msa_source": "reference_then_colabfold", "msa_max_depth": 6500,
+    "seed": 31, "use_binder_template": True,
+}}}
+st.session_state["params"] = render_node_form(
+    node, {"nodes": [node], "edges": []}, key="step", render_input=None, owner_id="qa",
+)[0]
+""").run()
+    assert not app.exception
+    assert app.number_input(key="step-af2-num-recycles").value == 27
+    assert app.number_input(key="step-af2-msa-depth").value == 6500
+    app.selectbox(key="step-multimer").select("ptm").run()
+    app.number_input(key="step-model_count").set_value(3).run()
+    app.selectbox(key="step-af2-msa-source").select("single_sequence").run()
+    assert not app.exception
+    params = app.session_state["params"]
+    assert params["multimer"] is False
+    assert params["model_count"] == 3
+    assert params["msa_max_depth"] == 6500
+    assert params["seed"] == 31
+    assert params["use_binder_template"] is True
