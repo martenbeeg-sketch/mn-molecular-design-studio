@@ -41,6 +41,7 @@ class ConnectedInput:
     output: dict | None = None
     run_code: str = ""
     run_root: Path | None = None
+    run_created_at: str = ""
 
 
 def _structure_edges(node, graph):
@@ -57,7 +58,7 @@ def _structure_edges(node, graph):
     return edges
 
 
-def _lineage(graph):
+def _lineage(graph, *, normalize=None):
     from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
 
     graph = clean_graph(automatic_graph(graph))
@@ -75,6 +76,8 @@ def _lineage(graph):
         calculating.add(node_id)
         try:
             settings = {key: value for key, value in nodes[node_id].items() if key not in {"label", "description"}}
+            if normalize is not None:
+                settings = normalize(settings)
             upstream = [[edge["source"], edge.get("sourceHandle", "out"), edge.get("targetHandle", "in"),
                          signature(edge["source"])] for edge in parents[node_id]]
             payload = json.dumps([settings, upstream], sort_keys=True, separators=(",", ":"))
@@ -123,19 +126,19 @@ def _run_outputs(graph, edges, project_id, search_jobs):
         for job in page["items"]:
             if not (root := _path(job.get("run_dir"))):
                 continue
-            snapshot = read_json(root / "graph_snapshot.json")
+            snapshot = read_json(root / "graph_snapshot.json", preserve_foreign=True)
             if not snapshot:
-                snapshot = (read_json(root / "input.json").get("params") or {}).get("graph") or {}
+                snapshot = (read_json(root / "input.json", preserve_foreign=True).get("params") or {}).get("graph") or {}
             if snapshot.get("id") != graph["id"]:
                 continue
-            execution = read_json(root / "graph_execution.json")
+            execution = read_json(root / "graph_execution.json", preserve_foreign=True)
             try:
                 previous = _lineage(snapshot)
             except (KeyError, ValueError):
                 continue
             for key, edge in list(pending.items()):
                 if (output := _matching_output(edge, current, previous, execution)) is not None:
-                    found[key] = (output, job.get("job_code") or root.name, root)
+                    found[key] = (output, job.get("job_code") or root.name, root, job.get("created_at") or "")
                     del pending[key]
             if not pending:
                 break
@@ -157,9 +160,9 @@ def connected_inputs(node, graph, project_id, search_jobs):
     ]
 
 
-def _candidate_rows(output):
+def _candidate_rows(output, *, read_path=None):
     root = _path(output.get("run_dir"))
-    path = readable_input_path(_path(output.get("candidates_jsonl"), root=root), ("jsonl",))
+    path = (read_path or readable_input_path)(_path(output.get("candidates_jsonl"), root=root), ("jsonl",))
     if path is None:
         return
     try:
@@ -186,10 +189,10 @@ def observed_candidates(inputs):
     return list(islice(rows, 5_000))
 
 
-def _candidate_structures(output, *, selected_ids=None):
+def _candidate_structures(output, *, selected_ids=None, read_path=None):
     root = _path(output.get("run_dir"))
     choices = []
-    for row in _candidate_rows(output):
+    for row in _candidate_rows(output, read_path=read_path):
         identifier = row["candidate_id"]
         if selected_ids is not None and identifier not in selected_ids:
             continue
@@ -207,7 +210,7 @@ def _candidate_structures(output, *, selected_ids=None):
     return choices
 
 
-def _md_structures(output):
+def _md_structures(output, *, read_path=None):
     choices = []
     for item in (output.get("md_sources") or [output])[:PREVIEW_CHOICES]:
         pair = item.get("md_source") or {}
@@ -221,7 +224,7 @@ def _md_structures(output):
             from mn_molecular_design_studio.md_sources import production_structure
 
             run = _path(pair.get("source_run_dir"))
-            trajectory = readable_input_path(pair.get("trajectory_path"), ("dcd", "xtc", "trr", "nc", "netcdf", "h5", "hdf5"))
+            trajectory = (read_path or readable_input_path)(pair.get("trajectory_path"), ("dcd", "xtc", "trr", "nc", "netcdf", "h5", "hdf5"))
             if run and trajectory:
                 endpoints = item.get("source_metadata") or {}
                 paths = [endpoints["source_result_path"]] if endpoints.get("source_result_path") else [
@@ -234,14 +237,15 @@ def _md_structures(output):
     return choices
 
 
-def _docking_structures(root, row=None):
+def _docking_structures(root, row=None, *, read_path=None):
     if root is None:
         return []
     from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import docking_pose_options
     from mn_molecular_design_studio.logical_runs import reference
 
-    scores = readable_input_path(root / "artifacts/docking_scores.csv", ("csv",))
-    compounds = readable_input_path(root / "artifacts/input/compound_set.json", ("json",))
+    reader = read_path or readable_input_path
+    scores = reader(root / "artifacts/docking_scores.csv", ("csv",))
+    compounds = reader(root / "artifacts/input/compound_set.json", ("json",))
     if any(path is None or path.stat().st_size > PREVIEW_BYTES for path in (scores, compounds)):
         return []
     options = docking_pose_options(
@@ -255,9 +259,9 @@ def _docking_structures(root, row=None):
     ][:PREVIEW_CHOICES]
 
 
-def _structures(output, artifact_type, run_root=None):
+def _structures(output, artifact_type, run_root=None, *, read_path=None):
     if artifact_type in CANDIDATE_TYPES:
-        structures = _candidate_structures(output)
+        structures = _candidate_structures(output, read_path=read_path)
         from mn_molecular_design_studio.cluster.config import identity
 
         rows = output.get("run_sources") or []
@@ -265,15 +269,15 @@ def _structures(output, artifact_type, run_root=None):
         for row in rows[:PREVIEW_CHOICES]:
             root = _path(row.get("run_dir")) if row.get("node_id") == local else None
             if root and len(structures) < PREVIEW_CHOICES:
-                choices = (_docking_structures(root, row) if row.get("selected_pose_ids")
-                           else _candidate_structures(_collection(root)))
+                choices = (_docking_structures(root, row, read_path=read_path) if row.get("selected_pose_ids")
+                           else _candidate_structures(_collection(root), read_path=read_path))
                 structures.extend(choices[:PREVIEW_CHOICES - len(structures)])
         return structures
     if artifact_type == "docking_result":
         root = output.get("run_dir") or (output.get("tile_run") or {}).get("run_dir")
-        return _docking_structures(_path(root))
+        return _docking_structures(_path(root), read_path=read_path)
     if artifact_type == "md_trajectory":
-        return _md_structures(output)
+        return _md_structures(output, read_path=read_path)
     if artifact_type == "molecule_task":
         value = (output.get("molecule_task") or {}).get("target_pdb")
     else:
@@ -326,18 +330,19 @@ def _saved_structures(source, artifact_type, *, owner_id, project_id):
     return []
 
 
-def _coordinates(item):
+def _coordinates(item, *, read_path=None):
+    reader = read_path or readable_input_path
     if item.archive_member:
         from zipfile import ZipFile
 
-        path = readable_input_path(item.path, ("zip",))
+        path = reader(item.path, ("zip",))
         if path:
             with ZipFile(path) as archive, archive.open(item.archive_member) as stream:
                 data = stream.read(PREVIEW_BYTES + 1)
             if len(data) <= PREVIEW_BYTES:
                 return data.decode("utf-8", errors="replace")
         return ""
-    path = readable_input_path(item.path, (*FORMATS, "pdbqt"))
+    path = reader(item.path, (*FORMATS, "pdbqt"))
     if path is None or path.stat().st_size > PREVIEW_BYTES:
         return ""
     if path.suffix.casefold() == ".sdf":
@@ -347,14 +352,16 @@ def _coordinates(item):
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-def _render_structure(item, coordinates, *, key):
+def _render_structure(item, coordinates, *, key, receptor_coordinates=None):
     from mn_molecular_design_studio.target_editor import render_input_structure
 
     if item.receptor or item.path.suffix.casefold() == ".pdbqt":
         from mn_molecular_design_studio.docking_results import pose_visualizations
         from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
 
-        receptor = _coordinates(Structure(item.receptor, "")) if item.receptor else ""
+        receptor = receptor_coordinates
+        if receptor is None and item.receptor:
+            receptor = _coordinates(Structure(item.receptor, ""))
         st.markdown("#### MolView")
         molstar_custom_component(
             pose_visualizations(coordinates, item.path.name, receptor, item.receptor.name if item.receptor else ""),
@@ -366,29 +373,58 @@ def _render_structure(item, coordinates, *, key):
         ))
 
 
-def render_connected_structures(inputs, *, key, owner_id, project_id):
+def _local_choices(connection, *, owner_id, project_id):
+    source = connection.source
+    artifact_type = connection.artifact_type
+    try:
+        if connection.output is not None:
+            return _structures(connection.output, artifact_type, connection.run_root)
+        return _saved_structures(source, artifact_type, owner_id=owner_id, project_id=project_id)
+    except (OSError, RuntimeError, TypeError, ValueError, LookupError):
+        return []
+
+
+def render_connected_structures(inputs, graph=None, *, key, owner_id, project_id, search_cluster_runs=None):
+    local = {item.edge_id: choices for item in inputs
+             if (choices := _local_choices(item, owner_id=owner_id, project_id=project_id))}
+
+    if search_cluster_runs and project_id:
+        @st.fragment(run_every=1.5)
+        def preview():
+            from mn_molecular_design_studio.pipeline_remote_previews_ui import remote_choices
+
+            state, remote, pending = remote_choices(
+                graph, inputs, local, key=key, owner_id=owner_id, project_id=project_id, search=search_cluster_runs,
+            )
+            _draw_connected_structures(inputs, local, remote, key=key, state=state, pending=pending)
+
+        preview()
+    else:
+        _draw_connected_structures(inputs, local, {}, key=key)
+
+
+def _draw_connected_structures(inputs, local, remote, *, key, state=None, pending=False):
     from zipfile import BadZipFile
 
     available = {}
     for connection in inputs:
         source = connection.source
-        artifact_type = connection.artifact_type
         label = source["label"]
         if len(NODE_CATALOG[source["kind"]]["outputs"]) > 1:
             label += " · " + connection.port_label
-        try:
-            if connection.output is not None:
-                choices = _structures(connection.output, artifact_type, connection.run_root)
-                detail = f"{label} · Run {connection.run_code}"
-            else:
-                choices = _saved_structures(source, artifact_type, owner_id=owner_id, project_id=project_id)
-                detail = f"{label} · Saved input"
-        except (OSError, RuntimeError, TypeError, ValueError, KeyError):
-            choices = []
-        if choices:
-            available[connection.edge_id] = (detail, choices)
-        else:
+        edge_id = connection.edge_id
+        if edge_id in remote:
+            job = remote[edge_id][0][0]
+            workstation = job.get("node_name") or "owning workstation"
+            detail = f"{label} · Run {job.get('job_code') or job['local_reference']} · {workstation}"
+            available[edge_id] = (detail, remote[edge_id], True)
+        elif edge_id in local:
+            detail = f"{label} · Run {connection.run_code}" if connection.output is not None else f"{label} · Saved input"
+            available[edge_id] = (detail, local[edge_id], False)
+        elif not pending:
             st.caption(f"MolView · {label} has no matching structure available on this workstation.")
+    if pending:
+        st.caption("Looking for connected structures on the owning workstation…")
     if not available:
         return
 
@@ -397,10 +433,31 @@ def render_connected_structures(inputs, *, key, owner_id, project_id):
         if len(available) > 1:
             edge_id = st.selectbox("Connected structure input", list(available), key=key + "-preview-input",
                                   format_func=lambda value: available[value][0])
-        detail, choices = available[edge_id]
+        detail, choices, remote_input = available[edge_id]
         if len(available) == 1:
             st.caption(detail)
         step_key = f"{key}-connected-{edge_id}"
+        if remote_input:
+            from mn_molecular_design_studio.pipeline_remote_previews_ui import remote_model
+
+            index = 0
+            if len(choices) > 1:
+                index = st.selectbox(
+                    "Input structure", range(len(choices)), key=step_key + "-remote-structure",
+                    format_func=lambda i: f"{choices[i][2]['label']} · {choices[i][2]['name']}",
+                )
+            model, waiting = remote_model(state, choices[index])
+            if model:
+                receptor = Path(model["receptor_name"]) if model.get("receptor_name") else None
+                item = Structure(Path(model["name"]), "", receptor=receptor)
+                _render_structure(item, model["coordinates"], key=step_key + "-molview",
+                                  receptor_coordinates=model.get("receptor") or "")
+            elif waiting:
+                st.caption("Fetching coordinates from the owning workstation…")
+            else:
+                st.caption("MolView could not retrieve the recorded coordinates from the owning workstation.")
+            return
+
         item = choices[0]
         if len(choices) > 1:
             choice = st.selectbox("Input structure", range(len(choices)), key=step_key + "-structure",

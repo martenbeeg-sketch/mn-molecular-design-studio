@@ -388,6 +388,9 @@ class Agent:
                     item["candidate_summary"] = compact_candidates
                 if execution_stamp != (0, 0):
                     item["pipeline_batch_jobs"] = graph_batch_jobs(run, *execution_stamp)
+                    pipeline_id = read_json_raw(run / "graph_snapshot.json").get("id")
+                    if pipeline_id:
+                        item["pipeline_graph_id"] = pipeline_id
                 item["worker_metadata"] = {
                     "resource_allocation": metadata.get("resource_allocation") or {},
                     "scheduler_worker_id": metadata.get("scheduler_worker_id") or metadata.get("worker_id"),
@@ -705,6 +708,13 @@ class Agent:
             log.warning("Library output transfer for job %s will retry: %s", job_id, exc)
 
     def execute(self, command):
+        if command["kind"] == "pipeline_structure_preview":
+            from mn_molecular_design_studio.pipeline_preview_transfer import execute
+
+            try:
+                return execute(command), None
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError) as exc:
+                return {}, str(exc)
         if command["kind"] == "candidate_table":
             # A bounded, read-only view is safe to regenerate after a lost reply.
             from mn_molecular_design_studio.candidate_table import CollectionChanged, TableQuery, read_page

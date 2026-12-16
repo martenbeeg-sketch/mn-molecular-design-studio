@@ -648,7 +648,7 @@ def _close_node_editor(prefix):
 
 
 def _clear_node_editor_state(key):
-    for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode"):
+    for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode", "-remote-molview"):
         st.session_state.pop(key + suffix, None)
 
 
@@ -685,7 +685,7 @@ def _compound_set_choice(node, user, project_id, key):
 
 
 def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, stage_edits=False, preset=None,
-                      library_catalog_available=True, database_user=None):
+                      library_catalog_available=True, database_user=None, search_cluster_runs=None):
     from mn_molecular_design_studio.pipeline_input_previews import connected_inputs, observed_candidates
     from mn_molecular_design_studio.pipeline_node_ui import render_node_form
     editor = st.session_state.get(prefix+"-editor")
@@ -777,7 +777,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             working, graph, key=key, render_input=render_input, owner_id=owner_id,
             project_id=project_id, include_node_updates=True,
             observed_candidates=observed_candidates(inputs) if working["data"]["kind"] == "filter" else (),
-            tool_preset=preset, preview_inputs=inputs,
+            tool_preset=preset, preview_inputs=inputs, search_cluster_runs=search_cluster_runs,
         )
         if action == "replace":
             try:
@@ -2110,7 +2110,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id)
         _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
         _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
-                          search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user)
+                          search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
+                          search_cluster_runs=search_cluster_runs)
         return
     if st.session_state.get(prefix + "-draft-conflict") == graph["id"]:
         st.warning("The saved pipeline has changed. Your edits are still in this tab. Open the latest saved pipeline or save your edits as a copy.")
@@ -2372,7 +2373,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     _show_pipeline_save_as(prefix, project_id, submit_api)
     _show_pipeline_save_project(prefix, graph, save_project_selector or project_selector, submit_api, read_only_projects)
     _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
-                      search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user)
+                      search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
+                          search_cluster_runs=search_cluster_runs)
 
 
 def _pipeline_run_graph(row):

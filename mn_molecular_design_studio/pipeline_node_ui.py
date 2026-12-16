@@ -1450,7 +1450,7 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 
 
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
-                     observed_candidates=(), tool_preset=None, preview_inputs=()):
+                     observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
@@ -1512,7 +1512,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         if preview_inputs:
             from mn_molecular_design_studio.pipeline_input_previews import render_connected_structures
 
-            render_connected_structures(preview_inputs, key=key, owner_id=owner_id, project_id=project_id)
+            render_connected_structures(preview_inputs, graph, key=key, owner_id=owner_id,
+                                        project_id=project_id, search_cluster_runs=search_cluster_runs)
         if kind in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES or kind in {
             "bindcraft2", "bindcraft2_generator", "turbocraft2", "complexa", "boltzgen", "boltzgen_generator",
             "rfd3", "rfdiffusion_beta_pairing", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",

@@ -134,6 +134,9 @@ class Store:
                 CREATE INDEX IF NOT EXISTS cluster_commands_candidate_page_expiry
                     ON commands(created_at)
                     WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled');
+                CREATE INDEX IF NOT EXISTS cluster_commands_pipeline_preview_expiry
+                    ON commands(created_at)
+                    WHERE kind='pipeline_structure_preview' AND status IN ('completed','failed','cancelled');
                 CREATE INDEX IF NOT EXISTS cluster_submissions_waiting
                     ON submissions(job_id)
                     WHERE command_id IS NULL AND cancelled=0;
@@ -895,7 +898,7 @@ class Store:
 
     def action(self, jid, kind, payload, user):
         if kind not in {"inspect", "artifact", "cancel", "hide", "restore", "retry", "change_gpu", "purge", "md_source_options",
-                        "collect_accepted_designs", "candidate_table"}:
+                        "collect_accepted_designs", "candidate_table", "pipeline_structure_preview"}:
             raise ValueError("Unsupported workstation action.")
         job = self.job(jid, user)
         if kind == "cancel":
@@ -990,6 +993,10 @@ class Store:
             from mn_molecular_design_studio.candidate_table import TableQuery
 
             payload = TableQuery.model_validate(payload).model_dump()
+        if kind == "pipeline_structure_preview":
+            from mn_molecular_design_studio.pipeline_preview_transfer import PreviewQuery
+
+            payload = PreviewQuery.model_validate(payload).model_dump(exclude_none=True)
         if kind == "artifact":
             artifact_path = str(payload.get("path") or "")
             if not artifact_path:
@@ -1031,7 +1038,7 @@ class Store:
         command_id = str(uuid.uuid4())
         with self.connect() as db:
             body = encoded(payload | {"local_reference": job["local_reference"]})
-            if kind == "candidate_table":
+            if kind in {"candidate_table", "pipeline_structure_preview"}:
                 db.execute("BEGIN IMMEDIATE")
                 pending = db.execute(
                     "SELECT id,status FROM commands WHERE job_id=? AND node_id=? AND owner_id=? AND kind=? "
@@ -1318,16 +1325,19 @@ class Store:
             row = db.execute("SELECT * FROM commands WHERE id=?", (command_id,)).fetchone()
         if not row or not visible(dict(row), user):
             raise LookupError("Operation not found.")
+        if row["kind"] == "pipeline_structure_preview" and row["owner_id"] != user["id"]:
+            raise LookupError("Operation not found.")
         return {"command_id": row["id"], "status": row["status"], "response": json.loads(row["response"] or "{}"), "error": row["error"]}
 
     def cleanup_transfers(self, *, max_age_seconds=86400):
         """Expire temporary downloads and table pages while retaining active operations."""
         with self.connect() as db:
             pending = db.execute("SELECT s.request FROM submissions s LEFT JOIN commands c ON c.id=s.command_id WHERE s.cancelled=0 AND (s.command_id IS NULL OR c.status IN ('queued','claimed'))").fetchall()
-            query = "WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled') AND created_at < ?"
             cutoff = (stamp(self.clock() - max_age_seconds),)
-            if db.execute("SELECT 1 FROM commands " + query + " LIMIT 1", cutoff).fetchone():
-                db.execute("DELETE FROM commands " + query, cutoff)
+            for kind in ("candidate_table", "pipeline_structure_preview"):
+                query = f"WHERE kind='{kind}' AND status IN ('completed','failed','cancelled') AND created_at < ?"
+                if db.execute("SELECT 1 FROM commands " + query + " LIMIT 1", cutoff).fetchone():
+                    db.execute("DELETE FROM commands " + query, cutoff)
         keep = {json.loads(r["request"]).get("bundle_id") for r in pending}
         removed = 0
         for path in (self.root / "transfer-cache").glob("*"):
