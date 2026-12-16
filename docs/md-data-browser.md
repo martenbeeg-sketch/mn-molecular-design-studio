@@ -121,6 +121,9 @@ Search by receptor, ligand, PDB accession or job name. Filter by engine,
 workstation, Results availability or linked analysis. The selected production
 segment shows its verified trajectory and matching topology. **View existing
 analysis** previews the saved backbone RMSD series when available.
+For explicitly linked continuations, the preview shows the total recorded time
+for the replica and an ordered timeline. The trajectory selector uses the file
+recorded for the selected segment, including an appended trajectory when recorded.
 Click **Use trajectory** and **Save step** to connect the selected files. Branch the
 source into multiple analysis nodes to compare explicit sampling windows or
 settings without implicitly concatenating segments.

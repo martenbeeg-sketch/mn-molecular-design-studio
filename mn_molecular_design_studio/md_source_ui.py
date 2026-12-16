@@ -65,7 +65,8 @@ def _select_study(rows, *, key, initial):
             first = groups[value][0]
             count = len({entry["replica"] for entry in groups[value] if entry["replica"]})
             replicas_label = f"{count} matching {'replica' if count == 1 else 'replicas'}" if count else ""
-            return " · ".join(filter(None, (first["title"], first["collection"], replicas_label)))
+            engine_labels = " / ".join(sorted({entry["engine"] for entry in groups[value]}))
+            return " · ".join(filter(None, (first["title"], engine_labels, first["collection"], replicas_label)))
 
         choice = st.selectbox("Study or run", list(groups), index=default, format_func=study_label,
                               placeholder="Choose a study or run", key=f"{key}-study-{view}-{page}")
@@ -86,7 +87,11 @@ def _select_study(rows, *, key, initial):
             def segment_label(value):
                 row = segments[value]
                 duration = row.get("duration")
-                return " · ".join(filter(None, ("Continuation" if row.get("continuation_of") else "Production",
+                stage = "Continuation" if row.get("continuation_of") else "Production"
+                if timeline := row.get("timeline"):
+                    order = [part["segment_id"] for part in timeline["segments"]]
+                    stage = f"Segment {order.index(row['segment_id']) + 1} of {len(order)}"
+                return " · ".join(filter(None, (stage,
                     row["date"][:10], f"{duration:g} ns" if isinstance(duration, (int, float)) else "",
                     row["engine"], row["segment_id"][-8:])))
 
@@ -141,6 +146,19 @@ def select_md_result(params, *, user, project_id, key, indexed_record=None):
         duration = row.get("duration")
         st.caption(" · ".join(filter(None, (row["engine"], f"Replica {row['replica']}" if row["replica"] else "",
             f"{duration:g} ns" if isinstance(duration, (int, float)) else "", row["date"][:10], row["workstation"]))))
+        if timeline := row.get("timeline"):
+            chain = timeline["segments"]
+            duration_total = timeline["duration"]
+            st.markdown(f"**Replica total · {duration_total:g} ns**" if duration_total is not None
+                        else "**Replica total · duration unverified**")
+            scope = ("The selected trajectory is recorded as appended."
+                     if timeline["appended_segment"] == row["segment_id"]
+                     else "The file pair below is for the selected segment.")
+            st.caption(f"{len(chain)} linked production segments. {scope}")
+            with st.expander("Recorded replica timeline"):
+                for index, part in enumerate(chain, 1):
+                    length = f"{part['duration']:g} ns" if isinstance(part["duration"], (int, float)) else "Duration unrecorded"
+                    st.text(f"Segment {index} · {length} · {part['engine']} · {part['date'][:10]}")
         source = row["source"]
         if not row["available"]:
             st.info("The owning Results job is unavailable. Any linked reports are listed below.")

@@ -599,6 +599,28 @@ def test_md_result_analysis_plot_requires_exact_legacy_segment():
     ]
 
 
+def test_md_results_timeline_preserves_explicit_continuations_and_appended_duration():
+    from mn_molecular_design_studio.md_results_catalog import _attach_replica_timelines
+
+    original = {"study_key": "study", "replica": "2", "segment_id": "first", "continuation_of": "",
+                "engine": "OpenMM", "duration": 50, "date": "2026-07-29", "trajectory_appended": None,
+                "requested_ns": None}
+    continuation = {**original, "segment_id": "continued", "continuation_of": "first", "date": "2026-08-03",
+                    "requested_ns": 100}
+    unrelated = {**original, "segment_id": "different", "replica": "3"}
+    _attach_replica_timelines([continuation, unrelated, original])
+    assert original["timeline"] == continuation["timeline"]
+    assert original["timeline"]["duration"] == 100
+    assert [row["duration"] for row in original["timeline"]["segments"]] == [50, 50]
+    assert original["timeline"]["appended_segment"] is None
+    assert "timeline" not in unrelated
+
+    appended = {**continuation, "duration": 100, "trajectory_appended": True}
+    _attach_replica_timelines([original, appended])
+    assert appended["timeline"]["duration"] == 100
+    assert appended["timeline"]["appended_segment"] == "continued"
+
+
 def test_trajectory_plot_selector_displays_one_dynamics_chart_at_a_time(tmp_path):
     output = tmp_path / "run/artifacts/md_analysis"
     output.mkdir(parents=True)

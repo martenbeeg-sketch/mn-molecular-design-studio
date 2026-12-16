@@ -70,6 +70,8 @@ def indexed_production_segments(database, user, project_id):
                           'source_completed_at', json_extract(o.context,'$.source_completed_at'),
                           'replica_index', json_extract(o.context,'$.replica_index'),
                           'continuation_of_run_id', json_extract(o.context,'$.continuation_of_run_id'),
+                          'trajectory_appended', json_extract(o.context,'$.trajectory_appended'),
+                          'requested_ns', json_extract(o.context,'$.requested_target_duration_ns'),
                           'engine', coalesce(json_extract(o.context,'$.md_engine'),json_extract(o.context,'$.settings.md_engine')),
                           'report', json_extract(o.context,'$.source_summary_relative_path'),
                           'report_sha', json_extract(o.context,'$.source_summary_sha256'),
@@ -124,12 +126,48 @@ def indexed_production_segments(database, user, project_id):
                   "compound_id": context["compound_id"] or "", "engine": md_engine(context["engine"]),
                   "replica": replica, "duration": context["duration_ns"], "date": date,
                   "continuation_of": context["continuation_of_run_id"],
+                  "trajectory_appended": None if context["trajectory_appended"] is None else bool(context["trajectory_appended"]),
+                  "requested_ns": context["requested_ns"],
                   "workstation": context["workstation"] or context["source_workstation"] or ""}
         segments.setdefault((study, run, segment), record)
     for (study, run, segment), record in segments.items():
         reports = saved_reports.get((study, segment, ""), {}) | saved_reports.get((study, segment, run), {})
         record["reports"] = sorted(reports.values(), key=lambda row: (row["date"], row["id"]), reverse=True)
+    _attach_replica_timelines(segments.values())
     return list(segments.values())
+
+
+def _attach_replica_timelines(records):
+    """Keep complete recorded chains visible even if a search filters out a segment."""
+    from mn_molecular_design_studio.md_browser import experiment_production
+
+    replicas = defaultdict(list)
+    for row in records:
+        if row["replica"]:
+            replicas[row["study_key"], row["replica"]].append(row)
+    for replica in replicas.values():
+        by_id = {row["segment_id"]: row for row in replica}
+        if len(by_id) != len(replica):
+            continue
+        observations = [{"namespace": "md.production",
+                         "metrics": {"production_actual_duration_ns": row["duration"]},
+                         "context": {"source_production_run_id": row["segment_id"], "replica_index": row["replica"],
+                                     "continuation_of_run_id": row["continuation_of"], "production_status": "completed",
+                                     "trajectory_appended": row["trajectory_appended"],
+                                     "requested_target_duration_ns": row["requested_ns"]}} for row in replica]
+        timelines = defaultdict(list)
+        for chain in experiment_production(observations):
+            if len(chain["segments"]) > 1:
+                details = [{field: by_id[segment][field] for field in ("segment_id", "engine", "duration", "date")}
+                           for segment in chain["segments"]]
+                last = chain["segments"][-1]
+                timeline = {"duration": chain["duration_ns"], "segments": details,
+                            "appended_segment": last if by_id[last]["trajectory_appended"] is True else None}
+                for segment in chain["segments"]:
+                    timelines[segment].append(timeline)
+        for segment, linked in timelines.items():
+            if len(linked) == 1:
+                by_id[segment]["timeline"] = linked[0]
 
 
 def source_workstation(reference, job):
