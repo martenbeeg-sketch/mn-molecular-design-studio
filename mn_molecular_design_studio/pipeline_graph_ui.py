@@ -724,12 +724,38 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
     if selected is None:
         _close_node_editor(prefix)
         return
+    key = f"{prefix}-editor-{editor['id']}-{editor['revision']}"
+
+    def close_md_import():
+        editor.pop("md_import_open", None)
+        editor.pop("md_record", None)
+
+    if selected["data"]["kind"] == "md_source" and editor.get("md_import_open"):
+        from mn_molecular_design_studio.md_source_ui import select_md_result
+
+        @st.dialog("My Results", width="large", on_dismiss=close_md_import)
+        def md_import_dialog():
+            result = select_md_result(editor["params"], user=database_user, project_id=project_id,
+                                      key=key + "-md-results", indexed_record=editor.get("md_record"))
+            back, confirm = st.columns(2)
+            if back.button("Back to step", key=key + "-md-back"):
+                close_md_import()
+                st.rerun(scope="app")
+            if confirm.button("Import selected result", type="primary", key=key + "-md-import", disabled=result is None):
+                source, editor["md_source_label"] = result
+                editor["params"].update(source)
+                close_md_import()
+                st.rerun(scope="app")
+
+        md_import_dialog()
+        return
 
     @st.dialog("Configure pipeline step", width="large", on_dismiss=lambda: _close_node_editor(prefix))
     def dialog():
         working = copy.deepcopy(selected)
         working["data"]["params"] = copy.deepcopy(editor["params"])
-        key = f"{prefix}-editor-{editor['id']}-{editor['revision']}"
+        if "md_step_label" in editor:
+            working["data"]["label"] = editor["md_step_label"]
         last_job = st.session_state.get(prefix + "-last-job") or {}
         observed_candidates = (_filter_observed_candidates(graph, working["id"], last_job.get("run_dir"))
                               if working["data"]["kind"] == "filter" and last_job.get("run_dir") else [])
@@ -740,10 +766,16 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 contexts, snapshot = _compound_set_choice(working, database_user, project_id, key)
                 return contexts
             if working["data"]["kind"] == "md_source":
-                from mn_molecular_design_studio.md_source_ui import render_md_source
+                from mn_molecular_design_studio.md_source_ui import md_source_summary
 
-                source = render_md_source(working["data"]["params"], user=database_user,
-                                          project_id=project_id, key=key, indexed_record=editor.get("md_record"))
+                if st.button("Import from My Results", icon=":material/folder_open:", key=key + "-md-browse",
+                             disabled=not project_id or not database_user):
+                    editor["md_step_label"] = st.session_state[key + "-label"].strip() or selected["data"]["label"]
+                    editor["md_import_open"] = True
+                    st.rerun(scope="app")
+                if not project_id:
+                    st.info("Choose the project that owns the MD Results.")
+                source = md_source_summary(working["data"]["params"], editor.get("md_source_label"))
                 return {working["id"]: source} if source else {}
             return _render_node_input(
                 working, owner_id, project_id, search_jobs, key, graph,
@@ -781,6 +813,8 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults
             _clear_node_editor_state(key)
             editor["params"] = node_form_defaults(working["data"]["kind"])
+            editor.pop("md_source_label", None)
+            editor.pop("md_step_label", None)
             editor["revision"] += 1
             st.rerun(scope="fragment")
         if action == "cancel":
@@ -2013,7 +2047,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         if pending.get("md_record"):
             source_node = next(node for node in pending["graph"]["nodes"] if node["data"]["kind"] == "md_source")
             _open_node_editor(prefix, source_node["id"])
-            st.session_state[prefix + "-editor"]["md_record"] = pending["md_record"]
+            st.session_state[prefix + "-editor"].update(md_record=pending["md_record"], md_import_open=True)
     current_graph = st.session_state.get(state_key)
     view_key = prefix + "-view"
     view = st.session_state.get(view_key, "editor" if current_graph else "library")

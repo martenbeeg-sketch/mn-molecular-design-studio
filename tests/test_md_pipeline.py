@@ -460,8 +460,8 @@ def test_md_source_picker_uses_readable_recorded_segments(md_source, monkeypatch
         "label": "Ligand A · replica 2 · 99 ns", "topology_paths": [source / "system.pdb"]}])
     app = AppTest.from_string(f'''
 import streamlit as st
-from mn_molecular_design_studio.md_source_ui import render_md_source
-values = render_md_source({params!r}, user={{"id": "owner", "role": "admin"}}, project_id="project", key="test")
+from mn_molecular_design_studio.md_source_ui import select_md_result
+values = select_md_result({params!r}, user={{"id": "owner", "role": "admin"}}, project_id="project", key="test")
 st.json(values)
 ''').run()
     assert not app.exception
@@ -507,8 +507,8 @@ def test_md_dataset_picker_resolves_only_the_selected_remote_study(monkeypatch, 
     monkeypatch.setattr(md_source_ui, "remote_source_options", lambda *args, **kwargs: [wrong, matching])
     app = AppTest.from_string(f'''
 import streamlit as st
-from mn_molecular_design_studio.md_source_ui import render_md_source
-values = render_md_source({{}}, user={user!r}, project_id={project!r}, key="test", indexed_record={records[0]["id"]!r})
+from mn_molecular_design_studio.md_source_ui import select_md_result
+values, label = select_md_result({{}}, user={user!r}, project_id={project!r}, key="test", indexed_record={records[0]["id"]!r})
 st.json(values)
 ''').run()
     assert not app.exception
@@ -518,6 +518,45 @@ st.json(values)
         "option_id": "study:1:segment:prod.dcd",
         "topology_relative_path": "system.pdb",
     }
+
+
+def test_md_results_popup_returns_selection_to_step_before_saving(md_source, monkeypatch):
+    from mn_molecular_design_studio import md_source_ui
+
+    params, _ = md_source
+    monkeypatch.setattr(md_source_ui, "select_md_result", lambda *args, **kwargs: (params, "Imported MD replica"))
+    app = AppTest.from_string('''
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_graph_ui import _open_node_editor, _show_node_editor
+if "test-graph" not in st.session_state:
+    graph = new_graph("md_analysis")
+    st.session_state["test-graph"] = graph
+    _open_node_editor("test", graph["nodes"][0]["id"])
+_show_node_editor("test", owner_id="owner", project_id="project", submit_api=lambda *args: {},
+                  search_jobs=lambda **kwargs: {}, database_user={"id": "owner"}, stage_edits=True)
+''').run()
+
+    def button(label):
+        return next(item for item in app.button if item.label == label)
+
+    assert not app.exception
+    assert button("Save step").proto.disabled
+    app.text_input[0].set_value("My MD input").run()
+    button("Import from My Results").click().run()
+    button("Back to step").click().run()
+    assert app.text_input[0].value == "My MD input"
+    assert button("Save step").proto.disabled
+
+    button("Import from My Results").click().run()
+    button("Import selected result").click().run()
+    assert not app.exception
+    assert any(line.value == "Imported MD replica" for line in app.text)
+    assert not app.session_state["test-graph"]["nodes"][0]["data"]["params"]["source_run_dir"]
+    button("Save step").click().run()
+    assert not app.exception
+    assert app.session_state["test-graph"]["nodes"][0]["data"]["params"] == params
+    assert app.session_state["test-graph"]["nodes"][0]["data"]["label"] == "My MD input"
 
 
 def test_trajectory_plot_selector_displays_one_dynamics_chart_at_a_time(tmp_path):

@@ -33,7 +33,7 @@ def _remote_pairs(options):
         yield {**option, "option_id": identifier, "label": label, "topologies": [topology]}
 
 
-def render_md_source(params, *, user, project_id, key, indexed_record=None):
+def select_md_result(params, *, user, project_id, key, indexed_record=None):
     if not project_id or not user:
         st.info("Choose the project that owns the MD Results.")
         return None
@@ -66,7 +66,7 @@ def render_md_source(params, *, user, project_id, key, indexed_record=None):
         st.info("The selected production record is unavailable in this project.")
     mode = st.radio("Browse MD Results", modes, index=int(not indexed_record and (bool(saved_job and not saved_record) or not indexed)),
                     horizontal=True, key=key + "-mode")
-    st.caption("Results are shown for this pipeline’s project. To use Results from another project, open the pipeline in that project.")
+    st.caption("Showing completed MD Results in this pipeline’s project.")
     selected_record = None
     if mode == "Indexed production segments":
         if not indexed:
@@ -136,7 +136,23 @@ def render_md_source(params, *, user, project_id, key, indexed_record=None):
                             key=choice_key + "-topology-" + chosen)
     workstation = config.display_name(job.get("node_name") or job.get("_md_source_node") or "This workstation")
     st.caption(f"Source workstation · {workstation}. Studio reads this trajectory and topology in place.")
-    return {"source_run_dir": source, "option_id": chosen, "topology_relative_path": topology}
+    return {
+        "source_run_dir": source, "option_id": chosen, "topology_relative_path": topology,
+    }, segments[chosen]["label"]
+
+
+def md_source_summary(params, label=None):
+    """Show the source imported into this step, using the saved reference on reopening."""
+    fields = ("source_run_dir", "option_id", "topology_relative_path")
+    if not all(params.get(field) for field in fields):
+        st.caption("No MD result selected.")
+        return None
+    run = Path(urlsplit(params["source_run_dir"]).path).name
+    trajectory = Path(params["option_id"].rsplit(":", 1)[-1]).name
+    st.markdown("**Selected MD result**")
+    st.text(label or f"{run} · {trajectory}")
+    st.caption(f"Matching topology · {Path(params['topology_relative_path']).name}")
+    return {field: params[field] for field in fields}
 
 
 def remote_ligand_hint(source, owner_id):
