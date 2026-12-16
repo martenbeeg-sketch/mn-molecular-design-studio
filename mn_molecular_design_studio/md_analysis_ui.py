@@ -17,7 +17,7 @@ def _list_accessible_md_jobs(user: dict[str, Any], project_id: str) -> list[dict
 
     managed_runs_root = runs_root().expanduser().resolve(strict=True)
 
-    rows = search_jobs(
+    filters = dict(
         task_group="ligand-md",
         statuses=["completed", "succeeded"],
         project_id=project_id,
@@ -25,7 +25,15 @@ def _list_accessible_md_jobs(user: dict[str, Any], project_id: str) -> list[dict
         accessible_project_ids=accessible_project_ids(user),
         access_admin=user.get("role") == "admin",
         limit=1000,
-    ).get("items", [])
+    )
+    rows = []
+    cursor = None
+    while True:
+        page = search_jobs(**filters, cursor=cursor)
+        rows.extend(page["items"])
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
     available: list[dict[str, Any]] = []
     for row in rows:
         group, run_id = str(row.get("task_group") or ""), str(row.get("run_id") or "")
@@ -58,17 +66,24 @@ def _list_remote_md_jobs(user: dict[str, Any], project_id: str, token: str) -> l
 
     if not cluster_config.enabled():
         return []
-    payload = shared_jobs(
-        user, token=token, project_id=project_id,
-        statuses=["completed", "succeeded"], limit=1000,
-    )
     local_node = cluster_config.identity()
     output = []
-    for row in payload.get("items", []):
+    rows = []
+    offset = 0
+    while True:
+        payload = shared_jobs(user, token=token, project_id=project_id,
+                              statuses=["completed", "succeeded"], limit=1000, offset=offset)
+        items = payload.get("items", [])
+        rows.extend(items)
+        offset += len(items)
+        if not items or offset >= payload["total"]:
+            break
+    for row in rows:
         if str(row.get("task_group") or "") != "ligand-md":
             continue
         node_id = str(row.get("node_id") or "")
-        if not node_id or node_id == local_node or str(row.get("project_id") or "") != project_id:
+        if (not node_id or node_id == local_node or str(row.get("project_id") or "") != project_id
+                or row.get("data_state", "present") != "present"):
             continue
         local_reference = str(row.get("local_reference") or f"{row['task_group']}/{row['run_id']}")
         row["_md_remote"] = True
@@ -79,7 +94,26 @@ def _list_remote_md_jobs(user: dict[str, Any], project_id: str, token: str) -> l
     return output
 
 
-def _remote_source_options_fragment(row: dict[str, Any], token: str, operation_key: str, options_key: str) -> None:
+def remote_source_options(row, user, token, *, key, autoload=False):
+    from mn_molecular_design_studio.cluster import ui as cluster_ui
+
+    job_id = row["_md_cluster_job_id"]
+    options_key = f"md-source-options-{user['id']}-{job_id}"
+    operation_key = options_key + "-operation"
+    if options_key not in st.session_state and operation_key not in st.session_state:
+        if autoload or st.button("Load recorded segments from owning workstation", key=key + "-load"):
+            try:
+                operation = cluster_ui._request("/jobs/" + job_id + "/actions", token,
+                                                {"action": "md_source_options"}, method="POST")
+                st.session_state[operation_key] = operation["command_id"]
+            except Exception as exc:
+                st.error(f"Could not request source metadata: {exc}")
+    if st.session_state.get(operation_key):
+        _remote_source_options_fragment(token, operation_key, options_key)
+    return st.session_state.get(options_key)
+
+
+def _remote_source_options_fragment(token: str, operation_key: str, options_key: str) -> None:
     from mn_molecular_design_studio.cluster import ui as cluster_ui
 
     command_id = st.session_state.get(operation_key)
@@ -437,7 +471,6 @@ def render_md_analysis_setup(
         source_run_dir = Path(str(row["run_dir"])).resolve(strict=True)
     else:
         from mn_molecular_design_studio.cluster import config as cluster_config
-        from mn_molecular_design_studio.cluster import ui as cluster_ui
 
         remote_labels = [
             f"{row.get('campaign_name') or row.get('tool') or 'MD run'} · {row.get('job_code') or row.get('run_id')} · {row.get('node_name') or row.get('_md_source_node')}"
@@ -445,24 +478,7 @@ def render_md_analysis_setup(
         ]
         selected_remote_label = remote_labels[0] if source else st.selectbox("Source MD job", remote_labels, key="md-analysis-remote-source-job")
         row = remote_jobs[remote_labels.index(selected_remote_label)]
-        operation_key = f"md-analysis-source-options-op-{row['_md_cluster_job_id']}"
-        options_key = f"md-analysis-source-options-{row['_md_cluster_job_id']}"
-        remote_options = st.session_state.get(options_key)
-        if remote_options is None and not st.session_state.get(operation_key):
-            if source or st.button("Load recorded segments from owning workstation", key=f"md-analysis-request-source-{row['_md_cluster_job_id']}"):
-                try:
-                    operation = cluster_ui._request(
-                        "/jobs/" + row["_md_cluster_job_id"] + "/actions",
-                        token,
-                        {"action": "md_source_options"},
-                        method="POST",
-                    )
-                    st.session_state[operation_key] = operation["command_id"]
-                except Exception as exc:
-                    st.error(f"Could not request source metadata: {exc}")
-        if st.session_state.get(operation_key):
-            _remote_source_options_fragment(row, token, operation_key, options_key)
-        remote_options = st.session_state.get(options_key)
+        remote_options = remote_source_options(row, user, token, key="md-analysis-remote", autoload=bool(source))
         if remote_options is None:
             st.caption("Only small source metadata is requested. Trajectory and topology files stay on the owning workstation.")
             return

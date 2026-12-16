@@ -1715,12 +1715,18 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             ligand_hint = ""
             topology = None
             if project_id and all(source.get(key) for key in ("source_run_dir", "option_id", "topology_relative_path")):
-                try:
-                    _, topology, _, _, option = resolve_source(source, owner_id=owner_id, project_id=project_id)
-                except (OSError, ValueError, RuntimeError):
-                    st.caption("The recorded ligand name is unavailable. The analysis will check the connected topology.")
+                if source["source_run_dir"].startswith("cluster://"):
+                    from mn_molecular_design_studio.md_source_ui import remote_ligand_hint
+
+                    ligand_hint = remote_ligand_hint(source, owner_id)
+                    st.caption("The source workstation checks atom selections against its topology during analysis.")
                 else:
-                    ligand_hint = recorded_ligand_resname(option.get("study"))
+                    try:
+                        _, topology, _, _, option = resolve_source(source, owner_id=owner_id, project_id=project_id)
+                    except (OSError, ValueError, RuntimeError):
+                        st.caption("The recorded ligand name is unavailable. The analysis will check the connected topology.")
+                    else:
+                        ligand_hint = recorded_ligand_resname(option.get("study"))
             values, analysis = render_md_analysis_options(values, key=key, ligand_hint=ligand_hint, topology_path=topology)
             ready = analysis is not None
         elif kind == "shared_filter":

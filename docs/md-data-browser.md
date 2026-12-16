@@ -114,9 +114,11 @@ presented as successful analytics.
 
 The existing **MD Analysis** tool also has a typed visual-pipeline adapter:
 **Saved MD run → MD Analysis → Results**. Create this route from the Pipelines
-page or the standalone MD Analysis tool. The source picker selects one completed
-project job, one exact production segment/replica and a recorded matching
-topology. Static predictions cannot connect to the trajectory input. Branch the
+page, the standalone MD Analysis tool, or **Use this MD segment in a pipeline**
+in the Data browser. **Indexed production segments** lists molecule-linked MD production records in the
+pipeline's project. **Completed MD jobs** also includes jobs without a linked
+molecule observation. Both routes require a saved trajectory and its recorded
+matching topology. Branch the
 source into multiple analysis nodes to compare explicit sampling windows or
 settings without implicitly concatenating segments.
 
@@ -150,10 +152,9 @@ Wernet–Nilsson geometry. Waters contribute only when their coordinates are
 present. Salt bridges require ligand formal charges from the selected topology,
 a verified match to the linked study ligand, or an explicit atom-name charge
 map. The report records which method was available for each interaction class.
-The visual pipeline runs where the
-trajectory already resides; remote trajectory transfer or automatic relocation
-of the graph coordinator is not implemented. Standalone MD Analysis retains its
-existing authenticated owner-workstation submission route.
+The visual pipeline is assigned to the workstation that holds the selected
+trajectory, including a peer with a compatible Studio release. It reads the
+files in place. Several saved inputs in one pipeline must share a workstation.
 
 ## Structure identity
 

@@ -166,6 +166,29 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
             chosen = st.selectbox("Production segment", list(lookup), format_func=lambda value: report_label(lookup[value]),
                 key=prefix + "-production-" + str(replica))
         production = lookup[chosen]
+        context = production["context"]
+        original = next(row for row in outcome["originals"] if row["observation_id"] == chosen)
+        project = index["runs"][original["run_key"]].get("project_id")
+        status = str(context.get("production_status") or "").lower()
+        if project and production["namespace"] == "md.production" and status in {"completed", "success", "succeeded"}:
+            from mn_molecular_design_studio.project_lifecycle import ProjectUnavailableError
+            from mn_molecular_design_studio.workspace import validate_project_id
+
+            try:
+                validate_project_id(project)
+            except (ProjectUnavailableError, ValueError):
+                pass
+            else:
+                if st.button("Use this MD segment in a pipeline", key=prefix + "-use-segment"):
+                    from mn_molecular_design_studio.pipeline_graph import new_graph
+
+                    st.session_state["pipeline-pending-draft"] = {
+                        "project_id": project, "graph": new_graph("md_analysis"), "md_record": chosen,
+                    }
+                    st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project
+                    st.session_state["pipeline-workspace-view"] = "Node canvas"
+                    st.session_state["page"] = "Pipelines"
+                    st.rerun()
     analysis_column, refresh_column = st.columns([.72, .28], vertical_alignment="bottom")
     with analysis_column:
         categories = ["Dynamics", "Contacts", "Thermodynamics", "Endpoint energy", "SQL summary", "Provenance"]

@@ -21,6 +21,52 @@ _TOPOLOGY_KEYS = (
 )
 
 
+def indexed_production_segments(database, user, project_id):
+    """List completed production records without loading reports or coordinates."""
+    groups = {row["id"]: row for row in database.groups(
+        user, project_id=project_id, scope="all", collection="all"
+    ) if row["project_id"] == project_id}
+    if not groups:
+        return []
+    with database.connection() as connection:
+        rows = connection.execute(
+            """SELECT o.id, o.group_id, o.context, o.run_id, m.name AS molecule_name
+               FROM molecule_observations o
+               LEFT JOIN molecule_members m ON m.molecule_id=o.molecule_id AND m.group_id=o.group_id
+               WHERE o.namespace='md.production'
+                 AND o.group_id IN (SELECT value FROM json_each(?))
+               ORDER BY o.created_at DESC, o.id""", (json.dumps(list(groups)),)
+        ).fetchall()
+    segments = {}
+    for row in rows:
+        context = json.loads(row["context"])
+        if str(context.get("production_status") or "").lower() not in {"completed", "success", "succeeded"}:
+            continue
+        group = groups[row["group_id"]]
+        origin = group["origin"]
+        node = (context.get("_replica_node") or context.get("source_node") or context.get("source_node_id")
+                or origin.get("_replica_node") or origin.get("source_node"))
+        group_name = context.get("source_task_group") or context.get("task_group") or origin.get("task_group")
+        run = context.get("source_run_id") or row["run_id"]
+        study = context.get("study_id")
+        segment = context.get("source_production_run_id")
+        if group_name != "ligand-md" or not all((run, study, segment)):
+            continue
+        key = (node or "", run, study, segment)
+        if key in segments:
+            continue
+        replica = context.get("replica_index")
+        label = " · ".join(str(value) for value in (
+            context.get("dataset_name") or group["name"],
+            context.get("compound_id") or row["molecule_name"], context.get("target_receptor"),
+            context.get("target_pdb_id") or context.get("pdb_id"), context.get("md_engine"),
+            f"replica {replica}" if replica is not None else "", segment,
+        ) if value)
+        segments[key] = {"id": row["id"], "node_id": node, "run_id": run, "study_id": study,
+                         "segment_id": segment, "label": label}
+    return list(segments.values())
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))

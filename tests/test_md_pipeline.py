@@ -449,23 +449,75 @@ def test_md_pipeline_submission_requests_cpu_and_keeps_child_lineage(tmp_path, m
 
 
 def test_md_source_picker_uses_readable_recorded_segments(md_source, monkeypatch):
-    from mn_molecular_design_studio import md_sources
+    from mn_molecular_design_studio import md_source_ui
     params, access = md_source
     source = Path(params["source_run_dir"])
-    monkeypatch.setattr(md_sources, "source_options_for_job", lambda row: [{"option_id": "segment-2",
+    monkeypatch.setattr(md_source_ui, "indexed_production_segments", lambda *args: [])
+    monkeypatch.setattr(md_source_ui, "_list_remote_md_jobs", lambda *args: [])
+    monkeypatch.setattr(md_source_ui, "_list_accessible_md_jobs", lambda *args: [
+        {"run_dir": str(source), "run_id": "source", "campaign_name": "Ligand campaign"}])
+    monkeypatch.setattr(md_source_ui, "source_options_for_job", lambda row: [{"option_id": "segment-2",
         "label": "Ligand A · replica 2 · 99 ns", "topology_paths": [source / "system.pdb"]}])
     app = AppTest.from_string(f'''
 import streamlit as st
-from mn_molecular_design_studio.pipeline_graph import new_graph
-from mn_molecular_design_studio.pipeline_graph_ui import _render_node_input
-graph = new_graph("md_analysis")
-values = _render_node_input(graph["nodes"][0], "owner", "project", lambda **kwargs: {{"items": [{{"run_dir": {str(source)!r}, "campaign_name": "Ligand campaign"}}]}}, "test", graph)
+from mn_molecular_design_studio.md_source_ui import render_md_source
+values = render_md_source({params!r}, user={{"id": "owner", "role": "admin"}}, project_id="project", key="test")
 st.json(values)
 ''').run()
     assert not app.exception
     assert app.selectbox[0].value == str(source)
     assert app.selectbox[1].options == ["Ligand A · replica 2 · 99 ns"]
     assert app.selectbox[2].value == "system.pdb"
+
+
+def test_md_dataset_picker_resolves_only_the_selected_remote_study(monkeypatch, tmp_path):
+    from mn_molecular_design_studio import auth, md_source_ui, molecule_imports
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+    user = {"id": "owner", "role": "user"}
+    project = "project"
+    node_id = "086e585f-f35d-4444-8049-d968acf37821"
+    database = MolecularDatabase(tmp_path)
+    monkeypatch.setattr(auth, "accessible_project_ids", lambda actor: [project] if actor == user else [])
+    for selected_project in (project, "other"):
+        imported = database.import_records({"id": "owner", "role": "admin"},
+            molecule_imports.parse_smiles("CCO ligand"), name="MD Dataset", project_id=selected_project,
+            origin={"source_node": node_id})
+        group, molecule = imported["group_id"], imported["molecule_ids"][0]
+        for study, status in (("chosen", "completed"), ("failed", "failed")):
+            database.add_observation(group, molecule, "md.production", "archive", {}, context={
+                "source_task_group": "ligand-md", "study_id": study, "source_production_run_id": "segment",
+                "production_status": status, "replica_index": 2,
+            })
+    records = md_source_ui.indexed_production_segments(database, user, project)
+    assert len(records) == 1
+    assert not md_source_ui.indexed_production_segments(database, {"id": "outsider", "role": "user"}, project)
+    assert records[0]["node_id"] == node_id
+    monkeypatch.setattr(md_source_ui, "MolecularDatabase", lambda: database)
+    monkeypatch.setattr(md_source_ui, "_list_accessible_md_jobs", lambda *args: [])
+    monkeypatch.setattr(md_source_ui, "_list_remote_md_jobs", lambda *args: [{
+        "_md_cluster_job_id": "remote-job", "_md_source_node": node_id, "_md_remote": True,
+        "task_group": "ligand-md", "run_id": "archive",
+    }])
+    matching = {"option_id": "study:1:segment:prod.dcd|topology:system.pdb", "label": "Matching pair",
+                "topology_relative_path": "system.pdb", "segment": {"run_id": "segment"},
+                "study": {"study_id": "chosen"}}
+    wrong = {**matching, "option_id": "study:0:segment:other.dcd|topology:system.pdb",
+             "label": "Wrong study", "study": {"study_id": "other"}}
+    monkeypatch.setattr(md_source_ui, "remote_source_options", lambda *args, **kwargs: [wrong, matching])
+    app = AppTest.from_string(f'''
+import streamlit as st
+from mn_molecular_design_studio.md_source_ui import render_md_source
+values = render_md_source({{}}, user={user!r}, project_id={project!r}, key="test", indexed_record={records[0]["id"]!r})
+st.json(values)
+''').run()
+    assert not app.exception
+    assert app.selectbox[1].options == ["Matching pair"]
+    assert json.loads(app.json[0].value) == {
+        "source_run_dir": f"cluster://{node_id}/ligand-md/archive",
+        "option_id": "study:1:segment:prod.dcd",
+        "topology_relative_path": "system.pdb",
+    }
 
 
 def test_trajectory_plot_selector_displays_one_dynamics_chart_at_a_time(tmp_path):

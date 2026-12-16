@@ -221,7 +221,7 @@ NODE_CATALOG = {
         field("scannet_mode", "ScanNet prediction mode", "interface", kind="select", options=["interface", "epitope", "idp"]),
         field("scannet_use_msa", "Use MSA with ScanNet", False, kind="boolean"),
         field("masif_chain_id", "MaSIF-seed chain", "", kind="text")]),
-    "md_source": _spec("md_source", "Saved MD run", "Input", "Select one recorded production segment and its matching topology. Files remain on this pipeline workstation; replicas and continuation segments are never joined implicitly.", output="md_trajectory", formats=(), fields=[
+    "md_source": _spec("md_source", "Saved MD run", "Input", "Choose a production segment from MD Results. Studio uses its matching topology on the workstation that holds the files.", output="md_trajectory", formats=(), fields=[
         field("source_run_dir", "Source MD job", "", kind="text", section="basic"),
         field("option_id", "Recorded production segment", "", kind="text", section="basic"),
         field("topology_relative_path", "Matching topology", "", kind="text", section="basic")]),
