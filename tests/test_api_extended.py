@@ -1026,7 +1026,7 @@ def test_pipeline_campaign_tile_submits_through_normal_api_without_dispatching_i
     assert config["workstation_selection"] == "eligible"
     assert config["max_concurrent_batches"] == 2
     assert config["max_concurrent_validations"] == 3
-    assert captured["gpu_device"] == "all"
+    assert captured["gpu_device"] == "auto"
 
 
 def test_shared_generator_objective_validates_and_runs_through_normal_pipeline_api(api_data, tmp_path, monkeypatch):

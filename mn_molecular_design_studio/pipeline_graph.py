@@ -2697,11 +2697,11 @@ def _compile_campaign_stop(graph: dict, nodes: dict, incoming: dict, *, allow_un
 
 def execution_options(request):
     reuse = request.get("reuse_completed", True)
-    device = str(request.get("gpu_device") or "all")
+    device = str(request.get("gpu_device") or "auto")
     if type(reuse) is not bool:
         raise ValueError("reuse_completed must be true or false.")
-    if device not in {"all", "0", "1"}:
-        raise ValueError("Choose automatic GPU assignment, GPU 0, or GPU 1.")
+    if device not in {"auto", "all", "0", "1"}:
+        raise ValueError("Choose automatic GPU assignment, all GPUs, GPU 0, or GPU 1.")
     return reuse, device
 
 

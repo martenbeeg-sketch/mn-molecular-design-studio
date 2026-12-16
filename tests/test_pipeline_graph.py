@@ -1514,7 +1514,7 @@ def test_parent_is_queued_once_as_a_cpu_coordinator(monkeypatch,tmp_path):
     result=runner.enqueue_graph_pipeline(g,pipeline_name="test",owner_id="owner",project_id="project")
     assert result==tmp_path and len(calls)==1
     assert calls[0][1]["gpu_device"]=="none" and calls[0][1]["job_type"]=="visual_pipeline"
-    assert calls[0][1]["kwargs"]["gpu_device"]=="all"
+    assert calls[0][1]["kwargs"]["gpu_device"]=="auto"
 
 
 def test_api_saves_and_validates_without_queuing_jobs(monkeypatch,tmp_path):
@@ -2062,8 +2062,10 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "test-p
     assert copy_id != source_id
 
 
-def test_pipeline_resource_dialog_updates_graph_level_scheduler_policy():
+def test_pipeline_resource_dialog_updates_graph_level_scheduler_policy(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import new_graph
@@ -2086,7 +2088,7 @@ _show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
     policy = app.session_state["resource-test-graph"]["candidate_execution"]
     assert policy["mode"] == "sharded"
     assert policy["placement"] == "local"
-    assert policy["gpu_device"] == "all"
+    assert policy["gpu_device"] == "auto"
     assert policy["one_batch_per_workstation"] is True
     assert policy["cpu_cores"] == 16
 
@@ -2152,8 +2154,10 @@ _show_pipeline_campaign(prefix, None, lambda *args: {})
     assert not app.exception
 
 
-def test_pipeline_settings_store_step_execution_override_and_node_reports_it():
+def test_pipeline_settings_store_step_execution_override_and_node_reports_it(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import new_graph

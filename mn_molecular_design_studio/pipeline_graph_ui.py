@@ -1179,9 +1179,9 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         )
         left, middle, right = st.columns(3)
         settings["gpu_device"] = left.text_input(
-            "GPU selector", value=settings.get("gpu_device", "all"), key=resource_key + "-resources-gpu",
-            help="Use all, auto, or explicit device indices such as 0 or 0,1.",
-        ).strip() or "all"
+            "GPU selector", value=settings.get("gpu_device", "auto"), key=resource_key + "-resources-gpu",
+            help="Auto lets the scheduler reserve the number of GPUs each step needs. You can also request all GPUs or specific device indices.",
+        ).strip() or "auto"
         settings["cpu_cores"] = int(middle.number_input(
             "CPU cores per job", min_value=1, max_value=256, value=settings["cpu_cores"], key=resource_key + "-resources-cpu",
             help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
@@ -1921,7 +1921,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             st.info("Job submission is unavailable in this development preview.")
 
     with execution_column:
-        request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "all"}
+        request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "auto"}
         if saved_docking_input:
             request["execution"] = {"placement": "local"}
         check_key = prefix + "-run-check"

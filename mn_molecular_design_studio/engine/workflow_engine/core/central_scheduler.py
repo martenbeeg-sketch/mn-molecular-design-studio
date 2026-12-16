@@ -130,7 +130,7 @@ def _central_resource_request(run_dir: Path) -> dict[str, Any]:
         request["min_vram_gb"] = 0.0
         return request
     if raw in {"", "auto", "any"}:
-        request["gpu_count"] = 1
+        request["gpu_count"] = local.gpu_count
     elif raw == "all":
         from mn_molecular_design_studio.engine.mn_compute_scheduler.resources import discover_gpu_ids
 

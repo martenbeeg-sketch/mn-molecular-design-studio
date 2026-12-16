@@ -1045,10 +1045,11 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
     if tile:
         if request["parameters"].get("cpu_cores") is not None:
             request["resources"]["cpu_cores"] = request["parameters"]["cpu_cores"]
-        if tile.cpu or request["parameters"].get("use_gpu") is False:
+        tile_device = request["parameters"].get("gpu_device")
+        if tile.cpu or request["parameters"].get("use_gpu") is False or tile_device in {"cpu", "none"}:
             request["resources"]["gpu_device"] = "none"
-        elif gpu_device == "all" and request["parameters"].get("gpu_device") is not None:
-            request["resources"]["gpu_device"] = str(request["parameters"]["gpu_device"])
+        elif tile_device is not None and (gpu_device == "all" or gpu_device == "auto" and tile_device != "all"):
+            request["resources"]["gpu_device"] = str(tile_device)
         if "gpu_device" in request["parameters"]:
             request["parameters"]["gpu_device"] = request["resources"]["gpu_device"]
     if request["resources"]["gpu_device"] == "none":
@@ -1088,9 +1089,21 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
         if runtime_profiles and selector not in {'all', 'auto', 'any'} and any(i not in eligible for i in selector.removeprefix('device=').split(',')):
             raise ValueError('The selected GPU does not satisfy the installed CUDA binary targets.')
         if selector in {'auto', 'any'} and runtime_profiles and set(eligible) != set(devices):
-            request['resources']['gpu_device'] = eligible[int(node.get('batch_offset', 0)) % len(eligible)]
+            from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+            count = workflow_gpu_count(workflow, parameters)
+            if len(eligible) < count:
+                raise ValueError(f'This step requires {count} GPUs compatible with the installed CUDA runtimes.')
+            offset = int(node.get('batch_offset', 0)) % len(eligible)
+            request['resources']['gpu_device'] = ','.join((eligible[offset:] + eligible[:offset])[:count])
         elif selector == 'all' and runtime_profiles and set(eligible) != set(devices):
             raise ValueError('The requested GPU group includes an incompatible CUDA architecture.')
+    if request["resources"]["gpu_device"] in {"auto", "any"}:
+        from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+        request["resources"]["gpu_count"] = workflow_gpu_count(workflow, parameters)
+    else:
+        request["resources"].pop("gpu_count", None)
     path = parent / "requests" / f"{node['id']}.json"
     # Workflow submission resolves relative paths against the request file's
     # parent directory. `write_json` stores managed paths relative to the
@@ -1493,7 +1506,7 @@ def cancel_graph_children(run_dir: Path) -> None:
             stop_job(child, reason="Parent pipeline was cancelled")
 
 
-def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, project_id: str, reuse_completed=True, gpu_device="all") -> Path:
+def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, project_id: str, reuse_completed=True, gpu_device="auto") -> Path:
     from mn_molecular_design_studio.engine.workflow_engine.core.workflow_queue import enqueue_workflow_call
     from mn_molecular_design_studio.collection_policy import collection_scope
     from mn_molecular_design_studio import grouped_dataset_inputs
@@ -1527,7 +1540,7 @@ def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, pr
             kwargs={"graph": graph, "pipeline_name": pipeline_name, "owner_id": owner_id, "project_id": project_id, "reuse_completed": reuse_completed, "gpu_device": gpu_device}, cpu_cores=1, gpu_device="none")
 
 
-def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str, reuse_completed: bool = True, gpu_device: str = "all") -> Path:
+def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str, reuse_completed: bool = True, gpu_device: str = "auto") -> Path:
     from mn_molecular_design_studio.binder_pipeline import apply_step_interface, native_interface_parameters, step_interface_overrides
 
     plan = validate_graph(graph, require_inputs=True)
@@ -2820,6 +2833,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if uses_parallel_cpu(request["workflow"]):
                         cpu_cores = request.get("parameters", {}).get("cpu_cores") or settings["cpu_cores"]
                         request.setdefault("resources", {}).setdefault("cpu_cores", cpu_cores)
+                    request.setdefault("resources", {}).setdefault("min_vram_gb", settings["min_vram_gb"])
                     child = _submit(request, parent, node, owner_id=owner_id, project_id=project_id,
                                     gpu_device=settings.get('gpu_device', gpu_device),
                                     **({"numbering": numbering} if numbering else {}))

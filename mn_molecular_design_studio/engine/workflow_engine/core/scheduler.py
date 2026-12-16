@@ -69,6 +69,7 @@ class ResourceRequest:
     min_vram_gb: float = 0.0
     ram_gb: float = 0.0
     scratch_gb: float = 0.0
+    gpu_count: int = 1
 
 
 def _selector_device_for_allocation(gpu_device: str | None) -> str:
@@ -212,6 +213,11 @@ def request_for_run(run_dir: Path, cpu_capacity: int | None = None) -> ResourceR
         gpu_device = gpu_raw or "all"
     else:
         gpu_device = None
+    gpu_count = 1
+    if gpu_device in {"auto", "any"}:
+        gpu_count = next((source["gpu_count"] for source in resource_sources[:-1] if "gpu_count" in source), 1)
+        if type(gpu_count) is not int or gpu_count < 1:
+            raise ValueError(f"GPU count must be a positive integer in {run_dir}.")
 
     if raw_cores is None:
         capacity = cpu_capacity or configured_cpu_slots()
@@ -245,6 +251,7 @@ def request_for_run(run_dir: Path, cpu_capacity: int | None = None) -> ResourceR
         min_vram_gb=min_vram_gb,
         ram_gb=ram_gb,
         scratch_gb=scratch_gb,
+        gpu_count=gpu_count,
     )
 
 
@@ -525,7 +532,7 @@ def _gpu_candidates(request: ResourceRequest, devices: list[str]) -> tuple[list[
     raw = str(request.gpu_device or "all").strip().lower()
     if raw.startswith("device="):
         raw = raw.removeprefix("device=")
-    if raw in {"", "all"} or (raw in {"auto", "any"} and not devices):
+    if raw in {"", "all"}:
         return list(dict.fromkeys(str(device) for device in devices)), True
     if raw in {"auto", "any"}:
         return list(dict.fromkeys(str(device) for device in devices)), False
@@ -763,61 +770,39 @@ class WorkerScheduler:
             chosen_devices: list[str] = []
             if request.gpu_resource:
                 eligible = [str(gpu) for gpu in admission.eligible_gpu_ids]
-                if all_devices:
-                    wanted = candidates
-                    if len(eligible) != len(wanted):
-                        if cpu_lease is not None:
-                            cpu_lease.release()
-                        memory_lease.release()
-                        self._set_wait_reason(run_dir, "Waiting until every requested GPU meets the VRAM requirement.")
-                        continue
-                    for device in wanted:
-                        lease = acquire_gpu_lease(
-                            int(device),
-                            run_id=run_dir.name,
-                            worker_id=owner_id,
-                            workflow=str(read_json(run_dir / "metadata.json").get("tool") or ""),
-                            app_id="mn-molecular-design-studio",
-                            state_root=state_root,
-                        )
-                        if lease is None:
-                            break
+                required_count = len(candidates) if all_devices else request.gpu_count
+                for device in eligible if len(eligible) >= required_count else []:
+                    lease = acquire_gpu_lease(
+                        int(device),
+                        run_id=run_dir.name,
+                        worker_id=owner_id,
+                        workflow=str(metadata.get("tool") or ""),
+                        app_id="mn-molecular-design-studio",
+                        state_root=state_root,
+                    )
+                    if lease is not None:
                         gpu_leases.append(lease)
                         chosen_devices.append(device)
-                else:
-                    for device in eligible:
-                        lease = acquire_gpu_lease(
-                            int(device),
-                            run_id=run_dir.name,
-                            worker_id=owner_id,
-                            workflow=str(read_json(run_dir / "metadata.json").get("tool") or ""),
-                            app_id="mn-molecular-design-studio",
-                            state_root=state_root,
-                        )
-                        if lease is not None:
-                            gpu_leases.append(lease)
-                            chosen_devices.append(device)
+                        if len(chosen_devices) == required_count:
                             break
-                if not chosen_devices:
-                    if cpu_lease is not None:
-                        cpu_lease.release()
-                    for lease in gpu_leases:
-                        lease.release()
-                    memory_lease.release()
-                    self._set_wait_reason(run_dir, "Waiting for the requested GPU allocation to become available.")
-                    continue
-                if len(chosen_devices) != len(candidates) and all_devices:
+                if not chosen_devices or len(chosen_devices) != required_count:
                     for lease in gpu_leases:
                         lease.release()
                     if cpu_lease is not None:
                         cpu_lease.release()
                     memory_lease.release()
-                    self._set_wait_reason(run_dir, "Waiting for all requested GPUs to become available.")
+                    if all_devices:
+                        reason = "Waiting for all requested GPUs to become available."
+                    elif required_count > 1:
+                        reason = f"Waiting for {required_count} eligible GPUs to become available together."
+                    else:
+                        reason = "Waiting for the requested GPU allocation to become available."
+                    self._set_wait_reason(run_dir, reason)
                     continue
 
             allocated_request = request
-            if request.gpu_resource and not all_devices and chosen_devices:
-                allocated_request = replace(request, gpu_device=chosen_devices[0])
+            if request.gpu_resource and not all_devices:
+                allocated_request = replace(request, gpu_device=",".join(chosen_devices))
             try:
                 proc = self.launcher(run_dir, allocated_request)
             except Exception as exc:

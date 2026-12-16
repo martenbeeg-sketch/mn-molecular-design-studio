@@ -976,7 +976,7 @@ class Agent:
                     if node["data"]["kind"] == "md_source" and node["data"].get("enabled", True):
                         validate_source_selections(node["data"]["params"], owner_id=command["owner_id"], project_id=command["project_id"])
                 run = enqueue_graph_pipeline(graph, pipeline_name=graph["name"], owner_id=command["owner_id"],
-                                             project_id=command["project_id"], reuse_completed=prepared.get("reuse_completed", True), gpu_device=prepared.get("gpu_device", "all"))
+                                             project_id=command["project_id"], reuse_completed=prepared.get("reuse_completed", True), gpu_device=prepared.get("gpu_device", "auto"))
                 result = {"job": job_reference(run)}
             else:
                 request_file = staging / "request.json"

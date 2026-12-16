@@ -418,15 +418,21 @@ def test_interrupted_submitting_state_reconciles_the_existing_shared_reservation
     assert ledger.summary()['scheduler_jobs_active'] == 0
 
 
-def test_scheduler_preserves_auto_and_admits_single_gpu(tmp_path):
+@pytest.mark.parametrize("gpu_count", [1, 2])
+def test_local_and_central_scheduler_preserve_automatic_gpu_count(tmp_path, gpu_count):
     from mn_molecular_design_studio.engine.workflow_engine.core import scheduler, central_scheduler
     path = tmp_path / 'job'; path.mkdir()
     (path / 'metadata.json').write_text(json.dumps({'tool': 'boltz2', 'queue_resource': 'gpu'}))
-    (path / 'worker_request.json').write_text(json.dumps({'resources': {'gpu_device': 'auto', 'min_vram_gb': 12}}))
+    (path / 'worker_request.json').write_text(json.dumps({'resources': {
+        'gpu_device': 'auto', 'min_vram_gb': 12, 'gpu_count': gpu_count,
+    }}))
     request = scheduler.request_for_run(path)
     assert request.gpu_device == 'auto'
     assert scheduler._gpu_candidates(request, ['0', '1']) == (['0', '1'], False)
-    assert central_scheduler._central_resource_request(path)['gpu_count'] == 1
+    assert request.gpu_count == gpu_count
+    central_request = central_scheduler._central_resource_request(path)
+    assert central_request['gpu_count'] == gpu_count
+    assert 'gpu_ids' not in central_request
     assert central_scheduler._central_resource_request(path)['min_vram_gb'] == 12
 
 

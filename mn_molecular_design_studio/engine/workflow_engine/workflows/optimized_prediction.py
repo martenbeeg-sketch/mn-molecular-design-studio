@@ -2127,6 +2127,10 @@ def _profile_gpu_count(profile: dict[str, Any], mode: str) -> int:
     return int(profile.get("gpu_count", {}).get(mode, 1))
 
 
+def prediction_gpu_count(engine: str, optimization_mode: str) -> int:
+    return _profile_gpu_count(ENGINE_PROFILES[engine], optimization_mode)
+
+
 def allow_colabfold_msa(engine: str, options: dict[str, Any]) -> bool:
     if engine == "localfold":
         return options.get("msa_mode") == "automatic"
@@ -2614,8 +2618,7 @@ def validate_prediction_request(parameters: dict[str, Any]) -> None:
     if prepared.get("validation_target_type", "structured") not in {"structured", "fasta_idr"}:
         raise ValueError("Target type must be structured or FASTA / IDR.")
     if str(prepared.get('gpu_device', '')).lower() in {'auto', 'any', 'all'}:
-        profile = ENGINE_PROFILES[prepared['engine']]
-        required = _profile_gpu_count(profile, prepared.get('optimization_mode', 'off'))
+        required = prediction_gpu_count(prepared['engine'], prepared.get('optimization_mode', 'off'))
         # Validate scientific settings before admission. Real execution still
         # requires the concrete devices assigned by the scheduler.
         prepared['gpu_device'] = ','.join(str(i) for i in range(required))

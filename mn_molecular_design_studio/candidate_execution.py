@@ -819,19 +819,18 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             if collects_md or cpu_redock or (request['workflow'].startswith('analysis.') and not quality_workflows.get(request['workflow'], {}).get('gpu', False)):
                 selected_gpu = 'none'
                 request['resources']['min_vram_gb'] = 0
-            if str(selected_gpu) == 'all':
+            if selected_gpu == 'all':
                 selected_gpu = 'auto'
-                if request['workflow'] == 'refolding.optimized_prediction':
-                    from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
-                    p = request['parameters']
-                    if int(ENGINE_PROFILES[p['engine']].get('gpu_count', {}).get(p.get('optimization_mode', 'off'), 1)) > 1:
-                        selected_gpu = 'all'
             batch['status'] = 'submitting'
             persist()
             started = time.monotonic()
             if settings['placement'] != 'local':
                 if remote_dispatch:
                     request['resources']['gpu_device'] = selected_gpu
+                    if selected_gpu == 'auto':
+                        from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+                        request['resources']['gpu_count'] = workflow_gpu_count(request['workflow'], request['parameters'])
                     dispatch_settings = {**settings, 'placement': source_node or manifest.get('workstation') or settings['placement']}
                     if settings.get('one_batch_per_workstation'):
                         dispatch_settings['batch_step_group'] = digest([str(parent), node['id']])
