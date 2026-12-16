@@ -90,7 +90,7 @@ TILES = {
     "tile_library_centroids": TileWorkflow("Create centroids", "library.centroids", "Ligand library",
                                           "centroid_manifest", (("features", "fingerprint_manifest"),), cpu=True),
     "tile_complex_prepare": TileWorkflow("Complex Preparation", "ligand.complex.prepare", "Structure preparation",
-                                         "prepared_complex", cpu=True),
+                                         "prepared_complex", TARGET, cpu=True),
     "tile_md_amber_prepare": TileWorkflow("Prepare Amber system", "ligand.md.prepare_amber", "Structure preparation",
                                           "prepared_amber_system", MD_INPUTS, cpu=True),
     "tile_md_openmm": TileWorkflow("OpenMM", "ligand.md.openmm", "Molecular dynamics", "md_trajectory",
@@ -105,8 +105,8 @@ TILES = {
     "tile_bioemu2": TileWorkflow("BioEmu-2", "simulation.bioemu2", "Conformational sampling", inputs=CANDIDATES),
     "tile_bioemu2_cuda": TileWorkflow("BioEmu-2 (CUDA)", "simulation.bioemu2_cuda", "Conformational sampling", inputs=CANDIDATES),
     "tile_af3_jax": TileWorkflow("ColabFold 2.0 preview", "refolding.af3_jax_cofolding", "Structure prediction",
-                                 "prediction"),
-    "tile_binderscope": TileWorkflow("BinderScope", "analysis.binderscope", "Analysis", cpu=True),
+                                 "prediction", TARGET),
+    "tile_binderscope": TileWorkflow("BinderScope", "analysis.binderscope", "Analysis", inputs=TARGET, cpu=True),
     "tile_validation_acceptance": TileWorkflow("Validation & Acceptance", "analysis.validation_acceptance",
                                                "Analysis", "candidates", CANDIDATES, cpu=True),
 }
@@ -148,6 +148,11 @@ def parameters_for(workflow: str) -> tuple[tuple[str, bool], ...]:
 
 def connected_parameter_names(tile: TileWorkflow, port: str) -> set[str]:
     """Fields supplied by a connection without a manual override."""
+    if port == "target":
+        if tile.workflow == "ligand.complex.prepare":
+            return {"source_pdb"}
+        if tile.workflow == "refolding.af3_jax_cofolding":
+            return {"structure_templates"}
     if tile.workflow == "structure.tmol" and port == "ligand":
         return {"structure_paths"}
     if tile.workflow in OPENMM_MD_WORKFLOWS and port == "amber_system":
@@ -193,7 +198,7 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
         if tile.workflow == "ligand.complex.prepare":
-            raise ValueError("Choose a source PDB from Datasets in Complex Preparation.")
+            raise ValueError("Choose a source PDB from Datasets or connect a PDB to Complex Preparation.")
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
     if runnable and tile.workflow in {
         "ligand.complex.prepare", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs", "ligand.md.prepare_amber",
@@ -220,6 +225,10 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import validate_options
 
         validate_options(settings)
+    if runnable and tile.workflow == "refolding.af3_jax_cofolding" and "target" in connected_ports:
+        sequences = settings.get("protein_sequences")
+        if not isinstance(sequences, str) or not sequences.strip():
+            raise ValueError("Enter protein sequences in ColabFold to use the connected template.")
     if runnable and tile.workflow in BIOEMU2_WORKFLOWS:
         from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import validate_mode_inputs
         from mn_molecular_design_studio.bioemu2_structures import parse_ligand_ccd_overrides
@@ -247,7 +256,21 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         if not settings.get("native_run_dirs"):
             raise ValueError("Select native BindCraft campaigns and their input target for this canvas step. "
                              "Analyze saved database designs from Data Browser.")
-        validate_request(settings, require_files=False)
+        validate_request(settings, require_files=False, target_connected="target" in connected_ports)
+
+
+def _colabfold_connected_templates(target, protein_sequences):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.af3_jax_cofolding import parse_molecule_fields
+    from mn_molecular_design_studio.structure_templates import connected_reference_templates
+
+    if not isinstance(protein_sequences, str) or not protein_sequences.strip():
+        raise ValueError("Enter protein sequences in ColabFold to use the connected template.")
+    proteins, *_ = parse_molecule_fields(protein_sequences or "", "", "", "", "")
+    references = connected_reference_templates(target)
+    if len(references) > min(len(proteins), 16):
+        raise ValueError("Select at most one template chain per input protein sequence and at most 16 template chains.")
+    return [{**reference, "template_chain_id": chain, "query_chain_id": protein["id"]}
+            for (chain, (_, reference)), protein in zip(references.items(), proteins)]
 
 
 def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str, *, design_mode: str = "") -> dict:
@@ -261,8 +284,17 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             raise ValueError(f"{tile.label} received an empty input on {handle}.")
         if handle == "target":
             target = source.get("target") or {}
+            if tile.workflow == "ligand.complex.prepare":
+                path = target.get("target_pdb") or (source.get("tile_artifact") or {}).get("path")
+                if not path or Path(path).suffix.lower() not in {".pdb", ".ent"}:
+                    raise ValueError("Connect a source structure in PDB or ENT format to Complex Preparation.")
+                parameters["source_pdb"] = path
+                continue
             if not target.get("target_pdb"):
                 raise ValueError(f"{tile.label} requires a saved target structure.")
+            if tile.workflow == "refolding.af3_jax_cofolding":
+                parameters["structure_templates"] = _colabfold_connected_templates(target, parameters.get("protein_sequences"))
+                continue
             structure_parameter = "target_structure" if "target_structure" in accepted else "target_pdb"
             parameters[structure_parameter] = target["target_pdb"]
             chains = target.get("target_chains") or []

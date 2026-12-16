@@ -39,6 +39,78 @@ def test_compound_and_receptor_ports_wire_exact_artifacts():
     )["compatible"]
 
 
+@pytest.mark.parametrize(("kind", "source_kind", "source", "settings", "parameter"), [
+    ("tile_complex_prepare", "target", {"target": {"target_pdb": "/test/input.pdb"}},
+     {"source_pdb": "/test/manual.pdb"}, "source_pdb"),
+    ("tile_complex_prepare", "tile_complex_prepare", {"tile_artifact": {"path": "/test/input.pdb"}},
+     {"source_pdb": "/test/manual.pdb"}, "source_pdb"),
+    ("tile_binderscope", "binder_context", {"target": {"target_pdb": "/test/input.pdb"}},
+     {"native_run_dirs": ["/test/campaign"], "target_pdb": "/test/manual.pdb"}, "target_pdb"),
+])
+def test_structure_ports_override_manual_fallback_at_execution(kind, source_kind, source, settings, parameter):
+    assert connection_compatibility(source_kind, kind, target_handle="target")["compatible"]
+    tile = tiles.TILES[kind]
+    tiles.validate_parameters(tile, {key: value for key, value in settings.items() if key != parameter},
+                              {"target"}, runnable=True)
+    assert tiles.workflow_request(tile, settings, {"target": source}, "Connected tool")["parameters"][parameter] == "/test/input.pdb"
+    assert tiles.workflow_request(tile, settings, {}, "Disconnected tool")["parameters"][parameter] == "/test/manual.pdb"
+
+
+def test_colabfold_uses_exact_connected_template_and_keeps_protein_input(tmp_path):
+    import hashlib
+
+    source = Path(__file__).resolve().parents[1] / "mn_molecular_design_studio/assets/inverse_folding/1CRN.pdb"
+    structure = tmp_path / "template.pdb"
+    structure.write_bytes(source.read_bytes())
+    kind = "tile_af3_jax"
+    assert connection_compatibility("target", kind, target_handle="target")["compatible"]
+    tile = tiles.TILES[kind]
+    with pytest.raises(ValueError, match="Enter protein sequences"):
+        tiles.validate_parameters(tile, {}, {"target"}, runnable=True)
+    inputs = {"target": {"target": {"target_pdb": str(structure), "target_chains": ["A"]}}}
+    settings = {"protein_sequences": "TTCCPSIVARSNFNVCRLPGTPEAICATYTGCIIIPGATCPGDYAN:AAAA",
+                "structure_templates": [{"name": "manual.pdb"}]}
+    request = tiles.workflow_request(tile, settings, inputs, "Preview")["parameters"]
+    assert request["protein_sequences"] == settings["protein_sequences"]
+    template, = request["structure_templates"]
+    assert (template["query_chain_id"], template["template_chain_id"], template["template_path"]) == ("A", "A", str(structure))
+    assert template["connected_target_reference"]["sha256"] == hashlib.sha256(structure.read_bytes()).hexdigest()
+    assert settings["structure_templates"] == [{"name": "manual.pdb"}]
+
+
+@pytest.mark.parametrize("kind", ["tile_docking_autodock_gpu", "tile_affinity_nesso"])
+def test_connected_receptor_check_opens_a_private_copy_for_repair(kind, monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import ligand_tools_ui, docking_structure_check
+
+    originals = tmp_path / "original"
+    originals.mkdir()
+    receptor = originals / "receptor.pdb"
+    receptor.write_text("ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\nEND\n")
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr(ligand_tools_ui, "user_input_root", lambda user: uploads)
+    monkeypatch.setattr(docking_structure_check, "user_input_root", lambda user: uploads)
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+st.session_state['_molecular_database_user'] = {{'id': 'qa', 'role': 'admin'}}
+target = {{'id': 'target', 'data': {{'kind': 'target', 'label': 'Receptor', 'params': {{'target_pdb': {str(receptor)!r}}}}}}}
+node = {{'id': 'tool', 'data': {{'kind': {kind!r}, 'params': {{}}}}}}
+graph = {{'nodes': [target, node], 'edges': [{{'source': 'target', 'target': 'tool', 'targetHandle': 'target'}}]}}
+_render_tile_workflow_settings(TILES[{kind!r}], {{}}, node, graph, 'tool', owner_id='qa')
+""").run()
+    assert not app.exception
+    assert any("Chain A, ALA 1 lacks" in item.value for item in app.markdown)
+    app.button(key="tool-receptor-check").click().run()
+    assert not app.exception
+    assert app.session_state["selected_workflow"] == "ligand.complex.prepare"
+    staged = Path(app.session_state["ligand-complex-prepare-pending-source"])
+    assert staged.is_relative_to(uploads) and staged.read_bytes() == receptor.read_bytes()
+
+
 def test_rfd3_native_task_receives_connected_structure_under_the_workflow_field():
     request = node_request("tile_design_rfd3_tasks", {"workflow_parameters": {"task": "nucleic_acid_binder"}}, {
         "workflow_inputs": {"target": {"target": {"target_pdb": "/test/target.cif", "target_chains": ["A"]}}},

@@ -3614,7 +3614,7 @@ NODE_CATALOG["ligand_sdf_input"]["modalities"] = ["Ligand"]
 # SAbR already runs in the graph executor and annotates the input structures.
 NODE_CATALOG["sabr"]["workflow_aliases"] = ["analysis.sabr"]
 _MD_STEP_DESCRIPTIONS = {
-    "tile_complex_prepare": "Select a protein–ligand PDB from Datasets, then repair or trim the protein for simulation.",
+    "tile_complex_prepare": "Connect a protein–ligand PDB or select one from Datasets, then repair or trim the protein for simulation.",
     "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
     "tile_md_openmm": "Equilibrate the system and run production MD. Use a connected Amber system or prepare the complex and ligand here.",
     "tile_md_openmm_omm_cuda": "Equilibrate the system and run production MD with the OMM CUDA nonbonded force.",
@@ -3640,6 +3640,10 @@ for _kind, _tile in tile_workflows.TILES.items():
         for handle, artifact in _tile.inputs
     ]
     _node["outputs"][0]["label"] = tile_workflows.PORT_LABELS.get(_tile.output, _tile.output)
+    if _kind == "tile_complex_prepare":
+        _node["inputs"][0].update(label="Structure to prepare", accepts=["target", "prepared_complex"])
+    if _kind == "tile_af3_jax":
+        _node["inputs"][0]["label"] = "Protein template"
     if _kind == "tile_tmol":
         _node["inputs"][0]["accepts"] = ["candidates", "prediction"]
         _node["inputs"][0]["label"] = "Structures to score or refine"

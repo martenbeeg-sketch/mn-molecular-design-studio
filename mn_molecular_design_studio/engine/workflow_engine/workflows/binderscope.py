@@ -78,7 +78,7 @@ def run_saved_binderscope(selection_file: Path, selection_sha256: str, cpu_cores
         use_recorded_settings=use_recorded_settings, bfactors_are_plddt=bfactors_are_plddt, component_format=component_format)
 
 
-def validate_request(parameters, *, require_files=True):
+def validate_request(parameters, *, require_files=True, target_connected=False):
     native = parameters.get("native_run_dirs") or []
     saved = parameters.get("source_run_dir") or parameters.get("candidates_jsonl")
     if bool(native) == bool(saved):
@@ -86,7 +86,7 @@ def validate_request(parameters, *, require_files=True):
     if not 1 <= int(parameters.get("cpu_cores", 4)) <= 64:
         raise ValueError("BinderScope requires between 1 and 64 CPU cores.")
     if native:
-        if not parameters.get("target_pdb"):
+        if not parameters.get("target_pdb") and not target_connected:
             raise ValueError("Native campaigns require their input target structure.")
     else:
         if not parameters.get("source_run_dir") or not parameters.get("candidates_jsonl"):

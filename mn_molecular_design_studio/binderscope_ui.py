@@ -325,14 +325,15 @@ def render_setup(schema, *, user, project_selector, submit):
         _render_native_setup(schema, project_selector=project_selector, submit=submit)
 
 
-def render_native_settings(initial, *, key):
+def render_native_settings(initial, *, key, target_connected=False):
     """Render the saved campaign and reference controls in both editors."""
     directories = st.text_area("Native campaign folders · one absolute path per line",
                                value="\n".join(initial.get("native_run_dirs") or []), key=key + "-native-folders")
     values = {"native_run_dirs": [value.strip() for value in directories.splitlines() if value.strip()]}
-    target = st.text_input("Original input target PDB / mmCIF", value=initial.get("target_pdb") or "",
-                           key=key + "-native-target")
-    values["target_pdb"] = target.strip() or None
+    if not target_connected:
+        target = st.text_input("Original input target PDB / mmCIF", value=initial.get("target_pdb") or "",
+                               key=key + "-native-target")
+        values["target_pdb"] = target.strip() or None
     for name, label in (("reference_cif", "Full-reference structure"), ("reference_chain", "Reference target chain"),
                         ("profile_path", "BinderScope profile JSON"), ("uniprot", "Target UniProt accession"),
                         ("reference_data_dir", "Offline BinderScope reference-data folder")):

@@ -231,6 +231,28 @@ def _select_tile_target(values, *, label, owner_id, project_id, key):
     return True
 
 
+def _render_pipeline_receptor_check(value, *, owner_id, key):
+    from mn_molecular_design_studio.docking_structure_check import open_complex_preparation, render_receptor_check
+    from mn_molecular_design_studio.ligand_tools_ui import _save_target_upload
+
+    path = readable_input_path(value, ("pdb", "ent"))
+    if path is None:
+        if value:
+            st.caption("The receptor check needs a readable PDB or ENT structure.")
+        return
+
+    def repair(source_path, *, owner_id):
+        source = readable_input_path(source_path, ("pdb", "ent"))
+        if source is None:
+            raise ValueError("The connected receptor is unavailable for repair.")
+        copy_path = _save_target_upload(owner_id, source.name, source.read_bytes())
+        open_complex_preparation(str(copy_path), owner_id=owner_id)
+
+    coordinates = _input_coordinates(path)
+    if coordinates:
+        render_receptor_check(coordinates, path, owner_id=owner_id, key=key, repair=repair)
+
+
 def _render_surface_tile_input(values, connected_target, *, connected, masif, owner_id, project_id, key):
     from mn_molecular_design_studio.surface_ui import render_masif_chain
     from mn_molecular_design_studio.target_editor import _sequence_entries_by_chain, render_input_structure
@@ -861,7 +883,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.container(border=True):
             st.markdown("**Supplied by connections**")
             for name, label in sorted(sources.items()):
-                input_label = {"complex_pdb": "Prepared complex (PDB)", "ligand_sdf": "Matching ligand (SDF)"}
+                input_label = {"complex_pdb": "Prepared complex (PDB)", "ligand_sdf": "Matching ligand (SDF)",
+                               "source_pdb": "Structure to prepare", "structure_templates": "Protein template"}
                 st.caption(f"{input_label.get(name, name.replace('_', ' ').capitalize())} · {label}")
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
@@ -905,7 +928,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     values = dict(settings)
     ready = True
-    connected_target = _target_connection(graph, node["id"], handle="target") if "target_pdb" in sources or "target_structure" in sources else None
+    connected_target = _target_connection(graph, node["id"], handle="target")
     if tile.workflow.startswith("detection."):
         managed = {"target_pdb", "chain_id", "chain_ids"}
         ready = _render_surface_tile_input(
@@ -923,9 +946,23 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         target_path = connected_target.get("target_pdb") if connected_target is not None else (
             values.get("target_pdb") if "target_pdb" not in sources else None
         )
+        if tile.workflow in {"ligand.docking.vina", "ligand.docking.autodock_gpu"}:
+            _render_pipeline_receptor_check(target_path, owner_id=owner_id, key=key + "-receptor-check")
         _render_docking_box(values, defaults, target_path, key=key, rosetta=tile.workflow.endswith(".rosetta_ligand"))
         descriptors = [parameter for parameter in descriptors
                        if parameter["name"] not in docking_settings_ui.BOX_FIELDS | {"target_pdb"}]
+    elif tile.workflow == "ligand.affinity.nesso" or tile.design_modes:
+        if "target_pdb" not in sources:
+            ready = _select_tile_target(values, label="Target protein structure", owner_id=owner_id,
+                                        project_id=project_id, key=key + "-target")
+        target = connected_target if "target_pdb" in sources else values
+        if tile.workflow == "ligand.affinity.nesso":
+            _render_pipeline_receptor_check((target or {}).get("target_pdb"), owner_id=owner_id, key=key + "-receptor-check")
+        _render_target_preview(target, key=key, chains=[], highlights=False)
+        descriptors = [parameter for parameter in descriptors if parameter["name"] != "target_pdb"]
+    elif tile.workflow == "refolding.af3_jax_cofolding" and "structure_templates" in sources:
+        st.caption("Selected template chains correspond, in order, to the first protein sequences entered below.")
+        _render_target_preview(connected_target, key=key, highlights=False)
     if tile.workflow == "analysis.validation_acceptance":
         from mn_molecular_design_studio.design_validation_ui import render_canvas_acceptance_policy
 
@@ -952,16 +989,27 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
         with st.container(border=True):
             st.markdown("**Source structure**")
-            source = select_md_dataset_input(
-                values, "source_pdb", "Structure to prepare (PDB)", ("pdb", "ent"), project_id=project_id, key=key,
-                help="Select a protein–ligand complex registered in Datasets.",
-            )
+            if "source_pdb" in sources:
+                if connected_target is not None:
+                    source = readable_input_path(connected_target.get("target_pdb"), ("pdb", "ent"))
+                else:
+                    prepared = next((item.output for item in preview_inputs
+                                     if item.artifact_type == "prepared_complex" and item.output), {})
+                    source = readable_input_path((prepared.get("tile_artifact") or {}).get("path"), ("pdb", "ent"))
+            else:
+                source = select_md_dataset_input(
+                    values, "source_pdb", "Structure to prepare (PDB)", ("pdb", "ent"), project_id=project_id, key=key,
+                    help="Select a protein–ligand complex registered in Datasets.",
+                )
         try:
             pdb_data = source.read_text(encoding="utf-8", errors="replace") if source is not None else ""
         except OSError as exc:
             st.error(f"Could not read the selected PDB: {exc}")
             return values, False
-        return render_preparation_settings(pdb_data, values, key=key)
+        if source is not None and (connected_target is not None or "source_pdb" not in sources):
+            _render_target_preview({"target_pdb": source}, key=key, representation="cartoon+ball-and-stick",
+                                   highlights=False)
+        return render_preparation_settings(pdb_data, values, key=key, source_connected="source_pdb" in sources)
 
     if tile.workflow in {"ligand.md.prepare_amber", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs"}:
         from mn_molecular_design_studio.md_pipeline_inputs_ui import (
@@ -1031,7 +1079,9 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
         with st.container(border=True):
             st.markdown("**Native campaign settings**")
-            shared.update(render_native_settings(values, key=key + "-binderscope"))
+            shared.update(render_native_settings(values, key=key + "-binderscope", target_connected="target_pdb" in sources))
+        target = connected_target if "target_pdb" in sources else {"target_pdb": shared.get("target_pdb")}
+        _render_target_preview(target, key=key, highlights=False)
     elif tile.workflow == "design.rfpeptides":
         from mn_molecular_design_studio.rfpeptides_ui import render_binder_length, render_sampling
 
@@ -1792,6 +1842,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind in {"esm_if1", "caliby", "boltzgen_inverse"}:
             from mn_molecular_design_studio.inverse_folding_ui import render_inputs
             _render_connection_card(node, graph)
+            _render_target_preview(_target_connection(graph, node["id"]), key=key, highlights=False)
             with st.container(key="inverse-node"):
                 updated, error = render_inputs(kind, owner_id=owner_id, key_prefix=key + "-inverse", initial=values, connected=True)
             values.update({f["name"]: updated[f["name"]] for f in spec["fields"] if f["name"] in updated})
