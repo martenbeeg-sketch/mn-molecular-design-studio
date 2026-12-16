@@ -1,4 +1,5 @@
 """Choose an exact saved trajectory and topology from indexed MD production or completed jobs."""
+import hashlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -9,20 +10,13 @@ from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths impor
 from mn_molecular_design_studio.md_analysis_ui import (
     _list_accessible_md_jobs, _list_remote_md_jobs, remote_source_options, result_source_options,
 )
-from mn_molecular_design_studio.md_sources import indexed_production_segments, source_options_for_job
+from mn_molecular_design_studio.md_results_catalog import browse_records, indexed_production_segments, matching_studies
+from mn_molecular_design_studio.md_sources import source_options_for_job
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 
 
 def _remote_job_ref(row):
     return config.artifact_uri(row["_md_source_node"], row["task_group"], row["run_id"])
-
-
-def _matches_indexed_source(record, reference, row):
-    if row["run_id"] != record["run_id"]:
-        return False
-    node = record["node_id"]
-    return (not node and not row.get("_md_remote")
-            or bool(node) and node == (urlsplit(reference).netloc or config.identity()))
 
 
 def _remote_pairs(options):
@@ -33,15 +27,80 @@ def _remote_pairs(options):
         yield {**option, "option_id": identifier, "label": label, "topologies": [topology]}
 
 
+def _select_study(rows, *, key, initial):
+    st.caption("Completed MD Results in this pipeline’s project.")
+    query = st.text_input("Search MD Results", placeholder="Receptor, ligand, PDB ID, study or job",
+                          key=key + "-search")
+    filters = st.columns(4)
+    engines = filters[0].multiselect("Engine", sorted({row["engine"] for row in rows}), key=key + "-engines")
+    workstation = filters[1].selectbox("Workstation", ["", *sorted({row["workstation"] for row in rows if row["workstation"]})],
+                                      format_func=lambda value: value or "All workstations", key=key + "-workstation")
+    availability = filters[2].selectbox("Trajectory source", ["", "Available Results jobs", "Report or offline only"],
+                                       format_func=lambda value: value or "Any status", key=key + "-availability")
+    analysis = filters[3].selectbox("Analysis", ["", "Has linked analysis", "No linked analysis"],
+                                   format_func=lambda value: value or "Any status", key=key + "-analysis")
+    studies = matching_studies(rows, query=query, engines=engines, workstation=workstation,
+                               availability=availability, analysis=analysis)
+    if not studies:
+        st.info("No MD Results match these filters.")
+        return None
+    size = 20
+    initial_page = next((index // size + 1 for index, group in enumerate(studies)
+                         if any(row["id"] == initial for row in group)), 1)
+    view = hashlib.sha256(repr((query, engines, workstation, availability, analysis)).encode()).hexdigest()[:10]
+    browse, preview = st.columns([.43, .57], gap="medium")
+    with browse:
+        st.markdown("**Studies and replicas**")
+        st.caption(f"{len(studies):,} studies or runs · {sum(map(len, studies)):,} matching entries")
+        pages = (len(studies) - 1) // size + 1
+        page = st.number_input("Study page", 1, pages, initial_page, key=f"{key}-page-{view}") if pages > 1 else 1
+        groups = {records[0]["study_key"]: records for records in studies[(page - 1) * size:page * size]}
+        default = next((i for i, records in enumerate(groups.values()) if any(row["id"] == initial for row in records)), None)
+
+        def study_label(value):
+            first = groups[value][0]
+            count = len({entry["replica"] for entry in groups[value] if entry["replica"]})
+            return " · ".join(filter(None, (first["title"], first["collection"], f"{count} replicas" if count else "")))
+
+        choice = st.selectbox("Study or run", list(groups), index=default, format_func=study_label,
+                              placeholder="Choose a study or run", key=f"{key}-study-{view}-{page}")
+        if choice is None:
+            preview.info("Select a study or run to preview its production files and saved analyses.")
+            return None
+        records = groups[choice]
+        replicas = sorted({row["replica"] for row in records}, key=lambda value: (not bool(value), len(value), value))
+        saved = next((row for row in records if row["id"] == initial), None)
+        if replicas != [""]:
+            replica = st.selectbox("Replica", replicas, index=replicas.index(saved["replica"]) if saved else 0,
+                                  format_func=lambda value: f"Replica {value}" if value else "Replica unrecorded",
+                                  key=f"{key}-replica-{choice}-{view}")
+            records = [row for row in records if row["replica"] == replica]
+        if records[0].get("segment_id"):
+            segments = {row["id"]: row for row in records}
+
+            def segment_label(value):
+                row = segments[value]
+                duration = row.get("duration")
+                return " · ".join(filter(None, ("Continuation" if row.get("continuation_of") else "Production",
+                    row["date"][:10], f"{duration:g} ns" if isinstance(duration, (int, float)) else "",
+                    row["engine"], row["segment_id"][-8:])))
+
+            chosen = st.selectbox("Production segment", list(segments),
+                                  index=list(segments).index(initial) if initial in segments else 0,
+                                  format_func=segment_label, key=f"{key}-record-{choice}-{records[0]['replica']}-{view}")
+            return segments[chosen], preview
+    return records[0], preview
+
+
 def select_md_result(params, *, user, project_id, key, indexed_record=None):
     if not project_id or not user:
         st.info("Choose the project that owns the MD Results.")
         return None
     from mn_molecular_design_studio.auth import is_development_mode
+    from mn_molecular_design_studio.md_results_preview_ui import render_saved_analysis
 
     database = MolecularDatabase()
     records = indexed_production_segments(database, user, project_id) if database.path.is_file() else []
-    indexed = {record["id"]: record for record in records}
     token = st.session_state.get("studio-session-token") or ("development-mode" if is_development_mode() else "")
     local = _list_accessible_md_jobs(user, project_id)
     try:
@@ -51,94 +110,81 @@ def select_md_result(params, *, user, project_id, key, indexed_record=None):
         remote = []
     jobs = {str(Path(row["run_dir"]).resolve()): row for row in local}
     jobs.update((_remote_job_ref(row), row) for row in remote)
+    rows = browse_records(records, jobs)
+    if not rows:
+        st.info("No completed MD Results are accessible in this project.")
+        return None
     saved_ref = params.get("source_run_dir") or ""
     if saved_ref and not saved_ref.startswith("cluster://"):
         saved_ref = str(resolve_stored_path(saved_ref, must_exist=True) or "")
-    saved_job = jobs.get(saved_ref)
     saved_option = params.get("option_id") or ""
     saved_segment = saved_option.split(":", 3)
-    saved_record = next((rec["id"] for rec in records if saved_job and len(saved_segment) == 4
-                         and saved_segment[0] == "study" and saved_segment[2] == rec["segment_id"]
-                         and _matches_indexed_source(rec, saved_ref, saved_job)), None)
-
-    modes = ["Indexed production segments", "Completed MD jobs"]
-    if indexed_record and indexed_record not in indexed:
+    saved_record = next((row["id"] for row in rows if row["source"] == saved_ref
+                        and (not row.get("segment_id") or len(saved_segment) == 4 and saved_segment[2] == row["segment_id"])), None)
+    if indexed_record and all(row["id"] != indexed_record for row in rows):
         st.info("The selected production record is unavailable in this project.")
-    mode = st.radio("Browse MD Results", modes, index=int(not indexed_record and (bool(saved_job and not saved_record) or not indexed)),
-                    horizontal=True, key=key + "-mode")
-    st.caption("Showing completed MD Results in this pipeline’s project.")
-    selected_record = None
-    if mode == "Indexed production segments":
-        if not indexed:
-            st.info("This project has no indexed MD production segments. Check Completed MD jobs for standalone runs.")
-            return None
-        record_ids = list(indexed)
-        initial = indexed_record or saved_record
-        chosen = st.selectbox("Indexed production segment", record_ids,
-                              index=record_ids.index(initial) if initial in indexed else None,
-                              format_func=lambda value: indexed[value]["label"], key=key + "-record",
-                              placeholder="Search by receptor, ligand, engine or replica")
-        if chosen is None:
-            return None
-        selected_record = indexed[chosen]
-        source = next((ref for ref, row in jobs.items() if _matches_indexed_source(selected_record, ref, row)), None)
-        if source is None:
-            st.info("The production record is indexed, but its Results job is unavailable. The trajectory can be selected once the owning Results job is accessible.")
-            return None
-    else:
-        if not jobs:
-            st.info("No completed MD Results are accessible in this project.")
-            return None
-        refs = list(jobs)
-
-        def label(ref):
-            row = jobs[ref]
-            title = row.get("campaign_name") or row.get("display_tool") or row.get("tool") or "MD run"
-            workstation = config.display_name(row.get("node_name") or row.get("_md_source_node") or "This workstation")
-            return f"{title} · {row.get('job_code') or row['run_id']} · {workstation}"
-
-        source = st.selectbox("Completed MD job", refs, index=refs.index(saved_ref) if saved_ref in jobs else None,
-                              format_func=label, key=key + "-job", placeholder="Search completed MD jobs")
-        if source is None:
-            return None
-
-    job = jobs[source]
-    remote_source = job.get("_md_remote")
-    if remote_source:
-        options = remote_source_options(job, user, token, key=key, autoload=selected_record is not None)
-        if options is None:
-            return None
-        options = list(_remote_pairs(options))
-    else:
-        root = Path(source)
-        try:
-            options = [{**option, "topologies": [path.relative_to(root).as_posix()
-                        for path in option["topology_paths"]]} for option in source_options_for_job(job)]
-        except (OSError, RuntimeError, ValueError) as exc:
-            st.warning(f"The MD Results could not be opened: {exc}")
-            return None
-    options = result_source_options(options, selected_record)
-    if not options:
-        st.info("The selected production has no verified trajectory and matching topology available in Results.")
+    chosen = _select_study(rows, key=key, initial=indexed_record or saved_record)
+    if chosen is None:
         return None
+    row, preview = chosen
+    with preview:
+        st.markdown("**Segment preview**")
+        st.text(row["title"])
+        duration = row.get("duration")
+        st.caption(" · ".join(filter(None, (row["engine"], f"Replica {row['replica']}" if row["replica"] else "",
+            f"{duration:g} ns" if isinstance(duration, (int, float)) else "", row["date"][:10], row["workstation"]))))
+        source = row["source"]
+        if not row["available"]:
+            st.info("The owning Results job is unavailable. Any linked reports are listed below.")
+            render_saved_analysis(database, user, row, token, key=key)
+            return None
 
-    segments = {option["option_id"]: option for option in options}
-    identifiers = list(segments)
-    choice_key = f"{key}-{job.get('_md_cluster_job_id') or job['run_id']}-{(selected_record or {}).get('id', 'job')}"
-    chosen = st.selectbox("Recorded production segment", identifiers,
-                          index=identifiers.index(saved_option) if saved_option in segments else 0,
-                          format_func=lambda value: segments[value]["label"], key=choice_key + "-segment")
-    topologies = list(dict.fromkeys(path for option in options if option["option_id"] == chosen
-                                  for path in option["topologies"]))
-    previous_topology = params.get("topology_relative_path")
-    topology = st.selectbox("Matching topology", topologies,
-                            index=topologies.index(previous_topology) if previous_topology in topologies else 0,
-                            key=choice_key + "-topology-" + chosen)
-    workstation = config.display_name(job.get("node_name") or job.get("_md_source_node") or "This workstation")
-    st.caption(f"Source workstation · {workstation}. Studio reads this trajectory and topology in place.")
-    return {
-        "source_run_dir": source, "option_id": chosen, "topology_relative_path": topology,
-    }, segments[chosen]["label"]
+        job = jobs[source]
+        selected_record = row if row.get("segment_id") else None
+        if job.get("_md_remote"):
+            serialized = remote_source_options(job, user, token, key=key, autoload=True)
+            options = list(_remote_pairs(serialized)) if serialized is not None else None
+        else:
+            root = Path(source)
+            try:
+                options = [{**option, "topologies": [path.relative_to(root).as_posix()
+                            for path in option["topology_paths"]],
+                            "trajectory_relative_path": option["trajectory_path"].relative_to(root).as_posix()}
+                           for option in source_options_for_job(job)]
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.warning(f"The MD Results could not be opened: {exc}")
+                options = None
+        if options is None:
+            render_saved_analysis(database, user, row, token, key=key)
+            return None
+        options = result_source_options(options, selected_record)
+        if not options:
+            st.info("The selected production has no verified trajectory and matching topology available in Results.")
+            render_saved_analysis(database, user, row, token, key=key)
+            return None
+
+        segments = {option["option_id"]: option for option in options}
+        identifiers = list(segments)
+        choice_key = f"{key}-{row['id']}"
+        if len(identifiers) == 1:
+            identifier = identifiers[0]
+        else:
+            identifier = st.selectbox("Recorded trajectory", identifiers,
+                                      index=identifiers.index(saved_option) if saved_option in segments else 0,
+                                      format_func=lambda value: segments[value]["label"], key=choice_key + "-trajectory")
+        selected = segments[identifier]
+        trajectory = selected["trajectory_relative_path"]
+        st.caption("Verified file pair")
+        st.text(trajectory)
+        topologies = list(dict.fromkeys(path for option in options if option["option_id"] == identifier
+                                      for path in option["topologies"]))
+        previous_topology = params.get("topology_relative_path")
+        topology = st.selectbox("Matching topology", topologies,
+                                index=topologies.index(previous_topology) if previous_topology in topologies else 0,
+                                key=choice_key + "-topology-" + identifier)
+        render_saved_analysis(database, user, row, token, key=key)
+        label = f"{row['title']} · {Path(trajectory).name}"
+        return {"source_run_dir": source, "option_id": identifier, "topology_relative_path": topology}, label
 
 
 def md_source_summary(params, label=None):

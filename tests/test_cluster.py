@@ -606,6 +606,10 @@ def test_cluster_search_index_tracks_filters_and_pages_without_loading_full_cata
     store.heartbeat(nodes[0]["node_id"], snapshot, rows[:1])
     assert store.search(user, statuses=["failed"])["total"] == 0
     assert store.search(user, statuses=["completed"], limit=1)["total"] == 3
+    store.heartbeat(nodes[0]["node_id"], snapshot, [{**rows[1], "task_group": "ligand-md", "tool": "openmm_md"}])
+    md_results = store.search(user, project_id="project-a", task_group="ligand-md", statuses=["completed"], limit=1)
+    assert md_results["total"] == 1
+    assert [row["task_group"] for row in md_results["items"]] == ["ligand-md"]
 
 
 def test_cluster_pipeline_history_exposes_graph_identity_without_request(cluster):

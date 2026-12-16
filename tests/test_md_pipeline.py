@@ -457,7 +457,8 @@ def test_md_source_picker_uses_readable_recorded_segments(md_source, monkeypatch
     monkeypatch.setattr(md_source_ui, "_list_accessible_md_jobs", lambda *args: [
         {"run_dir": str(source), "run_id": "source", "campaign_name": "Ligand campaign"}])
     monkeypatch.setattr(md_source_ui, "source_options_for_job", lambda row: [{"option_id": "segment-2",
-        "label": "Ligand A · replica 2 · 99 ns", "topology_paths": [source / "system.pdb"]}])
+        "label": "Ligand A · replica 2 · 99 ns", "trajectory_path": source / "production.dcd",
+        "topology_paths": [source / "system.pdb"]}])
     app = AppTest.from_string(f'''
 import streamlit as st
 from mn_molecular_design_studio.md_source_ui import select_md_result
@@ -465,9 +466,8 @@ values = select_md_result({params!r}, user={{"id": "owner", "role": "admin"}}, p
 st.json(values)
 ''').run()
     assert not app.exception
-    assert app.selectbox[0].value == str(source)
-    assert app.selectbox[1].options == ["Ligand A · replica 2 · 99 ns"]
-    assert app.selectbox[2].value == "system.pdb"
+    assert any(item.label == "Matching topology" and item.value == "system.pdb" for item in app.selectbox)
+    assert json.loads(app.json[0].value)[0] == params
 
 
 def test_md_dataset_picker_resolves_only_the_selected_remote_study(monkeypatch, tmp_path):
@@ -487,21 +487,29 @@ def test_md_dataset_picker_resolves_only_the_selected_remote_study(monkeypatch, 
         for study, status in (("chosen", "completed"), ("failed", "failed")):
             database.add_observation(group, molecule, "md.production", "archive", {}, context={
                 "source_task_group": "ligand-md", "study_id": study, "source_production_run_id": "segment",
-                "production_status": status, "replica_index": 2,
+                "production_status": status, "replica_index": 2, "target_receptor": "TRα",
+                "target_pdb_id": "4LNW", "settings": {"md_engine": "openmm"},
+            })
+        for segment in ("segment", "different-segment"):
+            database.add_observation(group, molecule, "md.analysis", "report-job", {}, context={
+                "source_task_group": "md-analysis", "study_id": "chosen", "target_pdb_id": "4LNW",
+                "source_production_run_id": segment, "source_summary_relative_path": f"{segment}.json",
+                "analysis_run_id": f"report-{segment}", "replica_index": 2,
             })
     records = md_source_ui.indexed_production_segments(database, user, project)
     assert len(records) == 1
     assert not md_source_ui.indexed_production_segments(database, {"id": "outsider", "role": "user"}, project)
     assert records[0]["node_id"] == node_id
+    assert [report["name"] for report in records[0]["reports"]] == ["report-segment"]
     monkeypatch.setattr(md_source_ui, "MolecularDatabase", lambda: database)
     monkeypatch.setattr(md_source_ui, "_list_accessible_md_jobs", lambda *args: [])
     monkeypatch.setattr(md_source_ui, "_list_remote_md_jobs", lambda *args: [{
         "_md_cluster_job_id": "remote-job", "_md_source_node": node_id, "_md_remote": True,
-        "task_group": "ligand-md", "run_id": "archive",
+        "task_group": "ligand-md", "run_id": "archive", "owner_id": "owner",
     }])
     matching = {"option_id": "study:1:segment:prod.dcd|topology:system.pdb", "label": "Matching pair",
                 "topology_relative_path": "system.pdb", "segment": {"run_id": "segment"},
-                "study": {"study_id": "chosen"}}
+                "study": {"study_id": "chosen"}, "trajectory_relative_path": "prod.dcd"}
     wrong = {**matching, "option_id": "study:0:segment:other.dcd|topology:system.pdb",
              "label": "Wrong study", "study": {"study_id": "other"}}
     monkeypatch.setattr(md_source_ui, "remote_source_options", lambda *args, **kwargs: [wrong, matching])
@@ -512,7 +520,8 @@ values, label = select_md_result({{}}, user={user!r}, project_id={project!r}, ke
 st.json(values)
 ''').run()
     assert not app.exception
-    assert app.selectbox[1].options == ["Matching pair"]
+    assert "prod.dcd" in [item.value for item in app.text]
+    assert any(item.label == "Saved analysis" and "report-segment" in item.options[0] for item in app.selectbox)
     assert json.loads(app.json[0].value) == {
         "source_run_dir": f"cluster://{node_id}/ligand-md/archive",
         "option_id": "study:1:segment:prod.dcd",
@@ -549,7 +558,7 @@ _show_node_editor("test", owner_id="owner", project_id="project", submit_api=lam
     assert button("Save step").proto.disabled
 
     button("Import from My Results").click().run()
-    button("Import selected result").click().run()
+    button("Use trajectory").click().run()
     assert not app.exception
     assert any(line.value == "Imported MD replica" for line in app.text)
     assert not app.session_state["test-graph"]["nodes"][0]["data"]["params"]["source_run_dir"]
@@ -557,6 +566,37 @@ _show_node_editor("test", owner_id="owner", project_id="project", submit_api=lam
     assert not app.exception
     assert app.session_state["test-graph"]["nodes"][0]["data"]["params"] == params
     assert app.session_state["test-graph"]["nodes"][0]["data"]["label"] == "My MD input"
+
+
+def test_md_results_search_groups_replicas_and_filters_mixed_campaigns():
+    from mn_molecular_design_studio.md_results_catalog import matching_studies
+
+    reference = {"title": "Reference study", "target": "TRα", "pdb": "4LNW", "ligand": "reference ligand",
+                 "engine": "OpenMM", "workstation": "Lab A", "date": "2026-02-01", "available": True,
+                 "study_key": "alpha", "job_name": "TRα/TRβ collection", "reports": [{"id": "report"}]}
+    first = {**reference, "id": "first", "replica": "1"}
+    second = {**reference, "id": "second", "replica": "2", "reports": []}
+    beta = {**first, "id": "beta", "target": "TRβ", "study_key": "beta", "pdb": "2ABC"}
+    offline = {**second, "id": "offline", "available": False, "engine": "GROMACS", "workstation": "Lab B"}
+    rows = [first, beta, second, offline]
+    for alias in ("THRA", "THRα", "TRα"):
+        assert matching_studies(rows, query=alias + " 4LNW") == [[second, offline, first]]
+    assert matching_studies(rows, query="THRA replica 1") == [[first]]
+    assert matching_studies(rows, query="THRA", analysis="Has linked analysis") == [[first]]
+    assert matching_studies(rows, workstation="Lab B", engines=["GROMACS"],
+                            availability="Report or offline only") == [[offline]]
+
+
+def test_md_result_analysis_plot_requires_exact_legacy_segment():
+    from mn_molecular_design_studio.md_results_preview_ui import rmsd_preview
+
+    report = {"success": True, "replicas": [{"run_id": "production", "replica": 2}],
+              "replica_series": [{"replica": 2, "time_ns": [0, 1], "backbone_rmsd_angstrom": [1.5, 2.5]}]}
+    assert rmsd_preview(report, "different-segment", "2", None) == []
+    assert rmsd_preview(report, "production", "1", None) == []
+    assert rmsd_preview(report, "production", "2", None) == [
+        {"Time (ns)": 0.0, "Backbone RMSD (Å)": 1.5}, {"Time (ns)": 1.0, "Backbone RMSD (Å)": 2.5},
+    ]
 
 
 def test_trajectory_plot_selector_displays_one_dynamics_chart_at_a_time(tmp_path):

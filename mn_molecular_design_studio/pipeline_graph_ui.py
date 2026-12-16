@@ -733,7 +733,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
     if selected["data"]["kind"] == "md_source" and editor.get("md_import_open"):
         from mn_molecular_design_studio.md_source_ui import select_md_result
 
-        @st.dialog("My Results", width="large", on_dismiss=close_md_import)
+        @st.dialog("MD Results", width="large", on_dismiss=close_md_import)
         def md_import_dialog():
             result = select_md_result(editor["params"], user=database_user, project_id=project_id,
                                       key=key + "-md-results", indexed_record=editor.get("md_record"))
@@ -741,7 +741,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             if back.button("Back to step", key=key + "-md-back"):
                 close_md_import()
                 st.rerun(scope="app")
-            if confirm.button("Import selected result", type="primary", key=key + "-md-import", disabled=result is None):
+            if confirm.button("Use trajectory", type="primary", key=key + "-md-import", disabled=result is None):
                 source, editor["md_source_label"] = result
                 editor["params"].update(source)
                 close_md_import()

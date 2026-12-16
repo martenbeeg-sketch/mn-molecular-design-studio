@@ -129,12 +129,12 @@ def install(app, current_user, admin_user):
             raise HTTPException(422, str(exc)) from exc
 
     @router.get("/jobs")
-    def jobs(query: str = "", project_id: str | None = None, node_id: str | None = None,
+    def jobs(query: str = "", project_id: str | None = None, node_id: str | None = None, task_group: str | None = None,
              statuses: list[str] = Query(default=[]), tools: list[str] = Query(default=[]),
              limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
              include_hidden: bool = False,
              user=Depends(current_user), store=Depends(coordinator)):
-        return call(store.search, service.user_record(user), query=query, project_id=project_id, node_id=node_id,
+        return call(store.search, service.user_record(user), query=query, project_id=project_id, node_id=node_id, task_group=task_group,
                     statuses=statuses, tools=tools, limit=limit, offset=offset, include_hidden=include_hidden)
 
     @router.get("/jobs/{job_id}")

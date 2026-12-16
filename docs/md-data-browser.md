@@ -115,11 +115,13 @@ presented as successful analytics.
 The existing **MD Analysis** tool also has a typed visual-pipeline adapter:
 **Saved MD run → MD Analysis → Results**. Create this route from the Pipelines
 page, the standalone MD Analysis tool, or **Use this MD segment in a pipeline**
-in the Data browser. Open **Saved MD run → Import from My Results** to choose a
-segment. **Indexed production segments** lists molecule-linked MD production
-records in the pipeline's project. **Completed MD jobs** also includes jobs without
-a linked molecule observation. Select a saved trajectory and its matching topology,
-then click **Import selected result** and **Save step**. Branch the
+in the Data browser. Open **Saved MD run → Import from My Results** to browse
+studies, replicas, and standalone completed MD runs in the pipeline's project.
+Search by receptor, ligand, PDB accession or job name. Filter by engine,
+workstation, Results availability or linked analysis. The selected production
+segment shows its verified trajectory and matching topology. **View existing
+analysis** previews the saved backbone RMSD series when available.
+Click **Use trajectory** and **Save step** to connect the selected files. Branch the
 source into multiple analysis nodes to compare explicit sampling windows or
 settings without implicitly concatenating segments.
 

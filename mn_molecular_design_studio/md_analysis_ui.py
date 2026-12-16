@@ -71,7 +71,7 @@ def _list_remote_md_jobs(user: dict[str, Any], project_id: str, token: str) -> l
     rows = []
     offset = 0
     while True:
-        payload = shared_jobs(user, token=token, project_id=project_id,
+        payload = shared_jobs(user, token=token, project_id=project_id, task_group="ligand-md",
                               statuses=["completed", "succeeded"], limit=1000, offset=offset)
         items = payload.get("items", [])
         rows.extend(items)

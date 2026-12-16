@@ -388,7 +388,8 @@ class Store:
             item["availability"] = "files_unavailable"
         return item
 
-    def search(self, user, *, node_id=None, project_id=None, query="", statuses=None, tools=None, limit=100, offset=0, include_hidden=False):
+    def search(self, user, *, node_id=None, project_id=None, query="", statuses=None, tools=None, task_group=None,
+               limit=100, offset=0, include_hidden=False):
         if type(limit) is not int or not 1 <= limit <= 1000 or type(offset) is not int or offset < 0:
             raise ValueError("Invalid result page.")
         clauses = []
@@ -407,6 +408,10 @@ class Store:
         if project_id:
             clauses.append("s.project_id=?")
             values.append(project_id)
+        if task_group:
+            clauses.append("substr(j.local_ref,1,?)=?")
+            prefix = task_group + "/"
+            values.extend((len(prefix), prefix))
         if statuses:
             clauses.append("s.status IN (" + ",".join("?" for _ in statuses) + ")")
             values.extend(statuses)
@@ -423,7 +428,8 @@ class Store:
         db_values = tuple(values)
         with self.connect() as db:
             db.create_function("studio_casefold", 1, lambda value: str(value or "").casefold())
-            total = int(db.execute("SELECT count(*) FROM job_search_index s" + where, db_values).fetchone()[0])
+            count_source = "job_search_index s JOIN jobs j ON j.id=s.job_id" if task_group else "job_search_index s"
+            total = int(db.execute("SELECT count(*) FROM " + count_source + where, db_values).fetchone()[0])
             rows = db.execute(
                 "SELECT j.id,j.node_id,j.local_ref,j.owner_id,j.project_id,j.created_at,j.data_state,"
                 "json_extract(j.payload,'$.request_summary.graph.id') AS pipeline_graph_id,"
