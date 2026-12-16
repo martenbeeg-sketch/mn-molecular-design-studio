@@ -26,6 +26,7 @@ COLLECTION_KINDS = {
     'ligandmpnn', 'foundry_mpnn', 'abmpnn', 'af2', 'af3', 'rf3', 'boltz2',
     'protenix', 'ipsae', 'rosetta_metrics',
 }
+CANDIDATE_ARTIFACTS = {'backbone', 'sequence', 'prediction', 'candidates', 'ligand_pose_evidence'}
 HYBRID_ASSESSMENT = "tile_hybrid_pose_assessment"
 HYBRID_ASSESSMENT_TOOL = "unidock_pro_assessment"
 COMPOUND_ASSESSMENT_KINDS = {HYBRID_ASSESSMENT, "tile_pose_redocking"}
@@ -110,6 +111,8 @@ def node_policy(graph, data):
         return policy(data['execution'])
     shared = graph.get('candidate_execution') or {}
     settings = policy(shared)
+    if upstream := evaluation_batch_source(graph, data):
+        settings.update(mode='sharded', batch_size=upstream['execution']['batch_size'])
     if settings['mode'] == 'native' and 'cpu_cores' not in shared:
         from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
         from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
@@ -167,6 +170,69 @@ def batch_input_kind(kind):
     if kind in BIOEMU2_NODES:
         return "saved result"
     return "candidate" if supports(kind, {"candidates_jsonl": "preview"}) else None
+
+
+def batch_source_types(graph):
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    nodes = {node['id']: node['data'] for node in graph.get('nodes', ())}
+    sources = {node_id: set() for node_id in nodes}
+    for edge in graph.get('edges', ()):
+        upstream = nodes.get(edge['source'])
+        if not upstream or not upstream.get('enabled', True) or edge.get('loop_back') or edge['target'] not in sources:
+            continue
+        port = next((p for p in NODE_CATALOG[upstream['kind']]['outputs']
+                     if p['id'] == edge.get('sourceHandle', 'out')), None)
+        if port:
+            sources[edge['target']].add(port['type'])
+        if upstream['kind'] == 'run_source':
+            sources[edge['target']].add('saved result')
+    return sources
+
+
+def scheduler_batch_unit(kind, source_types):
+    """Return the supported scheduler input unit for the connected artifacts."""
+    unit = batch_input_kind(kind)
+    if unit == 'candidate' and supports(kind, {}):
+        return 'design attempt'
+    if unit in {'compound', 'trajectory'} or source_types & (CANDIDATE_ARTIFACTS | {'saved result'}):
+        return unit
+    return None
+
+
+def evaluation_batch_source(graph, data):
+    """Inherit only batching from an unambiguous producer of independent candidates."""
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    def eligible(settings):
+        workflow = NODE_CATALOG[settings['kind']].get('workflow') or ''
+        return (not settings.get('execution') and settings.get('enabled', True)
+                and workflow.startswith('analysis.') and batch_input_kind(settings['kind']) == 'candidate')
+
+    if not eligible(data):
+        return None
+    nodes = {node['id']: node['data'] for node in graph.get('nodes', ())}
+    node_id = next((key for key, node_data in nodes.items() if node_data is data), None)
+    parents = {}
+    for edge in graph.get('edges', ()):
+        if not edge.get('loop_back'):
+            parents.setdefault(edge['target'], []).append(edge['source'])
+    source_types = batch_source_types(graph)
+    seen = set()
+    while node_id in nodes and node_id not in seen and eligible(nodes[node_id]):
+        seen.add(node_id)
+        upstream = parents.get(node_id, ())
+        if len(upstream) != 1 or not source_types[node_id] & CANDIDATE_ARTIFACTS:
+            break
+        node_id = upstream[0]
+        parent = nodes.get(node_id, {})
+        if not parent:
+            break
+        if not parent.get('enabled', True) or parent.get('retained_run_dir'):
+            break
+        if (parent.get('execution') or {}).get('mode') == 'sharded' and scheduler_batch_unit(parent['kind'], source_types[node_id]):
+            return parent
+    return None
 
 
 def dispatch_limits(kind, settings):

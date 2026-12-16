@@ -70,6 +70,7 @@ const StudioNode=memo(({id,data,selected})=>{
       {data.label||spec.label}
     </div>
     {summary && summary !== spec.category && summary !== data.label && <div className="node-summary">{summary}</div>}
+    {data.batching?.map(detail=><div key={detail} className="node-summary">{detail}</div>)}
     {coldspotLabel&&<div className={`node-capability ${spec.coldspot_support==='unsupported'?'unsupported':'supported'}`}>{coldspotLabel}</div>}
     {hotspotLabel&&<div className={`node-capability ${spec.hotspot_support==='unsupported'?'unsupported':'supported'}`}>{hotspotLabel}</div>}
     {targetContextLabel&&<div className="node-capability unsupported">{targetContextLabel}</div>}
@@ -233,6 +234,11 @@ function Editor({args}){
     const change=args.settings_update;
     if(!change||settingsApplied.current===change.id)return;
     settingsApplied.current=change.id;
+    if(change.nodes){
+      base.current={...base.current,candidate_execution:change.candidate_execution};
+      setNodes(prev=>prev.map(n=>change.nodes[n.id]?{...n,data:copy(change.nodes[n.id])}:n));
+      return;
+    }
     const current=state.current.nodes.find(n=>n.id===change.node_id);
     const data=change.data||Object.fromEntries(['params','label','kind','description','execution','enabled','retained_run_dir','evidence_namespace','interface_overrides'].filter(k=>k in change).map(k=>[k,change[k]]));
     if(!current)return;
@@ -571,6 +577,7 @@ function Editor({args}){
     return {...n,data:{...n.data,status:args.execution?.[n.id]?.status,
       count:mdStep?undefined:args.execution?.[n.id]?.candidate_count,
       summary:summary || args.round_outline?.screen?.step_details[n.id],
+      batching:n.data.kind==='active_docking' && args.round_outline?.screen ? [] : args.step_batches?.[n.id],
       inputCounts:inputCounts[n.id],outputCounts:outputCounts[n.id],
       onBranch:readOnly?undefined:port=>openBranch(n.id,port)}};
   });

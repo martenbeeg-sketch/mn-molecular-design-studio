@@ -15,42 +15,43 @@ class Selection:
     labels: tuple[str, ...] = ()
 
 
-def step_batching(graph, data, source_types):
-    """Use the registered tool controls and the connected artifact types to describe batching."""
-    from mn_molecular_design_studio import candidate_execution
+def native_batch_fields(kind):
+    """Yield the registered native batch controls and their storage scope."""
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES, parameter_descriptors
 
-    kind, params = data["kind"], data["params"]
     batch_fields = {"batch_size", "diffusion_batch_size", "worker_batch_size", "training_batch_size", "prediction_batch_size"}
-    native = [(field["label"], params.get(field["name"], field["default"])) for field in NODE_CATALOG[kind]["fields"]
-              if field["name"] in batch_fields and "batch" in field["label"].lower()]
+    for field in NODE_CATALOG[kind]["fields"]:
+        if field["name"] in batch_fields and "batch" in field["label"].lower():
+            yield field, False
     if kind in TILES:
-        settings = params["workflow_parameters"]
         for field in parameter_descriptors(TILES[kind].workflow):
             name = field["name"]
             if name in batch_fields:
                 label = "Native batch size" if name == "batch_size" else name.replace("_", " ").capitalize()
-                native.append((label, settings.get(name, field["default"])))
-    unit = candidate_execution.batch_input_kind(kind)
+                yield {**field, "label": label}, True
+
+
+def step_batching(graph, data, source_types):
+    """Use the registered tool controls and the connected artifact types to describe batching."""
+    from mn_molecular_design_studio import candidate_execution
+
+    kind, params = data["kind"], data["params"]
+    native = [(field["label"], (params["workflow_parameters"] if nested else params).get(field["name"], field["default"]))
+              for field, nested in native_batch_fields(kind)]
     if kind.startswith("tile_docking_"):
         return native, "The docking workflow manages its batch size.", ""
+    unit = candidate_execution.scheduler_batch_unit(kind, source_types)
     if not unit:
         detail = "The tool processes this input as a native collection." if (
-            NODE_CATALOG[kind]["workflow"] and "structure_set" in source_types) else ""
+            NODE_CATALOG[kind]["workflow"] and source_types & {"structure_set", "molecule_task"}) else ""
         return native, detail, ""
-
-    candidate_types = {"backbone", "sequence", "prediction", "candidates", "ligand_pose_evidence"}
-    generator = candidate_execution.supports(kind, {}) and unit == "candidate"
-    can_split = (generator or unit in {"compound", "trajectory"}
-                 or bool(source_types & (candidate_types | {"saved result"})))
-    if not can_split:
-        return native, "The tool processes this input as a native collection.", ""
 
     settings = candidate_execution.node_policy(graph, {"kind": kind} if unit == "trajectory" else data)
     scope = "Step override" if unit != "trajectory" and data.get("execution") else "Pipeline settings"
+    if source := candidate_execution.evaluation_batch_source(graph, data):
+        scope = f"Inherited from {source['label']}"
     if settings["mode"] == "sharded":
-        inputs = {"candidate": "design attempts" if generator else "candidates", "compound": "compounds",
-                  "saved result": "saved results", "trajectory": "trajectories"}[unit]
+        inputs = "trajectories" if unit == "trajectory" else unit + "s"
         size = settings["batch_size"]
         detail = f"{size:,} {inputs} per scheduler batch · {scope}"
     else:

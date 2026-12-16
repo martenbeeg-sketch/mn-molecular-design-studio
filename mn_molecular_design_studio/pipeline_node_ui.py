@@ -438,7 +438,9 @@ def _render_step_execution(node, graph, key):
     if batch_input and batch_input != "trajectory":
         settings = candidate_execution.node_policy(graph, data)
         if settings["mode"] == "sharded":
-            st.caption(f"Pipeline settings · {settings['batch_size']} inputs per scheduler batch · "
+            parent = candidate_execution.evaluation_batch_source(graph, data)
+            source = f"Inherited from {parent['label']}" if parent else "Pipeline settings"
+            st.caption(f"{source} · {settings['batch_size']} inputs per scheduler batch · "
                        f"{settings['max_in_flight']} batches in flight.")
             if settings.get("one_batch_per_workstation"):
                 st.caption("Runs one batch at a time per workstation.")
@@ -459,7 +461,7 @@ def _render_step_execution(node, graph, key):
     return {**updates, **scheduling}, execution_ready
 
 
-def render_step_scheduling(node, graph, key):
+def render_step_scheduling(node, graph, key, *, batching_controlled=False):
     """Edit a specific step's scheduler settings via the Pipeline settings dialog."""
     from mn_molecular_design_studio import candidate_execution
     from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
@@ -471,7 +473,7 @@ def render_step_scheduling(node, graph, key):
     updates = {}
     execution_ready = True
     with st.expander("Execution & resources", expanded=False):
-        override = st.checkbox(
+        override = batching_controlled or st.checkbox(
             "Override pipeline resource defaults", value=bool(data.get("execution")),
             key=key + "-execution-override",
             help="When off, this step inherits Pipeline settings.",
@@ -490,8 +492,8 @@ def render_step_scheduling(node, graph, key):
             graph.get("workflow_mode")
             and category in {"Design engine", "Design pipeline"}
         )
-        distribute = False
-        if partitionable or native_generator:
+        distribute = batching_controlled and policy["mode"] == "sharded"
+        if not batching_controlled and (partitionable or native_generator):
             distribute = st.checkbox(
                 "Partition this step into scheduler batches",
                 value=partitionable and policy["mode"] == "sharded",
@@ -499,39 +501,34 @@ def render_step_scheduling(node, graph, key):
                 key=key + "-execution-sharded",
                 help="This splits independent inputs across scheduler jobs. It does not change the engine's own inference batch size.",
             )
-            policy["mode"] = "sharded" if distribute else "native"
-            if distribute:
-                policy["one_batch_per_workstation"] = st.checkbox(
-                    "Run one batch at a time per workstation", value=policy.get("one_batch_per_workstation", False),
-                    key=key + "-execution-serial-batches",
-                    help="This step starts its next batch on a workstation once the current batch finishes there.",
-                )
-                left, right = st.columns(2)
-                policy["batch_size"] = int(left.number_input(
+        policy["mode"] = "sharded" if distribute else "native"
+        if distribute:
+            policy["one_batch_per_workstation"] = st.checkbox(
+                "Run one batch at a time per workstation", value=policy.get("one_batch_per_workstation", False),
+                key=key + "-execution-serial-batches",
+                help="This step starts its next batch on a workstation once the current batch finishes there.",
+            )
+            if not batching_controlled:
+                policy["batch_size"] = int(st.number_input(
                     "Inputs per scheduler batch", min_value=1, max_value=10000,
                     value=policy["batch_size"], key=key + "-execution-batch-size",
                 ))
-                policy["max_in_flight"] = int(right.number_input(
-                    "Batches in flight", min_value=1, max_value=32,
-                    value=policy["max_in_flight"], key=key + "-execution-in-flight",
-                    help="Includes queued and running batches. Workstations enforce their own worker and resource limits.",
-                ))
-                from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
-                st.caption("Optional dispatch limits apply to this step from its start time. Active batches finish when a limit stops new work.")
-                limits, execution_ready = render_time_limits(st, policy, key=key + "-execution-time")
-                if execution_ready:
-                    for name in ("max_runtime_seconds", "deadline_at"):
-                        policy.pop(name, None)
-                    policy.update(limits)
-            else:
-                policy.pop("max_runtime_seconds", None)
-                policy.pop("deadline_at", None)
+            policy["max_in_flight"] = int(st.number_input(
+                "Batches in flight", min_value=1, max_value=32, value=policy["max_in_flight"],
+                key=key + "-execution-in-flight",
+                help="Includes queued and running batches. Workstations enforce their own worker and resource limits.",
+            ))
+            from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
+            st.caption("Optional dispatch limits apply to this step from its start time. Active batches finish when a limit stops new work.")
+            limits, execution_ready = render_time_limits(st, policy, key=key + "-execution-time")
+            if execution_ready:
+                for name in ("max_runtime_seconds", "deadline_at"):
+                    policy.pop(name, None)
+                policy.update(limits)
         else:
-            policy["mode"] = "native"
-            policy.pop("max_runtime_seconds", None)
-            policy.pop("deadline_at", None)
-        if not distribute:
-            policy.pop("one_batch_per_workstation", None)
+            for name in ("max_runtime_seconds", "deadline_at", "one_batch_per_workstation",
+                         "workstation_pool", "workstation_batches"):
+                policy.pop(name, None)
 
         automatic_settings(policy)
         st.caption("Studio assigns jobs automatically using your workstation access.")
@@ -567,7 +564,9 @@ def render_step_scheduling(node, graph, key):
                 "Allow explicit partial candidate pools", value=policy["failure_policy"] == "partial",
                 key=key + "-execution-partial",
             ) else "all"
-        updates["execution"] = candidate_execution.policy(policy)
+        policy = candidate_execution.policy(policy)
+        if not batching_controlled or policy != inherited:
+            updates["execution"] = policy
         st.caption("Native sample counts and model microbatches stay in the engine controls. These settings apply to Studio scheduling.")
     return updates, execution_ready
 

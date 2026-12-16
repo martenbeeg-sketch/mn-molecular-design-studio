@@ -1771,10 +1771,12 @@ def test_run_setup_edits_scheduler_batches_independently_for_connected_steps():
     draft["nodes"][-1]["data"]["params"].update(target_protein_sequences="ACDE", partner_protein_sequences="GHIK")
     draft, predictor = add_block(draft, "boltz2", source=inputs)
     draft, first = add_block(draft, "esm_if1", source=predictor)
-    draft["nodes"][-1]["data"]["execution"] = {"mode": "sharded", "batch_size": 10_000}
+    draft["nodes"][-1]["data"]["execution"] = {"mode": "sharded", "batch_size": 25}
     draft, second = add_block(draft, "ligandmpnn", source=predictor)
-    draft, results = add_block(draft, "results", source=first)
+    draft, evaluation = add_block(draft, "ipsae", source=first)
+    draft, results = add_block(draft, "results", source=evaluation)
     draft = connect_blocks(draft, second, "out", results, "in")
+    draft["nodes"].reverse()
 
     app = AppTest.from_string("""
 import streamlit as st
@@ -1789,16 +1791,20 @@ _show_pipeline_resources("test", "owner", None, submit)
     app.session_state["test-graph"] = draft
     app.run()
     assert not app.exception
-    assert "10,000 candidates per scheduler batch · Step override" in [item.value for item in app.caption]
+    assert "25 candidates per scheduler batch · Step override" in [item.value for item in app.caption]
     batch_key = f"test-{draft['id']}"
     app.button(key=f"test-run-scheduler-batch-{second}").click().run()
     assert app.selectbox(key=batch_key + "-scheduled-step").value == second
-    app.checkbox(key=f"{batch_key}-{second}-execution-override").set_value(True).run()
-    app.checkbox(key=f"{batch_key}-{second}-execution-sharded").set_value(True).run()
-    app.number_input(key=f"{batch_key}-{second}-execution-batch-size").set_value(50).run()
+    evaluate_key = f"{batch_key}-{evaluation}-scheduler-size-inherited"
+    assert app.number_input(key=f"{evaluate_key}-25").value == 25
+    app.number_input(key=f"{batch_key}-{first}-scheduler-size").set_value(10_000).run()
+    assert app.number_input(key=f"{evaluate_key}-10000").value == 10_000
+    app.number_input(key=f"{batch_key}-{second}-scheduler-size").set_value(50).run()
     app.button(key=batch_key + "-resources-apply").click().run()
 
     assert not app.exception
+    evaluation_data = next(item["data"] for item in app.session_state["test-graph"]["nodes"] if item["id"] == evaluation)
+    assert not evaluation_data.get("execution")
     assert {item.value for item in app.caption} >= {
         "10,000 candidates per scheduler batch · Step override",
         "50 candidates per scheduler batch · Step override",
@@ -1921,6 +1927,52 @@ def test_canvas_settings_open_after_a_failed_autosave(monkeypatch, tmp_path, act
         assert any(button.label == "Save step" for button in app.button)
     else:
         assert any(button.label == "Apply pipeline settings" for button in app.button)
+
+
+def test_mixed_canvas_run_opens_review_even_if_autosave_fails(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    calls = []
+
+    def component(**props):
+        updated = copy.deepcopy(props["graph"])
+        updated["nodes"][-1]["position"]["x"] += 120
+        return {"graph": updated, "action": {"id": "open-mixed-run", "type": "run"}}
+
+    def fail_save(endpoint, payload):
+        calls.append(endpoint)
+        raise RuntimeError("Project storage unavailable")
+
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: component)
+    app = AppTest.from_function(_render_mixed_pipeline, args=(fail_save,)).run()
+    assert not app.exception
+    assert calls == ["/api/v1/pipelines/save"]
+    assert app.session_state["visual-pipeline-project-view"] == "run-setup"
+    assert not app.session_state["visual-pipeline-project-resources-open"]
+    assert any("Project storage unavailable" in item.value for item in app.warning)
+
+
+def _render_mixed_pipeline(submit):
+    import streamlit as st
+    from mn_molecular_design_studio.pipeline_blocks import add_block
+    from mn_molecular_design_studio.pipeline_graph import new_graph
+    from mn_molecular_design_studio.pipeline_graph_ui import _activate_graph, render_pipeline_builder
+
+    prefix = "visual-pipeline-project"
+    if prefix + "-graph" not in st.session_state:
+        draft = new_graph("unidock_active_learning")
+        draft.pop("template_id")
+        draft.pop("template_version")
+        draft, source = add_block(draft, "cofold_input")
+        draft["nodes"][-1]["data"]["params"].update(task_type="protein", target_protein_sequences="ACDE")
+        draft, predictor = add_block(draft, "boltz2", source=source)
+        draft, _ = add_block(draft, "results", source=predictor)
+        _activate_graph(prefix, draft)
+        st.session_state[prefix + "-resources-open"] = True
+    render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "project",
+        submit_api=submit, search_jobs=lambda **kwargs: {"items": []})
 
 
 def test_canvas_edits_preserve_trusted_parameters_for_every_tool_kind():
@@ -2278,26 +2330,27 @@ def test_pipeline_settings_store_step_execution_override_and_node_reports_it(tmp
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_blocks import add_block
 from mn_molecular_design_studio.pipeline_graph_ui import _show_pipeline_resources
 from mn_molecular_design_studio.pipeline_node_ui import _render_step_execution
 prefix = "test"
 if prefix + "-graph" not in st.session_state:
-    st.session_state[prefix + "-graph"] = new_graph("cofold_protein_protein")
+    graph = new_graph("cofold_protein_protein")
+    predictor = next(item["id"] for item in graph["nodes"] if item["data"]["kind"] == "boltz2")
+    graph, _ = add_block(graph, "esm_if1", source=predictor)
+    st.session_state[prefix + "-graph"] = graph
     st.session_state[prefix + "-resources-open"] = True
 _show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
 graph = st.session_state[prefix + "-graph"]
-node = next(item for item in graph["nodes"] if item["data"]["kind"] == "boltz2")
+node = next(item for item in graph["nodes"] if item["data"]["kind"] == "esm_if1")
 if not st.session_state[prefix + "-resources-open"]:
     _render_step_execution(node, graph, "step-test")
 ''').run()
     assert not app.exception
     graph_data = app.session_state["test-graph"]
     prefix = f"test-{graph_data['id']}"
-    node_id = next(item["id"] for item in graph_data["nodes"] if item["data"]["kind"] == "boltz2")
-    app.selectbox(key=prefix + "-scheduled-step").set_value(node_id).run()
-    app.checkbox(key=f"{prefix}-{node_id}-execution-override").set_value(True).run()
-    app.checkbox(key=f"{prefix}-{node_id}-execution-sharded").set_value(True).run()
-    app.number_input(key=f"{prefix}-{node_id}-execution-batch-size").set_value(7).run()
+    node_id = next(item["id"] for item in graph_data["nodes"] if item["data"]["kind"] == "esm_if1")
+    app.number_input(key=f"{prefix}-{node_id}-scheduler-size").set_value(7).run()
     app.button(key=prefix + "-resources-apply").click().run()
     assert not app.exception
     saved = next(item["data"]["execution"] for item in app.session_state["test-graph"]["nodes"] if item["id"] == node_id)

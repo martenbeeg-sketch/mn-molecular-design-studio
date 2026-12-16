@@ -1135,12 +1135,75 @@ def _show_pipeline_save_as(prefix, project_id, submit_api):
     dialog()
 
 
+def _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key):
+    from mn_molecular_design_studio import candidate_execution
+    from mn_molecular_design_studio.pipeline_run_preview import native_batch_fields
+
+    def update_scheduler_size(node_id, widget_key, policy):
+        size = st.session_state[widget_key]
+        if size is None:
+            policy['mode'] = 'native'
+            for field in ('one_batch_per_workstation', 'workstation_pool', 'workstation_batches',
+                          'max_runtime_seconds', 'deadline_at'):
+                policy.pop(field, None)
+        else:
+            policy.update(mode='sharded', batch_size=size)
+        st.session_state[edits_key][node_id] = candidate_execution.policy(policy)
+
+    edits = st.session_state.setdefault(edits_key, {})
+    for node in graph['nodes']:
+        if node['id'] in edits:
+            node['data']['execution'] = edits[node['id']]
+
+    st.subheader("Batch size by step")
+    editable = False
+    for node in graph["nodes"]:
+        data = node["data"]
+        if not data.get("enabled", True) or data.get("retained_run_dir"):
+            continue
+        node_id, kind = node["id"], data["kind"]
+        unit = candidate_execution.scheduler_batch_unit(kind, source_types[node_id])
+        for field, nested in native_batch_fields(kind):
+            params = data["params"]["workflow_parameters"] if nested else data["params"]
+            name, default = field["name"], field["default"]
+            current = params.get(name, default)
+            size = st.number_input(f"{data['label']} · {field['label']}", value=current,
+                                   min_value=field.get("min", 1), max_value=field.get("max"), step=1,
+                                   key=f"{resource_key}-{node_id}-native-{name}", placeholder="Tool default")
+            if size != current:
+                params[name] = default if size is None else size
+            editable = True
+        if not unit or unit == "trajectory":
+            continue
+        editable = True
+        policy = candidate_execution.node_policy(graph, data)
+        current = policy["batch_size"] if policy["mode"] == "sharded" else None
+        items = unit.capitalize() + "s"
+        widget_key = f"{resource_key}-{node_id}-scheduler-size"
+        if data.get('execution') is None and current is not None:
+            widget_key += f"-inherited-{current}"
+        st.number_input(f"{data['label']} · {items} per scheduler batch", value=current,
+                        min_value=1, max_value=10_000, step=1, placeholder="Tool default", key=widget_key,
+                        on_change=update_scheduler_size, args=(node_id, widget_key, policy),
+                        help="Enter a size to split this step into scheduler jobs. Clear it to select native batching for this step.")
+        if parent := candidate_execution.evaluation_batch_source(graph, data):
+            st.caption(f"Inherited from {parent['label']}")
+    if not editable:
+        st.caption("The connected steps use their tool defaults.")
+
+
 def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
     """Canvas toolbar dialog for shared scheduler and workstation defaults."""
+    edits_key = prefix + "-pending-step-batches"
     if not st.session_state.get(prefix + "-resources-open"):
+        st.session_state.pop(edits_key, None)
         return
 
-    @st.dialog("Pipeline settings", width="large")
+    def close_settings():
+        st.session_state[prefix + "-resources-open"] = False
+        st.session_state.pop(edits_key, None)
+
+    @st.dialog("Pipeline settings", width="large", on_dismiss=close_settings)
     def dialog():
         from mn_molecular_design_studio import candidate_execution
 
@@ -1150,8 +1213,8 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         resource_key = prefix + "-" + graph["id"]
         from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
         automatic_settings(settings)
-        st.caption("Set scheduler batching and resources for compatible steps in this pipeline.")
-        batch_steps = []
+        source_types = candidate_execution.batch_source_types(graph)
+        batch_editor = st.container()
         scheduler_steps = {}
         has_md_analysis = False
         for node in graph["nodes"]:
@@ -1159,19 +1222,12 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
             if not data.get("enabled", True):
                 continue
             kind = data["kind"]
-            unit = candidate_execution.batch_input_kind(kind)
-            if unit:
-                scope = "Step override" if unit != "trajectory" and data.get("execution") else "Pipeline settings"
-                batch_steps.append({"Step": data["label"], "Batching": f"{scope} · {unit} inputs"})
-                if unit == "trajectory":
-                    has_md_analysis = True
-                else:
-                    scheduler_steps[node["id"]] = node
-            elif kind.startswith("tile_docking_") or kind == "active_docking":
-                batch_steps.append({"Step": data["label"], "Batching": "Docking workflow · compound inputs"})
-        if batch_steps:
-            with st.expander("Batch support in this pipeline"):
-                st.dataframe(batch_steps, hide_index=True, width="stretch")
+            unit = candidate_execution.scheduler_batch_unit(kind, source_types[node["id"]])
+            if unit == "trajectory":
+                has_md_analysis = True
+            elif unit:
+                scheduler_steps[node["id"]] = node
+        st.subheader("Pipeline defaults")
         sharded = st.checkbox(
             "Split compatible inputs into scheduler batches",
             value=settings["mode"] == "sharded", key=resource_key + "-resources-sharded",
@@ -1234,6 +1290,9 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
                 "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
                 key=resource_key + "-resources-partial",
             ) else "all"
+        graph["candidate_execution"] = candidate_execution.policy(settings)
+        with batch_editor:
+            _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key)
         if scheduler_steps:
             from mn_molecular_design_studio.pipeline_node_ui import render_step_scheduling
 
@@ -1241,24 +1300,28 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
                 format_func=lambda node_id: scheduler_steps[node_id]["data"]["label"],
                 placeholder="Choose a step", key=resource_key + "-scheduled-step")
             if selected and resources_ready:
-                graph["candidate_execution"] = candidate_execution.policy(settings)
                 step = scheduler_steps[selected]
-                updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}")
+                updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}",
+                                                                  batching_controlled=True)
                 if updates:
                     step["data"].update(updates)
 
         apply_col, cancel_col = st.columns(2)
         if cancel_col.button("Cancel", key=resource_key + "-resources-cancel", width="stretch"):
-            st.session_state[prefix + "-resources-open"] = False
+            close_settings()
             st.rerun()
         if apply_col.button("Apply pipeline settings", key=resource_key + "-resources-apply", type="primary", disabled=not resources_ready, width="stretch"):
             try:
-                graph["candidate_execution"] = candidate_execution.policy(settings)
                 normalized = clean_graph(graph)
                 if project_id:
                     _save_draft(prefix, project_id, normalized, submit_api)
+                before = {node["id"]: node["data"] for node in st.session_state[state_key]["nodes"]}
+                changed = {node["id"]: node["data"] for node in normalized["nodes"] if before[node["id"]] != node["data"]}
                 st.session_state[state_key] = normalized
-                st.session_state[prefix + "-resources-open"] = False
+                st.session_state[prefix + "-settings-update"] = {
+                    "id": uuid.uuid4().hex, "nodes": changed, "candidate_execution": normalized["candidate_execution"],
+                }
+                close_settings()
                 if not project_id:
                     st.info("Select a project to save these pipeline settings.")
                 st.rerun()
@@ -1898,6 +1961,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
               on_click=st.session_state.update, args=({view_key: "editor"},))
     st.title("Run pipeline")
     st.caption(graph["name"])
+    save_error = st.session_state.get(prefix + "-save-error")
+    if save_error and save_error[0] == graph["id"]:
+        st.warning(f"Could not save this draft. Run setup shows your current edits. {save_error[1]}")
     grouped = next((node["data"]["params"][GROUPED_INPUTS] for node in graph["nodes"]
                     if node["data"]["params"].get(GROUPED_INPUTS)), None)
     if grouped:
@@ -2264,6 +2330,20 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         except (ValueError, OSError, RecursionError):
             st.warning("The saved decision nodes are unavailable. The pipeline can still be edited.")
     from mn_molecular_design_studio.tool_presets_ui import canvas_rows
+    from mn_molecular_design_studio.pipeline_run_preview import step_batching
+
+    source_types = candidate_execution.batch_source_types(graph)
+    step_batches = {}
+    for node in graph["nodes"]:
+        data = node["data"]
+        if not data.get("enabled", True) or data.get("retained_run_dir"):
+            continue
+        native, scheduler, editor = step_batching(graph, data, source_types[node["id"]])
+        summaries = [f"{label} · {value:,}" for label, value in native if value is not None]
+        if editor and "per scheduler batch" in scheduler:
+            summaries.append(scheduler)
+        if summaries:
+            step_batches[node["id"]] = summaries
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
                          routing=routing, decision_response=st.session_state.get(response_key),
@@ -2281,7 +2361,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          binder_picker=not preset and not opened_template and not in_trash,
                          guided_setup=not preset and not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
-                         execution=execution, settings_update=st.session_state.get(prefix+"-settings-update"),
+                         execution=execution, step_batches=step_batches,
+                         settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
     if value and isinstance(value.get("schema_edit"), dict):
         event = value["schema_edit"]
@@ -2323,9 +2404,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                     try:
                         _save_draft(prefix, project_id, updated, submit_api, from_canvas=True)
                     except (ValueError, RuntimeError, OSError, TypeError, KeyError):
-                        if action_type not in {"edit_node", "resources"}:
+                        if action_type not in {"edit_node", "resources", "run"}:
                             raise
-                        # The draft is retained by _save_draft. Open the dialog even if saving failed.
+                        # The draft is retained by _save_draft so it can still be reviewed.
                         autosave_failed = True
                 st.session_state[state_key] = graph = updated
                 if new_action:
@@ -2382,6 +2463,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                         st.session_state[prefix + "-versions-open"] = True
                     elif action["type"] in {"library", "runs", "run"}:
                         if not st.session_state.get(prefix + "-draft-conflict"):
+                            if action["type"] == "run":
+                                st.session_state[prefix + "-resources-open"] = False
                             st.session_state[view_key] = "run-setup" if action["type"] == "run" else action["type"]
                             st.rerun()
                     elif action["type"] == "save":
