@@ -46,7 +46,7 @@ export function projectGroups(nodes, edges, authoredEdges, groups, catalog) {
     }
     frames.push({id: group.id, type: group.collapsed ? 'collapsedGroup' : 'frame',
       position, draggable: group.collapsed, deletable: false, zIndex: group.collapsed ? 0 : -1,
-      style: group.collapsed ? {width: 282} : {width, height},
+      style: group.collapsed ? {width: Math.max(282, Math.max(boundary.in.length, boundary.out.length) * 28 + 34)} : {width, height},
       data: {...group, boundary}});
   }
   const projected = edges.flatMap(edge => {

@@ -1,8 +1,8 @@
 import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, Panel, Handle, Position, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
+import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Panel, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {arrangeNodes, canAddTool, fitsCanvas, freePosition, missingInputs, pasteOffset, uid} from './canvasTools.js';
+import {arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid} from './canvasTools.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
@@ -31,21 +31,22 @@ const statusLabels={completed:'Complete',cached:'Reused',running:'Running',queue
 
 function SocketList({ports, side, counts, onBranch}) {
   const input = side === 'input';
-  if (!ports.length) return <div aria-hidden="true"/>;
-  return <div className={'node-socket-column ' + side}>
-    <span className="node-socket-heading">{input ? 'Inputs' : 'Outputs'}</span>
+  if (!ports.length) return null;
+  return <div className={'node-socket-band ' + side} role="group" aria-label={input ? 'Inputs' : 'Outputs'}>
     {ports.map(port => {
       const types = port.artifact_types.map(artifactLabel);
       const detail = input ? (port.multiple ? 'Multiple links' : !port.required ? 'Wire or configure' : '') : '';
       const count = counts?.[port.id] || 0;
+      const repeatsLabel = types.length === 1 && types[0].toLowerCase() === port.label.toLowerCase();
+      const typeLabel = repeatsLabel ? '' : types.length === 1 ? types[0] : `${types.length} artifact types`;
       return <div key={port.id} className="node-socket-row" data-port-id={port.id} data-linked={count > 0} data-missing={input && port.required && !count}>
-        <Handle id={port.id} type={input ? 'target' : 'source'} position={input ? Position.Left : Position.Right}
+        <Handle id={port.id} type={input ? 'target' : 'source'} position={input ? Position.Top : Position.Bottom}
           className="typed-socket" title={port.label + (types.length ? ' · ' + types.join(', ') : '')}/>
         <span className="node-socket-text">
           <strong title={port.label}>{port.label}</strong>
-          <small title={[...types, detail].filter(Boolean).join(' · ')}>
-            {count > 1 ? count + ' links · ' : ''}{types.length === 1 ? types[0] : types.length + ' artifact types'}
-          </small>
+          {(typeLabel || count > 1) && <small title={[...types, detail].filter(Boolean).join(' · ')}>
+            {[count > 1 && `${count} links`, typeLabel].filter(Boolean).join(' · ')}
+          </small>}
         </span>
         {!input && onBranch && <button className="socket-branch nodrag nopan" type="button" title={'Add step after ' + port.label}
           aria-label={'Add step after ' + port.label} onClick={event => {event.stopPropagation();onBranch(port.id);}}>+</button>}
@@ -62,23 +63,74 @@ const StudioNode=memo(({id,data,selected})=>{
   const coldspotLabel={native:'Coldspots supported',mapped:'Coldspots supported · mapped',unsupported:'Coldspots not supported'}[spec.coldspot_support];
   const hotspotLabel={native:'Hotspots supported',conditional:'Hotspots depend on task',unsupported:'Hotspots not supported'}[spec.hotspot_support];
   const targetContextLabel=spec.target_context_support==='structure_only'?'Structure + chains only · interface annotations ignored':null;
-  return <div className={`studio-node ${selected?'is-selected':''}`} style={{'--node-color':spec.color}}>
+  return <div className={`studio-node flow-card ${selected?'is-selected':''}`} style={{'--node-color':spec.color}}>
+    <SocketList ports={portsFor(spec, 'inputs')} side="input" counts={data.inputCounts}/>
     <div className="node-category"><span className="category-dot"/>{spec.category}{data.status&&<span className={`node-status ${data.status}`}>{statusLabels[data.status]||data.status}</span>}</div>
     <div className="node-title" title={spec.tile_labels?.length ? 'Tool tiles · ' + spec.tile_labels.join(' · ') : undefined}>
       {data.label||spec.label}
     </div>
-    <div className="node-summary">{summary}</div><div className="node-edit-hint">Select to inspect <span>↗</span></div>
+    {summary && summary !== spec.category && summary !== data.label && <div className="node-summary">{summary}</div>}
     {coldspotLabel&&<div className={`node-capability ${spec.coldspot_support==='unsupported'?'unsupported':'supported'}`}>{coldspotLabel}</div>}
     {hotspotLabel&&<div className={`node-capability ${spec.hotspot_support==='unsupported'?'unsupported':'supported'}`}>{hotspotLabel}</div>}
     {targetContextLabel&&<div className="node-capability unsupported">{targetContextLabel}</div>}
     {data.count!==undefined&&<div className="node-count">{data.count} candidates</div>}
-    <div className="node-sockets">
-      <SocketList ports={portsFor(spec, 'inputs')} side="input" counts={data.inputCounts}/>
-      <SocketList ports={portsFor(spec, 'outputs')} side="output" counts={data.outputCounts} onBranch={data.onBranch}/>
-    </div>
+    <SocketList ports={portsFor(spec, 'outputs')} side="output" counts={data.outputCounts} onBranch={data.onBranch}/>
   </div>;
 });
 const nodeTypes={studio:StudioNode, collapsedGroup:CollapsedGroup, frame:Frame};
+
+function PipelineWire({id, data, selected, label, style, interactionWidth, ...geometry}) {
+  const obstacles = data.boxes.filter(box => box.id !== geometry.source && box.id !== geometry.target);
+  const [path, x, y] = downwardWire(geometry, obstacles) ?? getSmoothStepPath({...geometry, borderRadius: 0});
+  return <>
+    <BaseEdge id={id} path={path} label={label} labelX={x} labelY={y - (selected && data?.disconnect ? 18 : 0)}
+      style={style} interactionWidth={interactionWidth}/>
+    {selected && data?.disconnect && <EdgeLabelRenderer>
+      <button type="button" className="wire-disconnect nodrag nopan" aria-label="Remove connection" title="Remove connection"
+        style={{transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`}}
+        onClick={() => data.disconnect(id)}>×</button>
+    </EdgeLabelRenderer>}
+  </>;
+}
+const edgeTypes = {wire: PipelineWire};
+
+function downloadGraph(json) {
+  const url = URL.createObjectURL(new Blob([json], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'pipeline.json';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function SchemaDialog({json, close}) {
+  const dialog = useRef(null);
+  const source = useRef(null);
+  const [message, setMessage] = useState('');
+  useEffect(() => {dialog.current.showModal();}, []);
+  const copyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(json);
+      setMessage('JSON copied.');
+    } catch {
+      source.current.focus();
+      source.current.select();
+      setMessage('Use your keyboard shortcut to copy the selected JSON.');
+    }
+  };
+  return <dialog ref={dialog} className="schema-dialog" aria-labelledby="pipeline-schema-title" onClose={close}>
+    <header>
+      <h2 id="pipeline-schema-title">Pipeline schema</h2>
+      <button type="button" aria-label="Close schema" onClick={() => dialog.current.close()}>×</button>
+    </header>
+    <textarea ref={source} aria-label="Pipeline JSON" readOnly spellCheck={false} value={json}/>
+    <footer>
+      <span role="status">{message}</span>
+      <button type="button" onClick={copyJson}>Copy JSON</button>
+      <button type="button" onClick={() => downloadGraph(json)}>Download JSON</button>
+    </footer>
+  </dialog>;
+}
 
 function PipelineSettingsNode({settings, onOpen}) {
   const destination = 'Automatic placement';
@@ -105,10 +157,11 @@ function Editor({args}){
   const startingPoint=startingPoints.find(point=>point.routes.some(route=>route.id===args.template_id));
   const matrix=args.connections || matrixEmpty;
   const feedback = (source, output, target, input) => matrix.screening_feedback?.join('/') === [source, output, target, input].join('/');
-  const fitPadding=window.innerWidth<760 ? .14 : .4;
+  const fitPadding=window.innerWidth<760 ? .12 : .20;
   const [nodes,setNodes]=useState(initial.nodes),[edges,setEdges]=useState(initial.edges);
   const [groups,setGroups]=useState(initial.layout_groups || []);
   const [decisions,setDecisions]=useState(false);
+  const [schemaOpen,setSchemaOpen]=useState(false);
   const [panel,setPanel]=useState('');
   const [pipelineName,setPipelineName]=useState(initial.name||'Untitled pipeline');
   const [notice,setNotice]=useState(''),[selection,setSelection]=useState(null),[branch,setBranch]=useState(null);
@@ -119,6 +172,7 @@ function Editor({args}){
   const state=useRef({nodes,edges,groups}),history=useRef({past:[],future:[]}),clipboard=useRef(null),dragSnapshot=useRef(null);
   const groupEndpoints=useRef(new Map());
   const rf=useReactFlow(), initialized=useNodesInitialized(), fitPending=useRef(!args.restore_viewport); state.current={nodes,edges,groups};
+  const arrangePending = useRef(!args.restore_viewport && initial.edges.length > 0);
   const snapshot=useCallback(()=>authored(state.current.nodes,state.current.edges,{...base.current,name:pipelineNameRef.current,layout_groups:pruneGroups(state.current.groups,state.current.nodes)},viewport.current),[]);
   const restoring=useRef(false);
   const emit=useCallback((action=null)=>{
@@ -135,7 +189,7 @@ function Editor({args}){
   const undo=useCallback(()=>{const h=history.current;if(!h.past.length)return;h.future.push(snapshot());restore(h.past.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   const redo=useCallback(()=>{const h=history.current;if(!h.future.length)return;h.past.push(snapshot());restore(h.future.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   useEffect(()=>{
-    if(reset.current!==args.reset_token){reset.current=args.reset_token;restoring.current=false;lastSent.current=null;base.current=args.graph;setPipelineName(args.graph.name||'Untitled pipeline');setNodes(copy(args.graph.nodes));setEdges(copy(args.graph.edges));setGroups(copy(args.graph.layout_groups||[]));history.current={past:[],future:[]};setSelection(null);viewport.current=args.graph.viewport;fitPending.current=!args.restore_viewport;if(args.restore_viewport&&viewport.current)rf.setViewport(viewport.current);}
+    if(reset.current!==args.reset_token){reset.current=args.reset_token;restoring.current=false;lastSent.current=null;base.current=args.graph;setPipelineName(args.graph.name||'Untitled pipeline');setNodes(copy(args.graph.nodes));setEdges(copy(args.graph.edges));setGroups(copy(args.graph.layout_groups||[]));history.current={past:[],future:[]};setSelection(null);viewport.current=args.graph.viewport;fitPending.current=!args.restore_viewport;arrangePending.current=!args.restore_viewport&&args.graph.edges.length>0;if(args.restore_viewport&&viewport.current)rf.setViewport(viewport.current);}
 
   },[args.reset_token,rf]);
   const settingsApplied=useRef(args.settings_update?.id);
@@ -166,7 +220,19 @@ function Editor({args}){
     },500);
     return()=>clearTimeout(timer);
   },[nodes,edges,groups,pipelineName,readOnly,snapshot,emit,decisions]);
-  useEffect(()=>{if(initialized&&fitPending.current){const id=requestAnimationFrame(()=>{rf.fitView({padding:fitPadding,maxZoom:1});fitPending.current=false;});return()=>cancelAnimationFrame(id);}},[initialized,nodes,rf,args.reset_token,fitPadding]);
+  useEffect(()=>{
+    if (!initialized || !fitPending.current) return;
+    if (arrangePending.current) {
+      arrangePending.current = false;
+      setNodes(current => arrangeNodes(current, state.current.edges));
+      return;
+    }
+    const id = requestAnimationFrame(() => {
+      rf.fitView({padding: fitPadding, maxZoom: 1});
+      fitPending.current = false;
+    });
+    return () => cancelAnimationFrame(id);
+  },[initialized,nodes,rf,args.reset_token,fitPadding]);
   useEffect(()=>{
     // A saved desktop viewport can put the entire pipeline off a smaller screen.
     // Refit on a real window resize, never on a pan, drag or inspector toggle.
@@ -268,7 +334,7 @@ function Editor({args}){
     const match=matrix.wires[source.data.kind]?.[output]?.[kind]?.[inlet];
     const accepted=catalog[kind]?.capabilities?.inputs.find(port=>port.id===inlet)?.artifact_types||[];
     if(!match||!emittedTypes(source,output,edges,nodes).some(type=>accepted.includes(type)))return false;
-    const position=catalog[kind].screening_stage ? null : {x:source.position.x+352,y:source.position.y};
+    const position=nextStepPosition(source,nodes);
     return addNode(kind,position,{source:source.id,sourceHandle:output,targetHandle:inlet,
       ...(feedback(source.data.kind,output,kind,inlet)?{loop_back:true}:{})});
   };
@@ -359,7 +425,7 @@ function Editor({args}){
     emit(action);
   },[emit]);
   useEffect(()=>{
-    if(decisions)return;
+    if(decisions || schemaOpen)return;
     const handler=e=>{
       const mod=e.ctrlKey||e.metaKey;
       if(mod&&e.key.toLowerCase()==='s'&&!readOnly){
@@ -387,11 +453,11 @@ function Editor({args}){
       if(mod&&e.key.toLowerCase()==='c'&&!window.getSelection()?.toString())clipboard.current=copySelection();
       if(mod&&e.key.toLowerCase()==='v'&&clipboard.current?.nodes.length){e.preventDefault();paste(clipboard.current);}
     };window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);
-  },[decisions,undo,redo,copySelection,paste,rf,fitPadding,readOnly,openCanvasDialog,args.shared_template,nodes.length]);
+  },[decisions,schemaOpen,undo,redo,copySelection,paste,rf,fitPadding,readOnly,openCanvasDialog,args.shared_template,nodes.length]);
   const layout=()=>{
     pushHistory();
+    fitPending.current = true;
     setNodes(arrangeNodes(state.current.nodes,state.current.edges));
-    setTimeout(()=>rf.fitView({padding:.4,duration:250}),30);
   };
   const toggleFullscreen=async()=>{
     const element=shellRef.current;
@@ -472,6 +538,12 @@ function Editor({args}){
       onBranch:readOnly?undefined:port=>openBranch(n.id,port)}};
   });
   const projection=projectGroups(displayNodes,displayEdges,edges,groups,catalog);
+  const wireObstacles = projection.nodes.filter(node => node.type !== 'frame').map(node => {
+    const {x, y} = node.position;
+    const {width, height} = nodeSize(node);
+    const margin = 12;
+    return {id: node.id, left: x - margin, right: x + width + margin, top: y - margin, bottom: y + height + margin};
+  });
   groupEndpoints.current=projection.endpoints;
   const focusedNode=nodes.find(node=>node.id===selection);
   const missing=missingInputs(nodes,edges,catalog);
@@ -542,6 +614,7 @@ function Editor({args}){
           <span className={'draft-chip'+(args.save_warning?' save-warning':'')}>{args.shared_template?'Shared template':args.save_warning?'Unsaved changes':args.autosave?'Autosave on':'Unsaved pipeline'}</span>
         </div>
         <div className="toolbar-actions primary-actions">
+          <button type="button" aria-haspopup="dialog" onClick={()=>setSchemaOpen(true)}>View schema</button>
           {args.shared_template ? <>
             <button className={readOnly?'run-button':undefined} disabled={!nodes.length} onClick={()=>openCanvasDialog('use_template')}>Use template</button>
             {!readOnly&&<button className="run-button" disabled={!nodes.length} onClick={()=>emit('save')}>Save template</button>}
@@ -576,7 +649,7 @@ function Editor({args}){
         <button title="Undo canvas edit (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}>↶</button>
         <button title="Redo canvas edit (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}>↷</button>
         <span className="toolbar-divider"/>
-        <button onClick={layout} title="Arrange the current graph">Arrange</button>
+        <button onClick={layout} disabled={!nodes.length} title="Arrange steps from top to bottom">Arrange</button>
         <button disabled={selectionMembers.length<2} onClick={groupSelection} title="Group selected steps">Group</button>
         </>}
         <button aria-pressed={panel==='connections'} onClick={()=>{setPanel(panel==='connections'?'':'connections');setHelpOpen(false);setFocus(false);}}
@@ -610,7 +683,8 @@ function Editor({args}){
         onDrop={readOnly?undefined:e=>{e.preventDefault();const kind=e.dataTransfer.getData('application/studio-node');if(catalog[kind])addNode(kind,rf.screenToFlowPosition({x:e.clientX,y:e.clientY}));}}>
         {!readOnly&&!palette&&!canvasOnly&&<button className="show-library" onClick={()=>setPalette(true)}>+ Tools</button>}
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
-          edges={projection.edges} nodeTypes={nodeTypes} nodesConnectable={!readOnly}
+          edges={projection.edges.map(edge => ({...edge, data: {boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
+          nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={!readOnly}
           onNodesChange={changeCanvasNodes}
           onBeforeDelete={async ({nodes:removed,edges:wires})=>{
             if(readOnly)return false;
@@ -624,7 +698,9 @@ function Editor({args}){
           onNodeDoubleClick={(_,node)=>{if(!readOnly&&node.type==='studio'&&!canvasOnly)openSettings(node.id);}}
           onPaneClick={()=>{setSelection(null);if(panel==='group'||panel==='connections')setPanel('');}}
           onEdgeDoubleClick={readOnly?undefined:(_,edge)=>disconnect(edge.id)}
-          onMoveEnd={(_,v)=>{viewport.current=v;}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28} defaultEdgeOptions={{type:'default',pathOptions:{curvature:.12},style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
+          onMoveEnd={(_,v)=>{viewport.current=v;}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28}
+          connectionLineType={ConnectionLineType.Step}
+          defaultEdgeOptions={{type:'wire',style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
           {!args.shared_template && !readOnly && !canvasOnly && initial.candidate_execution &&
             <PipelineSettingsNode settings={initial.candidate_execution} onOpen={()=>openCanvasDialog('resources')}/>}
           <Background gap={24} size={1.2} color="var(--studio-border)"/><Controls showInteractive={false} fitViewOptions={{padding:fitPadding,maxZoom:1}}/>{showMap&&<MiniMap style={{pointerEvents:'none'}} nodeColor={n=>catalog[n.data.kind]?.color||'#799687'} maskColor="color-mix(in srgb, var(--studio-surface) 72%, transparent)"/>}
@@ -667,7 +743,8 @@ function Editor({args}){
         <p>Select a step to view its settings and connections. Pan by dragging the background and zoom by scrolling.</p>
       </aside>}
       {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Select a step to inspect its connections. Double-click to open its input form.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
-    </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>{const blob=new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='pipeline.json';a.click();URL.revokeObjectURL(url);}}>Export graph ↗</button></footer>
+    </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph ↗</button></footer>
+    {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}/>}
   </div>;
 }
 

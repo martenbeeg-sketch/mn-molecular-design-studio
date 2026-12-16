@@ -5,17 +5,21 @@ export function CollapsedGroup({id, data, selected}) {
   const update = useUpdateNodeInternals();
   const socketLayout = JSON.stringify(data.boundary);
   useEffect(() => update(id), [id, socketLayout, update]);
-  return <div className={`studio-node group-card ${selected ? 'is-selected' : ''}`}>
+  return <div className={`studio-node flow-card group-card ${selected ? 'is-selected' : ''}`}>
+    {data.boundary.in.length > 0 && <div className="node-socket-band input" role="group" aria-label="Group inputs">
+      {data.boundary.in.map(port => <div key={port.handle} className="node-socket-row">
+        <Handle id={port.handle} type="target" position={Position.Top} className="typed-socket" title={port.label}/>
+        <span className="group-port-label" title={port.label}>{port.label}</span>
+      </div>)}
+    </div>}
     <div className="node-category">Group · {data.members.length} steps</div>
     <div className="node-title">{data.name}</div>
-    <div className="ports">
-      {data.boundary.in.map(port => <div key={port.handle} className="port-label input">
-        <Handle id={port.handle} type="target" position={Position.Left}/><span>{port.label}</span>
+    {data.boundary.out.length > 0 && <div className="node-socket-band output" role="group" aria-label="Group outputs">
+      {data.boundary.out.map(port => <div key={port.handle} className="node-socket-row">
+        <Handle id={port.handle} type="source" position={Position.Bottom} className="typed-socket" title={port.label}/>
+        <span className="group-port-label" title={port.label}>{port.label}</span>
       </div>)}
-      {data.boundary.out.map(port => <div key={port.handle} className="port-label output">
-        <span>{port.label}</span><Handle id={port.handle} type="source" position={Position.Right}/>
-      </div>)}
-    </div>
+    </div>}
   </div>;
 }
 

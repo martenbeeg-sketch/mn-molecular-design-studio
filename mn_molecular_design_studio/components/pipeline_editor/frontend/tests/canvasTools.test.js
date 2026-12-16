@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeNodes, fitsCanvas, freePosition, matchesStep, missingInputs, pasteOffset, uid} from '../src/canvasTools.js';
+import {arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -19,15 +19,33 @@ test('open inputs respect optional sockets and the default inlet', () => {
     [['a', 'extra'], ['b', 'in']]);
 });
 
-test('arrange leaves space for tall cards and ignores feedback', () => {
+test('arrange places dependencies below the tallest parent row and ignores feedback', () => {
   const nodes = [step('a', 140), step('b', 100, 495), step('c', 180)];
   const edges = [{source: 'b', target: 'c'}, {source: 'c', target: 'b', loop_back: true}];
   const [a, b, c] = arrangeNodes(nodes, edges);
-  assert.equal(a.position.x, b.position.x);
-  assert.ok(a.position.y > b.position.y + 495);
-  assert.ok(c.position.x > b.position.x);
+  assert.equal(a.position.y, b.position.y);
+  assert.ok(a.position.x > b.position.x + 278);
+  assert.ok(c.position.y > b.position.y + 495);
+  assert.equal(c.position.x, (a.position.x + b.position.x) / 2);
   assert.equal(nodes[0].position.y, 140);
   assert.deepEqual(arrangeNodes([a, b, c], edges), [a, b, c]);
+});
+
+test('adding a downstream step uses the row below and leaves room for sibling branches', () => {
+  const source = step('source', 100, 160);
+  const first = nextStepPosition(source, [source]);
+  assert.deepEqual(first, {x: 100, y: 324});
+  const sibling = nextStepPosition(source, [source, {...step('first', 324), position: first}]);
+  assert.equal(sibling.y, first.y);
+  assert.ok(sibling.x > first.x + 278);
+});
+
+test('downward wires use a direct right-angle path or bypass an intervening card', () => {
+  const wire = {sourceX: 100, sourceY: 100, targetX: 150, targetY: 500};
+  assert.deepEqual(downwardWire(wire, []), ['M100 100L100 300L150 300L150 500', 125, 300]);
+  const card = {left: 80, right: 200, top: 190, bottom: 370};
+  assert.deepEqual(downwardWire(wire, [card]), ['M100 100L100 120L80 120L80 480L150 480L150 500', 80, 300]);
+  assert.equal(downwardWire({...wire, targetY: 50}, [card]), null);
 });
 
 test('new cards clear a stack of obstacles without drifting sideways', () => {

@@ -30,38 +30,90 @@ export function arrangeNodes(nodes, edges) {
     levels.set(id, result);
     return result;
   }
-  const columns = new Map();
+  const rows = new Map();
   for (const node of nodes) {
-    const column = level(node.id);
-    if (!columns.has(column)) columns.set(column, []);
-    columns.get(column).push(node);
+    const rank = level(node.id);
+    if (!rows.has(rank)) rows.set(rank, []);
+    rows.get(rank).push(node);
   }
-  const spacing = node => (node.measured?.height || 220) + 52;
-  const height = group => group.reduce((sum, node) => sum + spacing(node), 0);
-  const total = Math.max(0, ...Array.from(columns.values(), height));
+  const gap = 64;
+  const width = row => row.reduce((sum, node) => sum + nodeSize(node).width, gap * (row.length - 1));
+  const widest = Math.max(0, ...Array.from(rows.values(), width));
   const positions = new Map();
-  for (const [column, group] of columns) {
-    let y = 110 + (total - height(group)) / 2;
-    group.sort((a, b) => a.position.y - b.position.y || a.id.localeCompare(b.id));
-    for (const node of group) {
-      positions.set(node.id, {x: 70 + column * 360, y});
-      y += spacing(node);
+  let y = 100;
+  for (const rank of [...rows.keys()].sort((a, b) => a - b)) {
+    const row = rows.get(rank);
+    let x = 70 + (widest - width(row)) / 2;
+    row.sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y || a.id.localeCompare(b.id));
+    for (const node of row) {
+      positions.set(node.id, {x, y});
+      x += nodeSize(node).width + gap;
     }
+    y += Math.max(...row.map(node => nodeSize(node).height)) + gap;
   }
   return nodes.map(node => ({...node, position: positions.get(node.id)}));
+}
+
+export function nodeSize(node) {
+  return {
+    width: node.measured?.width || node.width || node.style?.width || 278,
+    height: node.measured?.height || node.height || node.style?.height || 220,
+  };
 }
 
 export function freePosition(position, nodes) {
   const {x} = position;
   let y = position.y;
-  // Move past every obstacle in this column, even in a long parallel branch.
-  const neighbors = nodes.filter(node => Math.abs(node.position.x - x) < 310)
+  const gap = 32;
+  const {width, height} = nodeSize({});
+  const neighbors = nodes.filter(node => x < node.position.x + nodeSize(node).width + gap &&
+    x + width + gap > node.position.x)
     .sort((a, b) => a.position.y - b.position.y);
   for (const node of neighbors) {
-    const bottom = node.position.y + (node.measured?.height || 220) + 32;
-    if (y < bottom && y + 252 > node.position.y) y = bottom;
+    const bottom = node.position.y + nodeSize(node).height + gap;
+    if (y < bottom && y + height + gap > node.position.y) y = bottom;
   }
   return {x, y};
+}
+
+export function nextStepPosition(source, nodes) {
+  const {width, height} = nodeSize(source);
+  const newWidth = nodeSize({}).width;
+  const origin = source.position.x + (width - newWidth) / 2;
+  const y = source.position.y + height + 64;
+  for (let lane = 0; lane <= nodes.length; lane++) {
+    const offset = Math.ceil(lane / 2) * (lane % 2 ? 1 : -1);
+    const x = origin + offset * (newWidth + 64);
+    if (freePosition({x, y}, nodes).y === y) return {x, y};
+  }
+  return freePosition({x: origin, y}, nodes);
+}
+
+export function downwardWire({sourceX, sourceY, targetX, targetY}, obstacles) {
+  if (targetY <= sourceY) return null;
+  const crosses = ([x, y], [nextX, nextY], box) => (
+    Math.min(x, nextX) < box.right && Math.max(x, nextX) > box.left &&
+    Math.min(y, nextY) < box.bottom && Math.max(y, nextY) > box.top
+  );
+  const clear = points => points.slice(1).every((point, index) =>
+    obstacles.every(box => !crosses(points[index], point, box)));
+  const path = points => points.map(([x, y], index) => `${index ? 'L' : 'M'}${x} ${y}`).join('');
+
+  const source = [sourceX, sourceY], target = [targetX, targetY];
+  const middleY = (sourceY + targetY) / 2;
+  const direct = [source, [sourceX, middleY], [targetX, middleY], target];
+  if (clear(direct)) return [path(direct), (sourceX + targetX) / 2, middleY];
+
+  const lead = Math.min(20, (targetY - sourceY) / 3);
+  const exitY = sourceY + lead, enterY = targetY - lead;
+  const lanes = [...new Set(obstacles.flatMap(box => [box.left, box.right]))];
+  const distance = x => Math.abs(x - sourceX) + Math.abs(x - targetX);
+  lanes.sort((a, b) => distance(a) - distance(b) || a - b);
+  for (const x of lanes) {
+    const bypass = [source, [sourceX, exitY], [x, exitY], [x, enterY], [targetX, enterY], target];
+    if (clear(bypass)) return [path(bypass), x, middleY];
+  }
+  return null;
 }
 
 // Translate the entire selection together so repeated paste keeps every wire
