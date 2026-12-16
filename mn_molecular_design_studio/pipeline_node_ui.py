@@ -191,6 +191,53 @@ def _target_chains(target):
     return re.findall(r"[^,;\s]+", chains) if isinstance(chains, str) else list(chains)
 
 
+def _render_interface_overrides(node, graph, *, key, owner_id):
+    from mn_molecular_design_studio.binder_pipeline import accepts_interface_overrides, interface_fields
+    from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
+
+    data = node["data"]
+    saved = data.get("interface_overrides")
+    fields = interface_fields(data["kind"], data["params"])
+    target = _target_connection(graph, node["id"]) if accepts_interface_overrides(data["kind"]) else None
+    if not target or target.get("target_input") == "idr":
+        return saved, True, False
+    clearable = tuple(name for name in ("hotspots", "coldspots")
+                      if name in fields or target.get(name) or (saved or {}).get(name) == "")
+    if not clearable:
+        return saved, True, False
+
+    with st.expander("Interface overrides", expanded=saved is not None):
+        if not st.checkbox("Override annotations for this step", value=saved is not None, key=key + "-override"):
+            return None, True, False
+        saved = saved or {}
+        inherited = {name: target.get(name, "") for name in fields}
+        clear = {name: "" for name in clearable if st.checkbox(
+            f"Clear inherited {name}" + (" when the selection is blank" if name in fields else ""),
+            value=saved.get(name) == "", key=key + "-clear-" + name,
+        )}
+        if not fields:
+            return clear, True, False
+        path = readable_input_path(target.get("target_pdb"))
+        if path is None:
+            st.caption("Load a structure in the connected Target Structure step to edit residue selections.")
+            return {**saved, **clear}, True, False
+        for name in clear:
+            inherited.pop(name, None)
+        structure = TargetSource(path=path, name=path.stem, owner_id=owner_id)
+        st.session_state[f"{key}-chains-" + _hash(str(path))] = _target_chains(target)
+        widgets = _target_widget_keys(key, path)
+        for name in fields:
+            st.session_state.setdefault(widgets[name], saved.get(name, ""))
+        current = render_target_editor(
+            structure, key_prefix=key, show_structure_tools=False, allow_trimming=False,
+            chain_selection_disabled=True, viewer_height=400, rerun_scope="fragment",
+            residue_selection_input_label="Step hotspots",
+            inherited_interface=inherited if "coldspots" in fields else None,
+        )
+        annotations = {**clear, **{name: getattr(current, name) for name in fields if getattr(current, name)}}
+        return annotations, current.ready and not current.interface_conflict, True
+
+
 def _input_coordinates(path_value):
     path = readable_input_path(path_value)
     if path is not None:
@@ -1547,18 +1594,19 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         coldspot_support = spec.get("coldspot_support")
         hotspot_support = spec.get("hotspot_support")
         if hotspot_support == "native":
-            st.caption("Connected Target or Interface Constraints hotspots are passed to this engine’s hotspot input.")
+            st.caption("This step inherits hotspots from its connected target.")
         elif hotspot_support == "conditional":
             st.caption("Hotspots are used for the protein-binder task; ligand-design tasks use their ligand or motif constraints instead.")
         elif hotspot_support == "unsupported":
             st.caption("This step does not accept binder hotspots. Connected interface annotations are ignored here.")
         if coldspot_support == "native":
-            st.caption("Connected Target or Interface Constraints coldspots are passed to this engine’s native coldspot constraint.")
+            st.caption("This step inherits coldspots from its connected target.")
         elif coldspot_support == "mapped":
-            st.caption("Connected Target or Interface Constraints coldspots are passed as BoltzGen non-binding residues and mapped to its chain-local numbering.")
+            st.caption("BoltzGen maps inherited coldspots to chain-local non-binding residues.")
         elif coldspot_support == "unsupported":
-            st.caption("This engine does not accept coldspots. Connected Target or Interface Constraints coldspots are ignored for this step.")
+            st.caption("Coldspots are unavailable for this step.")
         label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
+        overrides, interface_ready, interface_viewer = _render_interface_overrides(node, graph, key=key + "-interface", owner_id=owner_id)
         if preview_inputs:
             from mn_molecular_design_studio.pipeline_input_previews import render_connected_structures
 
@@ -1572,7 +1620,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             override = values.get("target_structure") or values.get("target_pdb")
             if override:
                 target = {**target, "target_pdb": override}
-            if values.get("task") not in {"unconditional", "symmetry"}:
+            if not interface_viewer and values.get("task") not in {"unconditional", "symmetry"}:
                 _render_target_preview(target, key=key, chains=[] if values.get("task") in {
                     "antibody", "tcr", "cyclic_peptide_binder", "small_molecule_binder",
                 } else None)
@@ -2550,7 +2598,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 node_updates, execution_ready = _render_step_execution(node, graph, key)
         else:
             node_updates, execution_ready = _render_step_execution(node, graph, key)
-        ready = ready and execution_ready
+        if overrides is not None or "interface_overrides" in node["data"]:
+            node_updates["interface_overrides"] = overrides
+        ready = ready and execution_ready and interface_ready
         st.caption("Save step updates the pipeline draft. Use the pipeline’s Run button when you’re ready to start it.")
         if shared_prediction:
             st.markdown("**Prediction settings**")

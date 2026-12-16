@@ -308,8 +308,8 @@ def test_rfd4_binder_campaign_legacy_template_is_generic_and_exposes_tile_settin
 def test_foundry_template_has_explicit_generation_sequence_and_prediction():
     plan=graph.validate_graph(graph.new_graph())
     kinds = [n["data"]["kind"] for n in plan["graph"]["nodes"]]
-    assert kinds == ["target", "binder_context", "rfd3", "foundry_mpnn", "rf3", "results"]
-    assert len(plan["order"]) == 6
+    assert kinds == ["target", "rfd3", "foundry_mpnn", "rf3", "results"]
+    assert len(plan["order"]) == 5
 
 
 def test_ipsae_analysis_accepts_design_only_and_design_to_cofold_inputs():
@@ -977,11 +977,10 @@ def test_all_generators_template_has_two_sequence_stages_and_boltz2_analysis():
     by_id = {n["id"]: n["data"]["kind"] for n in g["nodes"]}
     incoming = plan["incoming"]
     target_id = next(n["id"] for n in g["nodes"] if n["data"]["kind"] == "target")
-    context_id = next(n["id"] for n in g["nodes"] if n["data"]["kind"] == "binder_context")
     mpnn_id = next(n["id"] for n in g["nodes"] if n["data"]["kind"] == "ligandmpnn")
     assert len(incoming[mpnn_id]) == len(generators)
-    assert incoming[context_id] == [target_id]
-    assert all(incoming[node_id] == [context_id] for node_id, kind in by_id.items() if kind in generators)
+    assert "binder_context" not in kinds
+    assert all(incoming[node_id] == [target_id] for node_id, kind in by_id.items() if kind in generators)
     downstream = [by_id[node_id] for node_id in plan["order"] if by_id[node_id] in {"ligandmpnn", "boltz2", "ipsae", "rosetta_metrics", "results"}]
     assert downstream == ["ligandmpnn", "ligandmpnn", "boltz2", "ipsae", "rosetta_metrics", "results"]
     boltz = next(n for n in g["nodes"] if n["data"]["kind"] == "boltz2")
@@ -1015,8 +1014,7 @@ def test_filter_keeps_upstream_type_and_format_constraints():
     g=graph.new_graph()
     by_kind={n["data"]["kind"]:n["id"] for n in g["nodes"]}
     g["nodes"].append(node("filter","f"))
-    g["edges"]=[edge(by_kind["target"],by_kind["binder_context"]),
-                 edge(by_kind["binder_context"],by_kind["rfd3"]),
+    g["edges"]=[edge(by_kind["target"],by_kind["rfd3"]),
                  edge(by_kind["rfd3"],"f"),edge("f",by_kind["foundry_mpnn"]),
                  edge(by_kind["foundry_mpnn"],by_kind["rf3"]),
                  edge(by_kind["rf3"],by_kind["results"])]
@@ -1026,8 +1024,7 @@ def test_filter_keeps_upstream_type_and_format_constraints():
     # The common MPNN adapter can use a shared PDB backend through a filter too.
     graph.validate_graph(g)
     g["nodes"][index]=node("rfd3",by_kind["rfd3"])
-    g["edges"]=[edge(by_kind["target"],by_kind["binder_context"]),
-                 edge(by_kind["binder_context"],by_kind["rfd3"]),edge(by_kind["rfd3"],"f"),
+    g["edges"]=[edge(by_kind["target"],by_kind["rfd3"]),edge(by_kind["rfd3"],"f"),
                  edge("f",by_kind["rf3"]),edge(by_kind["rf3"],by_kind["results"])]
     g["nodes"]=[n for n in g["nodes"] if n["data"]["kind"]!="foundry_mpnn"]
     with pytest.raises(ValueError,match="required"):graph.validate_graph(g)
@@ -1212,7 +1209,7 @@ def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execu
     p1=runner.run_graph_pipeline(g,"first","owner","project")
     assert calls==["rfd3","foundry_mpnn","rf3"]
     original=(p1/"result.json").read_bytes();snapshot=(p1/"graph_snapshot.json").read_bytes()
-    moved=copy.deepcopy(g);next(n for n in moved["nodes"] if n["data"]["kind"]=="binder_context")["position"]["y"]+=400
+    moved=copy.deepcopy(g);next(n for n in moved["nodes"] if n["data"]["kind"]=="rfd3")["position"]["y"]+=400
     p2=runner.run_graph_pipeline(moved,"moved","owner","project")
     assert len(calls)==3
     cached = json.loads((p2/"graph_execution.json").read_text())["nodes"]
@@ -1228,6 +1225,69 @@ def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execu
     assert rerun["results-5"]["status"] == "completed"
     assert rerun["results-5"]["fingerprint"] != cached["results-5"]["fingerprint"]
     assert (p1/"result.json").read_bytes()==original and (p1/"graph_snapshot.json").read_bytes()==snapshot
+
+
+def test_inline_overrides_match_legacy_input_and_stay_on_their_branch(execution_harness, monkeypatch):
+    original, _, _ = execution_harness
+    target, generator = original["nodes"][:2]
+    target["data"]["params"]["hotspots"] = "A1"
+    generator["data"]["interface_overrides"] = {"hotspots": "A2"}
+    sibling = copy.deepcopy(generator)
+    sibling["id"] = "sibling"
+    sibling["data"].pop("interface_overrides")
+    result = node("results", "sibling-results")
+    original["nodes"].extend([sibling, result])
+    original["edges"].extend([edge(target["id"], sibling["id"]), edge(sibling["id"], result["id"])])
+    submit = runner._submit
+    hotspots = {}
+
+    def record(request, parent, step, **kwargs):
+        if step["data"]["kind"] == "rfd3":
+            hotspots[step["id"]] = request["parameters"]["hotspots"]
+        return submit(request, parent, step, **kwargs)
+
+    monkeypatch.setattr(runner, "_submit", record)
+    run = runner.run_graph_pipeline(original, "inline", "owner", "project", reuse_completed=False)
+    assert hotspots == {generator["id"]: "A2", sibling["id"]: "A1"}
+    snapshot = json.loads((run / "graph_snapshot.json").read_text())
+    assert snapshot["nodes"][1]["data"]["interface_overrides"] == {"hotspots": "A2"}
+
+    legacy = copy.deepcopy(original)
+    annotation = node("binder_context", "annotation")
+    annotation["data"]["params"]["hotspots"] = "A2"
+    legacy["nodes"].append(annotation)
+    legacy["nodes"][1]["data"].pop("interface_overrides")
+    legacy["edges"][0]["source"] = annotation["id"]
+    legacy["edges"].append(edge(target["id"], annotation["id"]))
+    runner.run_graph_pipeline(legacy, "legacy", "owner", "project", reuse_completed=False)
+    assert hotspots == {generator["id"]: "A2", sibling["id"]: "A1"}
+
+    original["nodes"][1]["data"]["interface_overrides"]["hotspots"] = ""
+    runner.run_graph_pipeline(original, "clear", "owner", "project")
+    assert hotspots == {generator["id"]: "", sibling["id"]: "A1"}
+
+
+def test_preflight_validates_the_inline_selection_and_can_clear_unsupported_annotations(design_source_factory, monkeypatch):
+    from mn_molecular_design_studio.candidate_pipeline import preflight
+    from mn_molecular_design_studio.engine.workflow_engine.services import workflow_automation
+
+    source, _ = design_source_factory()
+    target, generator, collection = (node("target", "target"), node("rfd3", "generator"), node("candidate_merge", "collection"))
+    target["data"]["params"].update(target_pdb=str(source / "designed.cif"), target_chains="A", hotspots="A1", coldspots="A5")
+    draft = {**graph.new_graph("blank"), "nodes": [target, generator, collection],
+             "edges": [edge("target", "generator"), edge("generator", "collection")]}
+    plan = {"order": ["target", "generator", "collection"],
+            "incoming": {"target": [], "generator": ["target"], "collection": ["generator"]}}
+    requests = []
+    monkeypatch.setattr(workflow_automation, "validate_workflow_request",
+                        lambda path: requests.append(json.loads(path.read_text())))
+    with pytest.raises(ValueError, match="Clear inherited coldspots"):
+        preflight(draft, plan, "project")
+    generator["data"]["interface_overrides"] = {"hotspots": "A2", "coldspots": ""}
+    preflight(graph.clean_graph(draft), plan, "project")
+    request, = requests
+    assert request["parameters"]["hotspots"] == "A2"
+    assert target["data"]["params"]["coldspots"] == "A5"
 
 
 def test_parallel_branches_collect_distinct_candidate_ids(execution_harness):

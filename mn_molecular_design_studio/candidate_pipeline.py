@@ -223,6 +223,9 @@ def retained_source(node, project_id):
 
 def preflight(graph, plan, project_id):
     """Check the common target and generator handoffs before creating any jobs."""
+    from mn_molecular_design_studio.binder_pipeline import (
+        effective_interface_constraints, interface_fields, native_interface_parameters, step_interface_overrides,
+    )
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
     from mn_molecular_design_studio.candidate_execution import HYBRID_ASSESSMENT, node_policy
@@ -258,8 +261,12 @@ def preflight(graph, plan, project_id):
             target["target_chains"] = [s for s in re.split(r"[,;\s]+", target["target_chains"]) if s]
             target["identity"] = cs.target_identity(target)
         if kind == "binder_context":
-            for key in ("hotspots", "coldspots"):
-                target[key] = params.get(key) if params.get("clear_unselected") else params.get(key) or target.get(key, "")
+            target.update(effective_interface_constraints(params, target))
+        elif (parents and nodes[parents[0]]["data"]["kind"] in {"target", "binder_context"}
+              and target.get("target_pdb") and not target.get("target_sequence")
+              and (overrides := step_interface_overrides(node["data"]))):
+            target.update(overrides)
+            params = native_interface_parameters(kind, params, overrides)
         contexts[node_id] = target
         if node["data"].get("enabled") is False:
             continue
@@ -278,12 +285,10 @@ def preflight(graph, plan, project_id):
         for own_key in ("target_structure", "target_pdb"):
             if params.get(own_key) and cs.file_digest(params[own_key]) != target["identity"]["source_sha256"]:
                 raise ValueError("A generator overrides the common target with a different structure.")
-        for constraint, support in (("hotspots", "hotspot_support"), ("coldspots", "coldspot_support")):
-            supported = NODE_CATALOG[kind].get(support)
-            if kind == "rfd4" and constraint == "hotspots":
-                supported = "native"
-            if target.get(constraint) and supported not in {"native", "mapped", "conditional"}:
-                raise ValueError(f"{NODE_CATALOG[kind]['label']} does not accept the selected {constraint}; configure its branch context explicitly.")
+        supported = interface_fields(kind, params)
+        for constraint in ("hotspots", "coldspots"):
+            if target.get(constraint) and constraint not in supported:
+                raise ValueError(f"Clear inherited {constraint} in Interface overrides for {NODE_CATALOG[kind]['label']}.")
         request = node_request(kind, params, {"target": target}, "pipeline-preflight")
         # Native request validation performs the existing engine-specific input
         # checks, without containers, scheduling or scientific output generation.

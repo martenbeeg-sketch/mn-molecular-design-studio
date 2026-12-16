@@ -93,7 +93,7 @@ Specialist recipes, the blank canvas and legacy templates are under **Advanced**
 The MCP `pipeline_templates` tool identifies main starters, variants with their
 parent IDs, and advanced starters. Existing template IDs remain callable.
 
-The default binder recipe connects Target → Binder Design Context → RFdiffusion3 →
+The default binder recipe connects Target → RFdiffusion3 →
 initial ProteinMPNN → Boltz-2 → Results. Backbone methods require initial sequence
 design; co-design methods retain their sequences. Native BindCraft2, BoltzGen,
 Complexa, Genie3 and PXDesign pipelines keep their internal stages and do not
@@ -137,6 +137,7 @@ chemical hydrogen-bond classification. See [MD analysis contracts and limits](md
 - **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
 - Click a Target block to use the familiar structure upload/fetch, chain, trim, and hotspot editor. The Successful project designs block opens the project’s eligible design selection. **Target & inputs** above the canvas also provides shortcuts to these forms.
 - Connected upstream structures and sequences appear as inherited inputs in engine forms; editing the engine settings preserves those connections.
+- Set shared residue selections in **Target Structure**. Use **Interface overrides** in a compatible design step to edit or clear that step's inherited selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
 - Scroll to zoom; drag the background to pan; press **F** to fit.
 - Press **Ctrl+F** on the canvas to find a step by name, tool, identifier or missing input. Press **Enter** to locate the first match. **Escape** clears the search and a second press closes it.
 - Shift-select several blocks. **Ctrl+D** duplicates them. **Ctrl+C** and **Ctrl+V** copy and paste a selection with its internal connections. Repeated pastes move to free space. **Delete** removes selected blocks or wires.
@@ -156,7 +157,7 @@ for the actual input through task settings or the existing RFD4 node form.
 
 The starter menu includes three RFD4-Proteina paths:
 
-- **Protein binder → Boltz-2 → interface analysis** connects a Target and Binder Design Context to RFD4, then passes its co-designed sequence and structure through Boltz-2, ipSAE, and Rosetta metrics.
+- **Protein binder → Boltz-2 → interface analysis** connects Target directly to RFD4, then passes its co-designed sequence and structure through Boltz-2, ipSAE, and Rosetta metrics.
 - **Small-molecule pocket design → Boltz-2** starts from a protein–ligand mmCIF, runs RFD4's small-molecule binder task, then predicts the generated complex independently with Boltz-2. Its ligand restraints are prefilled for the tutorial's 5ENI/5QA example.
 - **Enzyme motif scaffolding → Boltz-2** starts from the tutorial's 5ENI/5QA example. Its motif residues, partial atom anchors, ligand chlorine restraints, and hydrogen-bond roles are prefilled; edit them when using another structure.
 

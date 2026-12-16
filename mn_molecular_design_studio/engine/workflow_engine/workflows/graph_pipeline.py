@@ -1462,6 +1462,8 @@ def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, pr
 
 
 def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str, reuse_completed: bool = True, gpu_device: str = "all") -> Path:
+    from mn_molecular_design_studio.binder_pipeline import native_interface_parameters, step_interface_overrides
+
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
     from mn_molecular_design_studio.candidate_pipeline import preflight
@@ -1526,6 +1528,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         state["updated_at"] = utc_now(); write_json(parent / "graph_execution.json", state)
     result_node_ids = {node_id for node_id, node in nodes.items() if node["data"]["kind"] == "results"}
     group_by_node = {node_id: group for group in run_groups for node_id in group["nodes"]}
+    interface_overrides = {node_id: values for node_id, node in nodes.items()
+                           if (values := step_interface_overrides(node["data"]))}
+
     def ancestors_of(node_id):
         pending, ancestors = list(plan["incoming"][node_id]), set()
         while pending:
@@ -1541,6 +1546,13 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         handle = edge.get("sourceHandle", "out")
         branch = ports.get(handle)
         if branch is None:
+            overrides = interface_overrides.get(edge["target"])
+            if overrides and nodes[edge["source"]]["data"]["kind"] in {"target", "binder_context"}:
+                target = source.get("target") or {}
+                if (target.get("target_pdb") and not target.get("target_sequence")
+                        and any(target.get(key, "") != value for key, value in overrides.items())):
+                    return {**source, "target": {**target, **overrides},
+                            "fingerprint": fingerprint("interface_overrides", overrides, [source["fingerprint"]])}
             return source
         if not branch.get("fingerprint"):
             branch["fingerprint"] = fingerprint("canvas_port_output", {
@@ -1772,6 +1784,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                    if edge["source"] in parents and edge["source"] in outputs]
                     upstream = [output_for_edge(edge) for edge in input_edges]
                     source = upstream[0] if upstream else {}
+                    target_input = source.get("target") or {}
+                    if ((overrides := interface_overrides.get(node_id)) and target_input.get("target_pdb")
+                            and not target_input.get("target_sequence")
+                            and nodes[input_edges[0]["source"]]["data"]["kind"] in {"target", "binder_context"}):
+                        params = native_interface_parameters(kind, params, overrides)
                     if kind in pipeline_tile_workflows.TILES:
                         by_port = {edge.get("targetHandle", "in"): item for edge, item in zip(input_edges, upstream)}
                         source = {**source, "workflow_inputs": by_port}

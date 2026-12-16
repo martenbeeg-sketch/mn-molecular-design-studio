@@ -87,6 +87,12 @@ def _restore_component_parameters(component_graph, previous_graph, *, form_histo
         data = previous["data"]
         if data.get("kind") == node["data"].get("kind"):
             node["data"]["params"] = copy.deepcopy(data["params"])
+            if "interface_overrides" in data:
+                node["data"]["interface_overrides"] = copy.deepcopy(data["interface_overrides"])
+            else:
+                node["data"].pop("interface_overrides", None)
+        else:
+            node["data"].pop("interface_overrides", None)
         for option in ("execution", "enabled", "retained_run_dir", "evidence_namespace"):
             if option in data:
                 node["data"][option] = copy.deepcopy(data[option])
@@ -142,7 +148,7 @@ def _edit_pipeline_schema(text, graph, *, preset=None):
             elif key not in params or value != params[key]:
                 raise ValueError(f"Use Configure step to change {key} for {spec['label']}.")
         data["params"] = params
-        for key in ("enabled", "retained_run_dir", "execution", "evidence_namespace"):
+        for key in ("enabled", "retained_run_dir", "execution", "evidence_namespace", "interface_overrides"):
             if key in data and (key not in old or data[key] != old[key]):
                 raise ValueError(f"Use Configure step to change {key} for {spec['label']}.")
             if key in old:
@@ -165,7 +171,10 @@ def _matching_execution(graph, snapshot, execution):
         result = {}
         for node_id in plan["order"]:
             data = nodes[node_id]["data"]
-            result[node_id] = fingerprint(data["kind"], data["params"], [result[p] for p in plan["incoming"][node_id]])
+            params = data["params"]
+            if data.get("interface_overrides"):
+                params = {**params, "interface_overrides": data["interface_overrides"]}
+            result[node_id] = fingerprint(data["kind"], params, [result[p] for p in plan["incoming"][node_id]])
         return result
     try:
         current, previous = keys(graph), keys(snapshot)
@@ -748,6 +757,8 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
     def dialog():
         working = copy.deepcopy(selected)
         working["data"]["params"] = copy.deepcopy(editor["params"])
+        if editor.get("reset_interface_overrides"):
+            working["data"]["interface_overrides"] = None
         if "md_step_label" in editor:
             working["data"]["label"] = editor["md_step_label"]
         inputs = connected_inputs(working, graph, project_id, search_jobs)
@@ -781,6 +792,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         )
         if action == "replace":
             try:
+                from mn_molecular_design_studio.binder_pipeline import accepts_interface_overrides, interface_fields
                 from mn_molecular_design_studio.pipeline_node_ui import replacement_node_data
                 updated = copy.deepcopy(graph)
                 node = next(n for n in updated["nodes"] if n["id"] == selected["id"])
@@ -789,7 +801,11 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 replacement = replacement_node_data(replacement_source, replacement_kind)
                 node["data"].update(replacement)
                 for name, value in node_updates.items():
-                    if name == "execution" and value is None:
+                    if name == "interface_overrides" and value is not None:
+                        allowed = interface_fields(replacement_kind)
+                        value = ({field: entry for field, entry in value.items() if field in allowed or entry == ""}
+                                 if accepts_interface_overrides(replacement_kind) else None)
+                    if name in {"execution", "interface_overrides"} and value is None:
                         node["data"].pop(name, None)
                     else:
                         node["data"][name] = copy.deepcopy(value)
@@ -806,6 +822,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults
             _clear_node_editor_state(key)
             editor["params"] = node_form_defaults(working["data"]["kind"])
+            editor["reset_interface_overrides"] = True
             editor.pop("md_source_label", None)
             editor.pop("md_step_label", None)
             editor["revision"] += 1
@@ -821,7 +838,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 node = next(n for n in updated["nodes"] if n["id"] == selected["id"])
                 node["data"].update(params=values, label=label)
                 for name, value in node_updates.items():
-                    if name == "execution" and value is None:
+                    if name in {"execution", "interface_overrides"} and value is None:
                         node["data"].pop(name, None)
                     else:
                         node["data"][name] = copy.deepcopy(value)

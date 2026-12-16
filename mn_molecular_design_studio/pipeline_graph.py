@@ -751,6 +751,9 @@ def _uses_binder_context(kind: str) -> bool:
     )
 
 
+NODE_CATALOG["binder_context"]["hidden"] = True
+
+
 NODE_CATALOG['backbone_source']=_spec('backbone_source','Generated project backbones','Input',
     'Choose completed PXDesign, RFdiffusion, Genie3 or Protpardelle generation outputs in this project.',output='backbone',
     color='#758f84',fields=[field('source_run_dir','Generator run','',kind='text')])
@@ -1077,6 +1080,29 @@ ACTIVE_LEARNING_LAYOUT = {
 
 
 def new_graph(template="foundry") -> dict[str, Any]:
+    graph = _template_graph(template)
+    # Built-in templates used empty pass-through annotation blocks. Existing
+    # saved drafts and run snapshots continue to use their original graph.
+    annotations = [node for node in graph["nodes"] if node["data"]["kind"] == "binder_context"]
+    for node in annotations:
+        if any(node["data"]["params"].values()):
+            continue
+        node_id = node["id"]
+        inlet, = (edge for edge in graph["edges"] if edge["target"] == node_id)
+        target = next(item for item in graph["nodes"] if item["id"] == inlet["source"])
+        for edge in graph["edges"]:
+            if edge["source"] == node_id:
+                edge.update(source=inlet["source"], sourceHandle=inlet.get("sourceHandle", "out"))
+        graph["nodes"].remove(node)
+        graph["edges"].remove(inlet)
+        column = node["position"]["x"]
+        for item in graph["nodes"]:
+            if item["position"]["x"] > column:
+                item["position"]["x"] -= column - target["position"]["x"]
+    return graph
+
+
+def _template_graph(template) -> dict[str, Any]:
     if template == "docked_pose_shortlist":
         from mn_molecular_design_studio.docked_pose_shortlist import NAME
 
@@ -1768,7 +1794,7 @@ def migrate_template_graph(graph: dict[str, Any]) -> dict[str, Any]:
         return graph
 
     migrated = copy.deepcopy(graph)
-    canonical = new_graph("all_generators_boltz2")
+    canonical = _template_graph("all_generators_boltz2")
     canonical_positions = {node["data"]["kind"]: node["position"] for node in canonical["nodes"]}
     nodes_by_kind = {}
     for node in migrated.get("nodes", []):
@@ -2013,6 +2039,17 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
         if description is not None and not isinstance(description, str):
             raise ValueError("Node descriptions must be text.")
         node_data = {"kind": kind, "label": str(data.get("label") or NODE_CATALOG[kind]["label"])[:100], "params": params}
+        if data.get("interface_overrides") is not None:
+            from mn_molecular_design_studio.binder_pipeline import accepts_interface_overrides, interface_fields
+
+            overrides = data["interface_overrides"]
+            supported = interface_fields(kind)
+            if (not accepts_interface_overrides(kind) or not isinstance(overrides, dict)
+                    or set(overrides) - {"hotspots", "coldspots"}
+                    or any(not isinstance(value, str) or len(value) > 10_000
+                           or (key not in supported and value.strip()) for key, value in overrides.items())):
+                raise ValueError(f"Invalid interface overrides for {NODE_CATALOG[kind]['label']}.")
+            node_data["interface_overrides"] = {key: value.strip() for key, value in overrides.items()}
         if "enabled" in data or "retained_run_dir" in data:
             if NODE_CATALOG[kind]["category"] not in {"Design engine", "Design pipeline", "Structure prediction"}:
                 raise ValueError("Branch controls apply to generator and predictor nodes only.")

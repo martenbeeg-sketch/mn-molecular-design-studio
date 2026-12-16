@@ -26,7 +26,7 @@ const emittedTypes=(node,handle,edges,nodes,seen=new Set())=>{
   const inherited=parents.flatMap(edge=>emittedTypes(nodes.find(item=>item.id===edge.source),edge.sourceHandle||'out',edges,nodes,new Set(seen)));
   return [...new Set(inherited.length?inherited:(port?.artifact_types||[port?.type].filter(Boolean)))];
 };
-const authored=(nodes,edges,base,viewport)=>({...base,nodes:nodes.map(n=>({id:n.id,type:'studio',position:n.position,data:{kind:n.data.kind,label:n.data.label,...(n.data.description?{description:n.data.description}:{}),params:n.data.params,...Object.fromEntries(['enabled','retained_run_dir','execution','evidence_namespace'].filter(k=>k in n.data).map(k=>[k,n.data[k]]))}})),edges:edges.map(e=>({id:e.id,source:e.source,target:e.target,sourceHandle:e.sourceHandle||'out',targetHandle:e.targetHandle||'in',...(e.loop_back?{loop_back:true}:{})})),viewport});
+const authored=(nodes,edges,base,viewport)=>({...base,nodes:nodes.map(n=>({id:n.id,type:'studio',position:n.position,data:{kind:n.data.kind,label:n.data.label,...(n.data.description?{description:n.data.description}:{}),params:n.data.params,...Object.fromEntries(['enabled','retained_run_dir','execution','evidence_namespace','interface_overrides'].filter(k=>k in n.data).map(k=>[k,n.data[k]]))}})),edges:edges.map(e=>({id:e.id,source:e.source,target:e.target,sourceHandle:e.sourceHandle||'out',targetHandle:e.targetHandle||'in',...(e.loop_back?{loop_back:true}:{})})),viewport});
 const statusLabels={completed:'Complete',cached:'Reused',running:'Running',queued:'Queued',failed:'Failed',blocked:'Blocked',pending:'Pending'};
 
 function SocketList({ports, side, counts, onBranch}) {
@@ -234,7 +234,7 @@ function Editor({args}){
     if(!change||settingsApplied.current===change.id)return;
     settingsApplied.current=change.id;
     const current=state.current.nodes.find(n=>n.id===change.node_id);
-    const data=change.data||Object.fromEntries(['params','label','kind','description','execution','enabled','retained_run_dir','evidence_namespace'].filter(k=>k in change).map(k=>[k,change[k]]));
+    const data=change.data||Object.fromEntries(['params','label','kind','description','execution','enabled','retained_run_dir','evidence_namespace','interface_overrides'].filter(k=>k in change).map(k=>[k,change[k]]));
     if(!current)return;
     const updated=change.replace_data?copy(data):{...current.data,...copy(data)};
     if(JSON.stringify(current.data)===JSON.stringify(updated))return;

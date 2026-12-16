@@ -164,7 +164,7 @@ def test_generator_presets_connect_mol1_with_target_msa_and_protein_mpnn_when_ne
 
 
 @pytest.mark.parametrize("route", ROUTES, ids=lambda route: route.id)
-def test_interface_constraints_are_inserted_only_for_supported_routes(route):
+def test_interface_overrides_are_inline_only_for_supported_routes(route):
     from mn_molecular_design_studio.binder_pipeline import supported_interface_constraints
 
     arguments = {"target_input": route.target_input, "binder_format": route.format, "interface_constraints": True}
@@ -173,12 +173,27 @@ def test_interface_constraints_are_inserted_only_for_supported_routes(route):
             new_binder_pipeline(route.id, **arguments)
         return
     draft = new_binder_pipeline(route.id, **arguments)
-    target, annotation, engine = draft["nodes"][:3]
-    assert [node["data"]["kind"] for node in (target, annotation, engine)] == ["target", "binder_context", route.method]
-    assert annotation["data"]["label"] == "Interface Constraints"
-    assert [(edge["source"], edge["target"]) for edge in draft["edges"][:2]] == [
-        (target["id"], annotation["id"]), (annotation["id"], engine["id"]),
-    ]
+    target, engine = draft["nodes"][:2]
+    assert [node["data"]["kind"] for node in (target, engine)] == ["target", route.method]
+    assert engine["data"]["interface_overrides"] == {}
+    assert (draft["edges"][0]["source"], draft["edges"][0]["target"]) == (target["id"], engine["id"])
+    assert all(node["data"]["kind"] != "binder_context" for node in draft["nodes"])
+
+
+@pytest.mark.parametrize(("kind", "field"), [("bindcraft2", "coldspots"), ("boltzgen", "non_binding_residues")])
+def test_inline_clear_takes_precedence_over_a_saved_native_override(kind, field):
+    from mn_molecular_design_studio.binder_pipeline import native_interface_parameters
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    parameters = {item["name"]: item["default"] for item in NODE_CATALOG[kind]["fields"]}
+    parameters[field] = "A4"
+    overrides = {"hotspots": "A2", "coldspots": ""}
+    target = {"target_pdb": "/test/input.pdb", "target_chains": ["A"], **overrides}
+    request = node_request(kind, native_interface_parameters(kind, parameters, overrides), {"target": target}, "Inline")
+    assert request["parameters"]["hotspots"] == "A2"
+    assert request["parameters"][field] == ""
+    assert parameters[field] == "A4"
 
 
 def test_interface_editor_shows_effective_constraints_in_one_view_and_reports_overlap(monkeypatch, tmp_path):
@@ -247,12 +262,11 @@ else:
     external = next(route for route in compatible_routes("multidomain", "miniprotein") if route.id == "rfd4-external")
     selector.set_value(external).run()
     app.selectbox(key=key + "-refold").set_value("rf3").run()
-    app.checkbox(key=key + "-constraints").check().run()
-    assert any("Coldspots are unavailable" in caption.value for caption in app.caption)
+    assert any("optional interface overrides" in caption.value for caption in app.caption)
     app.checkbox(key=key + "-analysis").check().run()
     app.button(key=key + "-create-pipeline").click().run()
     assert not app.exception
-    assert json.loads(app.json[0].value) == ["target", "binder_context", "rfd4", "rf3", "ipsae", "candidate_merge", "shared_filter", "results"]
+    assert json.loads(app.json[0].value) == ["target", "rfd4", "rf3", "ipsae", "candidate_merge", "shared_filter", "results"]
     if prefix is None:
         assert app.session_state["page"] == "Pipelines"
         assert app.session_state["pipeline-pending-draft"]["project_id"] is None

@@ -201,12 +201,7 @@ def _binder_options(key, routes, *, label="Workflow variant"):
     options = {}
     supported = supported_interface_constraints(route)
     if supported:
-        options["interface_constraints"] = st.checkbox("Add interface constraints", key=key + "-constraints")
-        if options["interface_constraints"]:
-            labels = {"hotspots": "hotspots (contact)", "coldspots": "coldspots (avoid)"}
-            st.caption(f"{route.engine} applies " + " and ".join(labels[kind] for kind in supported) + ".")
-            if "coldspots" not in supported:
-                st.caption("Coldspots are unavailable for this workflow.")
+        st.caption("Set shared annotations in Target Structure. The design step has optional interface overrides.")
     elif route.id == "rfd4-idr":
         st.caption("Set sequence hotspot positions in the Target step.")
     if route.id in RFD4_MODULAR_ROUTES:
@@ -309,8 +304,7 @@ def render_design_tasks(key, open_pipeline):
                 setup_key = f"{key}-{target_input}-{engine}-{output}"
                 preset = _binder_options(setup_key, routes, label="Workflow goal")
                 graph = new_binder_pipeline(**preset)
-                optional = tuple(kind for flag, kind in (("interface_constraints", "binder_context"),
-                                                         ("soluble_mpnn", "ligandmpnn"), ("interface_analysis", "ipsae"))
+                optional = tuple(kind for flag, kind in (("soluble_mpnn", "ligandmpnn"), ("interface_analysis", "ipsae"))
                                  if preset.get(flag))
                 kinds = {node["data"]["kind"] for node in graph["nodes"]}
                 finish = (
