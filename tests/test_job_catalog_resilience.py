@@ -42,7 +42,10 @@ def test_job_path_lookup_applies_owner_and_project_access(tmp_path, monkeypatch)
     monkeypatch.setattr(job_catalog, "_SCHEMA_READY_PATH", None)
     job_catalog._upsert(root, run, refresh_artifacts=False)
 
-    assert job_catalog.path_is_within_accessible_job(artifact, access_owner_id="owner")
+    assert not job_catalog.path_is_within_accessible_job(artifact, access_owner_id="owner")
+    assert job_catalog.path_is_within_accessible_job(
+        artifact, access_owner_id="owner", accessible_project_ids=["project"]
+    )
     assert job_catalog.path_is_within_accessible_job(artifact, access_owner_id="member", accessible_project_ids=["project"])
     assert not job_catalog.path_is_within_accessible_job(artifact, access_owner_id="outsider", accessible_project_ids=["other"])
 
