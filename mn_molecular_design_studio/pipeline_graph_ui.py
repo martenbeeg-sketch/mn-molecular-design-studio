@@ -2205,8 +2205,15 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                 new_action = action.get("id") and action["id"] != st.session_state.get(prefix+"-handled-action")
                 action_type = action.get("type") if new_action else None
                 changed = dict(updated, viewport=graph.get("viewport")) != graph
+                autosave_failed = False
                 if project_id and action_type not in {"save_as", "save_template"} and (changed or failure or action_type == "save"):
-                    _save_draft(prefix, project_id, updated, submit_api, from_canvas=True)
+                    try:
+                        _save_draft(prefix, project_id, updated, submit_api, from_canvas=True)
+                    except (ValueError, RuntimeError, OSError, TypeError, KeyError):
+                        if action_type not in {"edit_node", "resources"}:
+                            raise
+                        # The draft is retained by _save_draft. Open the dialog even if saving failed.
+                        autosave_failed = True
                 st.session_state[state_key] = graph = updated
                 if new_action:
                     st.session_state[prefix+"-handled-action"] = action["id"]
@@ -2278,6 +2285,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                             st.warning("Choose a project before saving a pipeline.")
                         else:
                             st.session_state[prefix + "-save-as-open"] = True
+                if autosave_failed:
+                    st.rerun()
                 if failure and not st.session_state.get(prefix + "-save-error"):
                     st.session_state[prefix + "-save-notice"] = f"Saved {graph['name']}."
                     st.rerun()

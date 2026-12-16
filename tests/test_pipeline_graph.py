@@ -1689,6 +1689,36 @@ def _render_test_pipeline(submit):
         submit_api=submit, search_jobs=lambda **kwargs: {"items": []})
 
 
+@pytest.mark.parametrize("action", ["edit_node", "resources"])
+def test_canvas_settings_open_after_a_failed_autosave(monkeypatch, tmp_path, action):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    sent = []
+
+    def component(**props):
+        updated = copy.deepcopy(props["graph"])
+        node = next(node for node in updated["nodes"] if node["data"]["kind"] == "results")
+        node["position"]["x"] = 120
+        return {"graph": updated, "action": {"id": "open-settings", "type": action, "node_id": node["id"]}}
+
+    def fail_save(endpoint, payload):
+        sent.append(endpoint)
+        raise RuntimeError("Project storage unavailable")
+
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: component)
+    app = AppTest.from_function(_render_test_pipeline, args=(fail_save,)).run()
+
+    assert not app.exception
+    assert sent == ["/api/v1/pipelines/save"]
+    assert any("Project storage unavailable" in item.value for item in app.error)
+    if action == "edit_node":
+        assert any(button.label == "Save step" for button in app.button)
+    else:
+        assert any(button.label == "Apply pipeline settings" for button in app.button)
+
+
 def test_canvas_edits_preserve_trusted_parameters_for_every_tool_kind():
     from mn_molecular_design_studio import candidate_pipeline, pipeline_graph_ui
 

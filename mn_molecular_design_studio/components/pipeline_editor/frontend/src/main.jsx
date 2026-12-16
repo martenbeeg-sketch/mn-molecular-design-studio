@@ -617,7 +617,7 @@ function Editor({args}){
     return()=>cancelAnimationFrame(frame);
   },[panel,selection,canvasOnly,rf]);
   const openSettings=id=>openCanvasDialog({type:'edit_node',node_id:id});
-  const inspectNode=(event,node)=>{
+  const clickNode=(event,node)=>{
     if(event.target.closest('.react-flow__handle'))return;
     setHelpOpen(false);
     if(node.type==='frame'||node.type==='collapsedGroup'){
@@ -626,11 +626,12 @@ function Editor({args}){
     const id=node.id;
     setSelection(id);
     if(event.shiftKey||event.ctrlKey||event.metaKey)return;
-    if(canvasOnly&&!readOnly)openSettings(id);
-    else{
-      if(canvasOnly)setFocus(false);
-      setPanel('connections');
+    if(!readOnly && panel!=='connections'){
+      if(event.detail<2)openSettings(id);
+      return;
     }
+    if(canvasOnly)setFocus(false);
+    setPanel('connections');
   };
   const decisionKinds=visibleDecisions(args.tool_preset);
   const showDecisions=args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
@@ -730,8 +731,10 @@ function Editor({args}){
           onEdgesChange={changes=>setEdges(prev=>applyEdgeChanges(changes,prev))}
           onNodeDragStart={()=>{dragSnapshot.current=snapshot();}} onNodeDragStop={()=>{if(dragSnapshot.current){pushHistory(dragSnapshot.current);dragSnapshot.current=null;}}}
           onConnect={readOnly?undefined:onConnect} isValidConnection={compatible}
-          onNodeClick={inspectNode}
-          onNodeDoubleClick={(_,node)=>{if(!readOnly&&node.type==='studio'&&!canvasOnly)openSettings(node.id);}}
+          onNodeClick={clickNode}
+          onNodeDoubleClick={(event,node)=>{
+            if(!readOnly && panel==='connections' && node.type==='studio' && !event.target.closest('.react-flow__handle'))openSettings(node.id);
+          }}
           onPaneClick={()=>{setSelection(null);if(panel==='group'||panel==='connections')setPanel('');}}
           onEdgeDoubleClick={readOnly?undefined:(_,edge)=>disconnect(edge.id)}
           onMoveEnd={(_,v)=>{viewport.current=v;}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28}
@@ -778,7 +781,7 @@ function Editor({args}){
         <div className="panel-heading"><span>Template canvas</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div>
         <p>Select a step to view its settings and connections. Pan by dragging the background and zoom by scrolling.</p>
       </aside>}
-      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Select a step to inspect its connections. Double-click to open its input form.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
+      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Click a step to open its settings. Open Connections to inspect its inputs and outputs.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
     </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph ↗</button></footer>
     {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
       apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}
