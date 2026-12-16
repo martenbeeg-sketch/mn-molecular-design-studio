@@ -6887,6 +6887,8 @@ def _render_job_details() -> None:
         for node_id, state in (execution.get("nodes") or {}).items()
         if isinstance(state.get("output"), dict) and isinstance(state["output"].get("analysis_run"), dict)
     ]
+    md_batch_analyses = [report for report in result.get("outputs", {}).get("md_analyses", [])
+                         if report.get("pipeline_batch_id")]
     is_ipsae = analysis_tool in {"ipsae", "analysis.ipsae"} or analysis_tool.endswith(".ipsae")
     if is_bindcraft2:
         standalone_engine = "TurboCraft2" if job_type == "turbocraft2_design" else "BindCraft2"
@@ -7045,7 +7047,7 @@ def _render_job_details() -> None:
         return
 
     result_candidates = details.get("candidates") or []
-    has_dedicated_surface_results = surface_tool is not None or bool(surface_nodes and not result_candidates)
+    has_dedicated_surface_results = surface_tool is not None or bool((surface_nodes or md_batch_analyses) and not result_candidates)
     artifact_paths = _job_artifact_paths(details)
     candidates_path = run_dir / "artifacts/normalized_candidates/candidates.jsonl"
     is_generator_tool=str(job.get('tool')) in generator_input.TOOLS.values()
@@ -7114,6 +7116,26 @@ def _render_job_details() -> None:
             ], hide_index=True, use_container_width=True)
             st.caption("All inputs share this job. Per-input files are under artifacts/batch_items in Files.")
         if str(job.get("tool")) == "visual_pipeline":
+            if md_batch_analyses:
+                from mn_molecular_design_studio.md_artifacts import safe_artifact_path
+                from mn_molecular_design_studio.md_results_ui import render_md_results
+
+                st.subheader("MD batch analyses")
+                selected = st.selectbox("Completed trajectory analysis", range(len(md_batch_analyses)),
+                    format_func=lambda i: f"{i + 1}. {md_batch_analyses[i].get('label') or md_batch_analyses[i]['run_id']}",
+                    key=f"pipeline-md-batch-{run_id}")
+                analysis = md_batch_analyses[selected]
+                try:
+                    task_group = analysis.get("batch_task_group") or analysis["task_group"]
+                    analysis_id = analysis.get("batch_run_id") or analysis["run_id"]
+                    child = _inspect_current_user_job(f"{task_group}/{analysis_id}")
+                    analysis_dir = Path(child["job"]["run_dir"]).resolve()
+                    if relative := analysis.get("batch_item_relative"):
+                        analysis_dir = safe_artifact_path(analysis_dir, relative + "/result.json").parent
+                    render_md_results(st, analysis_dir, read_json(analysis_dir / "result.json"),
+                        key_prefix=f"pipeline-md-{run_id}-{analysis['run_id']}")
+                except (AutomationError, OSError, ValueError, PermissionError) as exc:
+                    st.warning(f"Could not load the completed trajectory analysis: {exc}")
             if surface_nodes:
                 snapshot = read_json(run_dir / "graph_snapshot.json")
                 node_labels = {node["id"]: node["data"].get("label", node["id"]) for node in snapshot.get("nodes", [])}

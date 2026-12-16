@@ -220,18 +220,29 @@ def select_md_result(params, *, user, project_id, key, indexed_record=None):
         return {"source_run_dir": source, "option_id": identifier, "topology_relative_path": topology}, label
 
 
+def trajectory_label(source):
+    run = Path(urlsplit(source["source_run_dir"]).path).name
+    trajectory = Path(source["option_id"].rsplit(":", 1)[-1]).name
+    return f"{run} · {trajectory}"
+
+
 def md_source_summary(params, label=None):
-    """Show the source imported into this step, using the saved reference on reopening."""
-    fields = ("source_run_dir", "option_id", "topology_relative_path")
-    if not all(params.get(field) for field in fields):
+    """Show the sources imported into this step, using saved references on reopening."""
+    from mn_molecular_design_studio.md_pipeline import source_selections
+
+    try:
+        selected = source_selections(params)
+    except ValueError as exc:
+        st.warning(str(exc))
+        return None
+    if not selected:
         st.caption("No MD result selected.")
         return None
-    run = Path(urlsplit(params["source_run_dir"]).path).name
-    trajectory = Path(params["option_id"].rsplit(":", 1)[-1]).name
-    st.markdown("**Selected MD result**")
-    st.text(label or f"{run} · {trajectory}")
-    st.caption(f"Matching topology · {Path(params['topology_relative_path']).name}")
-    return {field: params[field] for field in fields}
+    st.markdown(f"**{len(selected)} selected trajectories**" if len(selected) > 1 else "**Selected MD result**")
+    for selection in selected:
+        st.text(label if label and len(selected) == 1 else trajectory_label(selection))
+        st.caption(f"Matching topology · {Path(selection['topology_relative_path']).name}")
+    return {**selected[0], "md_selections": selected if len(selected) > 1 else []}
 
 
 def remote_ligand_hint(source, owner_id):

@@ -46,6 +46,30 @@ def _manifest():
     }]}
 
 
+def test_remote_md_batch_loads_only_the_selected_completed_analysis():
+    item = "result_input_000001"
+    prefix = f"artifacts/batch_items/{item}/"
+    paths = []
+    documents = {
+        "batch_manifest.json": {"items": [
+            {"id": "input_000001", "name": "Replica one", "status": "completed", "run_dir": prefix.rstrip("/")},
+            {"id": "input_000002", "name": "Replica two", "status": "failed",
+             "run_dir": "artifacts/batch_items/result_input_000002"},
+        ]},
+        prefix + "artifacts/md_analysis/summary.json": {"success": True, "ligand_present": False},
+    }
+
+    def fetch(_job_id, path, *_args):
+        paths.append(path)
+        return json.dumps(documents[path]) if path in documents else None
+
+    st = FakeStreamlit()
+    render_remote_md_results(st, "remote-analysis", {"tool": "md_analysis", "batch": True}, "token", fetch)
+    assert paths[:2] == ["batch_manifest.json", prefix + "artifacts/md_analysis/summary.json"]
+    assert all(path == "batch_manifest.json" or path.startswith(prefix) for path in paths)
+    assert any(name == "caption" and "Protein-only analysis" in args[0] for name, args, _ in st.calls)
+
+
 def test_remote_manifest_fetch_is_lazy_selected_and_does_not_request_trajectory_files():
     manifest = _manifest()
     summary = {

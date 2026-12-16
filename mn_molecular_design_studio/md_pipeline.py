@@ -6,6 +6,44 @@ import json
 import math
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
+
+
+SOURCE_FIELDS = ("source_run_dir", "option_id", "topology_relative_path")
+
+
+def source_selections(params):
+    """Keep the original single-source graph format and validate ordered selections."""
+    selections = params.get("md_selections", [])
+    if not isinstance(selections, list):
+        raise ValueError("MD trajectory selections must be a list.")
+    if not selections:
+        legacy = {key: params.get(key, "") for key in SOURCE_FIELDS}
+        selections = [legacy] if any(legacy.values()) else []
+    seen = set()
+    for item in selections:
+        if (not isinstance(item, dict) or set(item) != set(SOURCE_FIELDS)
+                or not all(isinstance(item[key], str) and item[key].strip() for key in SOURCE_FIELDS)):
+            raise ValueError("Choose a completed MD job, recorded segment and matching topology in Saved MD run.")
+        relative = item["topology_relative_path"]
+        if Path(relative).is_absolute() or ".." in Path(relative).parts or "://" in relative or "\\" in relative:
+            raise ValueError("Choose a topology path relative to the selected MD run.")
+        identity = tuple(item[key] for key in SOURCE_FIELDS)
+        if identity in seen:
+            raise ValueError("Each trajectory and topology pair can be selected once.")
+        seen.add(identity)
+    return selections
+
+
+def validate_source_selections(params, *, owner_id, project_id):
+    for selection in source_selections(params):
+        resolve_source(selection, owner_id=owner_id, project_id=project_id)
+
+
+def source_workstation(reference):
+    from mn_molecular_design_studio.cluster.config import identity
+
+    return urlsplit(reference).netloc if reference.startswith("cluster://") else identity()
 
 
 def recorded_ligand_resname(study):
@@ -149,12 +187,23 @@ def source_output(params, *, owner_id, project_id):
             "ligand_resname": recorded_ligand_resname(option.get("study"))}}
 
 
+def selected_source_output(params, *, owner_id, project_id):
+    outputs = [source_output(selection, owner_id=owner_id, project_id=project_id)
+               for selection in source_selections(params)]
+    if len(outputs) == 1:
+        return outputs[0]
+    return {"md_sources": outputs, "target": {}, "content_manifest": {
+        path: checksum for output in outputs for path, checksum in output["content_manifest"].items()
+    }}
+
+
 def analysis_output(child):
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json, read_json_raw
     from mn_molecular_design_studio.md_artifacts import safe_artifact_path
 
     child = Path(child).resolve()
     result = read_json(child / "result.json")
+    metadata = read_json(child / "metadata.json")
     summary = read_json_raw(child / "artifacts/md_analysis/summary.json")
     if result.get("success") is not True or summary.get("success") is not True:
         raise ValueError("MD analysis did not produce a successful numerical result.")
@@ -163,8 +212,89 @@ def analysis_output(child):
         if relative:
             paths.append(safe_artifact_path(child, relative))
     return {"run_dir": str(child), "target": {}, "analysis_run": {
-        "kind": "md_analysis", "task_group": child.parent.name, "run_id": child.name,
+        "kind": "md_analysis", "task_group": metadata.get("task_group") or child.parent.name, "run_id": child.name,
         "run_dir": str(child), "success": True, "summary_path": "artifacts/md_analysis/summary.json",
         "source_study_id": summary.get("source_study_id"), "source": summary.get("source"),
         "source_segments": summary.get("source_segments"), "metrics": summary.get("metrics") or {}},
         "content_manifest": {str(path): _digest(path) for path in paths}}
+
+
+def initialize_analysis_batches(parent, node, source, params, key, settings, make_request):
+    """Freeze exact input pairs and per-trajectory ligand hints for each scheduler job."""
+    from mn_molecular_design_studio.candidate_execution import digest
+    from mn_molecular_design_studio.cluster.config import atomic_json, identity
+
+    trajectories = source["md_sources"]
+    size = settings["batch_size"] if settings["mode"] == "sharded" else len(trajectories)
+    directory = Path(parent) / "candidate_batches" / node["id"] / key
+    directory.mkdir(parents=True, exist_ok=True)
+    batches = []
+    owner_node = identity()
+    if (settings["placement"] not in {"auto", "local", owner_node}
+            or settings.get("workstation_pool") and owner_node not in settings["workstation_pool"]):
+        raise ValueError("The workstation holding the selected MD trajectories must be allowed by Pipeline settings.")
+    for offset in range(0, len(trajectories), size):
+        selected = trajectories[offset:offset + size]
+        batch_id = f"b{offset:06d}"
+        label = f"{node['data']['label']} · {batch_id}"
+        requests = [make_request("md_analysis", params, item, label) for item in selected]
+        for request, item in zip(requests, selected):
+            request["parameters"].update(cpu_cores=settings["cpu_cores"], job_name=item["source_metadata"]["label"])
+        request = requests[0]
+        if len(requests) > 1:
+            request = {**request, "parameters": [item["parameters"] for item in requests]}
+        hashes = {path: checksum for item in selected for path, checksum in item["content_manifest"].items()}
+        manifest = {"schema_version": 1, "pipeline": str(parent), "node": node["id"], "batch_id": batch_id,
+                    "offset": offset, "unit_count": len(selected), "unit_kind": "md_trajectory",
+                    "scientific_key": key, "source_node_id": owner_node, "request": request,
+                    "input_hashes": hashes, "policy": settings}
+        manifest["sha256"] = digest(manifest)
+        path = directory / f"{batch_id}.json"
+        if not path.exists():
+            atomic_json(path, manifest)
+        elif json.loads(path.read_text()) != manifest:
+            raise ValueError("The saved MD batch inputs changed. Submit a new pipeline.")
+        batches.append({"batch_id": batch_id, "offset": offset, "unit_count": len(selected), "manifest": str(path),
+                        "manifest_sha256": manifest["sha256"], "status": "pending", "attempts": []})
+    return batches
+
+
+def collect_analysis_batch(batch, child, result):
+    """Retain one analysis receipt per successful item, including partial native batches."""
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+
+    count = batch["unit_count"]
+    child = Path(child).resolve()
+    if count == 1:
+        from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
+
+        runs = [(child, {"label": read_json(child / "input.json").get("params", {}).get("job_name")})]
+    else:
+        items = result.get("outputs", {}).get("batch_items", [])
+        if not isinstance(items, list) or len(items) != count:
+            raise ValueError("The MD batch did not report every selected trajectory.")
+        item_root = (child / "artifacts/batch_items").resolve()
+        if not item_root.is_relative_to(child):
+            raise ValueError("The MD batch artifacts are outside their Results job.")
+        runs, seen = [], set()
+        for item in items:
+            if item.get("status") != "completed":
+                continue
+            path = resolve_stored_path(item.get("run_dir"), run_dir=child, must_exist=True)
+            path = path.resolve() if path is not None else None
+            if path is None or not path.is_dir() or path.parent != item_root or path in seen:
+                raise ValueError("The MD batch reported an invalid analysis directory.")
+            seen.add(path)
+            runs.append((path, {"batch_run_id": child.name, "batch_task_group": child.parent.name,
+                                "batch_item_relative": path.relative_to(child).as_posix(), "label": item.get("name")}))
+    analyses = []
+    for path, lineage in runs:
+        report = analysis_output(path)
+        report["analysis_run"].update(lineage, pipeline_batch_id=batch["batch_id"])
+        analyses.append(report)
+    batch.update(analysis_runs=[item["analysis_run"] for item in analyses],
+                 output_hashes={path: checksum for item in analyses for path, checksum in item["content_manifest"].items()},
+                 completed_units=len(analyses))
+    if len(analyses) < count:
+        batch.update(status="partial" if analyses else "failed",
+                     error=f"{count - len(analyses)} of {count} MD analyses did not complete successfully.")

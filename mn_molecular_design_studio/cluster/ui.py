@@ -3223,6 +3223,11 @@ def render_job(reference, user, token, submit):
                 with st.expander("Pipeline steps", expanded=True):
                     render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {}},
                                           [], run_dir=Path(directory) if directory else None, user_id=user["id"])
+                md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]
+                if md_batch_analyses and row.get("node_id"):
+                    from mn_molecular_design_studio.md_remote_ui import render_remote_pipeline_md_results
+                    render_remote_pipeline_md_results(st, jid, row["node_id"], md_batch_analyses, token,
+                                                      _fetch_remote_artifact_text)
             from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
             render_campaign_context(st, data.get("distributed_campaign_context"))
             from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS

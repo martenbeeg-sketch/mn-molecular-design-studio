@@ -124,9 +124,21 @@ analysis** previews the saved backbone RMSD series when available.
 For explicitly linked continuations, the preview shows the total recorded time
 for the replica and an ordered timeline. The trajectory selector uses the file
 recorded for the selected segment, including an appended trajectory when recorded.
-Click **Use trajectory** and **Save step** to connect the selected files. Branch the
-source into multiple analysis nodes to compare explicit sampling windows or
-settings without implicitly concatenating segments.
+Click **Use trajectory** and **Save step** to connect one file pair. For a batch,
+click **Add to batch** for each trajectory, then **Use selected trajectories**
+and **Save step**. All pairs in a batch must be on the same workstation. MD
+Analysis applies its settings to each pair independently and detects the ligand
+from each topology in auto mode. Selecting two 50 ns trajectories produces two
+reports. Select an explicitly recorded appended trajectory to analyze it as one
+continuous trajectory.
+
+**Pipeline settings → Batch support in this pipeline** shows which steps use
+Studio scheduler batches and which workflows group their inputs internally.
+For MD Analysis, enable **Split compatible inputs into scheduler batches** to
+set the number of trajectories per job and the number of jobs in flight.
+**CPU cores per job** applies to both modes. With scheduler splitting disabled,
+one managed job analyzes the pairs in order on the workstation holding the
+files. Open the pipeline's Results to choose a completed trajectory analysis.
 
 The pipeline uses the ordinary scheduler, cancellation and child-job lineage.
 The CPU analysis mounts the source job read-only, checks source hashes before

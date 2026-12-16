@@ -355,16 +355,105 @@ st.session_state["values"] = render_node_form(
     assert app.checkbox(key="test-run_plip").disabled
 
 
-def _analysis_child(tmp_path, *, success=True):
-    child = tmp_path / "md-analysis" / "child"
+def _write_analysis(child, *, success=True, source_segments=None):
     _json(child / "metadata.json", {"status": "completed" if success else "failed", "task_group": "md-analysis"})
     _json(child / "result.json", {"success": success, "outputs": {}})
     summary = {"success": success, "schema_version": 1, "source_study_id": "study-a",
-        "source": {"trajectory": {"sha256": "a" * 64}}, "source_segments": [{"run_id": "production-2"}],
+        "source": {"trajectory": {"sha256": "a" * 64}},
+        "source_segments": source_segments or [{"run_id": "production-2"}],
         "metrics": {"selected_frame_count": 5}, "artifacts": {"timeseries_csv": "artifacts/md_analysis/timeseries.csv"}}
     _json(child / "artifacts/md_analysis/summary.json", summary)
     (child / "artifacts/md_analysis/timeseries.csv").write_text("time_ns,ligand_rmsd_angstrom\n0,0\n")
     return child
+
+
+def _analysis_child(tmp_path, *, success=True):
+    return _write_analysis(tmp_path / "md-analysis" / "child", success=success)
+
+
+@pytest.fixture
+def md_selections(md_source, monkeypatch):
+    from mn_molecular_design_studio import md_sources
+
+    params, _ = md_source
+    options = md_sources.discover_source_options({})
+    selections = [params]
+    for replica, ligand in enumerate(("XYZ", ""), 3):
+        run = Path(params["source_run_dir"])
+        trajectory = run / f"trajectory-{replica}.xtc"
+        trajectory.write_bytes(f"trajectory-{replica}".encode())
+        option_id = f"segment-{replica}"
+        selections.append({**params, "option_id": option_id})
+        options.append({**options[0], "option_id": option_id, "label": f"Replica {replica}",
+                        "trajectory_path": trajectory,
+                        "study": {"study_id": "study-a", "ligand_resname": ligand},
+                        "segment": {"run_id": f"production-{replica}", "replica_index": replica,
+                                    "segment_duration_ns": 50.}})
+    monkeypatch.setattr(md_sources, "discover_source_options", lambda row: options)
+    return selections
+
+
+@pytest.mark.parametrize("mode, fail_replica", [("sharded", None), ("native", 3)])
+def test_md_pipeline_batches_independent_trajectories(tmp_path, monkeypatch, md_selections, mode, fail_replica):
+    from mn_molecular_design_studio import cache_provenance, workspace
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+    from mn_molecular_design_studio.engine.workflow_engine.services import workflow_automation
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import input_batch
+
+    graph = pipeline_graph.new_graph("md_analysis")
+    graph["nodes"][0]["data"]["params"]["md_selections"] = md_selections
+    graph["candidate_execution"] = {"mode": mode, "batch_size": 2, "max_in_flight": 1,
+                                    "cpu_cores": 3, "failure_policy": "partial", "placement": "local"}
+    monkeypatch.setattr(pipeline_graph, "app_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(workspace, "mark_studio_job", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cache_provenance, "execution_identity", lambda *args: {"runtime": "test"})
+    monkeypatch.setattr(jobs, "runs_root", lambda: tmp_path / "runs")
+    parent = tmp_path / "runs" / "campaign" / "parent"
+    _json(parent / "metadata.json", {"status": "queued", "job_type": "visual_pipeline"})
+    _json(parent / "input.json", {})
+    monkeypatch.setattr(runner, "create_job", lambda *args, **kwargs: SimpleNamespace(run_dir=parent))
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+
+    def fake_analysis(cpu_cores, source_segments, **parameters):
+        job = jobs.create_job("md-analysis", "md_analysis", "md_analysis", {})
+        replica = source_segments[0]["replica_index"]
+        return _write_analysis(job.run_dir, success=replica != fail_replica, source_segments=source_segments)
+
+    requests = []
+
+    def submit(request, *_args, **kwargs):
+        requests.append(copy.deepcopy(request))
+        assert kwargs["gpu_device"] == "none"
+        assert request["resources"]["cpu_cores"] == 3
+        spec = workflow_automation.WORKFLOWS[request["workflow"]]
+        parameters, _, cpu, _ = workflow_automation._prepare_selection(spec, request, parent / "requests/md.json")
+        if isinstance(parameters, list):
+            with monkeypatch.context() as worker:
+                worker.setattr(workflow_automation, "_get_function", lambda spec: fake_analysis)
+                return input_batch.run_input_batch(request["workflow"], parameters, cpu_cores=cpu)
+        return fake_analysis(**parameters)
+
+    monkeypatch.setattr(runner, "_submit", submit)
+    run = runner.run_graph_pipeline(graph, "MD batch test", "owner", "project", reuse_completed=False)
+    result = json.loads((run / "result.json").read_text())
+    state = json.loads((run / "graph_execution.json").read_text())
+    groups = [req["parameters"] if isinstance(req["parameters"], list) else [req["parameters"]]
+              for req in requests]
+    assert [len(group) for group in groups] == ([2, 1] if mode == "sharded" else [3])
+    inputs = [item for group in groups for item in group]
+    assert [item.get("ligand_resname_hint") for item in inputs] == ["DRG", "XYZ", None]
+    assert [Path(item["trajectory_path"]).name for item in inputs] == [
+        "trajectory.xtc", "trajectory-3.xtc", "trajectory-4.xtc"]
+    assert all(Path(item["topology_path"]).name == "system.pdb" and len(item["source_segments"]) == 1
+               for item in inputs)
+    outputs = result["outputs"]["md_analyses"]
+    assert [item["source_segments"][0]["replica_index"] for item in outputs] == (
+        [2, 3, 4] if fail_replica is None else [2, 4])
+    nested = jobs.read_json(run / "result.json")["outputs"]["md_analyses"][0]
+    assert nested["batch_item_relative"].startswith("artifacts/batch_items/")
+    assert state["nodes"]["md_analysis"]["status"] == ("completed" if fail_replica is None else "partial")
+    assert state["nodes"]["results"]["status"] == "completed"
+    assert result["metrics"]["md_analysis_count"] == len(outputs)
 
 
 def test_md_analysis_cache_requires_all_numerical_outputs_and_exact_hashes(tmp_path):
@@ -529,11 +618,18 @@ st.json(values)
     }
 
 
-def test_md_results_popup_returns_selection_to_step_before_saving(md_source, monkeypatch):
+@pytest.mark.parametrize("batch", [False, True])
+def test_md_results_popup_returns_selection_to_step_before_saving(md_selections, monkeypatch, batch):
+    import streamlit as st
     from mn_molecular_design_studio import md_source_ui
 
-    params, _ = md_source
-    monkeypatch.setattr(md_source_ui, "select_md_result", lambda *args, **kwargs: (params, "Imported MD replica"))
+    params = md_selections[0]
+
+    def select(*args, **kwargs):
+        index = st.selectbox("Replica to import", range(len(md_selections)), key="test-md-replica")
+        return md_selections[index], "Imported MD replica"
+
+    monkeypatch.setattr(md_source_ui, "select_md_result", select)
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import new_graph
@@ -558,13 +654,28 @@ _show_node_editor("test", owner_id="owner", project_id="project", submit_api=lam
     assert button("Save step").proto.disabled
 
     button("Import from My Results").click().run()
-    button("Use trajectory").click().run()
+    if batch:
+        button("Add to batch").click().run()
+        assert button("Add to batch").disabled
+        app.selectbox(key="test-md-replica").set_value(1).run()
+        button("Add to batch").click().run()
+        assert button("Use selected trajectories (2)")
+        button("Remove").click().run()
+        app.selectbox(key="test-md-replica").set_value(0).run()
+        button("Add to batch").click().run()
+        button("Use selected trajectories (2)").click().run()
+        expected = [md_selections[1], md_selections[0]]
+        assert any("2 selected trajectories" in line.value for line in app.markdown)
+    else:
+        button("Use trajectory").click().run()
+        expected = []
+        assert any(line.value == "Imported MD replica" for line in app.text)
     assert not app.exception
-    assert any(line.value == "Imported MD replica" for line in app.text)
     assert not app.session_state["test-graph"]["nodes"][0]["data"]["params"]["source_run_dir"]
     button("Save step").click().run()
     assert not app.exception
-    assert app.session_state["test-graph"]["nodes"][0]["data"]["params"] == params
+    assert app.session_state["test-graph"]["nodes"][0]["data"]["params"] == {
+        **(expected[0] if expected else params), "md_selections": expected}
     assert app.session_state["test-graph"]["nodes"][0]["data"]["label"] == "My MD input"
 
 

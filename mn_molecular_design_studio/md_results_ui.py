@@ -958,6 +958,40 @@ def _render_legacy_result(st, run_root: Path | None, result: dict[str, Any], *, 
         st.info("No MD analysis or endpoint values are available in this result.")
 
 
+def render_md_batch_results(st, items, *, run_root=None, json_loader=None, text_loader=None, key_prefix):
+    """Open one completed report from a managed trajectory batch."""
+    completed = [item for item in _rows(items) if item.get("status") == "completed"]
+    if not completed:
+        st.info("No trajectory analyses have completed in this batch.")
+        return
+    index = st.selectbox("Completed trajectory analysis", range(len(completed)),
+        format_func=lambda i: f"{i + 1}. {completed[i].get('name') or completed[i].get('id')}",
+        key=f"{key_prefix}-batch-item")
+    item = completed[index]
+    try:
+        name = PurePosixPath(str(item.get("run_dir") or "")).name
+        if not item.get("id") or not name.endswith("_" + item["id"]):
+            raise ValueError("The batch report has an invalid artifact path.")
+        prefix = f"artifacts/batch_items/{name}/"
+        summary_path = "artifacts/md_analysis/summary.json"
+        if json_loader is None:
+            root = safe_artifact_path(run_root, prefix + "result.json").parent
+            summary = read_json_artifact(root, summary_path)
+            load_text = None
+        else:
+            root = None
+            summary = json_loader(prefix + summary_path, "MD analysis summary")
+            def load_text(path, label):
+                return text_loader(prefix + PurePosixPath(*safe_relative_parts(path)).as_posix(), label)
+        if summary:
+            _render_md_analysis_summary(st, summary, run_root=root, text_loader=load_text,
+                                        key_prefix=f"{key_prefix}-{index}")
+        else:
+            st.info("The selected trajectory analysis is still loading.")
+    except (OSError, ValueError) as exc:
+        st.warning(f"Could not load the completed trajectory analysis: {exc}")
+
+
 def render_md_results(
     st,
     run_dir: str | Path | None = None,
@@ -974,6 +1008,11 @@ def render_md_results(
     """Render one selected MD study or the direct legacy MD result payload."""
     try:
         root = resolve_run_root(run_dir) if run_dir is not None else Path(".").resolve()
+        batch_items = (result or {}).get("outputs", {}).get("batch_items")
+        if isinstance(batch_items, list):
+            render_md_batch_results(st, batch_items, run_root=root, json_loader=json_loader, text_loader=text_loader,
+                                    key_prefix=key_prefix or f"md-results-{root.name}")
+            return
         if run_dir is not None and json_loader is None and (root / OPENGBSA_SUMMARY_PATH).is_file():
             summary = read_json_artifact(root, OPENGBSA_SUMMARY_PATH)
             render_opengbsa_interaction_view(st, summary, run_root=root, text_loader=text_loader,

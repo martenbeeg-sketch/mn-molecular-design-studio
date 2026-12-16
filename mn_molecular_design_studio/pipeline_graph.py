@@ -221,10 +221,11 @@ NODE_CATALOG = {
         field("scannet_mode", "ScanNet prediction mode", "interface", kind="select", options=["interface", "epitope", "idp"]),
         field("scannet_use_msa", "Use MSA with ScanNet", False, kind="boolean"),
         field("masif_chain_id", "MaSIF-seed chain", "", kind="text")]),
-    "md_source": _spec("md_source", "Saved MD run", "Input", "Choose a production segment from MD Results. Studio uses its matching topology on the workstation that holds the files.", output="md_trajectory", formats=(), fields=[
+    "md_source": _spec("md_source", "Saved MD run", "Input", "Choose production trajectories from MD Results. Each trajectory uses its matching topology on the workstation that holds the files.", output="md_trajectory", formats=(), fields=[
         field("source_run_dir", "Source MD job", "", kind="text", section="basic"),
         field("option_id", "Recorded production segment", "", kind="text", section="basic"),
-        field("topology_relative_path", "Matching topology", "", kind="text", section="basic")]),
+        field("topology_relative_path", "Matching topology", "", kind="text", section="basic"),
+        field("md_selections", "Selected trajectories", [], kind="json", section="basic")]),
     "md_analysis": _spec("md_analysis", "MD Analysis", "Analysis", "Run streamed protein-aligned RMSD, protein/ligand RMSF, radius of gyration and classified ligand interactions. Outputs remain attached to the exact source study, trajectory and sampling window.", accepts=["md_trajectory"], output="md_analysis", workflow="ligand.md.analysis", formats=(), fields=[
         field("ligand_selection", "Ligand atom selection (MDTraj)", "", kind="text", section="basic"),
         field("protein_selection", "Protein atom selection (MDTraj)", "protein", kind="text", section="basic"),
@@ -1983,6 +1984,10 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
                 type(value) is type(option) and value == option for option in f["options"]
             ):
                 raise ValueError(f"Unsupported {f['label']}.")
+        if kind == "md_source" and params["md_selections"]:
+            from mn_molecular_design_studio.md_pipeline import source_selections
+
+            params.update(source_selections(params)[0])
         if kind == "molecule_source":
             from mn_molecular_design_studio.grouped_dataset_inputs import normalize
             if selection := normalize(params.pop("grouped_inputs", {})):
@@ -2730,12 +2735,22 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if not ligand or (require_files and (path is None or not path.is_file())):
                 raise PipelineInputError(node_id, "Choose an available ligand SDF file.")
         if require_inputs and kind == "md_source":
-            params = node["data"]["params"]
-            if not all(params.get(key) for key in ("source_run_dir", "option_id", "topology_relative_path")):
+            from mn_molecular_design_studio.md_pipeline import source_selections, source_workstation
+
+            selections = source_selections(node["data"]["params"])
+            if not selections:
                 raise PipelineInputError(node_id, "Choose a completed MD job, recorded segment and matching topology in Saved MD run.")
-            relative = params["topology_relative_path"]
-            if Path(relative).is_absolute() or ".." in Path(relative).parts or "://" in relative or "\\" in relative:
-                raise PipelineInputError(node_id, "Choose a topology path relative to the selected MD run.")
+            if len(selections) > 1:
+                # Remote-only preflight cannot reinterpret portable inputs on
+                # the requesting workstation. The cluster assigns the graph to
+                # the named owner before its local file verification.
+                named = {source_workstation(item["source_run_dir"]) for item in selections if
+                         require_files or item["source_run_dir"].startswith("cluster://")}
+                if len(named) > 1:
+                    raise PipelineInputError(node_id, "Choose trajectories on one workstation for this pipeline.")
+                if any(nodes[edge["target"]]["data"]["kind"] not in {"md_analysis", "results"}
+                       and nodes[edge["target"]]["data"].get("enabled", True) for edge in outgoing_edges[node_id]):
+                    raise PipelineInputError(node_id, "Connect multiple trajectories to MD Analysis or Results. Other MD steps require one trajectory.")
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
             amber_preparation = None

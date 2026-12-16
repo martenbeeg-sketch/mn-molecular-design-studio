@@ -296,7 +296,7 @@ def _topology_residue_names(path, modified_ns, size):
     return all_names, sorted(candidates)
 
 
-def render_md_analysis_options(initial, *, key, ligand_hint="", topology_path=None):
+def render_md_analysis_options(initial, *, key, ligand_hint="", topology_path=None, pipeline_batch=False):
     """Return editable MD settings and the validated workflow parameters."""
     from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
 
@@ -359,8 +359,10 @@ def render_md_analysis_options(initial, *, key, ligand_hint="", topology_path=No
         columns = st.columns(2)
         chunk = columns[0].number_input("Frames per chunk", min_value=1, max_value=10000,
                                         value=initial.get("chunk_size", 100), step=10, key=key + "-chunk_size")
-        cores = columns[1].number_input("CPU worker limit (0 uses Studio settings)", min_value=0, max_value=256,
-                                         value=initial.get("cpu_cores", 0), step=1, key=key + "-cpu_cores")
+        cores = 0 if pipeline_batch else columns[1].number_input(
+            "CPU worker limit (0 uses Studio settings)", min_value=0, max_value=256,
+            value=initial.get("cpu_cores", 0), step=1, key=key + "-cpu_cores",
+        )
         interval = columns[0].text_input("DCD frame interval (ps)", value=initial.get("dcd_frame_interval_ps", ""),
                                          key=key + "-dcd_frame_interval_ps")
         first = columns[1].text_input("DCD first frame time (ps)", value=initial.get("dcd_first_time_ps", ""),

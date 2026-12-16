@@ -2022,23 +2022,37 @@ _show_pipeline_campaign(prefix, None, lambda *args: {})
     assert not app.exception
 
 
-def test_canvas_step_execution_override_is_stored_with_the_node():
+def test_pipeline_settings_store_step_execution_override_and_node_reports_it():
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_string('''
 import streamlit as st
-from mn_molecular_design_studio.pipeline_graph import new_graph, validate_graph
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_graph_ui import _show_pipeline_resources
 from mn_molecular_design_studio.pipeline_node_ui import _render_step_execution
-graph = validate_graph(new_graph("cofold_protein_protein"))["graph"]
+prefix = "test"
+if prefix + "-graph" not in st.session_state:
+    st.session_state[prefix + "-graph"] = new_graph("cofold_protein_protein")
+    st.session_state[prefix + "-resources-open"] = True
+_show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
+graph = st.session_state[prefix + "-graph"]
 node = next(item for item in graph["nodes"] if item["data"]["kind"] == "boltz2")
-updates, ready = _render_step_execution(node, graph, "step-test")
-st.session_state["execution-updates"] = updates
+if not st.session_state[prefix + "-resources-open"]:
+    _render_step_execution(node, graph, "step-test")
 ''').run()
     assert not app.exception
-    app.checkbox(key="step-test-execution-override").set_value(True).run()
+    graph_data = app.session_state["test-graph"]
+    prefix = f"test-{graph_data['id']}"
+    node_id = next(item["id"] for item in graph_data["nodes"] if item["data"]["kind"] == "boltz2")
+    app.selectbox(key=prefix + "-scheduled-step").set_value(node_id).run()
+    app.checkbox(key=f"{prefix}-{node_id}-execution-override").set_value(True).run()
+    app.checkbox(key=f"{prefix}-{node_id}-execution-sharded").set_value(True).run()
+    app.number_input(key=f"{prefix}-{node_id}-execution-batch-size").set_value(7).run()
+    app.button(key=prefix + "-resources-apply").click().run()
     assert not app.exception
-    update = app.session_state["execution-updates"]
-    assert update["execution"]["mode"] == "native"
-    assert update["execution"]["placement"] == "local"
+    saved = next(item["data"]["execution"] for item in app.session_state["test-graph"]["nodes"] if item["id"] == node_id)
+    assert saved["mode"] == "sharded"
+    assert saved["placement"] == "local"
+    assert any("7 inputs per scheduler batch" in item.value for item in app.caption)
 
 
 @pytest.mark.parametrize('failure_policy', ['all', 'partial'])

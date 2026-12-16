@@ -729,21 +729,43 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
     def close_md_import():
         editor.pop("md_import_open", None)
         editor.pop("md_record", None)
+        editor.pop("md_batch_selection", None)
 
     if selected["data"]["kind"] == "md_source" and editor.get("md_import_open"):
-        from mn_molecular_design_studio.md_source_ui import select_md_result
+        from mn_molecular_design_studio.md_pipeline import source_selections, source_workstation
+        from mn_molecular_design_studio.md_source_ui import select_md_result, trajectory_label
 
         @st.dialog("MD Results", width="large", on_dismiss=close_md_import)
         def md_import_dialog():
+            if "md_batch_selection" not in editor:
+                try:
+                    editor["md_batch_selection"] = list(source_selections(editor["params"]))
+                except ValueError:
+                    editor["md_batch_selection"] = []
+            choices = editor["md_batch_selection"]
             result = select_md_result(editor["params"], user=database_user, project_id=project_id,
                                       key=key + "-md-results", indexed_record=editor.get("md_record"))
-            back, confirm = st.columns(2)
+            if choices:
+                with st.expander(f"Selected trajectories ({len(choices)})", expanded=len(choices) <= 5):
+                    for index, selection in enumerate(choices):
+                        caption, remove = st.columns([4, 1])
+                        caption.text(trajectory_label(selection))
+                        remove.button("Remove", key=f"{key}-md-remove-{index}", on_click=choices.remove, args=(selection,))
+            back, add, confirm = st.columns(3)
             if back.button("Back to step", key=key + "-md-back"):
                 close_md_import()
                 st.rerun(scope="app")
-            if confirm.button("Use trajectory", type="primary", key=key + "-md-import", disabled=result is None):
-                source, editor["md_source_label"] = result
-                editor["params"].update(source)
+            add_allowed = bool(result and result[0] not in choices)
+            if add_allowed and choices and source_workstation(result[0]["source_run_dir"]) != source_workstation(choices[0]["source_run_dir"]):
+                add_allowed = False
+                st.caption("A batch uses trajectories on the same workstation.")
+            add.button("Add to batch", key=key + "-md-add", disabled=not add_allowed,
+                       on_click=choices.append if add_allowed else None, args=(result[0],) if add_allowed else None)
+            label = f"Use selected trajectories ({len(choices)})" if choices else "Use trajectory"
+            if confirm.button(label, type="primary", key=key + "-md-import", disabled=not choices and result is None):
+                selections = choices or [result[0]]
+                editor["md_source_label"] = result[1] if result and selections == [result[0]] else None
+                editor["params"].update(selections[0], md_selections=selections if len(selections) > 1 else [])
                 close_md_import()
                 st.rerun(scope="app")
 
@@ -1140,11 +1162,32 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         resource_key = prefix + "-" + graph["id"]
         from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
         automatic_settings(settings)
-        st.caption("Studio assigns work automatically. Configure batching and resources here or override them on a step.")
+        st.caption("Set scheduler batching and resources for compatible steps in this pipeline.")
+        batch_steps = []
+        scheduler_steps = {}
+        has_md_analysis = False
+        for node in graph["nodes"]:
+            data = node["data"]
+            if not data.get("enabled", True):
+                continue
+            kind = data["kind"]
+            unit = candidate_execution.batch_input_kind(kind)
+            if unit:
+                scope = "Step override" if unit != "trajectory" and data.get("execution") else "Pipeline settings"
+                batch_steps.append({"Step": data["label"], "Batching": f"{scope} · {unit} inputs"})
+                if unit == "trajectory":
+                    has_md_analysis = True
+                else:
+                    scheduler_steps[node["id"]] = node
+            elif kind.startswith("tile_docking_") or kind == "active_docking":
+                batch_steps.append({"Step": data["label"], "Batching": "Docking workflow · compound inputs"})
+        if batch_steps:
+            with st.expander("Batch support in this pipeline"):
+                st.dataframe(batch_steps, hide_index=True, width="stretch")
         sharded = st.checkbox(
-            "Distribute compatible candidate batches",
+            "Split compatible inputs into scheduler batches",
             value=settings["mode"] == "sharded", key=resource_key + "-resources-sharded",
-            help="Splits independent candidates into scheduler jobs. Engine-native batch size and design counts remain in each tool's settings.",
+            help="For MD Analysis, independent trajectories run on the workstation holding their files. Candidate adapters use the same scheduler controls.",
         )
         left, middle, right = st.columns(3)
         settings["gpu_device"] = left.text_input(
@@ -1169,7 +1212,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
             )
             columns = st.columns(4)
             settings["batch_size"] = int(columns[0].number_input(
-                "Candidates per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
+                "Inputs per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
             ))
             settings["max_in_flight"] = int(columns[1].number_input(
                 "Batches in flight", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
@@ -1184,10 +1227,6 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
             settings["incremental_cpu"] = st.checkbox(
                 "Process completed batches while prediction continues (CPU)", value=settings["incremental_cpu"], key=resource_key + "-resources-incremental",
             )
-            settings["failure_policy"] = "partial" if st.checkbox(
-                "Allow explicit partial candidate pools and missing branches", value=settings["failure_policy"] == "partial",
-                key=resource_key + "-resources-partial",
-            ) else "all"
             from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
             st.caption("Dispatch time limits apply to each partitioned step. Shared campaign objectives can set limits across selected design branches.")
             limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
@@ -1199,8 +1238,26 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         else:
             settings["mode"] = "native"
             settings.pop("one_batch_per_workstation", None)
+            settings.pop("workstation_pool", None)
             settings.pop("max_runtime_seconds", None)
             settings.pop("deadline_at", None)
+        if sharded or has_md_analysis:
+            settings["failure_policy"] = "partial" if st.checkbox(
+                "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
+                key=resource_key + "-resources-partial",
+            ) else "all"
+        if scheduler_steps:
+            from mn_molecular_design_studio.pipeline_node_ui import render_step_scheduling
+
+            selected = st.selectbox("Customize scheduling for a step", list(scheduler_steps), index=None,
+                format_func=lambda node_id: scheduler_steps[node_id]["data"]["label"],
+                placeholder="Choose a step", key=resource_key + "-scheduled-step")
+            if selected and resources_ready:
+                graph["candidate_execution"] = candidate_execution.policy(settings)
+                step = scheduler_steps[selected]
+                updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}")
+                if updates:
+                    step["data"].update(updates)
 
         apply_col, cancel_col = st.columns(2)
         if cancel_col.button("Cancel", key=resource_key + "-resources-cancel", width="stretch"):
@@ -2492,7 +2549,7 @@ def _render_pipeline_run_progress(run_dir, snapshot):
     if batch_rows:
         completed = sum(b['Completed inputs'] for b in batch_rows)
         total = sum(b['Total inputs'] for b in batch_rows)
-        st.progress(completed / total if total else 0, text=f'{completed}/{total} candidate-stage inputs completed')
+        st.progress(completed / total if total else 0, text=f'{completed}/{total} batch inputs completed')
         st.dataframe(batch_rows, hide_index=True, width="stretch")
     if execution.get("nodes"):
         st.dataframe([{"Step": next((n["data"]["label"] for n in snapshot.get("nodes", []) if n["id"]==nid),nid), "Status": state.get("status"), "Job":state.get("job_code", ""), "Candidates":state.get("candidate_count"),

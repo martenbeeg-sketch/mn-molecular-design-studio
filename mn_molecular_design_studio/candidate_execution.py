@@ -136,6 +136,8 @@ def workstation_batch_plan(settings, count):
 
 
 def supports(kind, source):
+    if kind == "md_analysis":
+        return bool(source.get("md_sources"))
     if kind in COMPOUND_ASSESSMENT_KINDS:
         return True
     if source.get("run_sources"):
@@ -150,6 +152,21 @@ def supports(kind, source):
     return ((bool(source.get('candidates_jsonl')) and
              (kind in COLLECTION_KINDS or kind in OPTIMIZED_PREDICTION_NODE_ENGINES or kind in INVERSE_ENGINES or workflow in WORKFLOWS))
             or generator.get('generator_only', False))
+
+
+def batch_input_kind(kind):
+    """Input unit of a pipeline-managed batch, before the actual inputs are known."""
+    from mn_molecular_design_studio.quality_tools import TOOLS
+
+    if TOOLS.get(kind, {}).get("cohort"):
+        return None
+    if kind == "md_analysis":
+        return "trajectory"
+    if kind in COMPOUND_ASSESSMENT_KINDS:
+        return "compound"
+    if kind in BIOEMU2_NODES:
+        return "saved result"
+    return "candidate" if supports(kind, {"candidates_jsonl": "preview"}) else None
 
 
 def dispatch_limits(kind, settings):
@@ -233,6 +250,10 @@ def data_hashes(value, *, records=(), digest_file=None):
 
 def initialize(parent, node, source, params, key, settings, *, make_source, make_request, read_rows):
     """Freeze ordered units and complete effective requests before submitting any work."""
+    if node["data"]["kind"] == "md_analysis" and source.get("md_sources"):
+        from mn_molecular_design_studio.md_pipeline import initialize_analysis_batches
+
+        return initialize_analysis_batches(parent, node, source, params, key, settings, make_request)
     if source.get("run_sources"):
         from mn_molecular_design_studio.run_graph import initialize_batches
         return initialize_batches(parent, node, source, params, key, settings)
@@ -540,6 +561,7 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import submission_tags
     allow_development = bool(read_json(Path(parent) / 'metadata.json').get('studio_development_mode'))
     kind = node['data']['kind']
+    collects_md = kind == "md_analysis" and bool(source.get("md_sources"))
     collects_ensembles = kind in BIOEMU2_NODES and bool(source.get('run_sources'))
     ensemble_workflow = "simulation.bioemu2_cuda" if kind == "tile_bioemu2_cuda" else "simulation.bioemu2"
     if 'batches' not in current:
@@ -646,6 +668,10 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
                                  if path.is_file() and path.resolve().is_relative_to(child.resolve())]
                     collect_ensemble(batch, result, child / "result.json", artifacts, f"{child.parent.name}/{child.name}",
                                      workflow=ensemble_workflow)
+                elif collects_md:
+                    from mn_molecular_design_studio.md_pipeline import collect_analysis_batch
+
+                    collect_analysis_batch(batch, child, result)
                 else:
                     from mn_molecular_design_studio.cluster.capabilities import gpu_details
                     attempt['hardware'] = gpu_details()
@@ -662,6 +688,16 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             if status in {'failed', 'lost', 'cancelled'}:
                 attempt.update(status=status, finished_at=utc_now(),
                                error=metadata.get('error') or metadata.get('scheduler_error') or 'Worker did not complete successfully.')
+                if collects_md:
+                    if status != 'cancelled' and len(batch['attempts']) <= settings['retries']:
+                        batch.pop('job_run_dir', None)
+                        batch['status'] = 'retrying'
+                    else:
+                        batch['error'] = attempt['error']
+                    # The next tick submits a failed MD batch under a new
+                    # attempt key. Successful or partially completed batches
+                    # keep their existing reports.
+                    continue
                 # Retain completed native outputs from an interrupted/failed
                 # collection job. Never sample completed members again merely
                 # because another member failed. Missing members remain explicit.
@@ -741,7 +777,7 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
                 persist()
                 continue
             active = sum(b['status'] not in TERMINAL | {'pending', 'retrying'} for b in batches)
-            if active >= settings['max_in_flight']:
+            if active >= (1 if collects_md and settings["mode"] == "native" else settings["max_in_flight"]):
                 continue
             manifest = read_manifest(batch)
             remote_dispatch = False
@@ -780,7 +816,7 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows
             cpu_redock = (request["workflow"] == "ligand.docking.redock_assess"
                           and request["parameters"]["engine"] == "rosetta_ligand")
-            if cpu_redock or (request['workflow'].startswith('analysis.') and not quality_workflows.get(request['workflow'], {}).get('gpu', False)):
+            if collects_md or cpu_redock or (request['workflow'].startswith('analysis.') and not quality_workflows.get(request['workflow'], {}).get('gpu', False)):
                 selected_gpu = 'none'
                 request['resources']['min_vram_gb'] = 0
             if str(selected_gpu) == 'all':
@@ -835,7 +871,16 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
     if any(b['status'] not in TERMINAL for b in batches):
         return None
     failures = [b['batch_id'] for b in batches if b['status'] != 'completed' and not b.get('objective_stop')]
-    if collects_ensembles:
+    if collects_md:
+        analyses, checksums = [], {}
+        for batch in batches:
+            if batch.get("analysis_runs"):
+                if not output_valid(batch):
+                    raise ValueError("The saved MD analysis outputs failed checksum verification.")
+                analyses.extend(batch["analysis_runs"])
+                checksums.update(batch["output_hashes"])
+        output = {"analysis_runs": analyses, "content_manifest": checksums, "candidate_count": 0}
+    elif collects_ensembles:
         tile_runs = []
         for batch in batches:
             if batch.get("tile_run"):
@@ -862,8 +907,8 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
                       source_run_id=batches[0].get('source_run_id'))
     current['partial'] = bool(failures)
     if failures:
-        current['error'] = 'Unsuccessful candidate batches: ' + ', '.join(failures)
-    has_results = bool(output['candidate_count'] or output.get('tile_runs'))
+        current['error'] = ('Unsuccessful MD batches: ' if collects_md else 'Unsuccessful candidate batches: ') + ', '.join(failures)
+    has_results = bool(output['candidate_count'] or output.get('tile_runs') or output.get('analysis_runs'))
     return output, ('partial' if has_results and settings['failure_policy'] == 'partial' else 'failed') if failures else 'completed'
 
 

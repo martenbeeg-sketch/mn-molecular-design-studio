@@ -160,9 +160,8 @@ def _connected_inputs(graph, node_id):
 
 
 def _render_step_execution(node, graph, key):
-    """Configure execution where the user configures the corresponding canvas step."""
+    """Render branch controls and describe the scheduling policy applied to the step."""
     from mn_molecular_design_studio import candidate_execution
-    from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
     from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
 
     data = node.get("data", {})
@@ -179,14 +178,41 @@ def _render_step_execution(node, graph, key):
             help="Explicit read-only evidence reuse. Source settings and hashes remain recorded.",
         )
 
+    batch_input = candidate_execution.batch_input_kind(kind)
+    if batch_input and batch_input != "trajectory":
+        settings = candidate_execution.node_policy(graph, data)
+        if settings["mode"] == "sharded":
+            st.caption(f"Pipeline settings · {settings['batch_size']} inputs per scheduler batch · "
+                       f"{settings['max_in_flight']} batches in flight.")
+            if settings.get("one_batch_per_workstation"):
+                st.caption("Runs one batch at a time per workstation.")
+        else:
+            st.caption("Pipeline settings · This step uses its native workflow. Enable scheduler batches in Pipeline settings.")
+        return updates, True
+
     eligible = (
         category in {"Design engine", "Design pipeline", "Structure prediction", "Sequence design", "Analysis"}
         and not quality_tools.get(kind, {}).get("cohort")
     )
     if not eligible:
+        if kind.startswith("tile_docking_") or kind == "active_docking":
+            st.caption("Docking batches use the connected compound set. This workflow manages its own docking batches.")
         return updates, True
 
+    scheduling, execution_ready = render_step_scheduling(node, graph, key)
+    return {**updates, **scheduling}, execution_ready
+
+
+def render_step_scheduling(node, graph, key):
+    """Edit a specific step's scheduler settings via the Pipeline settings dialog."""
+    from mn_molecular_design_studio import candidate_execution
+    from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
+
+    data = node["data"]
+    kind = data["kind"]
+    category = NODE_CATALOG[kind]["category"]
     inherited = candidate_execution.node_policy(graph, data)
+    updates = {}
     execution_ready = True
     with st.expander("Execution & resources", expanded=False):
         override = st.checkbox(
@@ -196,14 +222,14 @@ def _render_step_execution(node, graph, key):
         )
         if not override:
             updates["execution"] = None
-            if inherited["mode"] == "sharded" and candidate_execution.supports(kind, {"candidates_jsonl": "preview"}):
-                st.caption(f"Inherited · {inherited['batch_size']} candidates per batch · {inherited['max_in_flight']} batches in flight.")
+            if inherited["mode"] == "sharded" and candidate_execution.batch_input_kind(kind) not in {None, "trajectory"}:
+                st.caption(f"Inherited · {inherited['batch_size']} inputs per batch · {inherited['max_in_flight']} batches in flight.")
                 if inherited.get("one_batch_per_workstation"):
                     st.caption("Runs one batch at a time per workstation.")
             return updates, True
 
         policy = dict(inherited)
-        partitionable = candidate_execution.supports(kind, {"candidates_jsonl": "preview"})
+        partitionable = candidate_execution.batch_input_kind(kind) not in {None, "trajectory"}
         native_generator = bool(
             graph.get("workflow_mode")
             and category in {"Design engine", "Design pipeline"}
@@ -211,7 +237,7 @@ def _render_step_execution(node, graph, key):
         distribute = False
         if partitionable or native_generator:
             distribute = st.checkbox(
-                "Partition this step into candidate batches",
+                "Partition this step into scheduler batches",
                 value=partitionable and policy["mode"] == "sharded",
                 disabled=not partitionable,
                 key=key + "-execution-sharded",
@@ -226,7 +252,7 @@ def _render_step_execution(node, graph, key):
                 )
                 left, right = st.columns(2)
                 policy["batch_size"] = int(left.number_input(
-                    "Candidates per scheduler batch", min_value=1, max_value=10000,
+                    "Inputs per scheduler batch", min_value=1, max_value=10000,
                     value=policy["batch_size"], key=key + "-execution-batch-size",
                 ))
                 policy["max_in_flight"] = int(right.number_input(
@@ -1707,14 +1733,33 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             ready = _render_filter_options(values, spec, graph, node["id"], observed_candidates, key=key)
         elif kind == "md_analysis":
             from mn_molecular_design_studio.md_analysis_ui import render_md_analysis_options
-            from mn_molecular_design_studio.md_pipeline import recorded_ligand_resname, resolve_source
+            from mn_molecular_design_studio.md_pipeline import recorded_ligand_resname, resolve_source, source_selections
 
             _render_connection_card(node, graph)
             parents, _ = _connected_inputs(graph, node["id"])
             source = next((parent["data"]["params"] for parent in parents if parent["data"]["kind"] == "md_source"), {})
+            try:
+                selections = source_selections(source)
+            except ValueError:
+                selections = []
+            md_batch = len(selections) > 1
             ligand_hint = ""
             topology = None
-            if project_id and all(source.get(key) for key in ("source_run_dir", "option_id", "topology_relative_path")):
+            if md_batch:
+                from mn_molecular_design_studio.batching import batch_plan
+                from mn_molecular_design_studio.candidate_execution import node_policy
+
+                policy = node_policy(graph, {"kind": "md_analysis"})
+                size = policy["batch_size"] if policy["mode"] == "sharded" else len(selections)
+                plan = batch_plan(len(selections), size)
+                limit = policy["max_in_flight"] if policy["mode"] == "sharded" and not policy.get("one_batch_per_workstation") else 1
+                st.markdown("**Trajectory batching · Pipeline settings**")
+                st.caption(f"{len(selections)} trajectories · {plan['batch_count']} scheduler jobs · "
+                           f"{min(size, len(selections))} trajectories per job · "
+                           f"{min(limit, plan['batch_count'])} jobs in flight · {policy['cpu_cores']} CPU cores per job.")
+                st.caption("Auto ligand selection checks each topology independently. An explicit selection applies to every trajectory.")
+            elif project_id and selections:
+                source = selections[0]
                 if source["source_run_dir"].startswith("cluster://"):
                     from mn_molecular_design_studio.md_source_ui import remote_ligand_hint
 
@@ -1727,7 +1772,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         st.caption("The recorded ligand name is unavailable. The analysis will check the connected topology.")
                     else:
                         ligand_hint = recorded_ligand_resname(option.get("study"))
-            values, analysis = render_md_analysis_options(values, key=key, ligand_hint=ligand_hint, topology_path=topology)
+            values, analysis = render_md_analysis_options(values, key=key, ligand_hint=ligand_hint, topology_path=topology,
+                                                           pipeline_batch=md_batch)
             ready = analysis is not None
         elif kind == "shared_filter":
             _render_connection_card(node, graph)
@@ -2253,7 +2299,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         else:
                             values["distributed_campaign"] = campaign
                         ready = ready and campaign_ready
-        if (tool_preset or {}).get("level") == "Beginner" and spec["category"] in {
+        if kind == "md_analysis" and md_batch:
+            node_updates, execution_ready = {}, True
+        elif (tool_preset or {}).get("level") == "Beginner" and spec["category"] in {
                 "Design engine", "Design pipeline", "Structure prediction", "Sequence design", "Analysis"}:
             has_overrides = (node["data"].get("execution") or not node["data"].get("enabled", True)
                              or node["data"].get("retained_run_dir"))

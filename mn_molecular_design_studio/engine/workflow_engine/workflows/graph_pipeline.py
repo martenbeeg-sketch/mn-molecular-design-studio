@@ -989,9 +989,10 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
             request["parameters"]["gpu_device"] = request["resources"]["gpu_device"]
     if request["resources"]["gpu_device"] == "none":
         request["resources"]["min_vram_gb"] = 0
-    if workflow == "ligand.md.analysis":
-        request["resources"]["cpu_cores"] = int(request["parameters"].get("cpu_cores", 8))
-    distributed_campaign = request.get("parameters", {}).get("distributed_campaign")
+    parameters = request.get("parameters", {})
+    if workflow == "ligand.md.analysis" and isinstance(parameters, dict):
+        request["resources"]["cpu_cores"] = int(parameters.get("cpu_cores") or request["resources"].get("cpu_cores", 8))
+    distributed_campaign = parameters.get("distributed_campaign") if isinstance(parameters, dict) else None
     campaign_capability = None
     if isinstance(distributed_campaign, dict) and distributed_campaign.get("enabled"):
         from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import WORKFLOWS
@@ -1349,7 +1350,7 @@ def _cache_valid(output: dict) -> bool:
                 return False
         if output.get("target", {}).get("target_pdb") and not _path(output["target"]["target_pdb"]).is_file():
             return False
-        if output.get("analysis_run"):
+        if output.get("analysis_run") or analysis_runs and all(run.get("kind") == "md_analysis" for run in analysis_runs):
             return True
         if output.get("tile_run") and not output.get("candidates_jsonl"):
             root = _path(output["tile_run"]["run_dir"])
@@ -1651,7 +1652,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         if node_states[node_id].get("batches") is not None:
             node_states[node_id].setdefault("stage_counts", {})["processing_jobs"] = len(node_states[node_id]["batches"])
         analyses = [*(output.get("analysis_runs") or []), *([output["analysis_run"]] if output.get("analysis_run") else [])]
-        if (output.get("candidates_jsonl") or output.get("analysis_run", {}).get("success") or output.get("tile_run")) and all(a.get("success") for a in analyses) and status not in {"cached", "partial", "failed"} and not output.get('partial_pool') and not output.get('candidate_execution', {}).get('missing_batches'):
+        md_batch = bool(analyses) and nodes[node_id]["data"]["kind"] == "md_analysis"
+        if (output.get("candidates_jsonl") or output.get("analysis_run", {}).get("success") or output.get("tile_run") or md_batch) and all(a.get("success") for a in analyses) and status not in {"cached", "partial", "failed"} and not output.get('partial_pool') and not output.get('candidate_execution', {}).get('missing_batches'):
             write_json(cache_root / f"{key}.json", {"output": output})
         persist()
     try:
@@ -1902,8 +1904,8 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         output = copy.deepcopy(current["run_source_snapshot"])
                         complete(node_id, output, fingerprint(kind, output, [])); progressed = True; continue
                     if kind == "md_source":
-                        from mn_molecular_design_studio.md_pipeline import source_output
-                        output = source_output(params, owner_id=owner_id, project_id=project_id)
+                        from mn_molecular_design_studio.md_pipeline import selected_source_output
+                        output = selected_source_output(params, owner_id=owner_id, project_id=project_id)
                         complete(node_id, output, fingerprint(kind, output, [])); progressed = True; continue
                     if kind == "refold_select":
                         from mn_molecular_design_studio import refold_selection
@@ -2059,7 +2061,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                 )
                     if node["data"].get("evidence_namespace"):
                         key_params["evidence_namespace"] = node["data"]["evidence_namespace"]
-                    if settings["mode"] != "native":
+                    if kind == "md_analysis" and source.get("md_sources"):
+                        settings = candidate_execution.node_policy(graph, {"kind": "md_analysis"})
+                    if settings["mode"] != "native" or kind == "md_analysis" and source.get("md_sources"):
                         key_params["candidate_execution"] = settings
                     if (kind in {"filter", "results", "ipsae", "rosetta_metrics", "shared_filter", "candidate_analyzer", "candidate_rank"}
                             or NODE_CATALOG[kind]["workflow"] and NODE_CATALOG[kind]["workflow"].startswith("analysis.")):
@@ -2160,6 +2164,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if NODE_CATALOG[kind]["workflow"]:
                         from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import WORKFLOWS, _get_function
                         specification_source = source
+                        if kind == "md_analysis" and source.get("md_sources"):
+                            # The upstream collection fingerprints every file pair. A
+                            # scalar request resolves the shared workflow specification.
+                            specification_source = source["md_sources"][0]
                         if kind in OPTIMIZED_PREDICTION_NODE_ENGINES and settings["mode"] == "sharded" and source.get("candidates_jsonl"):
                             # The input collection is already fingerprinted. A sample is
                             # enough to resolve engine defaults without building an oversized request.
@@ -2215,14 +2223,15 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         and not (shared_campaign and shared_campaign.get('objective_type') in {'accepted', 'time'}
                                  and node_id in shared_campaign.get('generator_nodes', []))
                         and not params.get('distributed_campaign'))
-                    if native_invocation or settings['mode'] == 'sharded' and candidate_execution.supports(kind, source):
+                    md_batch = kind == "md_analysis" and bool(source.get("md_sources"))
+                    if native_invocation or md_batch or settings['mode'] == 'sharded' and candidate_execution.supports(kind, source):
                         cached = read_json(cache_root / f'{key}.json').get('output') if reuse_completed and not current.get('batches') else None
                         if cached and _cache_valid(cached):
                             complete(node_id, cached, key, 'cached')
                             progressed = True
                             continue
                         if current.get('batches') and current.get('fingerprint') != key:
-                            raise ValueError('Candidate inputs changed during execution. Submit a new pipeline.')
+                            raise ValueError('Batch inputs changed during execution. Submit a new pipeline.')
                         import sys
                         result = candidate_execution.tick(parent, {**node, 'native_invocation': bool(native_invocation)}, current, source, params, key, settings,
                             graph=sys.modules[__name__], owner_id=owner_id, project_id=project_id,

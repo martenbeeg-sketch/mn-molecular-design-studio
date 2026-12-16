@@ -154,6 +154,7 @@ def run_md_analysis(
     run_plip: bool = False,
     run_pandamap: bool = False,
     ligand_resname_hint: str = "",
+    job_name: str = "",
 ) -> Path:
     """Run streamed trajectory dynamics and classified ligand interactions.
 
@@ -238,6 +239,8 @@ def run_md_analysis(
         "topology_path": str(topology),
         "trajectory_path": str(trajectory),
     }
+    if job_name:
+        params["job_name"] = job_name
     job = create_job("md-analysis", "md_analysis", "md_analysis", inputs, params)
     from mn_molecular_design_studio.md_target_numbering import mapped_md_source
     from mn_molecular_design_studio.target_residue_numbering_database import numbering_lookup_for_job

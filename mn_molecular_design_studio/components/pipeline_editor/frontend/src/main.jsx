@@ -560,8 +560,9 @@ function Editor({args}){
     const hasOtherResults=incomingKinds.some(kind=>kind&&kind!=='surface_analysis');
     const hasMDAnalysis=incomingKinds.includes('md_analysis');
     const mdStep=['md_source','md_analysis'].includes(n.data.kind)||(n.data.kind==='results'&&hasMDAnalysis);
+    const mdCount=n.data.params?.md_selections?.length || (n.data.params?.option_id ? 1 : 0);
     const summary=n.data.kind==='md_source'
-      ? n.data.params.option_id?'One recorded segment · read-only':'Choose a recorded MD segment'
+      ? mdCount>1?`${mdCount} recorded trajectories · read-only`:mdCount?'One recorded segment · read-only':'Choose recorded MD trajectories'
       : n.data.kind==='md_analysis'?'RMSD · RMSF · Rg · contacts'
       : n.data.kind==='results'&&hasMDAnalysis?'MD plots · tables · source provenance'
       : n.data.kind==='results'&&hasSurfaceAnalysis

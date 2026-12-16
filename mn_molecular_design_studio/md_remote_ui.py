@@ -12,6 +12,7 @@ from mn_molecular_design_studio.md_results_ui import (
     _render_followup_button,
     _render_legacy_result,
     _render_md_analysis_summary,
+    render_md_batch_results,
     render_md_results,
     render_opengbsa_interaction_view,
 )
@@ -27,6 +28,34 @@ def _decode_object(text: str | None, label: str) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         raise ValueError(f"{label} JSON is not an object.")
     return value
+
+
+def render_remote_pipeline_md_results(st, pipeline_id, node_id, reports, token, fetch_text):
+    """Fetch only the selected trajectory's report through its scheduled job."""
+    from mn_molecular_design_studio.cluster.config import job_id
+
+    st.subheader("MD batch analyses")
+    key = f"remote-pipeline-md-{pipeline_id}"
+    selected = st.selectbox("Completed trajectory analysis", range(len(reports)),
+        format_func=lambda i: f"{i + 1}. {reports[i].get('label') or reports[i]['run_id']}", key=key)
+    report = reports[selected]
+    reference = f"{report.get('batch_task_group') or report['task_group']}/{report.get('batch_run_id') or report['run_id']}"
+    jid = job_id(node_id, reference)
+    prefix = report.get("batch_item_relative")
+
+    def load_text(path, label):
+        relative = PurePosixPath(*safe_relative_parts(path)).as_posix()
+        if prefix:
+            relative = PurePosixPath(*safe_relative_parts(prefix), relative).as_posix()
+        digest = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:16]
+        return fetch_text(jid, relative, token, f"{key}-{jid}-{digest}", label)
+
+    try:
+        summary = _decode_object(load_text("artifacts/md_analysis/summary.json", "MD analysis summary"), "MD analysis summary")
+        if summary:
+            _render_md_analysis_summary(st, summary, text_loader=load_text, key_prefix=f"{key}-{selected}")
+    except ValueError as exc:
+        st.warning(str(exc))
 
 
 def render_remote_md_results(
@@ -81,7 +110,14 @@ def render_remote_md_results(
         or str(row.get("workflow") or "").casefold() == "ligand.md.analysis"
     )
     if native_analysis:
+        batch_job = row.get("batch") or (row.get("metadata") or {}).get("batch") or (row.get("metrics") or {}).get("item_count")
         try:
+            if batch_job:
+                batch = load_json("batch_manifest.json", "MD analysis batch")
+                if batch is not None:
+                    render_md_batch_results(st, batch.get("items"), json_loader=load_json, text_loader=load_text,
+                                            key_prefix=prefix)
+                return
             summary = load_json("artifacts/md_analysis/summary.json", "MD analysis summary")
         except ValueError as exc:
             st.warning(str(exc))

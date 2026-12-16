@@ -389,12 +389,30 @@ def execution_plan(graph, candidate_counts=None):
     from mn_molecular_design_studio.native_execution import prediction_contract, request_contract, prediction_engine
     from mn_molecular_design_studio.engine.workflow_engine.workflows.execution_planning import describe_native_invocation
     from mn_molecular_design_studio.batching import batch_plan
+    from mn_molecular_design_studio.md_pipeline import source_selections
     counts, plan = candidate_counts or {}, []
+    sources = {node["id"]: node for node in graph["nodes"] if node["data"]["kind"] == "md_source"}
+    md_inputs = {edge["target"]: sources[edge["source"]] for edge in graph.get("edges", []) if edge["source"] in sources}
     for node in graph["nodes"]:
         data = node["data"]
         kind, params = data["kind"], data.get("params", {})
         spec = NODE_CATALOG[kind]
         settings = node_policy(graph, data)
+        if kind == "md_analysis" and node["id"] in md_inputs and data.get("enabled", True):
+            units = len(source_selections(md_inputs[node["id"]]["data"]["params"]))
+            if units > 1:
+                settings = node_policy(graph, {"kind": kind})
+                partitioned = settings["mode"] == "sharded"
+                size = min(settings["batch_size"], units) if partitioned else units
+                batches = batch_plan(units, size)
+                concurrency = settings["max_in_flight"] if partitioned and not settings.get("one_batch_per_workstation") else 1
+                plan.append(dict(node=node["id"], tool=spec["label"], enabled=True, execution="trajectory batches",
+                                 **batches, expected_jobs=batches["batch_count"], collection_chunks=batches["batch_count"],
+                                 max_concurrent_jobs=min(concurrency, batches["batch_count"]),
+                                 placement="data-owning workstation", native_invocations=units,
+                                 dispatch_limits=dispatch_limits(kind, settings),
+                                 note="Each trajectory is analyzed independently with its matching topology."))
+                continue
         sharded = settings["mode"] == "sharded" and supports(kind, {"candidates_jsonl": "plan"})
         count = counts.get(node["id"])
         if count is not None and (type(count) is not int or count < 0):
