@@ -1676,7 +1676,7 @@ def _template_graph(template) -> dict[str, Any]:
         kinds = ["backbone_source" if template.endswith("_generated") else engine, "ligandmpnn", "af2", "results"]
     elif engine in generator_input.ENGINES:
         kinds=['backbone_source' if template.endswith('_generated') else engine,'ligandmpnn','esmfold' if engine=='protpardelle' else 'af2','results']
-        if not template.endswith('_generated') and _uses_binder_context(engine):
+        if engine != 'protpardelle' and not template.endswith('_generated') and _uses_binder_context(engine):
             kinds = ['target', 'binder_context', *kinds]
         if engine=='pxdesign':kinds.insert(-1,'protenix')
     nodes = []
@@ -1703,10 +1703,11 @@ def _template_graph(template) -> dict[str, Any]:
         if af2:
             af2['data']['params'].update(af2_validation_mode="conditioned_self_consistency", model_count=5 if engine=='genie3' else 1,num_recycles=20 if engine=='genie3' else 3,
                                        msa_source='single_sequence',use_binder_template=False,use_interface_template=False)
-        if engine=='protpardelle' and not template.endswith('_generated'):
-            defaults=generator_input.default_parameters(engine,'unconditional')
-            nodes[0]['data']['params'].update({k:v for k,v in defaults.items() if k in nodes[0]['data']['params']})
-            nodes[0]['data']['params']['target_pdb']='';nodes[0]['data']['params']['target_chains']=''
+        if template == 'protpardelle':
+            generator = next(n['data']['params'] for n in nodes if n['data']['kind'] == engine)
+            defaults = generator_input.default_parameters(engine, 'unconditional')
+            generator.update({key: value for key, value in defaults.items() if key in generator})
+            generator.update(target_pdb='', target_chains='')
         if engine=='pxdesign':
             if 'binder_context' in kinds:
                 by_kind = {node['data']['kind']: node for node in nodes}

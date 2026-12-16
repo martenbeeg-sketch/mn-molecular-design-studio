@@ -2027,10 +2027,20 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         settings = execution_policy({**settings, "mode": "sharded", "placement": "auto"})
                     if ((kind in candidate_sets.KINDS and not source.get("run_sources"))
                             or (kind == "results" and not benchmark_results and source.get("candidate_set_manifest"))):
-                        expected = {nodes[p]["data"].get("evidence_namespace", p): dict(kind=nodes[p]["data"]["kind"], enabled=nodes[p]["data"].get("enabled", True),
-                                             retained=bool(nodes[p]["data"].get("retained_run_dir")),
-                                             status=node_states.get(p, {}).get("status"), params=nodes[p]["data"]["params"])
-                                    for p in plan["incoming"][node_id] if NODE_CATALOG[nodes[p]["data"]["kind"]]["category"] == "Structure prediction"}
+                        expected = {}
+                        if kind == "candidate_analyzer":
+                            for predictor_id in plan["incoming"][node_id]:
+                                predictor = nodes[predictor_id]["data"]
+                                if NODE_CATALOG[predictor["kind"]]["category"] != "Structure prediction":
+                                    continue
+                                predictor_status = node_states.get(predictor_id, {}).get("status")
+                                expected[predictor.get("evidence_namespace", predictor_id)] = {
+                                    "kind": predictor["kind"],
+                                    "enabled": predictor.get("enabled", True),
+                                    "retained": bool(predictor.get("retained_run_dir")),
+                                    "status": "completed" if predictor_status == "cached" else predictor_status,
+                                    "params": predictor["params"],
+                                }
                         handoff_revision = {}
                         if kind == "results" and len(upstream) > 1:
                             handoff_revision["results_collection_version"] = 2
@@ -2427,8 +2437,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         continue
                     cached = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
                     if cached and not params.get("attach_surface_predictions") and not benchmark_results and _cache_valid(cached):
-                        if NODE_CATALOG[kind]["category"] == "Structure prediction":
-                            cached = _attach_refold_input_references(cached, source, parent, node_id)
+                        # Completed prediction outputs already include the refold input and native execution provenance.
                         complete(node_id, cached, key, "cached");progressed=True;continue
                     if kind == "target":
                         chains = [x for x in re.split(r"[\s,;]+", params["target_chains"]) if x]

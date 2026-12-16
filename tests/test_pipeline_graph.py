@@ -1213,6 +1213,9 @@ def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execu
     p2=runner.run_graph_pipeline(moved,"moved","owner","project")
     assert len(calls)==3
     cached = json.loads((p2/"graph_execution.json").read_text())["nodes"]
+    original_prediction = json.loads((p1/"graph_execution.json").read_text())["nodes"]["rf3-4"]["output"]
+    assert cached["rf3-4"]["output"]["candidates_jsonl"] == original_prediction["candidates_jsonl"]
+    assert cached["rf3-4"]["output"]["fingerprint"] == original_prediction["fingerprint"]
     assert {node for node, state in cached.items() if state["status"] == "cached"} == {
         "rfd3-2", "foundry_mpnn-3", "rf3-4", "results-5",
     }
@@ -2258,9 +2261,13 @@ def test_passing_objective_references_optional_format_aware_filter_node():
     assert graph.validate_graph(saved)['graph']['shared_campaign'] == saved['shared_campaign']
     definition['shared_campaign'] = {'enabled': True, 'objective_type': 'generated',
                                      'generator_nodes': ['generator'], 'generated_target': 10, 'max_attempts': 10}
+    generator['data']['params']['num_designs'] = 10
     scope = graph.validate_graph(definition)['graph']['shared_campaign']
     assert 'acceptance_node' not in scope
     assert scope['validation_stages'] == []  # Optional filter remains an ordinary pipeline node.
+    generator['data']['params']['num_designs'] = 9
+    with pytest.raises(ValueError, match='target exceeds the sum of selected per-branch design targets'):
+        graph.validate_graph(definition)
 
 
 def test_campaign_stop_compiles_filter_and_limits_to_existing_native_rfd4_controller():

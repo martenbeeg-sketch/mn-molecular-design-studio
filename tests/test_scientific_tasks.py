@@ -127,7 +127,11 @@ def test_specialists_and_optional_shortlist_preserve_specific_stages():
     assert "ligandmpnn" not in kinds(new_task_graph("template_peptide_idr"))
     assert "ligandmpnn" in kinds(new_task_graph("template_peptide_idr", {"methods": ["kejia_idr"]}))
     fold = new_task_graph("new_protein_fold")
-    assert fold["nodes"][0]["data"]["params"]["task"] == "unconditional"
+    assert kinds(fold) == ["protpardelle", "ligandmpnn", "esmfold", "results"]
+    params = fold["nodes"][0]["data"]["params"]
+    assert params["task"] == "unconditional"
+    assert params["model_name"] == "cc58"
+    assert not params["target_pdb"]
     for task in ("ligand_conditioned_pocket", "catalytic_motif_scaffolding"):
         rfd4 = next(n for n in new_task_graph(task)["nodes"] if n["data"]["kind"] == "rfd4")
         assert rfd4["data"]["params"]["options_json"] == "{}"
