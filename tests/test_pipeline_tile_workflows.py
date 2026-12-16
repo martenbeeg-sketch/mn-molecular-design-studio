@@ -1321,3 +1321,14 @@ def test_tmol_mcp_schema_rejects_missing_inputs_and_requests_cuda(tmp_path):
     resources = requirements(payload, installed_images={})
     assert resources["gpu_count"] == 1
     assert "mn-rfd4-proteina:0.0.3-cu130" in resources["images"]
+
+
+def test_rfd3_nucleic_acid_task_uses_its_own_chain_selection():
+    request = node_request("tile_design_rfd3_tasks", {
+        "workflow_parameters": {"task": "nucleic_acid_binder", "target_chains": ["B"], "hotspots": "B3"},
+    }, {"workflow_inputs": {"target": {"target": {
+        "target_pdb": "/test/target.cif", "target_chains": ["A", "B"],
+    }}}}, "Design task")
+    assert request["parameters"]["target_structure"] == "/test/target.cif"
+    assert request["parameters"]["target_chains"] == ["B"]
+    assert request["parameters"]["hotspots"] == "B3"

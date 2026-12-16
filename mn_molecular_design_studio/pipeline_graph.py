@@ -610,6 +610,83 @@ NODE_CATALOG["turbocraft2"] = {
     "description": "Run CUDA-accelerated design, ProteinMPNN redesign, validation and filtering.",
     "workflow": "design.turbocraft2",
 }
+for _kind in ("bindcraft2", "bindcraft2_generator", "turbocraft2"):
+    _fields = copy.deepcopy(NODE_CATALOG[_kind]["fields"])
+    NODE_CATALOG[_kind]["fields"] = _fields
+    if _kind == "bindcraft2_generator":
+        _fields.extend(copy.deepcopy(item) for item in _OPTIONAL_FIELDS["bindcraft2"]
+                       if item["name"] in {"campaign_seed", "workers_per_gpu", "engine_overrides_json", "coldspots"})
+    for _field in _fields:
+        if _field["name"] == "binder_length":
+            _field["default"] = "60-180"
+        if _kind != "bindcraft2_generator" and _field["name"] == "num_designs":
+            _field["default"] = 1
+        if _field["name"] == "max_trajectories":
+            _field["default"] = 10
+    _fields.extend([
+        field("conformational_objective", "Conformational objective", "none", kind="select",
+              options=["none", "induced_fit", "fold_switch"]),
+        field("design_properties", "Design properties", [], kind="json"),
+        field("excluded_amino_acids", "Excluded amino acids", [], kind="json"),
+        field("amino_acid_bias", "Amino acid bias", {}, kind="object"),
+        field("binder_copies", "Binder copies", 2, minimum=1, maximum=24),
+        field("number_of_domains", "Number of domains", 2, minimum=2, maximum=12),
+        field("second_target", "Second target", {}, kind="object"),
+        field("cpu_cores", "CPU cores", 4, minimum=1, maximum=256),
+    ])
+    if _kind != "bindcraft2_generator":
+        _fields.append(field("quality_filters", "Candidate quality filters", {}, kind="object"))
+
+_BOLTZGEN_PROTOCOLS = ["protein-anything", "peptide-anything", "protein-small_molecule", "nanobody-anything"]
+for _kind in ("boltzgen", "boltzgen_generator"):
+    _fields = copy.deepcopy(NODE_CATALOG[_kind]["fields"])
+    NODE_CATALOG[_kind]["fields"] = _fields
+    for _field in _fields:
+        if _field["name"] == "binder_length":
+            _field["default"] = "60-180"
+        if _field["name"] == "num_designs":
+            _field["max"] = 500_000
+        if _field["name"] == "sampling_steps":
+            _field.pop("max", None)
+        if _field["name"] == "task":
+            _field["options"] = ["protein", "nanobody", "peptide", "cyclotide", "yaml", "redesign"]
+        if _field["name"] == "budget":
+            _field.update(default=0, min=0)
+    _fields.extend([
+        {**field("diffusion_batch_size", "Diffusion batch size", None, minimum=1), "nullable": True, "integer": True},
+        field("design_yaml", "Design specification", "", kind="text"),
+        field("yaml_protocol", "Protocol", "protein-anything", kind="select", options=_BOLTZGEN_PROTOCOLS),
+    ])
+    if _kind == "boltzgen":
+        _fields.append(field("additional_filters", "Additional filters", [], kind="json"))
+    else:
+        _fields.extend(copy.deepcopy(item) for item in _OPTIONAL_FIELDS["boltzgen"]
+                       if item["name"] in {"scaffold_name", "peptide_sequence", "cyclotide_sequence"})
+NODE_CATALOG["complexa"]["fields"].extend(copy.deepcopy(field) for field in NODE_CATALOG["complexa_generator"]["fields"]
+                                        if field["name"] in {"pipeline_task", "ligand", "motif_atom_spec"})
+for _kind in ("complexa", "complexa_generator"):
+    NODE_CATALOG[_kind]["fields"] = copy.deepcopy(NODE_CATALOG[_kind]["fields"])
+    for _field in NODE_CATALOG[_kind]["fields"]:
+        if _field["name"] == "binder_length":
+            _field["default"] = "70-150"
+        if _field["name"] == "num_designs":
+            _field["default"] = 4
+        if _field["name"] == "search_strategy":
+            _field["default"] = "best-of-n"
+NODE_CATALOG["rfd3"]["fields"] = copy.deepcopy(NODE_CATALOG["rfd3"]["fields"])
+for _field in NODE_CATALOG["rfd3"]["fields"]:
+    if _field["name"] == "binder_length":
+        _field["default"] = "100-150"
+    if _field["name"] == "num_designs":
+        _field["default"] = 8
+    if _field["name"] == "timesteps":
+        _field["default"] = 200
+NODE_CATALOG["rfd3"]["fields"].extend([
+    field("cpu_cores", "CPU cores", 4, minimum=1, maximum=256),
+    field("ori_token", "Design center", [], kind="json"),
+    field("ligands", "Ligands to retain", [], kind="json"),
+    field("atom_conditions", "Ligand atom conditions", [], kind="json"),
+])
 for _field in NODE_CATALOG["turbocraft2"]["fields"]:
     if _field["name"] == "engine_overrides_json":
         _field["label"] = "Advanced native TurboCraft2 settings (JSON object)"
@@ -684,6 +761,7 @@ NODE_CATALOG["rfdiffusion_beta_pairing"] = _spec(
         field("num_designs", "Number of backbones", 10, minimum=1, maximum=10000, section="basic"),
         field("timesteps", "Diffusion timesteps", 50, minimum=1, maximum=200),
         field("systematic_sampling", "Systematic register sampling", False, kind="boolean"),
+        field("cpu_cores", "CPU cores for tensor generation", 4, minimum=1, maximum=256),
         SEED,
     ],
     color="#27674e",
@@ -745,12 +823,11 @@ for _kind in ('bindcraft2','bindcraft2_generator','turbocraft2'):
 for _kind in ('boltzgen','boltzgen_generator'):
     NODE_CATALOG[_kind]['coldspot_support'] = 'mapped'
 for _kind in ('rfd3', 'rfdiffusion', 'genie3', 'pxdesign', 'pxdesign_pipeline',
-              'genie3_pipeline', 'bindcraft2', 'bindcraft2_generator', 'turbocraft2', 'boltzgen',
+              'genie3_pipeline', 'protpardelle', 'bindcraft2', 'bindcraft2_generator', 'turbocraft2', 'boltzgen',
               'boltzgen_generator', 'complexa'):
     NODE_CATALOG[_kind]['hotspot_support'] = 'native'
 NODE_CATALOG['complexa_generator']['hotspot_support'] = 'conditional'
-for _kind in ('protpardelle', 'protpardelle_pipeline'):
-    NODE_CATALOG[_kind]['hotspot_support'] = 'unsupported'
+NODE_CATALOG['protpardelle_pipeline']['hotspot_support'] = 'unsupported'
 NODE_CATALOG['esm_binder']['hotspot_support'] = 'local'
 NODE_CATALOG['esm_binder']['fields'].append(field("hotspots", "Target hotspot residues", "", kind="text"))
 NODE_CATALOG['surface_analysis']['hotspot_support'] = 'unsupported'
@@ -2036,7 +2113,7 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             from mn_molecular_design_studio.grouped_dataset_inputs import normalize
             if selection := normalize(params.pop("grouped_inputs", {})):
                 params.update(grouped_inputs=selection, source_run_dir="")
-        if kind in {"bindcraft2", "turbocraft2"}:
+        if kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}:
             bindcraft2_native_overrides(params)
         if kind in {"rfd4_full", "rfd4_engine"}:
             rfd4_node_options(kind, params["options_json"])

@@ -209,9 +209,15 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
                 else:
                     st.success(source.name+' loaded')
                     info=inputs.inventory(source.path)
-                    if task == 'multichain' and not inherits_input:
+                    if task == 'multichain':
                         chain_options=[c for c,row in info['chains'].items() if row['kind']=='protein']
-                        p['target_chains']=st.multiselect('Fixed target chains (optional)',chain_options,default=[c for c in p['target_chains'] if c in chain_options],key=prefix+'-target-chains')
+                        selected = initial.get('target_chains', []) if inherits_input and initial.get('task') == task else p['target_chains']
+                        if isinstance(selected, str):
+                            selected = [c for c in re.split(r'[,;\s]+', selected) if c]
+                        p['target_chains'] = st.multiselect(
+                            'Fixed target chains (optional)', chain_options,
+                            default=[c for c in selected if c in chain_options], key=prefix+'-target-chains',
+                        )
                     _preview(source, prefix, expanded=inherits_input)
             except (ValueError,KeyError,OSError) as exc:error=str(exc)
         if task=='custom':p['contig']=st.text_input('Contigs',str(p.get('contig') or ''),key=prefix+'-contig',placeholder='A1-150/0 70-100',help='Fixed PDB residue ranges and designed lengths, separated by /; use /0 and a space for chain breaks.')
@@ -313,7 +319,9 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
         except (ValueError,TypeError,OSError) as exc:error=str(exc)
     if inherits_input:
         # Keep the graph edge as the source of truth when the upstream target changes.
-        p.update(target_pdb=None, target_chains=[], hotspots='')
+        p.update(target_pdb=None, hotspots='')
+        if task != 'multichain':
+            p['target_chains'] = []
     return p,jobs,error
 
 

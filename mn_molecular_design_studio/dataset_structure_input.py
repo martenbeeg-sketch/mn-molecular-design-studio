@@ -141,10 +141,10 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
                 st.session_state.pop(choice_key, None)
             initial = None
             if initial_path and Path(initial_path).parent.name == "database_structures":
-                saved = Path(initial_path)
+                previous_path = Path(initial_path)
                 initial = next((index for index, row in enumerate(available.values())
-                                if row["content_sha256"] == saved.stem
-                                and Path(row["name"]).suffix.lower() == saved.suffix.lower()), None)
+                                if row["content_sha256"] == previous_path.stem
+                                and Path(row["name"]).suffix.lower() == previous_path.suffix.lower()), None)
             selected = st.selectbox(label, list(available), index=initial, format_func=lambda value: available[value]["label"],
                                     key=choice_key, help=help, persist_state="session")
             selected = [selected] if selected else []

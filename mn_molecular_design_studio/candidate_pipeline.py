@@ -228,6 +228,7 @@ def preflight(graph, plan, project_id):
         step_interface_overrides,
     )
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
     from mn_molecular_design_studio.candidate_execution import HYBRID_ASSESSMENT, node_policy
 
@@ -291,7 +292,10 @@ def preflight(graph, plan, project_id):
         for constraint in ("hotspots", "coldspots"):
             if target.get(constraint) and constraint not in supported:
                 raise ValueError(f"Clear inherited {constraint} by saving the design settings for {NODE_CATALOG[kind]['label']}.")
-        request = node_request(kind, params, {"target": target}, "pipeline-preflight")
+        source = {"target": target}
+        if kind in TILES:
+            source = {"workflow_inputs": {"target": source}}
+        request = node_request(kind, params, source, "pipeline-preflight")
         # Native request validation performs the existing engine-specific input
         # checks, without containers, scheduling or scientific output generation.
         from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import validate_workflow_request

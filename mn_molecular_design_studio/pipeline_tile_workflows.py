@@ -298,7 +298,10 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             structure_parameter = "target_structure" if "target_structure" in accepted else "target_pdb"
             parameters[structure_parameter] = target["target_pdb"]
             chains = target.get("target_chains") or []
+            local_nucleic_acid_chains = tile.workflow == "design.rfdiffusion3" and parameters.get("task") == "nucleic_acid_binder"
             for key in ("target_chains", "chain_ids"):
+                if key == "target_chains" and local_nucleic_acid_chains and key in parameters:
+                    continue
                 if key in accepted and chains and (key != "chain_ids" or not parameters.get(key)):
                     parameters[key] = chains
             if tile.workflow == "detection.masif_seed" and chains:
@@ -307,8 +310,16 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
                 parameters["chain_id"] = chains[0]
             if tile.workflow.endswith("_mimosa") and not parameters.get("mimosa_target_chain") and len(chains) == 1:
                 parameters["mimosa_target_chain"] = chains[0]
-            if "hotspots" in accepted and target.get("hotspots") and not parameters.get("hotspots"):
+            if tile.workflow == "design.boltzgen" and parameters.get("task") == "redesign":
+                local_residues = parameters.pop("hotspots", target.get("hotspots") or parameters.get("redesign_residues", ""))
+                if not local_residues:
+                    raise ValueError("Select at least one residue to redesign.")
+                parameters["redesign_residues"] = local_residues
+                parameters.setdefault("binder_length", "1")
+            elif "hotspots" in accepted and target.get("hotspots") and "hotspots" not in parameters:
                 parameters["hotspots"] = target["hotspots"]
+            if "non_binding_residues" in accepted and "coldspots" in target and "non_binding_residues" not in parameters:
+                parameters["non_binding_residues"] = target["coldspots"]
         elif handle == "candidates":
             if source.get("run_sources") or not source.get("candidates_jsonl"):
                 raise ValueError("Connect a materialized, local candidate collection for this tool.")
@@ -346,6 +357,8 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
         parameters.setdefault("job_name", name)
     if "campaign_name" in accepted:
         parameters.setdefault("campaign_name", name)
+    if tile.workflow in {"design.boltzgen", "design.boltzgen_mimosa"}:
+        parameters.setdefault("budget", parameters.get("num_designs", 1))
     validate_parameters(tile, parameters, set(), runnable=True, design_mode=design_mode)
     if tile.workflow == "ligand.md.opengbsa":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import solvation_options

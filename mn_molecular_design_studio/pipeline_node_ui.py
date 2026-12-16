@@ -191,13 +191,14 @@ def _target_chains(target):
     return re.findall(r"[^,;\s]+", chains) if isinstance(chains, str) else list(chains)
 
 
-def _render_design_interface(node, graph, *, key, owner_id):
+def _render_design_interface(node, graph, *, key, owner_id, params=None):
     from mn_molecular_design_studio.binder_pipeline import accepts_interface_overrides, interface_fields
     from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
 
     data = node["data"]
     saved = data.get("interface_overrides")
-    kind, params = data["kind"], data["params"]
+    kind = data["kind"]
+    params = data["params"] if params is None else params
     target = _target_connection(graph, node["id"]) if accepts_interface_overrides(kind) else None
     if not target:
         return saved, True, False
@@ -235,18 +236,65 @@ def _render_design_interface(node, graph, *, key, owner_id):
     st.session_state.setdefault(chain_key, _target_chains(saved or {}) or _target_chains(target))
     widgets = _target_widget_keys(key, path)
     native = params.get("workflow_parameters", params)
+    redesign = params.get("task") == "redesign" and kind in {"boltzgen", "boltzgen_generator", "tile_design_boltzgen_tasks"}
     for name in fields:
         native_value = native.get(name) or (native.get("non_binding_residues") if name == "coldspots" else "")
+        if name == "hotspots" and redesign:
+            native_value = native.get("redesign_residues") or native_value
         legacy_value = "" if NODE_CATALOG[kind].get("hotspot_support") == "local" else target.get(name, "")
         st.session_state.setdefault(widgets[name], (saved or {}).get(name, native_value or legacy_value))
     with st.container(border=True):
         current = render_target_editor(
             structure, key_prefix=key, show_structure_tools=False, allow_trimming=False,
             viewer_height=400, rerun_scope="fragment",
-            residue_selection_input_label="Chosen hotspot residues", show_coldspots="coldspots" in fields,
+            residue_selection_title="Residues to redesign" if redesign else "Hotspot residues",
+            residue_selection_input_label="Chosen redesign residues" if redesign else "Chosen hotspot residues",
+            show_coldspots="coldspots" in fields,
         )
     annotations.update({name: getattr(current, name) for name in fields}, target_chains=",".join(current.chains))
     return annotations, current.ready and not current.interface_conflict, True
+
+
+def _render_bindcraft2_second_target(initial, *, key, owner_id, project_id, disabled):
+    from mn_molecular_design_studio.target_editor import _hash, _target_widget_keys, render_target_editor, render_target_source
+
+    if not st.checkbox("Add a second target", value=bool(initial) and not disabled, disabled=disabled,
+                       key=key + "-use-second-target"):
+        return {}, None
+    if disabled:
+        return {}, None
+    prefix = key + "-second"
+    source = render_target_source(
+        key_prefix=prefix, label="Second target", owner_id=owner_id,
+        project_id=project_id, allow_saved_targets=True, saved_formats=("pdb", "ent"),
+        initial_molecule_id=initial.get("molecule_id", ""), initial_structure_id=initial.get("structure_id", ""),
+    )
+    if source.path is None:
+        return {}, "Choose a saved structure for the second target."
+    initial_path = initial.get("second_target_pdb")
+    if initial_path == str(source.path) or (source.structure_id and source.structure_id == initial.get("structure_id")):
+        st.session_state.setdefault(f"{prefix}-chains-{_hash(str(source.path))}", initial.get("chains", []))
+        widgets = _target_widget_keys(prefix, source.path)
+        for field in ("hotspots", "coldspots"):
+            st.session_state.setdefault(widgets[field], initial.get(field, ""))
+    target = render_target_editor(
+        source, key_prefix=prefix, label="Second target", show_coldspots=True,
+        allow_trimming=False, show_structure_tools=False, viewer_height=400, rerun_scope="fragment",
+    )
+    goal_column, strength_column = st.columns(2)
+    goal = goal_column.selectbox(
+        "Second target goal", ["bind", "avoid"], index=int(initial.get("goal") == "avoid"),
+        format_func=lambda value: "Bind it" if value == "bind" else "Avoid it", key=prefix + "-goal",
+    )
+    strength = strength_column.number_input(
+        "Second target strength", min_value=0.0, value=float(initial.get("strength", 1.0)),
+        step=0.25, key=prefix + "-strength",
+    )
+    return {
+        "second_target_pdb": str(target.design_path or source.path), "molecule_id": source.molecule_id,
+        "structure_id": source.structure_id, "chains": target.chains, "hotspots": target.hotspots,
+        "coldspots": target.coldspots, "goal": goal, "strength": strength,
+    }, None if target.ready and not target.interface_conflict else "Check the second target's chains and residue selections."
 
 
 def _input_coordinates(path_value):
@@ -1181,23 +1229,27 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             "pharmacophore_posp": ("PGMG pharmacophore", ["posp"], _save_pgmg_pharmacophore_upload),
             "pharmacophore_json": ("Pharmit pharmacophore", ["json"], _save_omtra_pharmacophore_upload),
         }
-    if node["data"].get("kind") in {"tile_design_rfd3_tasks", "tile_design_boltzgen_tasks"}:
+    native_task_tile = node["data"].get("kind") in {"tile_design_rfd3_tasks", "tile_design_boltzgen_tasks"}
+    if native_task_tile:
         from mn_molecular_design_studio.design_settings_ui import render_design_task
         from mn_molecular_design_studio.target_editor import _target_storage_path
 
         rfd3 = tile.workflow == "design.rfdiffusion3"
+        saved_task = settings.get("task")
         if rfd3:
             from mn_molecular_design_studio.rfdiffusion3_input import TASKS
 
             choices = {task: TASKS[task] for task in ("ligand_binder", "enzyme", "nucleic_acid_binder", "cyclic_peptide_binder")}
-            values["task"] = render_design_task(choices, values.get("task"), key=key + "-design-task")
+            task = render_design_task(choices, saved_task, key=key + "-design-task")
         else:
             from mn_molecular_design_studio.boltzgen_settings_ui import render_task
 
-            values["task"] = render_task(values.get("task"), allowed=("small_molecule", "redesign"), key=key + "-design-task")
+            task = render_task(saved_task, allowed=("small_molecule", "redesign"), key=key + "-design-task")
+        values["task"] = task
         structure = "target_structure" if rfd3 else "target_pdb"
-        if structure not in sources:
-            upload = select_dataset_files('Input structure', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-input-structure')
+        if structure not in sources and task != "small_molecule":
+            upload = select_dataset_files("Input structure", formats=("pdb", "ent", "cif", "mmcif"),
+                                          project_id=project_id, key=key + "-input-structure")
             if upload:
                 try:
                     values[structure] = str(_target_storage_path(upload.getvalue(), upload.name, owner_id=owner_id,
@@ -1207,15 +1259,54 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     ready = False
             elif values.get(structure):
                 st.caption(Path(values[structure]).name)
-        descriptors = [parameter for parameter in descriptors if parameter["name"] not in {"task", structure}]
-        if values["task"] == "cyclic_peptide_binder":
-            st.caption("The cyclic encoding applies to the generated peptide. This step saves backbones.")
-            values.setdefault("length_min", 12)
-            values.setdefault("length_max", 12)
-            values.setdefault("is_non_loopy", False)
-            for parameter in descriptors:
-                if parameter["name"] in {"length_min", "length_max", "num_designs"}:
-                    parameter["required"] = True
+        managed = {"task", structure}
+        if rfd3:
+            from mn_molecular_design_studio import rfdiffusion3_input, rfdiffusion3_settings_ui
+
+            condition_fields = {"target_chains", "ligands", "scaffolding_mode", "fixed_atoms", "unindex", "motif_contig",
+                                "hotspots", "atom_conditions"}
+            path = readable_input_path((connected_target or {}).get("target_pdb") if structure in sources else values.get(structure))
+            info = None
+            if path:
+                try:
+                    info = rfdiffusion3_input.inventory(path)
+                    previous = settings if not saved_task or task == saved_task else {}
+                    conditions = rfdiffusion3_settings_ui.render_structure_conditions(
+                        task, info, previous, key=f"{key}-{task}-{path.stem}",
+                    )
+                    if task == "cyclic_peptide_binder":
+                        conditions.update({name: settings[name] for name in ("target_chains", "hotspots") if name in settings})
+                    for field in condition_fields:
+                        values.pop(field, None)
+                    values.update(conditions)
+                except (OSError, ValueError, KeyError) as exc:
+                    st.error(str(exc))
+                    ready = False
+            if saved_task and task != saved_task:
+                for field in ("length_min", "length_max", "is_non_loopy", "ori_token"):
+                    values.pop(field, None)
+            if task == "cyclic_peptide_binder":
+                st.caption("The cyclic encoding applies to the generated peptide. This step saves backbones.")
+                values.setdefault("length_min", 12)
+                values.setdefault("length_max", 12)
+                values.setdefault("is_non_loopy", False)
+            if task == "nucleic_acid_binder":
+                values.setdefault("ori_token", [24, 20, 10])
+            managed.update(condition_fields - ({"target_chains", "hotspots"} if task == "cyclic_peptide_binder" else set()))
+            managed.update(("json_config", "input_files"))
+        elif task == "small_molecule":
+            from mn_molecular_design_studio.boltzgen_settings_ui import render_ligand
+
+            values.update(render_ligand(values, key=key + "-ligand"))
+            managed.update(("ligand_type", "ligand_value", "redesign_residues"))
+            if not values["ligand_value"]:
+                st.error("Enter a CCD code or SMILES string for the ligand.")
+                ready = False
+        else:
+            managed.update(("ligand_type", "ligand_value"))
+            if "hotspots" in local_interface:
+                managed.add("redesign_residues")
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
     if tile.workflow in {"design.rfantibody_mimosa", "design.boltzgen_mimosa"}:
         from mn_molecular_design_studio.target_editor import _target_storage_path
 
@@ -1364,30 +1455,53 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
         with st.container(border=True):
             st.markdown("**Design sampling**")
-            minimum, maximum, length_ready = settings_ui.render_length(
-                values.get("length_min", 100), values.get("length_max", 150),
-                key=key, scaffold=values.get("task") == "enzyme",
-            )
-            shared.update(length_min=minimum, length_max=maximum)
+            if values.get("scaffolding_mode") != "residue":
+                minimum, maximum, length_ready = settings_ui.render_length(
+                    values.get("length_min", 100), values.get("length_max", 150),
+                    key=key + "-" + values["task"], scaffold=values.get("task") == "enzyme",
+                )
+                shared.update(length_min=minimum, length_max=maximum)
+                ready = ready and length_ready
             shared.update(settings_ui.render_sampling(values, key=key))
-            ready = ready and length_ready
         with st.expander("Sampling settings"):
             shared.update(settings_ui.render_optional_sampling(values, key=key))
+            shared["cpu_cores"] = st.number_input("CPU cores", 1, 256, values.get("cpu_cores", 4), key=key + "-cpu")
+            shared["ori_token"], center_error = settings_ui.render_design_center(
+                json.dumps(values["ori_token"]) if values.get("ori_token") else "", key=key + "-" + values["task"] + "-design-center",
+            )
+            if center_error:
+                st.error(center_error)
+                ready = False
+        if not shared["ori_token"]:
+            values.pop("ori_token", None)
+            shared["ori_token"] = None
+        if path and info:
+            try:
+                rfdiffusion3_input.prepare_request({
+                    **values, **shared, "target_structure": str(path),
+                    **({"target_chains": _target_chains(node["data"].get("interface_overrides") or connected_target or {})
+                        or list(info["chains"])} if values["task"] == "cyclic_peptide_binder" else {}),
+                })
+            except (OSError, TypeError, ValueError) as exc:
+                st.caption(str(exc))
+                ready = False
     if tile.workflow in {"design.boltzgen", "design.boltzgen_mimosa"}:
         from mn_molecular_design_studio import boltzgen_settings_ui as settings_ui
 
         with st.container(border=True):
             st.markdown("**Design sampling**")
             shared["num_designs"] = settings_ui.render_design_count(
-                values.get("num_designs", 1), key=key + "-num_designs", maximum=None,
+                values.get("num_designs", 1 if not native_task_tile else settings_ui.DESIGN_COUNT_DEFAULT),
+                key=key + "-num_designs", maximum=settings_ui.DESIGN_COUNT_MAX,
             )
-            length, length_error = settings_ui.render_protein_length(
-                values.get("binder_length", "60-180"), key=key + "-binder_length",
-            )
-            shared["binder_length"] = length
-            if length_error:
-                st.error(length_error)
-                ready = False
+            if not native_task_tile or values["task"] == "small_molecule":
+                length, length_error = settings_ui.render_protein_length(
+                    values.get("binder_length", settings_ui.PROTEIN_LENGTH_DEFAULT), key=key + "-binder_length",
+                )
+                shared["binder_length"] = length
+                if length_error:
+                    st.error(length_error)
+                    ready = False
             if values.get("task") == "nanobody":
                 scaffold = settings_ui.render_scaffold(values.get("scaffold_name", "7eow"), key=key + "-scaffold_name")
                 shared["scaffold_name"] = scaffold
@@ -1396,7 +1510,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     ready = False
         with st.expander("Sampling settings"):
             shared["sampling_steps"] = settings_ui.render_sampling_steps(
-                values.get("sampling_steps", 20), key=key + "-sampling_steps", maximum=None,
+                values.get("sampling_steps", 500 if tile.workflow == "design.boltzgen_mimosa" else 20),
+                key=key + "-sampling_steps", maximum=None,
             )
             shared["diffusion_batch_size"], batch_error = settings_ui.render_diffusion_batch_size(
                 values.get("diffusion_batch_size"), key=key + "-diffusion_batch_size",
@@ -1407,9 +1522,19 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             shared["omit_amino_acids"] = settings_ui.render_omit_amino_acids(
                 values.get("omit_amino_acids", ""), key=key + "-omit_amino_acids",
             )
-            shared["filter_binding_site_adherence"] = settings_ui.render_binding_site_filter(
-                values.get("filter_binding_site_adherence", False), key=key + "-filter_binding_site_adherence",
-            )
+            if not native_task_tile:
+                shared["filter_binding_site_adherence"] = settings_ui.render_binding_site_filter(
+                    values.get("filter_binding_site_adherence", False), key=key + "-filter_binding_site_adherence",
+                )
+            else:
+                shared["filter_binding_site_adherence"] = False
+            shared["additional_filters"] = settings_ui.render_additional_filters(values.get("additional_filters", []), key=key)
+            if error := settings_ui.filter_settings_error(shared):
+                st.error(error)
+                ready = False
+            # Existing explicit budgets keep their saved value. New campaigns use the design count.
+            if "budget" not in settings:
+                shared["budget"] = None
     if tile.workflow == "ligand.affinity.nesso":
         from mn_molecular_design_studio.ligand_tools_ui import render_nesso_settings
 
@@ -1623,8 +1748,26 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         if native_rfd4_form:
             annotations, interface_ready, interface_viewer = None, True, True
         else:
+            interface_params = values
+            interface_key = key + "-interface"
+            if kind in {"boltzgen", "boltzgen_generator", "tile_design_boltzgen_tasks"}:
+                task_key = key + ("-design-task" if kind == "tile_design_boltzgen_tasks" else "-task")
+                task = st.session_state.get(task_key, values.get("task") or values.get("workflow_parameters", {}).get("task"))
+                interface_params = {**values, "task": task}
+                if task == "redesign":
+                    interface_key += "-redesign"
+            if kind == "tile_design_rfd3_tasks":
+                settings = values["workflow_parameters"]
+                task = st.session_state.get(key + "-design-task", settings.get("task"))
+                interface_params = {**values, "workflow_parameters": {**settings, "task": task}}
+            if kind in {"rfdiffusion", "genie3", "pxdesign", "protpardelle"}:
+                task = st.session_state.get("generator-node-" + key + "-task", values["task"])
+                interface_params = {**values, "task": task}
+            if kind in {"complexa", "complexa_generator"}:
+                task = st.session_state.get(key + "-complexa-task", values["pipeline_task"])
+                interface_params = {**values, "pipeline_task": task}
             annotations, interface_ready, interface_viewer = _render_design_interface(
-                node, graph, key=key + "-interface", owner_id=owner_id,
+                node, graph, key=interface_key, owner_id=owner_id, params=interface_params,
             )
         if preview_inputs:
             from mn_molecular_design_studio.pipeline_input_previews import render_connected_structures
@@ -1634,7 +1777,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         if kind == "prediction_af3_cuda":
             _render_target_preview(_target_connection(graph, node["id"], handle="target"), key=key, highlights=False)
         if kind in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES or kind in {
-            "bindcraft2", "bindcraft2_generator", "turbocraft2", "complexa", "boltzgen", "boltzgen_generator",
+            "bindcraft2", "bindcraft2_generator", "turbocraft2", "boltzgen", "boltzgen_generator",
             "rfd3", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",
         }:
             target = _target_connection(graph, node["id"]) or {}
@@ -2033,9 +2176,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.error(shape_error)
                 ready = False
             with st.expander("Optional settings", expanded=False):
-                steps = next(field for field in spec["fields"] if field["name"] == "optimization_steps")
+                steps = values["optimization_steps"]
+                legacy_steps = (min(steps, 10), max(steps, 300))
                 values.update(render_sampling_options(
-                    values, key=key, step_bounds=(steps["min"], steps["max"]), step_size=1,
+                    values, key=key, step_bounds=legacy_steps, step_size=10 if 10 <= steps <= 300 else 1,
                 ))
                 columns = st.columns(2)
                 optional = [f for f in spec["fields"] if f["name"] in {"learning_rate", "compile_model", "checkpoint_lm"}]
@@ -2238,13 +2382,15 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                           if interface_viewer else connected,include_jobs=False,
                                           show_connected_preview=not interface_viewer)
             updated['target_chains']=','.join(updated['target_chains'])
+            if connected is not None:
+                updated["target_pdb"] = ""
             if interface_viewer:
-                updated.update(target_pdb="", target_chains="", hotspots="")
+                updated.update(target_chains="", hotspots="")
             allowed={f['name'] for f in spec['fields']}
             values.update({k:('' if v is None else v) for k,v in updated.items() if k in allowed})
             ready=not error
             if error:st.caption(error)
-        elif kind == "complexa":
+        elif kind == "complexa" and _target_connection(graph, node["id"]) is None:
             from mn_molecular_design_studio import complexa_ui
 
             _render_connection_card(node, graph)
@@ -2260,20 +2406,19 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values, task="protein_binder", key=key, search_options=fields["search_strategy"]["options"],
                     max_replicas=fields["replicas"]["max"], max_batch_size=fields["batch_size"]["max"],
                 ))
-        elif kind=='complexa_generator':
+        elif kind in {"complexa", "complexa_generator"}:
             from mn_molecular_design_studio.complexa_ui import render_inputs
             parents, _ = _connected_inputs(graph, node["id"])
             connected = _target_connection(graph, node["id"])
             if parents:_render_connection_card(node,graph)
-            # This is the same structure, task and sampling form as the tile.
-            updated,_,error=render_inputs(owner_id=owner_id,key_prefix=key+'-complexa',generation_only=True,
+            updated,_,error=render_inputs(owner_id=owner_id,key_prefix=key+'-complexa',generation_only=kind == "complexa_generator",
                                           initial=values,connected_target={**connected, **annotations}
                                           if interface_viewer else connected,include_jobs=False,
                                           show_connected_preview=not interface_viewer)
             updated['target_chains']=','.join(updated['target_chains'])
             if interface_viewer:
                 updated.update(target_pdb="", target_chains="", hotspots="")
-            values.update(updated)
+            values.update({name: value for name, value in updated.items() if name in values})
             ready=not error
             if error:st.caption(error)
         elif kind in {"bindcraft2", "bindcraft2_generator", "turbocraft2"}:
@@ -2311,25 +2456,65 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["num_designs"] = max_attempts if generator_only else final_designs
             if not generator_only:
                 values["max_trajectories"] = max_attempts
-                with st.expander("Optional settings"):
+            with st.expander("Optional settings"):
+                initial_objective = values["conformational_objective"]
+                sequence_target = connected_target.get("target_input") == "idr"
+                objective = settings_ui.render_objective(
+                    initial_objective, modality, key=key,
+                    second_target=bool(st.session_state.get(key + "-use-second-target", values["second_target"])),
+                )
+                values["conformational_objective"] = objective
+                values["second_target"], second_error = _render_bindcraft2_second_target(
+                    values["second_target"], key=key, owner_id=owner_id, project_id=project_id,
+                    disabled=sequence_target or objective != "none",
+                )
+                if not generator_only:
                     values["redesign_interface"] = settings_ui.render_redesign_interface(values["redesign_interface"], key=key)
-                    seed_column, worker_column = st.columns(2)
-                    with seed_column:
-                        values["campaign_seed"] = settings_ui.render_seed(int(values["campaign_seed"]), key=key)
-                    values["workers_per_gpu"] = str(settings_ui.render_workers(worker_column, values["workers_per_gpu"], key=key))
+                if modality == "homo_oligomer":
+                    values["binder_copies"] = settings_ui.render_binder_copies(values["binder_copies"], key=key)
+                if modality == "multidomain":
+                    values["number_of_domains"] = settings_ui.render_number_of_domains(values["number_of_domains"], key=key)
+                (values["design_properties"], values["excluded_amino_acids"], values["amino_acid_bias"],
+                 options_error) = settings_ui.render_design_options(values, modality, key=key)
+                if not generator_only:
+                    filters = values["quality_filters"] if saved_shape and initial_objective == objective else {}
+                    values["quality_filters"] = settings_ui.render_quality_filters(filters, modality, objective, key=key)
+                seed_column, worker_column, cpu_column = st.columns(3)
+                with seed_column:
+                    values["campaign_seed"] = settings_ui.render_seed(int(values["campaign_seed"]), key=key)
+                values["workers_per_gpu"] = str(settings_ui.render_workers(worker_column, values["workers_per_gpu"], key=key))
+                values["cpu_cores"] = cpu_column.number_input("CPU cores", 1, 256, values["cpu_cores"], key=key + "-cpu")
+                with st.expander(f"Advanced {spec['label']} settings"):
                     values["engine_overrides_json"] = settings_ui.render_engine_overrides(values["engine_overrides_json"], key=key)
-                    if not interface_viewer:
-                        coldspots = next(field for field in spec["fields"] if field["name"] == "coldspots")
-                        values["coldspots"] = _render_field(coldspots, values, key)
-                    try:
-                        bindcraft2_native_overrides(values)
-                    except ValueError as exc:
-                        st.error(str(exc))
-                        ready = False
+                if not interface_viewer and not sequence_target:
+                    coldspots = next(field for field in spec["fields"] if field["name"] == "coldspots")
+                    values["coldspots"] = _render_field(coldspots, values, key)
+                try:
+                    bindcraft2_native_overrides(values)
+                except ValueError as exc:
+                    st.error(str(exc))
+                    ready = False
+                if error := options_error or second_error:
+                    st.error(error)
+                    ready = False
         elif kind == "rfd3":
             from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
 
             _render_connection_card(node, graph)
+            target = _target_connection(graph, node["id"]) or {}
+            path = readable_input_path(target.get("target_pdb"))
+            if path:
+                from mn_molecular_design_studio.rfdiffusion3_input import inventory
+
+                try:
+                    conditions = settings_ui.render_structure_conditions(
+                        "protein_binder", inventory(path), values, key=key + "-conditions-" + path.stem,
+                    )
+                except (ValueError, OSError) as exc:
+                    st.error(str(exc))
+                    ready = False
+                else:
+                    values.update(ligands=conditions.get("ligands", []), atom_conditions=conditions.get("atom_conditions", []))
             lengths = values["binder_length"].split("-", 1)
             try:
                 minimum, maximum = int(lengths[0]), int(lengths[-1])
@@ -2337,11 +2522,19 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 minimum, maximum = 100, 150
             with st.container(border=True):
                 st.markdown("**Design sampling**")
-                minimum, maximum, ready = settings_ui.render_length(minimum, maximum, key=key)
+                minimum, maximum, length_ready = settings_ui.render_length(minimum, maximum, key=key)
+                ready = ready and length_ready
                 values["binder_length"] = f"{minimum}-{maximum}"
                 values.update(settings_ui.render_sampling(values, key=key))
             with st.expander("Optional settings"):
                 values.update(settings_ui.render_optional_sampling(values, key=key))
+                values["cpu_cores"] = st.number_input("CPU cores", 1, 256, values["cpu_cores"], key=key + "-cpu")
+                values["ori_token"], center_error = settings_ui.render_design_center(
+                    json.dumps(values["ori_token"]) if values["ori_token"] else "", key=key + "-design-center",
+                )
+                if center_error:
+                    st.error(center_error)
+                    ready = False
         elif kind in {"boltzgen", "boltzgen_generator"}:
             from mn_molecular_design_studio import boltzgen_settings_ui as settings_ui
 
@@ -2352,41 +2545,60 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.markdown("**Design settings**")
                 task = settings_ui.render_task(values["task"], allowed=fields["task"]["options"], key=key + "-task")
                 values["task"] = task
-                if task == "protein" or generator:
+                error = None
+                if task == "protein":
                     values["binder_length"], error = settings_ui.render_protein_length(
                         values["binder_length"], key=key + "-binder_length",
+                        upper_limit=max([2000, *map(int, re.findall(r"\d+", values["binder_length"]))]),
                     )
-                    if error:
-                        st.error(error)
-                        ready = False
                 elif task == "nanobody":
-                    scaffold = settings_ui.render_scaffold(values["scaffold_name"], key=key + "-scaffold_name")
-                    if scaffold is None:
-                        st.error("Choose a bundled BoltzGen scaffold.")
-                        ready = False
-                    else:
-                        values["scaffold_name"] = scaffold
-                elif task in {"peptide", "cyclotide"}:
-                    field = fields[task + "_sequence"]
-                    values[field["name"]] = _render_field(field, values, key)
+                    values["scaffold_name"] = settings_ui.render_scaffold(values["scaffold_name"], key=key + "-scaffold_name")
+                    if values["scaffold_name"] is None:
+                        error = "Choose a bundled BoltzGen scaffold."
+                elif task == "peptide":
+                    values["peptide_sequence"], error = settings_ui.render_peptide_length(
+                        values["peptide_sequence"], key=key + "-peptide",
+                    )
+                elif task == "cyclotide":
+                    st.code(values["cyclotide_sequence"])
+                    st.caption("BoltzGen cyclotide notation includes three disulfide constraints.")
+                elif task == "yaml":
+                    values.update(settings_ui.render_yaml(values, key=key))
+                if task == "redesign" and not (annotations or {}).get("hotspots"):
+                    error = "Select at least one residue to redesign."
+                if error:
+                    st.error(error)
+                    ready = False
                 values["num_designs"] = settings_ui.render_design_count(
                     values["num_designs"], key=key + "-num_designs", maximum=fields["num_designs"]["max"],
                 )
             with st.expander("Optional settings"):
                 values["sampling_steps"] = settings_ui.render_sampling_steps(
-                    values["sampling_steps"], key=key + "-sampling_steps", maximum=fields["sampling_steps"]["max"],
+                    values["sampling_steps"], key=key + "-sampling_steps", maximum=None,
                 )
-                if generator and not interface_viewer:
-                    values["hotspots"] = _render_field(fields["hotspots"], values, key)
+                values["diffusion_batch_size"], error = settings_ui.render_diffusion_batch_size(
+                    values["diffusion_batch_size"], key=key + "-diffusion_batch_size",
+                )
                 if not generator:
-                    values["budget"] = _render_field(fields["budget"], values, key)
+                    if values["budget"]:
+                        values["budget"] = _render_field(fields["budget"], values, key)
                     values["omit_amino_acids"] = settings_ui.render_omit_amino_acids(
                         values["omit_amino_acids"], key=key + "-omit_amino_acids",
+                    ).strip().upper()
+                    values["additional_filters"] = settings_ui.render_additional_filters(
+                        values["additional_filters"], key=key,
                     )
+                    hotspots = (annotations or {}).get("hotspots") if interface_viewer else values.get("hotspots")
+                    can_filter = task != "redesign" and bool(hotspots)
                     values["filter_binding_site_adherence"] = settings_ui.render_binding_site_filter(
                         values["filter_binding_site_adherence"], key=key + "-filter_binding_site_adherence",
-                    )
-                if not interface_viewer:
+                        disabled=not can_filter,
+                    ) and can_filter
+                    error = error or settings_ui.filter_settings_error(values)
+                if error:
+                    st.error(error)
+                    ready = False
+                if not interface_viewer and task != "redesign":
                     values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
         else:
             _render_connection_card(node, graph)
@@ -2484,7 +2696,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 )
 
                 primary = [f for f in primary if f["name"] not in {"binder_length", "binder_strand_length", "num_designs"}]
-                optional = [f for f in optional if f["name"] not in {"timesteps", "systematic_sampling", "seed"}]
+                optional = [f for f in optional if f["name"] not in {"timesteps", "systematic_sampling", "seed", "cpu_cores"}]
                 if connected_target:
                     from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
 
@@ -2525,7 +2737,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 with st.container(border=True):
                     values.update(render_backbone_sampling(values, key=key))
                 with st.expander("Optional settings"):
-                    values.update(render_optional_sampling(values, key=key))
+                    values.update(render_optional_sampling(values, key=key, include_compute=True))
                 if connected_target and beta_path and ready:
                     try:
                         prepare_request({**values, "target_pdb": str(beta_path)})

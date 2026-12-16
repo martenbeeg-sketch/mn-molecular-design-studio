@@ -173,6 +173,19 @@ def interface_fields(kind, params=None):
     if kind in RFD4_DESIGN_NODES:
         task = (params or {}).get("task", "protein_binder")
         return ("hotspots",) if task in {"protein_binder", "nanobody", "antibody", "tcr"} else ()
+    if params is not None and kind in {"boltzgen", "boltzgen_generator", "tile_design_boltzgen_tasks"}:
+        task = params.get("task") or params.get("workflow_parameters", {}).get("task")
+        if task == "redesign":
+            return ("hotspots",)
+        if task == "small_molecule" or kind == "tile_design_boltzgen_tasks":
+            return ()
+    if params is not None and kind == "tile_design_rfd3_tasks":
+        task = params.get("workflow_parameters", {}).get("task")
+        return ("hotspots",) if task == "cyclic_peptide_binder" else ()
+    if kind in {"rfdiffusion", "genie3", "pxdesign", "protpardelle"} and (params or {}).get("task", "binder") not in {"binder", "fold"}:
+        return ()
+    if kind in {"complexa", "complexa_generator"} and (params or {}).get("pipeline_task", "protein_binder") != "protein_binder":
+        return ()
     spec = NODE_CATALOG[kind]
     tile = TILES.get(kind)
     hotspots = spec.get("hotspot_support") in {"native", "local"} or (

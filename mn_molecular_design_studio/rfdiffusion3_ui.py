@@ -8,7 +8,6 @@ from pathlib import Path
 import shutil
 import zipfile
 
-import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio.studio_layout import render_tool_header
@@ -28,8 +27,7 @@ EXAMPLES = {
     "protein_binder": "5o45_cropped.pdb", "enzyme": "M0255_1mg5.pdb",
     "nucleic_acid_binder": "1bna.pdb", "ligand_binder": "IAI.pdb",
 }
-ENZYME_ATOMS = {"A108": ["ND2", "CG"], "A139": ["OG", "CB", "CA"],
-                "A152": ["OH", "CZ"], "A156": ["NZ", "CE", "CD"]}
+
 
 
 def store_json_structures(uploaded, owner_id: str) -> list[Path]:
@@ -138,34 +136,9 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
                         p.update(target_structure=str(target.design_path or source.path), target_chains=target.chains, hotspots=target.hotspots)
                     else:
                         st.success(f"{source.name} loaded")
-                        if task == "nucleic_acid_binder":
-                            chains = [c for c, row in info["chains"].items() if row["kind"] in {"dna", "rna"}]
-                            p["target_chains"] = st.multiselect("DNA / RNA target chains", chains, default=chains, key=prefix+"-chains")
-                            p["hotspots"] = st.text_input("Hotspot residues (optional)", placeholder="A3,A7", key=prefix+"-hotspots")
                         with st.expander("Structure preview", expanded=False):
                             molstar_custom_component([StructureVisualization(pdb=source.path.read_text(), color="molecule-type", representation_type="cartoon+ball-and-stick")], key=prefix+"-viewer", height=450, show_structure_tools=False)
-                    ligand_options = list(info["ligands"])
-                    if ligand_options:
-                        p["ligands"] = st.multiselect("Ligands to retain", ligand_options, default=ligand_options if task in {"enzyme", "ligand_binder"} else [], key=prefix+"-ligands")
-                    elif task == "ligand_binder":
-                        st.warning("Load a structure containing a small-molecule ligand.")
-                    if task == "enzyme":
-                        mode = st.radio("Scaffolding mode", ["atom", "residue"], format_func=lambda x: "Atom-level motif" if x == "atom" else "Residue-level motif", horizontal=True, key=prefix+"-mode")
-                        p["scaffolding_mode"] = mode
-                        if mode == "atom":
-                            options = [label for label, row in info["residues"].items() if row["kind"] == "protein"]
-                            selected = st.multiselect("Catalytic motif residues", options, default=[r for r in ENZYME_ATOMS if r in options], key=prefix+"-motifs")
-                            fixed = {}
-                            for residue in selected:
-                                options = info["residues"][residue]["atoms"]
-                                atoms = st.multiselect(f"Fixed atoms · {residue} ({info['residues'][residue]['name']})", options,
-                                                       default=[a for a in ENZYME_ATOMS.get(residue, options) if a in options], key=prefix+"-atoms-"+residue+"-"+source.path.stem)
-                                fixed[residue] = ",".join(atoms)
-                            p["fixed_atoms"] = fixed
-                            p["unindex"] = st.text_input("Unindexed motif residues", "all", help="all places the selected motif residues without fixed sequence positions. Alternatively enter selected residue IDs, e.g. A108,A139.", key=prefix+"-unindex")
-                        else:
-                            st.caption("Alternate designed segment lengths with retained motif residues. Example: 20,A108,20,A139,20,A152,20,A156,20. Residue numbers refer to the loaded file.")
-                            p["motif_contig"] = st.text_input("Scaffold contig", "20,A108,20,A139,20,A152,20,A156,20", key=prefix+"-contig")
+                    p.update(settings_ui.render_structure_conditions(task, info, {}, key=prefix + "-" + source.path.stem))
                 except (ValueError, OSError, KeyError) as exc:
                     error = str(exc)
             if not (task == "enzyme" and p.get("scaffolding_mode") == "residue"):
@@ -173,14 +146,6 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
                 p["length_min"], p["length_max"], length_ready = settings_ui.render_length(
                     minimum, maximum, key=prefix, scaffold=task == "enzyme", keys=(prefix + "-min", prefix + "-max"),
                 )
-            if p.get("ligands"):
-                st.markdown("**Ligand atom conditions**")
-                st.caption("Use comma-separated atom names or ALL. A Fixed condition with empty atoms allows that ligand to diffuse. Other conditions need atoms or ALL.")
-                edited = st.data_editor(pd.DataFrame(columns=["condition", "ligand", "atoms"]), num_rows="dynamic", hide_index=True,
-                                        column_config={"condition": st.column_config.SelectboxColumn("Condition", options=list(inputs.CONDITIONS), required=True),
-                                                       "ligand": st.column_config.SelectboxColumn("Ligand", options=p["ligands"], required=True),
-                                                       "atoms": st.column_config.TextColumn("Atom names")}, key=prefix+"-conditions")
-                p["atom_conditions"] = edited.fillna("").to_dict("records")
     with st.container(key="rfd3-sampling-card", border=True):
         st.markdown("**Design sampling**")
         p.update(settings_ui.render_sampling({}, key="rfd3"))
@@ -191,12 +156,12 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
         ))
         p["cpu_cores"] = st.number_input("CPU cores", 1, 256, 4, key="rfd3-cpus")
         if task != "json":
-            ori = st.text_input("Design center (optional [x,y,z])", value="[24,20,10]" if task == "nucleic_acid_binder" else "", key=prefix+"-ori")
-            if ori.strip():
-                try:
-                    p["ori_token"] = json.loads(ori)
-                except ValueError:
-                    error = "Design center must be three coordinates, e.g. [24,20,10]."
+            center, center_error = settings_ui.render_design_center(
+                "[24,20,10]" if task == "nucleic_acid_binder" else "", key=prefix+"-ori",
+            )
+            if center:
+                p["ori_token"] = center
+            error = error or center_error
     prioritize = st.checkbox("Prioritize in scheduler queue", key="rfd3-priority")
     if error:
         st.error(error)

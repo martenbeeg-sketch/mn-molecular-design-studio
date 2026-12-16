@@ -787,7 +787,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         inherited=source.get('target') or {}
         own=bool(p.get('target_pdb'))
         p['target_pdb']=p.get('target_pdb') or inherited.get('target_pdb') or None
-        chains=p.get('target_chains') if own else inherited.get('target_chains',p.get('target_chains'))
+        chains = p.get("target_chains") if own or p.get("task") == "multichain" else inherited.get("target_chains", p.get("target_chains"))
         p['target_chains']=[v for v in re.split(r'[,;\s]+',chains) if v] if isinstance(chains,str) else list(chains or [])
         if not own and not p.get('hotspots'):p['hotspots']=inherited.get('hotspots','')
         if NODE_CATALOG[kind].get('hotspot_support') == 'unsupported':
@@ -797,10 +797,10 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             if key in p:p[key]=p[key] or None
         p['campaign_name']=name
         return {'schema_version':1,'workflow':workflow,'parameters':p}
-    if kind=='complexa_generator':
+    if kind in {"complexa", "complexa_generator"}:
         target=_generation_target(p,source)
         p.update(target_pdb=target.get('target_pdb',''),target_chains=target['target_chains'],hotspots=target.get('hotspots',''),campaign_name=name)
-        if p['pipeline_task']!='protein_binder':p.update(target_chains=[],hotspots='')
+        if p.get('pipeline_task', 'protein_binder') != 'protein_binder':p.update(target_chains=[],hotspots='')
         return {"schema_version":1,"workflow":workflow,"parameters":p}
     if NODE_CATALOG[kind]["category"] in {"Design engine", "Design pipeline"}:
         target = source.get("target") or {}
@@ -829,6 +829,8 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             match = re.fullmatch(r"(\d+)(?:-(\d+))?", length)
             if not match or int(match[1]) < 1 or int(match[2] or match[1]) < int(match[1]):
                 raise ValueError("Binder length must be a positive length or range, such as 74 or 60-100.")
+            if not p.get("ori_token"):
+                p.pop("ori_token", None)
             p.update(task="protein_binder", target_structure=p.pop("target_pdb"), length_min=int(match[1]), length_max=int(match[2] or match[1]), job_name=p.pop("campaign_name"))
         elif kind == "rfdiffusion":
             from mn_molecular_design_studio.engine.workflow_engine.workflows.design import default_target_contig
@@ -840,33 +842,55 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             p["run_mode"] = "generation_only" if kind == "genie3" else "full_vanilla_pipeline"
         elif kind in {"pxdesign", "pxdesign_pipeline"}:
             p["run_mode"] = "generation_only" if kind == "pxdesign" else "pipeline"
-        elif kind in {"bindcraft2", "turbocraft2"}:
+        elif native_bindcraft:
             from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
+
             overrides = bindcraft2_native_overrides(p)
             p.pop("engine_overrides_json", None)
             if not str(p.get("scaffold_edits") or "").strip():
                 p.pop("scaffold_edits", None)
             if overrides:
                 p["engine_overrides"] = overrides
-            attempts = int(p.pop("num_designs"))
-            limit = int(p.pop("max_trajectories", 0)) or attempts
+            modality = p["modality"]
+            objective = p.pop("conformational_objective", "none")
+            if objective != "none":
+                p["modality"] = [modality, objective]
+            if modality != "homo_oligomer":
+                p.pop("binder_copies", None)
+            if modality != "multidomain":
+                p.pop("number_of_domains", None)
+            second = p.pop("second_target", {})
+            if second.get("second_target_pdb") and objective == "none" and not target.get("target_sequence"):
+                p["second_target_pdb"] = second["second_target_pdb"]
+                p.update({f"second_target_{key}": second[key]
+                          for key in ("chains", "hotspots", "coldspots", "goal", "strength") if key in second})
             if p.get("workers_per_gpu") == "auto":
                 p.pop("workers_per_gpu")
-            p.update(number_of_final_designs=attempts, max_trajectories=limit)
-            campaign=p.get("distributed_campaign")
+            count = int(p.pop("num_designs"))
+            if kind == "bindcraft2_generator":
+                p.update(number_of_final_designs=1, max_trajectories=count)
+            else:
+                limit = int(p.pop("max_trajectories", 0)) or count
+                p.update(number_of_final_designs=count, max_trajectories=limit)
+            campaign = p.get("distributed_campaign")
             if campaign is not None:
-                campaign={**campaign,"generator_id":"bindcraft2"}
-                campaign.setdefault("seed",int(p.get("campaign_seed") or 0))
+                campaign = {**campaign, "generator_id": "bindcraft2"}
+                campaign.setdefault("seed", int(p.get("campaign_seed") or 0))
                 from mn_molecular_design_studio.engine.workflow_engine.workflows.distributed_campaign import validate_campaign_config
-                p["distributed_campaign"]=validate_campaign_config(campaign)
-        elif kind == "bindcraft2_generator":
-            if not str(p.get("scaffold_edits") or "").strip():
-                p.pop("scaffold_edits", None)
-            trajectories = int(p.pop("num_designs")); p.update(number_of_final_designs=1, max_trajectories=trajectories)
-        elif kind == "boltzgen_generator":
-            # The generator workflow pins the generation-only contract in the
-            # workflow API adapter; this node exposes only generation controls.
-            p.pop("budget", None)
+                p["distributed_campaign"] = validate_campaign_config(campaign)
+        elif kind in {"boltzgen", "boltzgen_generator"}:
+            if kind == "boltzgen_generator":
+                p.pop("budget", None)
+            else:
+                p["budget"] = p.get("budget") or p["num_designs"]
+            if p["task"] == "redesign":
+                if not p["hotspots"]:
+                    raise ValueError("Select at least one residue to redesign.")
+                p.update(redesign_residues=p["hotspots"], hotspots="", non_binding_residues="", binder_length="1")
+            elif p["task"] in {"nanobody", "cyclotide"}:
+                p["binder_length"] = "1" if p["task"] == "nanobody" else "32"
+            if not p["hotspots"] and "filter_binding_site_adherence" in p:
+                p["filter_binding_site_adherence"] = False
         elif kind == "protpardelle_pipeline":
             p["num_mpnn_seqs"] = int(p.pop("sequences"))
         elif kind == "esm_binder":
@@ -992,6 +1016,8 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
         request["resources"].setdefault("cpu_cores", 4)
     if node.get("data", {}).get("kind") in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES:
         request["resources"]["cpu_cores"] = request["parameters"].get("cpu_cores", 8)
+    if node.get("data", {}).get("kind") in {"rfd3", "rfdiffusion_beta_pairing", "bindcraft2", "bindcraft2_generator", "turbocraft2"}:
+        request["resources"]["cpu_cores"] = request["parameters"].get("cpu_cores", 4)
     if tile:
         if request["parameters"].get("cpu_cores") is not None:
             request["resources"]["cpu_cores"] = request["parameters"]["cpu_cores"]

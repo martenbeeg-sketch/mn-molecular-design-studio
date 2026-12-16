@@ -455,3 +455,23 @@ def test_bindcraft2_ranked_candidates_use_native_refolded_pass_status(monkeypatc
     assert [candidate["metrics"]["native_pass_filters"] for candidate in candidates] == [True, False]
     assert candidates[1]["raw_metadata"]["bindcraft2_refolded_outcome"] == "rejected"
     assert candidates[1]["raw_metadata"]["bindcraft2_failed_filters"] == "i_pTM"
+
+
+def test_boltzgen_node_keeps_connected_target_and_uses_tile_campaign_budget():
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    initial = {field["name"]: field["default"] for field in NODE_CATALOG["boltzgen"]["fields"]}
+    target = {"target_pdb": "/preview/crambin.pdb", "target_chains": ["A"], "hotspots": "A10"}
+    assert initial["binder_length"] == "60-180"
+    request = node_request("boltzgen", {**initial, "num_designs": 6, "diffusion_batch_size": 2},
+                           {"target": target}, "Preview")["parameters"]
+    assert request["target_pdb"] == target["target_pdb"]
+    assert request["target_chains"] == ["A"]
+    assert request["budget"] == request["num_designs"] == 6
+    assert request["diffusion_batch_size"] == 2
+
+    request = node_request("boltzgen", {**initial, "task": "redesign"}, {"target": target}, "Preview")["parameters"]
+    assert request["redesign_residues"] == "A10"
+    assert request["hotspots"] == ""
+    assert target["hotspots"] == "A10"
