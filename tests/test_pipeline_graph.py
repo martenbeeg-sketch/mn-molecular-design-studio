@@ -2004,6 +2004,49 @@ _show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
     assert policy["cpu_cores"] == 16
 
 
+@pytest.mark.parametrize("local_submission_id", ["submission-1", None])
+def test_pipeline_runs_reconciles_the_local_shared_and_submitted_rows(monkeypatch, local_submission_id):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.cluster import config
+    from mn_molecular_design_studio.cluster import ui as cluster_ui
+
+    monkeypatch.setattr(config, "identity", lambda: "workstation-1")
+
+    def open_results(reference, **options):
+        import streamlit as st
+        st.session_state["opened-result"] = reference
+
+    monkeypatch.setattr(cluster_ui, "_navigate_to_job_details", open_results)
+    app = AppTest.from_string(f'''
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_runs
+
+local = {{"task_group": "campaign", "run_id": "real-run", "cluster_job_id": {local_submission_id!r},
+          "status": "completed", "run_dir": "/local/runs/campaign/real-run", "job_code": "ABCDE",
+          "pipeline_name": "MD verification", "pipeline_graph_id": "graph-1"}}
+shared = {{**local, "cluster_job_id": "submission-1", "node_id": "workstation-1",
+          "node_name": "MD workstation", "local_reference": "campaign/real-run",
+          "run_dir": "cluster://workstation-1/campaign/real-run"}}
+other = {{**shared, "cluster_job_id": "submission-2", "node_id": "workstation-2",
+         "node_name": "Other workstation", "pipeline_name": "Independent execution"}}
+st.session_state["test-last-job"] = {{"cluster_job_id": "submission-1", "status": "dispatching"}}
+st.session_state["test-last-job-graph"] = "graph-1"
+_render_pipeline_runs("test", "project-1", lambda **kwargs: {{"items": [local]}},
+                      lambda **kwargs: {{"items": [shared, other]}},
+                      graph={{"id": "graph-1", "name": "MD verification"}})
+''').run()
+
+    assert not app.exception
+    assert any(item.value == "2 runs" for item in app.caption)
+    assert sum(button.label == "Open results" for button in app.button) == 2
+    assert len(app.selectbox(key="test-run-progress").options) == 1
+    assert any("MD workstation" in item.value for item in app.caption)
+    expected_reference = "cluster:submission-1" if local_submission_id else "campaign/real-run"
+    app.button(key=f"test-results-{expected_reference}").click().run()
+    assert not app.exception
+    assert app.session_state["opened-result"] == expected_reference
+
+
 def test_canvas_campaign_dialog_keeps_shared_objective_editor_available():
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_string('''

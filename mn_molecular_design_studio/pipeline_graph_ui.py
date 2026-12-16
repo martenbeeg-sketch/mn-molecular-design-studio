@@ -2415,6 +2415,32 @@ def _pipeline_run_graph(row):
     return (params.get("graph") or {}) if isinstance(params, dict) else {}
 
 
+def _merge_pipeline_runs(rows, local_node_id):
+    """Reconcile catalog copies by execution identity and queued submission ID."""
+    executions, submissions = {}, {}
+    merged = []
+    for row in rows:
+        reference = row.get("local_reference")
+        group = row.get("task_group")
+        if not reference and group and group != "pending" and row.get("run_id"):
+            reference = f"{group}/{row['run_id']}"
+        execution = (row.get("node_id") or local_node_id, reference) if reference else None
+        submission = row.get("cluster_job_id")
+        existing = executions.get(execution) or submissions.get(submission)
+        if existing is None:
+            existing = dict(row)
+            merged.append(existing)
+        else:
+            for field in ("node_name", "pipeline_graph_id"):
+                if not existing.get(field) and row.get(field):
+                    existing[field] = row[field]
+        if execution:
+            executions[execution] = existing
+        if submission:
+            submissions[submission] = existing
+    return merged
+
+
 def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None):
     from mn_molecular_design_studio.cluster import config
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
@@ -2451,15 +2477,11 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
                            for row in pages(search_cluster_runs)]
         except (OSError, RuntimeError, ValueError) as exc:
             st.caption(f"Could not load shared run history. {exc}")
-    local_id = config.identity()
-    local_refs = {_job_details_reference(row) for row in local_rows}
-    rows = local_rows + [row for row in remote_rows
-                         if row.get("node_id") != local_id or _job_details_reference(row) not in local_refs]
+    rows = local_rows + remote_rows
     last_job = st.session_state.get(prefix + "-last-job")
     if last_job and (not graph or st.session_state.get(prefix + "-last-job-graph") == graph["id"]):
-        recent = _job_details_reference(last_job)
-        if recent not in {_job_details_reference(row) for row in rows}:
-            rows.insert(0, {**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")})
+        rows.append({**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")})
+    rows = _merge_pipeline_runs(rows, config.identity())
 
     if graph:
         rows = [row for row in rows
