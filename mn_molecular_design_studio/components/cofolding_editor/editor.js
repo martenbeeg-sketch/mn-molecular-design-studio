@@ -133,6 +133,7 @@
       ["generate_ipsae",setting('Generate ipSAE metrics','Calculate ipSAE for protein–protein interfaces after structure prediction.',toggle('generate_ipsae'),true)],
       ["sampling_steps",setting('Diffusion Steps','Number of diffusion sampling steps.',control('settings.sampling_steps',s.sampling_steps,'number','min="1" max="1000"'))],
       ["max_parallel_samples",setting('Parallel Samples','Maximum samples evaluated concurrently. Lower values reduce GPU memory use.',control('settings.max_parallel_samples',s.max_parallel_samples,'number','min="1" max="5"'))],
+      ["cpu_cores",setting('CPU cores','Number of CPU cores to use for this prediction.',control('settings.cpu_cores',s.cpu_cores,'number','min="1" max="256"'))],
       ["prioritize",setting('Prioritize in scheduler queue','Move this job ahead of normal queued work when resources are available.',toggle('prioritize'),true)],
     ].filter(([key])=>!config||config.fields.some(field=>field.key===key)).map(([,html])=>html).join('');
     return `${sampleControl(config?.sample_min??1,config?.sample_max??5,config?.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}</details>`;
@@ -295,7 +296,7 @@
       const previousMeta=cap.localfold_models?.[previous]||{};
       const selected=cap.localfold_models?.[value];
       setPath(path,value);
-      if(selected&&!cap.pipeline_settings){
+      if(selected&&previous!==value){
         if(!previousMeta.no_msa&&selected.no_msa){state.localfold_saved_msa_mode=state.settings.msa_mode||'automatic';state.settings.msa_mode='single_sequence';}
         else if(previousMeta.no_msa&&!selected.no_msa){state.settings.msa_mode=state.localfold_saved_msa_mode||'automatic';delete state.localfold_saved_msa_mode;}
         state.settings.samples=selected.samples;
@@ -304,7 +305,7 @@
         state.settings.max_msa_seqs=selected.msa_depth;
         state.settings.max_extra_msa_seqs=selected.extra_msa_depth??256;
       }
-      if(!cap.pipeline_settings&&previous==='bioemu2'&&value!=='bioemu2')for(const field of cap.localfold_profiles?.bioemu2?.prediction.fields||[])if(field.key.startsWith('bioemu2_'))state.settings[field.key]=field.default;
+      if(previous==='bioemu2'&&value!=='bioemu2')for(const field of cap.localfold_profiles?.bioemu2?.prediction.fields||[])if(field.key.startsWith('bioemu2_'))state.settings[field.key]=field.default;
       applyLocalfoldProfile();normalizePrediction();
     }else if(node.dataset.localfoldMsa!==undefined){
       if(String(value).includes(':')){

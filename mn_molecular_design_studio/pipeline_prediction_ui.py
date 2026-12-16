@@ -29,12 +29,12 @@ def prediction_form(kind, node_fields):
         profiles, sources = {}, {}
         for model, profile in _localfold_editor_profiles().items():
             config, model_sources = _canvas_controls(profile["prediction"], node_fields, aliases)
-            profiles[model] = {"prediction": config}
+            profiles[model] = {"prediction": {**config, "samples": profile["prediction"]["samples"],
+                                               "sample_max": profile["prediction"]["sample_max"]}}
             sources.update(model_sources)
         return {**profiles["alphafold3"]["prediction"], "localfold_profiles": profiles}, sources
 
-    extra_fields = ({"key": "seed_count", "label": "Number of seeds", "default": 1},) if kind == "boltz2" else ()
-    config = prediction_settings_for(ENGINE_PROFILES[engine], extra_fields=extra_fields)
+    config = prediction_settings_for(ENGINE_PROFILES[engine])
     return _canvas_controls(config, node_fields, aliases, boltz=kind == "boltz2")
 
 
@@ -49,7 +49,8 @@ def legacy_rf3_form():
             field["min"] = RF3_MIN_RECYCLES
         elif field["name"] in {"num_steps", "seed"}:
             field.pop("min", None)
-    return prediction_form("rf3", fields)
+    config, sources = prediction_form("rf3", fields)
+    return {**config, "sample_max": None}, sources
 
 
 def _colabfold_form():
@@ -100,11 +101,11 @@ def _canvas_controls(config, node_fields, aliases, *, boltz=False):
         if field["type"] == "number":
             numeric_type = "int" if isinstance(field["default"], int) else "float"
             control.update(type=numeric_type, min=field.get("min"), max=field.get("max"),
-                           step=1 if numeric_type == "int" else shared.get("step", 0.1))
+                           step=shared.get("step", 1 if numeric_type == "int" else 0.1))
         fields.append(control)
 
     return {**config, "fields": fields, "samples": samples["default"], "sample_min": samples["min"],
-            "sample_max": samples.get("max"), "sample_label": samples["label"], "sample_min_modes": {},
+            "sample_max": samples.get("max"), "sample_label": samples["label"],
             "boltz": boltz}, sources
 
 

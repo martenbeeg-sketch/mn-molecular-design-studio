@@ -201,7 +201,7 @@ st.session_state["form"] = render_node_form(
     }}
 
 
-def test_registered_canvas_fields_keep_node_defaults_and_numeric_bounds():
+def test_registered_canvas_fields_use_tile_defaults_and_keep_numeric_bounds():
     from streamlit.testing.v1 import AppTest
 
     app = AppTest.from_string("""
@@ -214,7 +214,7 @@ st.session_state["settings"] = render_node_form(
 )[0]
 """).run()
     assert not app.exception
-    assert app.number_input(key="test-samples").value == 1
+    assert app.number_input(key="test-samples").value == 5
     assert app.number_input(key="test-samples").proto.max == 100
     assert type(app.number_input(key="test-cycle").value) is int
     app.number_input(key="test-samples").set_value(7).run()
@@ -228,7 +228,7 @@ st.session_state["settings"] = render_node_form(
     assert "source_run_dir" not in params
 
 
-def test_shared_boltz_canvas_form_applies_only_the_existing_graph_fields(monkeypatch):
+def test_shared_boltz_canvas_form_maps_tile_controls_to_graph_fields(monkeypatch):
     from streamlit.testing.v1 import AppTest
     from mn_molecular_design_studio import cofolding_input
 
@@ -264,7 +264,8 @@ st.session_state["form"] = render_node_form(
     assert action == "apply"
     assert params["samples"] == 3
     assert params["target_use_msa"] is False
-    assert not {"use_msa", "cpu_cores"}.intersection(params)
+    assert "use_msa" not in params
+    assert params["cpu_cores"] == 100
     assert app.run().session_state["form"][2] is None
 
     event.update(submit_token="second", settings={"samples": 2.5})
@@ -325,3 +326,85 @@ def test_canvas_groups_round_trip_without_modifying_the_execution_plan():
     assert grouped["graph"]["nodes"] == baseline["graph"]["nodes"]
     assert grouped["graph"]["edges"] == baseline["graph"]["edges"]
     assert grouped["order"] == baseline["order"]
+
+
+def test_prediction_profiles_share_tile_samples_and_cpu_defaults():
+    from mn_molecular_design_studio.cofolding_input import prediction_settings_for
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+    from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form
+
+    profiles = {"boltz2": "boltz2", "af3": "alphafold3", **pipeline_graph.OPTIMIZED_PREDICTION_NODE_ENGINES}
+    for kind, engine in profiles.items():
+        tile = prediction_settings_for(ENGINE_PROFILES[engine])
+        config, fields = prediction_form(kind, pipeline_graph.NODE_CATALOG[kind]["fields"])
+        assert config["samples"] == tile["samples"], kind
+        assert fields["cpu_cores"]["default"] == 4, kind
+    _, fields = prediction_form("boltz2", pipeline_graph.NODE_CATALOG["boltz2"]["fields"])
+    assert fields["max_parallel_samples"]["default"] == 5
+    assert fields["num_recycles"]["default"] == 3
+
+
+def test_protein_mpnn_receives_connected_structure_or_candidate_collection(tmp_path, design_source_factory):
+    from pathlib import Path
+
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+
+    structure = Path("mn_molecular_design_studio/assets/inverse_folding/1CRN.pdb").resolve()
+    graph, target = add_block(blank_program(), "target")
+    graph, designer = add_block(graph, "ligandmpnn", source=target)
+    graph, result = add_block(graph, "results")
+    graph = connect_blocks(graph, designer, "out", result, "in")
+    target_params = {"target_pdb": str(structure), "target_chains": "A"}
+    graph["nodes"][0]["data"]["params"].update(target_params)
+    pipeline_graph.validate_graph(graph, require_inputs=True)
+
+    direct = node_request("ligandmpnn", {"sequences": 2}, {"target": target_params}, "Design")
+    assert direct["parameters"]["structure_path"] == str(structure)
+    assert direct["parameters"]["design_chains"] == "A"
+    assert direct["parameters"]["num_seq_per_target"] == 2
+
+    run, _ = design_source_factory()
+    manifest = run / "artifacts/normalized_candidates/candidates.jsonl"
+    batch = node_request("ligandmpnn", {"sequences": 2}, {"run_dir": str(run), "candidates_jsonl": str(manifest)}, "Design")
+    assert batch["parameters"]["candidates_jsonl"] == str(manifest)
+    assert "structure_path" not in batch["parameters"]
+
+
+def test_linked_fasta_batch_uses_each_target_with_the_same_partner(tmp_path):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+
+    fasta = tmp_path / "targets.fasta"
+    fasta.write_text(">one\nACDE\n>two\nGHIK\n")
+    source = {"molecule_task": {"task_type": "protein_protein", "partner_protein_sequences": "LMNP",
+                               "sequence_file": str(fasta)}}
+    request = node_request("boltz2", {"samples": 2, "cpu_cores": 7, "max_parallel_samples": 1,
+                                     "target_use_msa": False}, source, "Batch")
+    values = request["parameters"]
+    assert values["cpu_cores"] == 7
+    assert values["engine_options"]["max_parallel_samples"] == 1
+    assert values["engine_options"]["use_msa_server"] is False
+    assert [(task["name"], task["target_protein_sequences"], task["binder_sequence"]) for task in values["tasks"]] == [
+        ("one", "ACDE", "LMNP"), ("two", "GHIK", "LMNP"),
+    ]
+
+
+def test_boltz2_expands_each_protein_and_compound_from_connected_collections(tmp_path):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+    from mn_molecular_design_studio.ligand_compounds import write_compound_set
+
+    fasta = tmp_path / "proteins.fasta"
+    fasta.write_text(">one\nACDE\n>two\nGHIK\n")
+    compounds = tmp_path / "compounds.json"
+    write_compound_set(
+        compounds, name="Test compounds", owner_id="owner", project_id="project", created_at="2026-01-01",
+        compounds=[{"compound_id": "ethanol", "smiles": "CCO"}, {"compound_id": "acetamide", "smiles": "CC(=O)N"}],
+    )
+    source = {"molecule_task": {"task_type": "protein_ligand", "sequence_file": str(fasta),
+                               "compound_set_file": str(compounds)}}
+    request = node_request("boltz2", {"samples": 2}, source, "Batch")
+    tasks = request["parameters"]["tasks"]
+    assert [(task["protein_sequences"], task["compound_id"]) for task in tasks] == [
+        ("ACDE", "ethanol"), ("ACDE", "acetamide"), ("GHIK", "ethanol"), ("GHIK", "acetamide"),
+    ]
+    assert request["parameters"]["samples"] == 2

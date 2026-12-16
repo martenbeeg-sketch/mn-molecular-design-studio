@@ -1196,6 +1196,27 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
                 child_request = _call(node_request, kind, params, {"workflow_inputs": inputs}, graph["name"])
                 _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
                 continue
+            if NODE_CATALOG[kind]["category"] == "Structure prediction":
+                incoming = plan["incoming_edges"][node["id"]]
+                wired = {edge.get("targetHandle", "in"): nodes[edge["source"]]["data"] for edge in incoming}
+                molecules = wired.get("in", {})
+                if molecules.get("kind") == "cofold_input":
+                    from mn_molecular_design_studio.localfold import apply_user_terms_acceptance
+
+                    source = {"molecule_task": molecules["params"]}
+                    template = next((edge for edge in incoming if edge.get("targetHandle") == "target"), None)
+                    if template and params.get("use_target_template"):
+                        source["target"] = target_contexts[template["source"]]
+                    child_request = _call(node_request, kind, params, source, graph["name"])
+                    child_request = apply_user_terms_acceptance(child_request, user_id=str(user["id"]), record=False)
+                    _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
+                continue
+            if NODE_CATALOG[kind]["category"] == "Sequence design" and target_contexts[node["id"]].get("target_pdb"):
+                parents = plan["incoming"][node["id"]]
+                if parents and nodes[parents[0]]["data"]["kind"] in {"target", "binder_context"}:
+                    child_request = _call(node_request, kind, params, {"target": target_contexts[node["id"]]}, graph["name"])
+                    _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
+                continue
             if NODE_CATALOG[kind]["category"] not in {"Design engine", "Design pipeline"} and kind != "surface_analysis":
                 continue
             target = dict(target_contexts[node["id"]])

@@ -35,7 +35,7 @@ def node_form_defaults(kind):
     result = {f["name"]: copy.deepcopy(f["default"]) for f in spec["fields"]}
     if kind == "boltz2":
         result["prediction_config_version"] = 2
-    if not spec["workflow"]:
+    if not spec["workflow"] or kind == "af2":
         return result
     from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
     native = {p["name"]: p.get("default") for p in workflow_schema(spec["workflow"])["parameters"]}
@@ -295,6 +295,22 @@ def _render_bindcraft2_second_target(initial, *, key, owner_id, project_id, disa
         "structure_id": source.structure_id, "chains": target.chains, "hotspots": target.hotspots,
         "coldspots": target.coldspots, "goal": goal, "strength": strength,
     }, None if target.ready and not target.interface_conflict else "Check the second target's chains and residue selections."
+
+
+def _sequence_structure_input(node, graph, initial, *, owner_id):
+    """Use the connected coordinate file while keeping chain selection local."""
+    from mn_molecular_design_studio.target_editor import TargetSource
+
+    target = _target_connection(graph, node["id"])
+    if target is None:
+        return None, initial
+    path = readable_input_path(target.get("target_pdb")) if target.get("target_input") != "idr" else None
+    if path is None:
+        st.caption("Choose an available structure in the connected Target Structure step.")
+        return None, initial
+    if not initial.get("design_chains"):
+        initial = {**initial, "design_chains": ",".join(_target_chains(target))}
+    return TargetSource(path, target.get("target_name") or path.stem, owner_id), initial
 
 
 def _input_coordinates(path_value):
@@ -2030,10 +2046,21 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
             values["task_type"] = _render_field(next(f for f in spec["fields"] if f["name"] == "task_type"), values, key)
             task_type = values["task_type"]
-            st.caption("Provide sequence inputs for this task. A target PDB path is optional for most models and required by AlphaFold2 Initial Guess and BoltzGen Fold.")
+            st.caption("Enter individual molecules or provide a collection for independent predictions.")
             render_saved_target_sequence(owner_id=owner_id, project_id=project_id, key=key,
                                          destination_key=key + "-target_protein_sequences")
-            visible = {"target_protein_sequences", "target_pdb", "target_chain_id", "sequence_file"}
+            visible = {"target_protein_sequences", "target_chain_id", "sequence_file"}
+            template = select_dataset_files(
+                "Target structure template (optional)", key=key + "-template", project_id=project_id,
+                initial_path=values.get("target_pdb"),
+            )
+            if template:
+                values["target_pdb"] = str(template.path)
+            elif values.get("target_pdb"):
+                st.caption(f"Template · {Path(values['target_pdb']).name}")
+            if values.get("target_pdb") and st.checkbox("Clear target template", key=key + "-clear-template"):
+                values["target_pdb"] = ""
+            _render_target_preview(values, key=key, highlights=False)
             if task_type in {"protein_protein", "protein_macrocyclic"}:
                 visible.add("partner_protein_sequences")
             elif task_type == "protein_ligand":
@@ -2069,10 +2096,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.info("Enter the sequence or molecule inputs required for the selected prediction task.")
         elif kind in {"esm_if1", "caliby", "boltzgen_inverse"}:
             from mn_molecular_design_studio.inverse_folding_ui import render_inputs
+
             _render_connection_card(node, graph)
-            _render_target_preview(_target_connection(graph, node["id"]), key=key, highlights=False)
+            structure, initial = _sequence_structure_input(node, graph, values, owner_id=owner_id)
             with st.container(key="inverse-node"):
-                updated, error = render_inputs(kind, owner_id=owner_id, key_prefix=key + "-inverse", initial=values, connected=True)
+                updated, error = render_inputs(
+                    kind, owner_id=owner_id, key_prefix=key + "-inverse", initial=initial,
+                    connected=True, connected_structure=structure, project_id=project_id,
+                )
             values.update({f["name"]: updated[f["name"]] for f in spec["fields"] if f["name"] in updated})
             ready = not error
             if error:
@@ -2141,23 +2172,35 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 _render_registered_node_settings(spec, values, key)
         elif kind == "af2":
             from mn_molecular_design_studio import af2_settings_ui
-            from mn_molecular_design_studio.prediction_configuration import AF2_MODES
+            from mn_molecular_design_studio.prediction_configuration import AF2_MODES, af2_input_settings
 
             _render_connection_card(node, graph)
+            _, upstream = _connected_inputs(graph, node["id"])
+            direct = any(parent["data"]["kind"] == "cofold_input" for parent in upstream)
             fields = {field["name"]: field for field in spec["fields"]}
+            values = af2_input_settings(values, molecular_input=direct)
             with st.container(border=True):
                 st.markdown("**Prediction settings**")
-                values["af2_validation_mode"] = _render_field(fields["af2_validation_mode"], values, key)
-                st.caption(AF2_MODES[values["af2_validation_mode"]])
+                if direct:
+                    values.update(af2_validation_mode="target_only", use_binder_template=False, use_interface_template=False)
+                    st.caption(AF2_MODES["target_only"])
+                else:
+                    mode_field = {**fields["af2_validation_mode"], "options": list(AF2_MODES)}
+                    values["af2_validation_mode"] = _render_field(mode_field, values, key)
+                    st.caption(AF2_MODES[values["af2_validation_mode"]])
                 values["multimer"] = af2_settings_ui.render_parameter_family(values["multimer"], key=key + "-multimer")
                 values["model_count"] = af2_settings_ui.render_model_count(values["model_count"], key=key + "-model_count")
             with st.expander("Optional settings"):
                 values.update(af2_settings_ui.render_optional_settings(
-                    values, key=key + "-af2", max_recycles=fields["num_recycles"]["max"],
-                    max_depth=fields["msa_max_depth"]["max"], depth_step=1,
+                    values, key=key + "-af2", max_recycles=max(20, values["num_recycles"]),
+                    max_depth=max(4096, values["msa_max_depth"]),
                 ))
-                for name in ("seed", "use_binder_template", "use_interface_template"):
-                    values[name] = _render_field(fields[name], values, key)
+                values["seed"] = _render_field(fields["seed"], values, key)
+                if values["af2_validation_mode"] == "conditioned_self_consistency":
+                    for name in ("use_binder_template", "use_interface_template"):
+                        values[name] = _render_field(fields[name], values, key)
+                else:
+                    values.update(use_binder_template=False, use_interface_template=False)
         elif kind == "esm_binder":
             _render_connection_card(node, graph)
             st.caption("Uses the selected target chain’s sequence; no MSA is required. The output contains designed sequences and ESMFold2-predicted complexes for downstream ProteinMPNN or structure-prediction steps.")
@@ -2330,31 +2373,29 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["ranking_metric"] = _render_field(ranking_field, values, key)
             with columns[1]:
                 values["exclude_native_rejected"] = _render_field(exclude_field, values, key)
-        elif kind == "abmpnn":
+        elif kind in {"abmpnn", "ligandmpnn", "foundry_mpnn"}:
             from mn_molecular_design_studio import mpnn_ui
 
             _render_connection_card(node, graph)
-            cdr_fields = {f"CDR{number}": f"redesign_cdr{number}" for number in range(1, 4)}
-            with st.container(border=True):
-                values["sequences"] = mpnn_ui.render_sequence_count(values["sequences"], key=key + "-field-count")
-                selected = mpnn_ui.render_cdr_regions(
-                    [region for region, field in cdr_fields.items() if values[field]],
-                    key=key + "-field-cdr-regions",
-                )
-                values.update({field: region in selected for region, field in cdr_fields.items()})
-            with st.expander("View Optional Settings"):
-                values["sampling_temp"] = mpnn_ui.render_temperature(values["sampling_temp"], key=key + "-field-temperature")
-                values["omit_aas"] = mpnn_ui.render_amino_acid_omissions(values["omit_aas"], key=key + "-field-omit")
-                values["seed"] = mpnn_ui.render_sequence_seed(values["seed"], key=key + "-field-seed") or 0
-        elif kind in {"ligandmpnn", "foundry_mpnn"}:
-            from mn_molecular_design_studio.mpnn_ui import render_inputs
-            _render_connection_card(node, graph)
             initial = dict(values)
+            antibody = kind == "abmpnn"
             initial["num_seq_per_target"] = int(initial.pop("sequences")) * int(initial.pop("number_of_batches", 1))
-            initial["noise_level"] = float(initial["noise_level"]) if initial.get("noise_level") not in ("", None) else None
+            if initial.get("noise_level") not in ("", None):
+                initial["noise_level"] = float(initial["noise_level"])
+            elif "noise_level" in initial:
+                initial["noise_level"] = None
+            cdr_fields = {f"CDR{number}": f"redesign_cdr{number}" for number in range(1, 4)}
+            if antibody:
+                initial["cdr_regions"] = [region for region, field in cdr_fields.items() if initial.pop(field)]
+            structure, initial = _sequence_structure_input(node, graph, initial, owner_id=owner_id)
             with st.container(key="mpnn-node"):
-                updated, error = render_inputs(owner_id=owner_id, key_prefix=key + "-mpnn", initial=initial, connected=True)
+                updated, error = mpnn_ui.render_inputs(
+                    owner_id=owner_id, key_prefix=key if antibody else key + "-mpnn",
+                    initial=initial, connected=True, connected_structure=structure, abmpnn_only=antibody,
+                )
             values["sequences"] = updated["num_seq_per_target"]
+            if antibody:
+                values.update({field: region in updated["cdr_regions"] for region, field in cdr_fields.items()})
             if kind == "foundry_mpnn":
                 values["number_of_batches"] = 1
             for field in spec["fields"]:
@@ -2609,6 +2650,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds"}]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
+            if kind == "prediction_boltzgen_fold" and upstream:
+                primary = [field for field in primary if field["name"] not in {"target_pdb", "target_chain_id"}]
+                st.caption("BoltzGen Fold uses the target structure and chain supplied by the connected input.")
             if any(field["name"] == "use_target_template" for field in primary):
                 if connected_target.get("target_input") == "idr" or connected_target.get("target_type") == "fasta_idr":
                     primary = [field for field in primary if field["name"] != "use_target_template"]

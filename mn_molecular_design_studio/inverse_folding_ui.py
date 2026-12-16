@@ -52,17 +52,19 @@ def _load_example(engine, prefix, owner):
     st.session_state[prefix + "-preset"] = p
 
 
-def _provided_structures(owner, prefix, label, folder):
+def _provided_structures(owner, prefix, label, folder, *, initial=(), project_id=""):
     uploads = select_dataset_files(label, multiple=True, key=prefix + "-" + folder,
-                                   help="Choose structures from Datasets.")
+                                   initial_paths=initial, project_id=project_id, help="Choose structures from Datasets.")
     paths = []
+    saved = {Path(value).resolve() for value in initial}
     for upload in uploads or []:
-        path = _save_upload(upload, owner, folder)
+        path = upload.path if upload.path.resolve() in saved else _save_upload(upload, owner, folder)
         paths += inputs.expand_structure_archive(path, path.with_suffix("")) if path.suffix.lower() == ".zip" else [path]
     return [str(v) for v in paths]
 
 
-def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False, batch=False):
+def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False, connected_structure=None,
+                  batch=False, project_id=""):
     p = inputs.defaults(engine) | copy.deepcopy(initial or {})
     prefix = key_prefix
     if not connected:
@@ -72,7 +74,13 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
         p["task"] = st.pills("Task", ["design", "score"], default=p["task"],
             format_func=lambda v: "Sequence Design" if v == "design" else "Scoring", key=prefix + "-field-task") or "design"
         st.caption("Design sequences for a structure or structural ensemble." if p["task"] == "design" else "Score the global Potts energy of the input structure's sequence.")
-    if not connected:
+    if connected_structure is not None:
+        from mn_molecular_design_studio.mpnn_ui import render_structure_selection
+
+        p, error = render_structure_selection(
+            connected_structure, p, prefix, owner_id, single_chain=engine == "esm_if1", allow_trimming=False,
+        )
+    elif not connected:
         if batch:
             p.pop("structure_path", None)
             p["structure_paths"] = _provided_structures(owner_id, prefix, "Input structures", "batch")
@@ -92,15 +100,22 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
             key=prefix + "-field-model") or "caliby"
         st.caption(MODEL_HELP[p["model_type"]])
         distill = p["model_type"].endswith("_distill")
-        options = ["single"] if distill else ["single", "provided"] if p["task"] == "score" else ["single", "generate", "provided"]
+        options = ["single"]
+        if not distill and p["task"] == "design":
+            options.append("generate")
+        if not distill and not batch and (not connected or connected_structure is not None):
+            options.append("provided")
         initial_mode = p["ensemble_mode"] if p["ensemble_mode"] in options else "single"
         labels = {"single": "Single structure", "generate": "Generate Ensembles", "provided": "Provide Ensembles"}
         p["ensemble_mode"] = st.pills("Structural ensembles", options, default=initial_mode, format_func=labels.get,
             key=prefix + "-field-ensemble-" + p["task"] + str(distill)) or initial_mode
         if p["ensemble_mode"] == "provided":
-            if connected or batch:
-                error = "Provided ensembles need one primary structure. Use Single structure or Generate Ensembles for connected batches."
-            p["ensemble_paths"] = _provided_structures(owner_id, prefix, "Conformer structures", "conformers")
+            p["ensemble_paths"] = _provided_structures(
+                owner_id, prefix, "Conformer structures", "conformers",
+                initial=p.get("ensemble_paths") or (), project_id=project_id,
+            )
+        else:
+            p["ensemble_paths"] = []
         if p["ensemble_mode"] == "generate":
             p["num_conformers"] = int(st.number_input("Number of ensembles per PDB", 1, 500, p["num_conformers"], key=prefix + "-field-conformers"))
             st.caption("Protpardelle-1C generates conformers for Caliby's ensemble-conditioned sequence design.")
@@ -122,6 +137,10 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
                 upload = st.file_uploader("Upload position constraints", type=["csv"], key=prefix + "-constraints")
                 if upload:
                     p["constraints_csv"] = str(_save_upload(upload, owner_id, "constraints"))
+                elif p.get("constraints_csv"):
+                    st.caption(Path(p["constraints_csv"]).name)
+                    if st.checkbox("Clear saved position constraints", key=prefix + "-clear-constraints"):
+                        p["constraints_csv"] = ""
                 p["num_sweeps"] = int(st.number_input("Potts sampling sweeps", 1, 100000, p["num_sweeps"], key=prefix + "-field-sweeps"))
             p["batch_size"] = int(st.number_input("Batch size", 1, 64, p["batch_size"], key=prefix + "-field-batch-size"))
             modes = ["off"]

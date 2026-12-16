@@ -181,7 +181,7 @@ NODE_CATALOG = {
         field("noise_level", "Reference backbone noise (Å)", 0.0, minimum=0.0, maximum=2.0),
     ]),
     "abmpnn": _spec("abmpnn", "AbMPNN · CDR Sequence Redesign", "Sequence design", "Redesign selected antibody CDRs using the connected SAbR annotation; keep the target, framework, and unselected CDRs fixed.", accepts=["backbone", "sequence", "prediction", "candidates"], output="sequence", workflow="sequence.abmpnn", fields=[
-        field("sequences", "Sequences per design", 1, minimum=1, maximum=10000, section="basic"),
+        field("sequences", "Sequences per design", 2, minimum=1, maximum=10000, section="basic"),
         field("redesign_cdr1", "Redesign CDR1", True, kind="boolean", section="basic"),
         field("redesign_cdr2", "Redesign CDR2", True, kind="boolean", section="basic"),
         field("redesign_cdr3", "Redesign CDR3", True, kind="boolean", section="basic"),
@@ -199,7 +199,7 @@ NODE_CATALOG = {
               help="Use Molecular inputs in Protein–ligand complex mode with one ligand per prediction."),
         SEED, field("target_use_msa", "Use cached target MSA; fetch if missing", True, kind="boolean"),
         TEMPLATE,
-    ], color="#477e9b", formats=("cif",)),
+    ], color="#477e9b", formats=("pdb", "cif")),
     "af3": _spec("af3", "AlphaFold3", "Structure prediction", "Refold target–binder candidates with MN Cofolding's AlphaFold3-family JAX runner. Select the official AF3 weights or another supported AF3-family parameter set.", accepts=["sequence", "prediction", "molecule_task"], output="prediction", workflow="refolding.optimized_prediction", fields=[
         field("model", "AF3-family parameter set", "alphafold3", kind="select", options=["alphafold3", "openfold3", "openbind0", "boltz2", "protenix2", "rosettafold3", "intellifold2", "opendde"], section="basic"),
         field("optimization_mode", "Optimization mode", "off", kind="select", options=["off", "exact", "fast", "big"], section="basic"),
@@ -583,14 +583,14 @@ _OPTIONAL_FIELDS = {
         field("num_steps", "Diffusion steps", 50, minimum=1, maximum=2000),
         field("diffusion_batch_size", "Number of samples", 5, minimum=1, maximum=100, section="basic"), SEED],
     "boltz2": [field("generate_ipsae", "Calculate ipSAE", True, kind="boolean")],
-    "af2": [SEED, field("af2_validation_mode", "AF2 validation mode", "conditioned_self_consistency", kind="select", section="basic",
-        options=["conditioned_self_consistency", "target_only"], help="Conditioned: initialize with the designed complex. Target-only: retain target template/sequence/side chains and supply binder sequence without binder coordinates. Neither mode measures experimental binding probability."),
+    "af2": [SEED, field("af2_validation_mode", "AF2 validation mode", "auto", kind="select", section="basic",
+        options=["auto", "conditioned_self_consistency", "target_only"], help="Conditioned: initialize with the designed complex. Target-only: retain target template/sequence/side chains and supply binder sequence without binder coordinates. Neither mode measures experimental binding probability."),
         field("model_count", "Number of models", 1, minimum=1, maximum=5, section="basic"),
         field("multimer", "Use multimer model", True, kind="boolean"),
         field("use_binder_template", "Use binder template", False, kind="boolean"),
         field("use_interface_template", "Use whole-complex template", False, kind="boolean"),
-        field("msa_source", "MSA source", "single_sequence", kind="select", options=["single_sequence", "reference_then_colabfold"]),
-        field("msa_max_depth", "Maximum MSA depth", 256, minimum=1, maximum=10000)],
+        field("msa_source", "MSA source", "auto", kind="select", options=["auto", "single_sequence", "reference_then_colabfold"]),
+        field("msa_max_depth", "Maximum MSA depth", 1024, minimum=1, maximum=10000)],
     "esmfold": [field("min_plddt", "Minimum pLDDT", 70., minimum=0., maximum=100.),
         field("num_recycles", "Recycles", 4, minimum=1, maximum=100)],
 }
@@ -723,12 +723,18 @@ for _name, _default in mpnn_input.defaults().items():
 for _kind in ("ligandmpnn", "foundry_mpnn"):
     _specification = NODE_CATALOG[_kind]
     _specification.update(label="ProteinMPNN", workflow="sequence.mpnn", formats=["pdb", "cif"], fields=copy.deepcopy(_mpnn_fields))
-    _specification["inputs"][0]["accepts"] = ["backbone", "sequence", "prediction"]
+    _specification["inputs"][0]["accepts"] = ["target", "backbone", "sequence", "prediction"]
     _specification["inputs"][0]["multiple"] = True
 NODE_CATALOG["foundry_mpnn"]["hidden"] = True
 NODE_CATALOG["foundry_mpnn"]["fields"].append(field("number_of_batches", "Number of batches", 1, minimum=1, maximum=1000))
 for _kind in ("sabr", "abmpnn"):
     NODE_CATALOG[_kind]["inputs"][0]["multiple"] = True
+NODE_CATALOG["abmpnn"]["inputs"][0]["accepts"].append("target")
+NODE_CATALOG["abmpnn"]["fields"].append(field("design_chains", "Designed chains", "", kind="text"))
+for _kind in ("ligandmpnn", "foundry_mpnn", "abmpnn"):
+    NODE_CATALOG[_kind]["inputs"][0]["label"] = "Structure or candidates"
+    NODE_CATALOG[_kind]["target_context_support"] = "structure_only"
+
 
 # Existing pipeline kinds retain their original workflow contract for saved
 # versions. The four tool tiles and generator kinds have dedicated contracts.
@@ -903,14 +909,16 @@ _existing_profile_nodes = {
 
 
 def _prediction_profile_fields(engine: str, profile: dict[str, Any]) -> list[dict[str, Any]]:
+    from mn_molecular_design_studio.prediction_configuration import prediction_sample_defaults
+
+    samples, maximum = prediction_sample_defaults(profile)
     fields = []
     if not profile.get('native_cuda_model'):
         fields.append(field('optimization_mode', 'Optimization mode', 'off', kind='select',
                             options=list(profile['modes']), section='basic'))
     fields.extend([
-        field('samples', 'Samples per candidate', 2 if profile['api_engine'] == 'boltzgen_fold_opt_msa' else 1,
-              minimum=1 if profile['api_engine'] != 'boltzgen_fold_opt_msa' else 2,
-              maximum=int(profile.get('max_samples', 5)), section='basic'),
+        field('samples', 'Samples per candidate', samples, minimum=1, maximum=maximum, section='basic'),
+        field('cpu_cores', 'CPU cores', 4, minimum=1, maximum=256),
         field('num_recycles', 'Recycles', int(profile.get('default_recycles', 10)), minimum=1, maximum=100),
         field('seed', 'Random seed (0 = random)', 0, minimum=0, maximum=2147483647),
     ])
@@ -1008,12 +1016,41 @@ for _engine, _profile in _optimized_prediction.ENGINE_PROFILES.items():
     NODE_CATALOG[_kind]['engine_profile'] = _engine
     OPTIMIZED_PREDICTION_NODE_ENGINES[_kind] = _engine
 
+for _kind in ("boltz2", "af3"):
+    _profile = _optimized_prediction.ENGINE_PROFILES["alphafold3" if _kind == "af3" else _kind]
+    _fields = NODE_CATALOG[_kind]["fields"]
+    _profile_fields = _prediction_profile_fields(_kind, _profile)
+    _existing_fields = {item["name"]: item for item in _fields}
+    for _field in _profile_fields:
+        _name = _field["name"]
+        if _name not in _existing_fields:
+            _fields.append(_field)
+        elif _name in {"samples", "num_recycles"}:
+            legacy = _existing_fields[_name]
+            legacy["default"] = _field["default"]
+            legacy["max"] = max(legacy["max"], _field["max"])
+
+# Legacy candidate predictors use the matching registry controls and retain
+# their existing stage and output contracts.
+for _kind in ("protenix", "protenix_cli"):
+    next(item for item in NODE_CATALOG[_kind]["fields"] if item["name"] == "samples")["default"] = 5
+NODE_CATALOG["protenix_cli"]["fields"].extend([
+    field("model_name", "Model name", "protenix_base_default_v1.0.0", kind="text"),
+    field("dtype", "Precision", "bf16", kind="text"),
+    field("use_default_params", "Use model defaults", True, kind="boolean"),
+    field("batch_mode", "Enable native batch mode", True, kind="boolean"),
+    field("batch_size", "Native batch size", 32, minimum=1),
+])
 NODE_CATALOG["prediction_af3_cuda"]["inputs"].append(
     {"id": "target", "label": "Target template", "accepts": ["target"], "optional": True},
 )
 
 for _kind in ('rf3', 'boltz2', 'af3', 'af2', 'protenix'):
     NODE_CATALOG[_kind]['replacement_group'] = 'complex_prediction'
+NODE_CATALOG["esmfold"]["fields"].extend(
+    item for item in _prediction_profile_fields("esmfold", _optimized_prediction.ENGINE_PROFILES["esmfold"])
+    if item["name"] in {"cpu_cores", "max_tokens_per_batch", "chunk_size", "cpu_offload"}
+)
 NODE_CATALOG['esmfold']['replacement_group'] = 'monomer_prediction'
 for _kind, _engine in {'rf3': 'rf3_foundry', 'boltz2': 'boltz2', 'af3': 'alphafold3'}.items():
     _profile = _optimized_prediction.ENGINE_PROFILES[_engine]
@@ -1664,7 +1701,7 @@ def _template_graph(template) -> dict[str, Any]:
         sequence['data']['params']['sequences']=8 if engine=='protpardelle' else 2 if engine=='rfdiffusion' else 1
         af2=next((n for n in nodes if n['data']['kind']=='af2'),None)
         if af2:
-            af2['data']['params'].update(model_count=5 if engine=='genie3' else 1,num_recycles=20 if engine=='genie3' else 3,
+            af2['data']['params'].update(af2_validation_mode="conditioned_self_consistency", model_count=5 if engine=='genie3' else 1,num_recycles=20 if engine=='genie3' else 3,
                                        msa_source='single_sequence',use_binder_template=False,use_interface_template=False)
         if engine=='protpardelle' and not template.endswith('_generated'):
             defaults=generator_input.default_parameters(engine,'unconditional')
@@ -2809,6 +2846,8 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             inherited_types.add(upstream_type)
             if upstream_type != "candidates" and upstream_type not in input_port.get("accepts", []):
                 raise ValueError(f"{nodes[source]['data']['label']} does not supply {upstream_type} artifacts required by {input_port['label']} on {spec['label']}.")
+        if kind in {"ligandmpnn", "foundry_mpnn", "abmpnn"} and "target" in inherited_types and len(incoming[node_id]) != 1:
+            raise PipelineInputError(node_id, "Connect a single structure or one or more candidate collections.")
         output_types[node_id] = (next(iter(inherited_types)) if kind == "filter" and len(inherited_types) == 1
                                  else "candidates" if kind == "filter" and inherited_types
                                  else spec["outputs"][0]["type"] if spec["outputs"] else "results")
@@ -3034,7 +3073,8 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 raise ValueError(f"{node['data']['label']} does not support the selected {requested_task.replace('_', ' / ')} prediction task.")
             if requested_task == 'protein_ligand' and NODE_CATALOG[kind].get('ligand_input_formats'):
                 source_id = cofold_source_context.get(node_id)
-                ligand_format = nodes[source_id]['data']['params'].get('ligand_input_type', 'smiles') if source_id in nodes else 'smiles'
+                inputs = nodes[source_id]["data"]["params"] if source_id in nodes else {}
+                ligand_format = "smiles" if inputs.get("compound_set_file") else inputs.get("ligand_input_type", "smiles")
                 if ligand_format not in NODE_CATALOG[kind]['ligand_input_formats']:
                     raise ValueError(f"{node['data']['label']} does not accept {ligand_format.upper()} ligand inputs.")
         if require_inputs and kind == "complexa_generator" and not incoming[node_id] and not node["data"]["params"].get("target_pdb"):

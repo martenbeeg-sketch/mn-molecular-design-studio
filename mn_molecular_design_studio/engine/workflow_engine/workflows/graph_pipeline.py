@@ -244,10 +244,16 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
         task_type = str(task_input.get("task_type") or "")
         target_sequences = str(task_input.get("target_protein_sequences") or "")
         partner_sequences = str(task_input.get("partner_protein_sequences") or "")
+        sequence_collection = bool(task_input.get("sequence_file"))
         target_pdb = str(task_input.get("target_pdb") or "").strip()
         if _sequence_only_target(task_input):
             target_pdb = ""
         target_chain = str(task_input.get("target_chain_id") or "A").strip()
+        wired_template = source.get("target") or {}
+        if wired_template.get("target_pdb") and params.get("use_target_template", True) and not _sequence_only_target(wired_template):
+            target_pdb = wired_template["target_pdb"]
+            chains = wired_template.get("target_chains") or []
+            target_chain = chains if isinstance(chains, str) else ",".join(chains)
         if profile.get("input_kind") == "boltzgen":
             if not target_pdb or not partner_sequences:
                 raise ValueError("BoltzGen Fold needs a target PDB path and a protein partner sequence.")
@@ -281,21 +287,21 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
 
         if task_type == "protein":
             task = {"name": "cofold_task", "protein_sequences": target_sequences}
-            protein_count = len([part for part in re.split(r"[:\n\r]+", target_sequences) if part.strip()])
+            protein_count = 1 if sequence_collection else len([part for part in re.split(r"[:\n\r]+", target_sequences) if part.strip()])
             target_chain_ids = list("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[:protein_count])
         elif task_type in {"protein_protein", "protein_macrocyclic"}:
             task = {
                 "name": "cofold_task", "target_protein_sequences": target_sequences,
                 "binder_sequence": partner_sequences,
             }
-            target_count = len([part for part in re.split(r"[:\n\r]+", target_sequences) if part.strip()])
+            target_count = 1 if sequence_collection else len([part for part in re.split(r"[:\n\r]+", target_sequences) if part.strip()])
             partner_count = len([part for part in re.split(r"[:\n\r]+", partner_sequences) if part.strip()])
             chain_ids = list("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
             target_chain_ids = chain_ids[:target_count]
             partner_chain_ids = chain_ids[target_count:target_count + partner_count]
         else:
             task = {"name": "cofold_task", "protein_sequences": target_sequences}
-            protein_count = len([part for part in re.split(r"[:\n\r]+", target_sequences) if part.strip()])
+            protein_count = 1 if sequence_collection else len([part for part in re.split(r"[:\n\r]+", target_sequences) if part.strip()])
             target_chain_ids = list("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[:protein_count])
 
         for molecule_key in ("dna_sequences", "rna_sequences", "ligand_ccd_codes", "ligand_smiles"):
@@ -406,7 +412,7 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
     requires_structure = profile["api_engine"] == "boltzgen_fold_opt_msa"
     use_template = not sequence_only and profile.get("supports_templates") and (
         requires_structure or params.get("use_target_template", True))
-    templates = connected_reference_templates(target) if use_template else {}
+    reference_templates = connected_reference_templates(target) if use_template else {}
     if requires_structure and sequence_only:
         raise ValueError("BoltzGen Fold requires target coordinates and cannot use a sequence-only target.")
     for candidate in rows:
@@ -419,11 +425,11 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
             task = component_prediction_task(
                 candidate, run_dir, target_use_msa=bool(params.get("target_use_msa", True)),
             )
-            if templates:
+            if reference_templates:
                 contract = task["scientific_contract"]
                 chain_map = contract["chain_map"]
                 target_ids = set(contract["target_protein_ids"])
-                task["structure_templates"] = match_reference_templates(templates, {
+                task["structure_templates"] = match_reference_templates(reference_templates, {
                     row["chain"]: row["sequence"] for row in contract["components"]
                     if chain_map[row["chain"]] in target_ids
                 }, chain_map)
@@ -436,7 +442,7 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
                 raise ValueError("Generator binder sequence differs from structure; cannot predict a mismatched VHH.")
         target_chains = list(info["target_chains"])
         binder_chains = list(info["binder_chains"])
-        if not target_chains:
+        if not target_chains and (requires_structure or set(binder_chains) != set(info["chains"])):
             raise ValueError(f"Candidate {candidate_id} has no identified target chain for {profile['label']} cofolding.")
         ordered = [*target_chains, *binder_chains]
         if len(ordered) > len(chain_ids):
@@ -446,9 +452,9 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
             if len(target_chains) != 1:
                 raise ValueError("BoltzGen Fold needs exactly one target chain; select a single target chain before connecting this node.")
             target_chain = target_chains[0]
-            if templates:
+            if reference_templates:
                 matched = match_reference_templates(
-                    templates, {target_chain: design_validation.sequence(info["chains"][target_chain])}, chain_map,
+                    reference_templates, {target_chain: design_validation.sequence(info["chains"][target_chain])}, chain_map,
                 )[0]
                 target_chain = matched["template_chain_id"]
                 structure_path = _path(target["target_pdb"])
@@ -485,11 +491,11 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
             "source_candidate_id": candidate_id,
             "source_run_dir": str(run_dir),
         }
-        if templates:
-            task["structure_templates"] = match_reference_templates(templates, {
+        if reference_templates and target_chains:
+            task["structure_templates"] = match_reference_templates(reference_templates, {
                 chain: design_validation.sequence(info["chains"][chain]) for chain in target_chains
             }, chain_map)
-        elif use_template:
+        elif use_template and target_chains:
             structure = design_validation.read_structure(info["structure_path"])
             templates = []
             for chain in target_chains:
@@ -511,14 +517,10 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
     return tasks
 
 
-def _af3_pipeline_tasks(source: dict, params: dict) -> list[dict]:
-    """Convert connected candidate complexes into official AF3 tasks."""
-    return _optimized_prediction_tasks("alphafold3", source, params)
-
-
 def _optimized_prediction_request(engine: str, params: dict, source: dict, name: str) -> dict:
     """Build a shared prediction request for a direct molecule task or design candidates."""
     from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+    from mn_molecular_design_studio.prediction_configuration import prediction_sample_defaults
 
     if engine == "boltz2":
         from mn_molecular_design_studio.prediction_configuration import boltz_settings
@@ -535,12 +537,13 @@ def _optimized_prediction_request(engine: str, params: dict, source: dict, name:
     }
     if engine == "boltz2":
         engine_options["write_full_pae"] = True
+        engine_options["use_msa_server"] = bool(params.get("target_use_msa", True))
     msa_setting = "target_use_msa" if "target_use_msa" in params else "use_target_msa"
     if "use_msa" in option_keys:
         engine_options["use_msa"] = bool(params.get(msa_setting, True))
     ligand_only = engine == "boltz2" and source.get("target", {}).get("pipeline_task") in {"ligand_binder", "motif_ligand"}
     if ligand_only:
-        engine_options["use_msa"] = False
+        engine_options.update(use_msa=False, use_msa_server=False)
     if engine == "alphafold3":
         engine_options["model"] = params.get("model", "alphafold3")
     terms_accepted = bool(params.get("accept_alphafold3_terms", False))
@@ -552,9 +555,9 @@ def _optimized_prediction_request(engine: str, params: dict, source: dict, name:
             "optimization_mode": params.get("optimization_mode", "off"),
             "job_name": name,
             "seed": int(params.get("seed", 0)),
-            "samples": int(params.get("samples", profile.get("default_samples", 1))),
+            "samples": int(params.get("samples", prediction_sample_defaults(profile)[0])),
             "num_recycles": int(params.get("num_recycles", profile.get("default_recycles", 10))),
-            "cpu_cores": 4,
+            "cpu_cores": int(params.get("cpu_cores", 4)),
             **({"source_run_dir": source["run_dir"], "candidates_jsonl": source["candidates_jsonl"],
                 "validation_mode": "complex", "validation_require_passing": bool(source.get("require_native_passing"))}
                if source.get("deferred_run_source") else {"tasks": _optimized_prediction_tasks(engine, source, params)}),
@@ -704,6 +707,9 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     if isinstance(source.get("molecule_task"), dict):
         molecule_task = source["molecule_task"]
         if kind == "af2":
+            from mn_molecular_design_studio.prediction_configuration import af2_input_settings
+
+            p = af2_input_settings(p, molecular_input=True)
             if p.get("use_binder_template") or p.get("use_interface_template"):
                 raise ValueError("Target-only evaluation cannot use binder or interface templates.")
             if p.get("af2_validation_mode") == "conditioned_self_consistency":
@@ -723,7 +729,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                     "num_recycles": int(p.get("num_recycles", 3)),
                     "model_count": int(p.get("model_count", 1)),
                     "multimer": bool(p.get("multimer", True)),
-                    "msa_source": p.get("msa_source", "single_sequence"), "msa_max_depth": int(p.get("msa_max_depth", 256)),
+                    "msa_source": p["msa_source"], "msa_max_depth": int(p.get("msa_max_depth", 1024)),
                     "seed": int(p.get("seed", 0)),
                 },
             }
@@ -780,6 +786,8 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             if not p.get("design_chains"):
                 chains = target.get("target_chains") or []
                 p["design_chains"] = chains if isinstance(chains, str) else ",".join(chains)
+        if kind == "caliby" and not p.get("constraints_csv"):
+            p.pop("constraints_csv", None)
         p["job_name"] = name
         return {"schema_version": 1, "workflow": workflow, "parameters": p}
     from mn_molecular_design_studio import generator_input
@@ -899,54 +907,21 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                 raise ValueError("ESMFold2 Binder Design currently accepts one target chain.")
             p["target_chain"] = chains[0]
             p["hotspots"] = params.get("hotspots", "")
-    elif kind == "af3":
-        p = {
-            "engine": "alphafold3",
-            "optimization_mode": p["optimization_mode"],
-            "job_name": name,
-            "seed": 0,
-            "samples": int(p["samples"]),
-            "num_recycles": int(p["num_recycles"]),
-            "cpu_cores": 4,
-            "accept_alphafold3_terms": bool(p["accept_alphafold3_terms"]),
-            "tasks": _af3_pipeline_tasks(source, p),
-            "engine_options": {"model": p["model"], "use_msa": bool(p["target_use_msa"])},
-            "use_target_template": bool(p["use_target_template"]),
-            "target_use_msa": bool(p["target_use_msa"]),
-        }
-    elif kind in OPTIMIZED_PREDICTION_NODE_ENGINES:
-        from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+    elif kind == "af3" or kind in OPTIMIZED_PREDICTION_NODE_ENGINES:
+        engine = "alphafold3" if kind == "af3" else OPTIMIZED_PREDICTION_NODE_ENGINES[kind]
+        return _optimized_prediction_request(engine, p, source, name)
+    elif kind in {"abmpnn", "ligandmpnn", "foundry_mpnn"}:
+        from mn_molecular_design_studio import mpnn_input
 
-        engine = OPTIMIZED_PREDICTION_NODE_ENGINES[kind]
-        profile = ENGINE_PROFILES[engine]
-        if engine == "localfold":
-            from mn_molecular_design_studio import localfold
-            profile = localfold.profile_for(profile, str(p.get("model", "alphafold3")))
-        option_keys = {setting["key"] for setting in profile.get("settings", ())}
-        engine_options = {
-            setting["key"]: p[setting["key"]]
-            for setting in profile.get("settings", ())
-            if setting["key"] in p and setting["key"] not in {"use_msa", "use_msa_server"}
-        }
-        if "use_msa" in option_keys:
-            engine_options["use_msa"] = bool(p.get("target_use_msa", True))
-        p = {
-            "engine": engine,
-            "optimization_mode": p.get("optimization_mode", "off"),
-            "job_name": name,
-            "seed": int(p.get("seed", 0)),
-            "samples": int(p.get("samples", profile.get("default_samples", 1))),
-            "num_recycles": int(p.get("num_recycles", profile.get("default_recycles", 10))),
-            "cpu_cores": 4,
-            "tasks": _optimized_prediction_tasks(engine, source, p),
-            "engine_options": engine_options,
-            "use_target_template": bool(p.get("use_target_template", profile.get("requires_target_template", False))),
-            "target_use_msa": bool(p.get("target_use_msa", True)),
-        }
-    else:
-        p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        if source.get("candidates_jsonl"):
+            p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        else:
+            target = source.get("target") or {}
+            if _sequence_only_target(target) or not target.get("target_pdb"):
+                raise ValueError("Connect a structure or candidate collection to this sequence design step.")
+            p["structure_path"] = str(_path(target["target_pdb"]))
+            p["design_chains"] = p.get("design_chains") or ",".join(mpnn_input.chain_list(target.get("target_chains")))
         if kind == "abmpnn":
-            from mn_molecular_design_studio import mpnn_input
             p["num_seq_per_target"] = int(p.pop("sequences", 1))
             p["cdr_regions"] = [
                 region for region, enabled in (
@@ -961,19 +936,21 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             p["job_name"] = name
             # Validate common sequence-design controls; the dedicated workflow
             # pins the model to AbMPNN and derives fixed framework residues from SAbR.
-            p = mpnn_input.prepare(p | {"model_type": "ab_mpnn", "backend": "shared_ligandmpnn"})
+            p = mpnn_input.prepare(p | {"model_type": "ab_mpnn", "backend": "shared_ligandmpnn"}, require_input=True)
             from mn_molecular_design_studio.engine.workflow_engine.workflows.mpnn import run_abmpnn_sequence_design
             allowed = inspect.signature(run_abmpnn_sequence_design).parameters
             p = {key: value for key, value in p.items() if key in allowed}
-        elif kind in {"foundry_mpnn", "ligandmpnn"}:
-            from mn_molecular_design_studio import mpnn_input
+        else:
             p["num_seq_per_target"] = int(p.pop("sequences")) * int(p.pop("number_of_batches", 1))
             p["noise_level"] = float(p["noise_level"]) if p.get("noise_level") not in (None, "") else None
-            p = mpnn_input.prepare(p)
+            p["job_name"] = name
+            p = mpnn_input.prepare(p, require_input=True)
             from mn_molecular_design_studio.engine.workflow_engine.workflows.mpnn import run_mpnn_sequence_design
             allowed = inspect.signature(run_mpnn_sequence_design).parameters
             p = {k: v for k, v in p.items() if k in allowed}
-        elif kind in {"rf3", "boltz2", "af2", "protenix"}:
+    else:
+        p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        if kind in {"rf3", "boltz2", "af2", "protenix"}:
             p["require_monomer_success"] = False
             if kind == "rf3":
                 target = source.get("target") or {}
@@ -982,7 +959,9 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                 elif p.get("use_target_template") and target.get("target_pdb") and target.get("pipeline_task") not in {"ligand_binder", "motif_ligand"}:
                     p["target_template"] = {key: target.get(key) for key in ("target_pdb", "target_chains")}
             if kind == "af2":
-                from mn_molecular_design_studio.prediction_configuration import af2_mode
+                from mn_molecular_design_studio.prediction_configuration import af2_input_settings, af2_mode
+
+                p = af2_input_settings(p)
                 p["af2_validation_mode"], p["use_initial_guess"] = af2_mode(
                     p.get("af2_validation_mode"), p.get("use_initial_guess"), legacy_initial_guess=True)
             if kind == "boltz2":
@@ -1030,6 +1009,8 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
     if request["resources"]["gpu_device"] == "none":
         request["resources"]["min_vram_gb"] = 0
     parameters = request.get("parameters", {})
+    if workflow in {"refolding.optimized_prediction", "refolding.esmfold_monomer"}:
+        request["resources"]["cpu_cores"] = int(parameters.get("cpu_cores", 4))
     if workflow == "ligand.md.analysis" and isinstance(parameters, dict):
         request["resources"]["cpu_cores"] = int(parameters.get("cpu_cores") or request["resources"].get("cpu_cores", 8))
     distributed_campaign = parameters.get("distributed_campaign") if isinstance(parameters, dict) else None
@@ -2145,6 +2126,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             target_numbering_issue = str(exc)
                         if target_numbering:
                             key_params["target_numbering"] = candidate_sets.identity(target_numbering)
+                    if kind == "cofold_input":
+                        for name in ("compound_set_file", "sequence_file"):
+                            if params.get(name):
+                                key_params[f"{name}_digest"] = file_digest(_path(params[name]))
                     if kind == "compound_set_input":
                         key_params["compound_set_digest"] = file_digest(_path(params["compound_set_file"]))
                     if kind == "ligand_sdf_input":

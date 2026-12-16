@@ -158,7 +158,7 @@ def _terms_settings(workflow: str, parameters: object) -> tuple[str, dict] | Non
     return None
 
 
-def apply_user_terms_acceptance(request_payload: dict, *, user_id: str) -> dict:
+def apply_user_terms_acceptance(request_payload: dict, *, user_id: str, record: bool = True) -> dict:
     """Apply the authenticated user's saved acknowledgment to an official model."""
     result = copy.deepcopy(request_payload)
     parameters = result.get('parameters')
@@ -174,7 +174,8 @@ def apply_user_terms_acceptance(request_payload: dict, *, user_id: str) -> dict:
         if not has_terms_acceptance(user_id, model):
             if not any(settings.get(flag) is True for settings in settings_items):
                 continue
-            record_terms_acceptance(user_id, (model,))
+            if record:
+                record_terms_acceptance(user_id, (model,))
         for settings in settings_items:
             settings[flag] = True
     return result

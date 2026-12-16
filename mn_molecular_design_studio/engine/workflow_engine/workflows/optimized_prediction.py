@@ -2703,6 +2703,20 @@ def boltz2_prediction_parameters(
     }
 
 
+def esmfold_batch_arguments(max_tokens_per_batch, chunk_size, cpu_offload):
+    """Arguments shared by standalone ESMFold and binder-only folding."""
+    if type(max_tokens_per_batch) is not int or not 0 <= max_tokens_per_batch <= 16384:
+        raise ValueError("Maximum tokens per GPU batch must be between 0 and 16384.")
+    if chunk_size not in {"auto", "128", "64", "32"}:
+        raise ValueError("Choose Auto, 128, 64 or 32 for the ESMFold attention chunk size.")
+    args = ["--max-tokens-per-batch", str(max_tokens_per_batch)]
+    if chunk_size != "auto":
+        args.extend(("--chunk-size", chunk_size))
+    if cpu_offload:
+        args.append("--cpu-offload")
+    return args
+
+
 def run_optimized_prediction(
     engine: PredictionEngine,
     protein_sequences: str = "",
@@ -2958,13 +2972,10 @@ def run_optimized_prediction(
                 "-i", f"/work/{combined_fasta.relative_to(job.run_dir).as_posix()}",
                 "-o", f"/work/{output_dir.relative_to(job.run_dir).as_posix()}",
                 "--num-recycles", str(recycle_count),
-                "--max-tokens-per-batch", str(int(selected_options.get("max_tokens_per_batch", 1024))),
+                *esmfold_batch_arguments(
+                    selected_options["max_tokens_per_batch"], selected_options["chunk_size"], selected_options["cpu_offload"],
+                ),
             ])
-            chunk_size = str(selected_options.get("chunk_size", "auto"))
-            if chunk_size != "auto":
-                command.extend(("--chunk-size", chunk_size))
-            if selected_options.get("cpu_offload", False):
-                command.append("--cpu-offload")
         else:
             reference = Path(reference_root()).expanduser().resolve()
             cache = Path(os.getenv("MN_MOLECULAR_DESIGN_STUDIO_CACHE_DIR", str(reference / "mn-cofolding" / "cache"))).expanduser().resolve()

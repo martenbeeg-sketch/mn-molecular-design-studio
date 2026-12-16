@@ -3743,7 +3743,14 @@ def run_esmfold_monomer_refolding(
     num_recycles: int = 4,
     gpu_device: object = "0",
     existing_job: JobPaths | None = None,
+    max_tokens_per_batch: int = 1024,
+    chunk_size: Literal["auto", "128", "64", "32"] = "auto",
+    cpu_offload: bool = False,
+    cpu_cores: int = 4,
 ) -> Path:
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import esmfold_batch_arguments
+
+    batch_args = esmfold_batch_arguments(max_tokens_per_batch, chunk_size, cpu_offload)
     source_run_dir = Path(source_run_dir)
     candidates_jsonl = Path(candidates_jsonl)
     source_candidates = _source_candidates(
@@ -3757,7 +3764,8 @@ def run_esmfold_monomer_refolding(
         inputs={"source_run_dir": str(source_run_dir), "candidates_jsonl": str(candidates_jsonl)},
         params={
             "min_plddt": min_plddt,
-            "num_recycles": num_recycles,
+            "num_recycles": num_recycles, "max_tokens_per_batch": max_tokens_per_batch,
+            "chunk_size": chunk_size, "cpu_offload": cpu_offload, "cpu_cores": cpu_cores,
             "backend": "docker",
             "image": "mn-esmfold:2.0.1-cu128-sm89",
             "gpu_device": normalize_gpu_device(gpu_device),
@@ -3784,6 +3792,7 @@ def run_esmfold_monomer_refolding(
                 "docker",
                 "run",
                 "--rm",
+                "--cpus", str(cpu_cores),
                 *docker_gpu_args(gpu_device),
                 "--shm-size=64G",
                 "-v",
@@ -3802,6 +3811,7 @@ def run_esmfold_monomer_refolding(
                 "/work/artifacts/raw/esmfold/output",
                 "--num-recycles",
                 str(num_recycles),
+                *batch_args,
             ],
         }
     ]

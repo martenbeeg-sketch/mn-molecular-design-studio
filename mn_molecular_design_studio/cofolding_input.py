@@ -107,7 +107,7 @@ def default_model() -> dict[str, Any]:
             "template_distance_threshold": "", "use_potentials": False, "use_msa": True,
             "max_msa_seqs": "", "generate_ipsae": True, "sampling_steps": 200,
             "max_parallel_samples": 5, "predict_affinity": False, "affinity_binder": "",
-            "prioritize": False,
+            "cpu_cores": 4, "prioritize": False,
         },
     }
 
@@ -417,8 +417,10 @@ def prediction_settings_for(
     if profile.get("terms"):
         fields.append({"key": "accept_terms", "label": "I have reviewed and accept Google's published AlphaFold3 weight terms",
                        "type": "bool", "default": False, "required": True})
-    config = {"fields": fields, "samples": int(profile.get("default_samples", profile.get("max_samples", 5))),
-              "sample_max": int(profile.get("max_samples", 5)),
+    from mn_molecular_design_studio.prediction_configuration import prediction_sample_defaults
+
+    samples, maximum = prediction_sample_defaults(profile)
+    config = {"fields": fields, "samples": samples, "sample_max": maximum,
               "fixed_settings": list(profile.get("fixed_settings", ())),
               "sample_min_modes": {"exact": 2, "fast": 2} if profile.get("input_kind") == "boltzgen" else {}}
     if profile.get("parameter_presets"):
@@ -448,7 +450,9 @@ def family_prediction_settings(profile, *, msa_max_depth=None):
 def render_prediction_settings_editor(config, settings, *, key, can_apply, localfold_profiles=None, submit_label=None):
     """Show prediction controls without a molecular input editor."""
     initial = {**default_model(), "cards": [], "settings": settings}
+    mode_field = next((field for field in config["fields"] if field["key"] == "optimization_mode"), None)
     capabilities = {"prediction": config, "boltz": config["boltz"], "settings_only": True,
+                    "modes": [mode for mode, _ in mode_field["choices"]] if mode_field else ["off"],
                     "pipeline_settings": submit_label is None, "can_submit": can_apply,
                     "submit_label": submit_label}
     if localfold_profiles:
