@@ -139,6 +139,25 @@ def _result_outputs(result: dict[str, Any]) -> dict[str, Any]:
     return outputs
 
 
+def production_structure(root: Path, trajectory: Path, report_relative: str) -> Path | None:
+    """Find a recorded production PDB only when its report names this exact trajectory."""
+    report = _safe_run_file(root, report_relative)
+    if report is None:
+        return None
+    payload = _read_json(report)
+    outputs = _result_outputs(payload)
+    segment = str(payload.get("run_id") or report.parent.name)
+
+    def paths(key):
+        return _path_candidates_from_output(root, outputs.get(key), segment_run_id=segment, known_legacy_run_ids={segment})
+
+    if trajectory in paths("production_trajectory"):
+        models = paths("production_pdb")
+        if len(models) == 1 and models[0].suffix.casefold() in {".pdb", ".ent", ".cif", ".mmcif"}:
+            return models[0]
+    return None
+
+
 def _unique_paths(paths: list[Path]) -> list[Path]:
     result: list[Path] = []
     seen: set[Path] = set()

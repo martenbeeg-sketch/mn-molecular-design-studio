@@ -93,7 +93,7 @@ def select_md_dataset_input(values, field, label, formats, *, project_id, key, h
     return None
 
 
-def render_inputs(values, sources, *, key, project_id, prepared_source=None):
+def render_inputs(values, sources, *, key, project_id, prepared_source=None, prepared_complex=None):
     """Keep connected inputs and allow local selection of a verified bound pose."""
     ready = True
     complex_path = ligand_path = None
@@ -104,6 +104,9 @@ def render_inputs(values, sources, *, key, project_id, prepared_source=None):
             if "complex_pdb" not in sources:
                 complex_path = select_md_dataset_input(
                     values, "complex_pdb", "Protein–ligand complex (PDB)", ("pdb", "ent"), project_id=project_id, key=key)
+            elif prepared_complex is not None:
+                complex_path = prepared_complex
+                st.caption("Residues are listed from the connected preparation step’s saved output.")
             elif prepared_source is not None:
                 complex_path = readable_input_path(prepared_source, ("pdb", "ent"))
                 if complex_path is not None:

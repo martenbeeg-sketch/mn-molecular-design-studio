@@ -257,9 +257,24 @@ def _render_surface_tile_input(values, connected_target, *, connected, masif, ow
     return True
 
 
-def _render_docking_box(values, defaults, target, *, key, rosetta=False):
-    from mn_molecular_design_studio.docking_settings_ui import docking_box_structure, render_box_coordinates
+def _render_docking_receptor(coordinates, box, *, key):
+    from mn_molecular_design_studio.docking_settings_ui import docking_box_structure
     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
+
+    if not coordinates:
+        return
+    center = [box.get(f"center_{axis}") for axis in "xyz"]
+    size = [box.get(f"size_{axis}", 10.0) for axis in "xyz"]
+    geometry = {"center": center, "size": size} if all(value is not None for value in center) else None
+    st.markdown("#### MolView")
+    molstar_custom_component(
+        [docking_box_structure(coordinates, geometry)], key=key + "-docking-molview", height=400,
+        show_controls=False, show_structure_tools=False, minimal_viewer=True,
+    )
+
+
+def _render_docking_box(values, defaults, target, *, key, rosetta=False):
+    from mn_molecular_design_studio.docking_settings_ui import render_box_coordinates
     from mn_molecular_design_studio.vina_ui import default_docking_box
 
     path = readable_input_path(target)
@@ -274,15 +289,7 @@ def _render_docking_box(values, defaults, target, *, key, rosetta=False):
                        if value is not None and (name in values or value != defaults.get(name))})
         if rosetta:
             st.caption("RosettaLigand anchors the search at the displayed center. Set search padding in Docking settings.")
-        if coordinates:
-            center = [box[f"center_{axis}"] for axis in "xyz"]
-            size = [box.get(f"size_{axis}", 10.0) for axis in "xyz"]
-            geometry = {"center": center, "size": size} if all(value is not None for value in center) else None
-            st.markdown("#### MolView")
-            molstar_custom_component(
-                [docking_box_structure(coordinates, geometry)], key=key + "-docking-molview", height=400,
-                show_controls=False, show_structure_tools=False, minimal_viewer=True,
-            )
+        _render_docking_receptor(coordinates, box, key=key)
 
 
 def _render_step_execution(node, graph, key):
@@ -828,7 +835,7 @@ def _render_rfantibody_mimosa_source(values, *, owner_id, project_id, key):
 
 
 def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id="",
-                                   shared_parameters=()):
+                                   shared_parameters=(), preview_inputs=()):
     from mn_molecular_design_studio import docking_settings_ui
     from mn_molecular_design_studio.pipeline_tile_workflows import (
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
@@ -906,7 +913,9 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             owner_id=owner_id, project_id=project_id, key=key,
         )
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
-    elif tile.workflow in docking_settings_ui.DOCKING_WORKFLOWS:
+    elif tile.workflow in docking_settings_ui.DOCKING_WORKFLOWS | {
+        "ligand.docking.unidock_pro_assessment", "ligand.docking.redock_assess",
+    }:
         if "target_pdb" not in sources:
             ready = _select_tile_target(values, label="Target protein structure", owner_id=owner_id,
                                         project_id=project_id, key=key + "-docking-target")
@@ -960,7 +969,11 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         )
 
         if not amber_source:
-            ready = render_inputs(values, sources, key=key, project_id=project_id, prepared_source=prepared_source)
+            prepared_output = next((item.output for item in preview_inputs
+                                    if item.artifact_type == "prepared_complex" and item.output), {})
+            prepared = readable_input_path((prepared_output.get("tile_artifact") or {}).get("path"), ("pdb", "ent"))
+            ready = render_inputs(values, sources, key=key, project_id=project_id,
+                                  prepared_source=prepared_source, prepared_complex=prepared)
         if tile.workflow == "ligand.md.prepare_amber":
             downstream_ids = {edge["target"] for edge in graph["edges"] if edge["source"] == node["id"]
                               and edge.get("targetHandle") == "amber_system"}
@@ -1437,7 +1450,7 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 
 
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
-                     observed_candidates=(), tool_preset=None):
+                     observed_candidates=(), tool_preset=None, preview_inputs=()):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
@@ -1496,6 +1509,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif coldspot_support == "unsupported":
             st.caption("This engine does not accept coldspots. Connected Target or Interface Constraints coldspots are ignored for this step.")
         label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
+        if preview_inputs:
+            from mn_molecular_design_studio.pipeline_input_previews import render_connected_structures
+
+            render_connected_structures(preview_inputs, key=key, owner_id=owner_id, project_id=project_id)
         if kind in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES or kind in {
             "bindcraft2", "bindcraft2_generator", "turbocraft2", "complexa", "boltzgen", "boltzgen_generator",
             "rfd3", "rfdiffusion_beta_pairing", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",
@@ -1523,7 +1540,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             values["workflow_parameters"], ready = _render_tile_workflow_settings(
                 tile, values["workflow_parameters"], node, graph, key, owner_id,
                 design_mode=values.get("ligand_design_mode", ""), project_id=project_id,
-                shared_parameters=prediction_defaults,
+                shared_parameters=prediction_defaults, preview_inputs=preview_inputs,
             )
         elif kind == "active_results":
             _render_connection_card(node, graph)
@@ -1907,6 +1924,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             except ValueError:
                 selections = []
             md_batch = len(selections) > 1
+            previous = next((item.output for item in preview_inputs
+                             if item.artifact_type == "md_trajectory" and item.output), {})
             ligand_hint = ""
             topology = None
             if md_batch:
@@ -1936,6 +1955,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         st.caption("The recorded ligand name is unavailable. The analysis will check the connected topology.")
                     else:
                         ligand_hint = recorded_ligand_resname(option.get("study"))
+            elif previous:
+                topology = readable_input_path((previous.get("md_source") or {}).get("topology_path"),
+                                               ("pdb", "ent", "cif", "mmcif", "prmtop", "parm7", "gro", "psf"))
+                ligand_hint = (previous.get("source_metadata") or {}).get("ligand_resname") or ""
             values, analysis = render_md_analysis_options(values, key=key, ligand_hint=ligand_hint, topology_path=topology,
                                                            pipeline_batch=md_batch)
             ready = analysis is not None

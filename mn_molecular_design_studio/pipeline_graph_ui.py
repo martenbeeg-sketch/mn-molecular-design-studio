@@ -652,35 +652,6 @@ def _clear_node_editor_state(key):
         st.session_state.pop(key + suffix, None)
 
 
-def _filter_observed_candidates(graph, node_id, run_dir):
-    """Read the selected run's exact upstream node outputs for Filter choices."""
-    try:
-        root = resolve_stored_path(run_dir, must_exist=True)
-        snapshot = read_json(root / "graph_snapshot.json")
-        if snapshot != graph:
-            return []
-        execution = read_json(root / "graph_execution.json").get("nodes", {})
-        from mn_molecular_design_studio import candidate_sets
-        rows = []
-        for edge in graph.get("edges", []):
-            if edge.get("target") != node_id:
-                continue
-            source_state = execution.get(edge.get("source"), {})
-            if source_state.get("status") not in {"completed", "cached", "partial"}:
-                continue
-            output = source_state.get("output") or {}
-            output = (output.get("port_outputs") or {}).get(edge.get("sourceHandle", "out"), output)
-            if not output.get("candidates_jsonl"):
-                continue
-            for candidate in candidate_sets.iter_candidates(output):
-                rows.append(candidate)
-                if len(rows) >= 5000:
-                    return rows
-        return rows
-    except (OSError, ValueError, TypeError, KeyError):
-        return []
-
-
 def _compound_set_choice(node, user, project_id, key):
     """Offer live library memberships. Create a frozen copy only on Apply."""
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
@@ -715,6 +686,7 @@ def _compound_set_choice(node, user, project_id, key):
 
 def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, stage_edits=False, preset=None,
                       library_catalog_available=True, database_user=None):
+    from mn_molecular_design_studio.pipeline_input_previews import connected_inputs, observed_candidates
     from mn_molecular_design_studio.pipeline_node_ui import render_node_form
     editor = st.session_state.get(prefix+"-editor")
     if not editor:
@@ -778,9 +750,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         working["data"]["params"] = copy.deepcopy(editor["params"])
         if "md_step_label" in editor:
             working["data"]["label"] = editor["md_step_label"]
-        last_job = st.session_state.get(prefix + "-last-job") or {}
-        observed_candidates = (_filter_observed_candidates(graph, working["id"], last_job.get("run_dir"))
-                              if working["data"]["kind"] == "filter" and last_job.get("run_dir") else [])
+        inputs = connected_inputs(working, graph, project_id, search_jobs)
         snapshot = None
         def render_input():
             nonlocal snapshot
@@ -805,8 +775,9 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             )
         values, label, action, replacement_kind, node_updates = render_node_form(
             working, graph, key=key, render_input=render_input, owner_id=owner_id,
-            project_id=project_id, include_node_updates=True, observed_candidates=observed_candidates,
-            tool_preset=preset,
+            project_id=project_id, include_node_updates=True,
+            observed_candidates=observed_candidates(inputs) if working["data"]["kind"] == "filter" else (),
+            tool_preset=preset, preview_inputs=inputs,
         )
         if action == "replace":
             try:

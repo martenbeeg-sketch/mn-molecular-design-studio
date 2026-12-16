@@ -184,6 +184,7 @@ def source_output(params, *, owner_id, project_id):
         "content_manifest": digests,
         "source_metadata": {"run_id": source.name, "task_group": source.parent.name,
             "status": read_json(source / "metadata.json").get("status"), "label": option["label"],
+            "source_result_path": option.get("source_result_path"),
             "ligand_resname": recorded_ligand_resname(option.get("study"))}}
 
 
