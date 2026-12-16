@@ -1709,6 +1709,74 @@ def test_canvas_edits_preserve_trusted_parameters_for_every_tool_kind():
         assert next(node for node in restored['nodes'] if node['data']['kind'] == kind)['data']['params'][field_name] == trusted_value
 
 
+def test_schema_editor_applies_graph_and_undoes_validated_settings(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    original = graph.new_graph("md_analysis")
+    replacement = copy.deepcopy(original)
+    replacement.update(id="0" * 32, name="Edited from JSON")
+    replacement["nodes"][1]["position"] = {"x": 70, "y": 300}
+    replacement["nodes"][1]["data"]["params"]["stride"] = 4
+    event = {"id": "apply", "pipeline_id": original["id"], "text": json.dumps(replacement)}
+    sent = []
+
+    def submit(endpoint, payload):
+        sent.append(endpoint)
+        return graph.save_definition(payload["graph"], "test-user", "project", expected_revision=payload["expected_revision"])
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: lambda **_: {"schema_edit": event})
+    prefix = "visual-pipeline-project"
+    app = AppTest.from_function(_render_test_pipeline, args=(submit,))
+    app.session_state[prefix + "-view"] = "editor"
+    app.session_state[prefix + "-reset"] = "initial"
+    app.session_state[prefix + "-graph"] = original
+    app.run()
+
+    assert not app.exception
+    assert app.session_state[prefix + "-schema-response"] == {"id": "apply", "applied": True}
+    updated = app.session_state[prefix + "-graph"]
+    assert updated["id"] == original["id"]
+    assert updated["name"] == "Edited from JSON"
+    assert updated["nodes"][1]["position"] == {"x": 70, "y": 300}
+    assert updated["nodes"][1]["data"]["params"]["stride"] == 4
+    assert sent == ["/api/v1/pipelines/save"]
+
+    broken = copy.deepcopy(updated)
+    broken["edges"][0]["target"] = "missing"
+    event.update(id="invalid", text=json.dumps(broken))
+    app.run()
+    assert not app.exception
+    assert "existing nodes" in app.session_state[prefix + "-schema-response"]["error"]
+    assert app.session_state[prefix + "-graph"] == updated
+    assert sent == ["/api/v1/pipelines/save"]
+
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: lambda **_: {
+        "graph": original, "restore_settings": True,
+    })
+    app.run()
+    assert not app.exception
+    assert app.session_state[prefix + "-graph"]["nodes"][1]["data"]["params"]["stride"] == 1
+    assert sent == ["/api/v1/pipelines/save", "/api/v1/pipelines/save"]
+
+
+def test_schema_editor_preserves_form_managed_inputs():
+    from mn_molecular_design_studio.pipeline_graph_ui import _edit_pipeline_schema
+
+    current = graph.new_graph("md_analysis")
+    current["nodes"][0]["data"]["params"]["source_run_dir"] = "/owned/recorded-run"
+    edited = copy.deepcopy(current)
+    edited["nodes"][0]["data"].pop("params")
+    updated = _edit_pipeline_schema(json.dumps(edited), current)
+    assert updated["nodes"][0]["data"]["params"]["source_run_dir"] == "/owned/recorded-run"
+    edited["nodes"][0]["data"]["params"] = {"source_run_dir": "/other/recorded-run"}
+    with pytest.raises(ValueError, match="Configure step to change source_run_dir"):
+        _edit_pipeline_schema(json.dumps(edited), current)
+    with pytest.raises(ValueError, match="line 1 column"):
+        _edit_pipeline_schema('{"nodes":', current)
+
+
 def test_api_address_persists_when_saving_other_workspace_settings(tmp_path):
     from mn_molecular_design_studio.workspace import load_settings, save_settings
     settings={"results_directory":str(tmp_path/"results"),"reference_directory":str(tmp_path/"references"),"api_base_url":"http://127.0.0.1:8767/"}

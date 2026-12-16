@@ -46,7 +46,17 @@ def _component():
 
 def _settings_digest(graph_id, node):
     """Bind the complete saved form to a specific draft and node, independent of layout."""
-    payload = json.dumps([graph_id, node["id"], node["data"]], sort_keys=True, separators=(",", ":"))
+    def json_numbers(value):
+        if isinstance(value, dict):
+            return {key: json_numbers(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [json_numbers(item) for item in value]
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        return value
+
+    settings = {key: value for key, value in node["data"].items() if key not in {"label", "description"}}
+    payload = json.dumps([graph_id, node["id"], json_numbers(settings)], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).digest()
 
 
@@ -80,6 +90,71 @@ def _restore_component_parameters(component_graph, previous_graph, *, form_histo
         for option in ("execution", "enabled", "retained_run_dir", "evidence_namespace"):
             if option in data:
                 node["data"][option] = copy.deepcopy(data[option])
+    return updated
+
+
+def _edit_pipeline_schema(text, graph, *, preset=None):
+    """Validate text edits without accepting changes to form-managed inputs or execution settings."""
+    from mn_molecular_design_studio.tool_connections import canvas_catalog
+
+    if not isinstance(text, str) or len(text) > 2_000_000:
+        raise ValueError("Pipeline JSON must be text under 2 MB.")
+    document = json.loads(text)
+    if not isinstance(document, dict):
+        raise ValueError("Pipeline JSON must contain a graph object.")
+    nodes, edges = document.get("nodes"), document.get("edges")
+    if not isinstance(nodes, list) or not isinstance(edges, list) or len(nodes) > 100 or len(edges) > 250:
+        raise ValueError("Provide nodes and edges lists with at most 100 steps and 250 connections.")
+    for edge in edges:
+        if not isinstance(edge, dict) or any(not isinstance(edge.get(key), str) or not edge[key]
+                                            for key in ("id", "source", "target")):
+            raise ValueError("Each connection needs an ID, source and target.")
+        if any(key in edge and not isinstance(edge[key], str) for key in ("sourceHandle", "targetHandle")):
+            raise ValueError("Connection port IDs must be text.")
+
+    previous = {node["id"]: node for node in clean_graph(graph)["nodes"]}
+    available = canvas_catalog([])
+    for index, node in enumerate(nodes):
+        if (not isinstance(node, dict) or not isinstance(node.get("id"), str)
+                or not isinstance(node.get("data"), dict) or not isinstance(node["data"].get("kind"), str)):
+            raise ValueError("Each step needs an ID and a node kind in data.")
+        data = node["data"]
+        kind = data["kind"]
+        prior_step = previous.get(node["id"], {})
+        old = prior_step.get("data", {})
+        if old.get("kind") != kind:
+            if kind not in available or (preset and kind not in preset["nodes"]):
+                raise ValueError(f"This tool is unavailable in the current canvas view: {kind}.")
+            old = {}
+        spec = NODE_CATALOG[kind]
+        params = dict(old.get("params", {field["name"]: field["default"] for field in spec["fields"]}))
+        supplied = data.get("params", {})
+        if not isinstance(supplied, dict):
+            raise ValueError("Step settings must be an object.")
+        workflow = spec.get("workflow") or ""
+        simple_settings = {field["name"] for field in spec["fields"]
+                           if field["type"] in {"boolean", "number", "select"}} if (
+            workflow.startswith(("analysis.", "refolding.")) or kind in {"filter", "results", "md_analysis"}
+        ) else set()
+        for key, value in supplied.items():
+            if key in simple_settings:
+                params[key] = value
+            elif key not in params or value != params[key]:
+                raise ValueError(f"Use Configure step to change {key} for {spec['label']}.")
+        data["params"] = params
+        for key in ("enabled", "retained_run_dir", "execution", "evidence_namespace"):
+            if key in data and (key not in old or data[key] != old[key]):
+                raise ValueError(f"Use Configure step to change {key} for {spec['label']}.")
+            if key in old:
+                data[key] = old[key]
+        if "position" in node and not isinstance(node["position"], dict):
+            raise ValueError("Step positions must have x and y coordinates.")
+        node.setdefault("position", prior_step.get("position") or {"x": 70, "y": 100 + 260 * index})
+
+    updated = clean_graph({**graph, **{key: document[key] for key in ("schema_version", "name", "viewport")
+                                    if key in document}, "nodes": nodes, "edges": edges,
+                           "layout_groups": document.get("layout_groups", [])})
+    validate_graph(updated, allow_incomplete=True, require_files=False)
     return updated
 
 
@@ -775,21 +850,22 @@ def _draft_revision(prefix, graph):
     return revision if identifier == graph["id"] else None
 
 
-def _save_draft(prefix, project_id, graph, submit_api, *, version=False, from_canvas=False):
+def _save_draft(prefix, project_id, graph, submit_api, *, version=False, from_canvas=False, keep_failed_edits=True):
     try:
         saved = submit_api("/api/v1/pipelines/save", {"project_id": project_id, "graph": graph,
             "version": version, "expected_revision": _draft_revision(prefix, graph)})
     except StudioAPIConflictError:
-        st.session_state[prefix + "-graph"] = graph
+        if keep_failed_edits:
+            st.session_state[prefix + "-graph"] = graph
         st.session_state.pop(prefix + "-save-error", None)
         st.session_state[prefix + "-draft-conflict"] = graph["id"]
-        if not from_canvas:
+        if not from_canvas and keep_failed_edits:
             st.session_state[prefix + "-reset"] = uuid.uuid4().hex
         raise
     except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
         # A temporary API outage must not discard an otherwise valid canvas.
         # Keep the last server revision for optimistic concurrency on retry.
-        if from_canvas:
+        if from_canvas and keep_failed_edits:
             st.session_state[prefix + "-graph"] = graph
             st.session_state[prefix + "-save-error"] = (graph["id"], str(exc))
         raise
@@ -803,6 +879,8 @@ def _save_draft(prefix, project_id, graph, submit_api, *, version=False, from_ca
 def _activate_graph(prefix, graph, revision=None):
     """Widget callback: replace the draft before its widgets are instantiated."""
     st.session_state.pop(prefix + "-form-history", None)
+    st.session_state.pop(prefix + "-schema-history", None)
+    st.session_state.pop(prefix + "-schema-response", None)
     st.session_state.pop(prefix + "-settings-update", None)
     st.session_state[prefix+"-graph"] = copy.deepcopy(graph)
     st.session_state[prefix + "-draft-base"] = (graph["id"], revision)
@@ -815,6 +893,25 @@ def _activate_graph(prefix, graph, revision=None):
     st.session_state.pop(prefix + "-guided-open", None)
     st.session_state.pop(prefix + "-binder-open", None)
     _close_node_editor(prefix)
+
+
+def _apply_canvas_schema(prefix, event, graph, *, project_id, submit_api, read_only, preset):
+    response = {"id": event["id"]}
+    try:
+        if read_only or event.get("pipeline_id") != graph["id"]:
+            raise ValueError("Open an editable pipeline before applying JSON.")
+        updated = _edit_pipeline_schema(event.get("text"), graph, preset=preset)
+        if updated != graph:
+            if project_id:
+                _save_draft(prefix, project_id, updated, submit_api, from_canvas=True, keep_failed_edits=False)
+            history = st.session_state.setdefault(prefix + "-schema-history", [])
+            history.append({_settings_digest(graph["id"], node) for node in (*graph["nodes"], *updated["nodes"])})
+            del history[:-60]
+            st.session_state[prefix + "-graph"] = updated
+        response["applied"] = updated != graph
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, OverflowError) as exc:
+        response["error"] = str(exc)
+    return response
 
 
 def open_capability_graph(graph, prefix=None, *, project_id=None):
@@ -2046,6 +2143,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     render_page_layout("wide")
     routing = None
     response_key = prefix + "-decision-response-" + graph["id"]
+    schema_key = prefix + "-schema-response"
     if not opened_template and project_id and owner_id:
         from mn_molecular_design_studio import outcome_routing
         try:
@@ -2056,6 +2154,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
                          routing=routing, decision_response=st.session_state.get(response_key),
+                         schema_response=st.session_state.get(schema_key),
                          connections=editor_connections(), round_outline=round_outline,
                          reset_token=reset_token, input_contexts={},
                          draft_saved=bool(_draft_revision(prefix, graph)),
@@ -2071,6 +2170,14 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
                          execution=execution, settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
+    if value and isinstance(value.get("schema_edit"), dict):
+        event = value["schema_edit"]
+        if isinstance(event.get("id"), str) and event["id"] != st.session_state.get(schema_key, {}).get("id"):
+            st.session_state[schema_key] = _apply_canvas_schema(
+                prefix, event, graph, project_id=project_id, submit_api=submit_api,
+                read_only=template_read_only, preset=preset,
+            )
+            st.rerun()
     if value and routing and isinstance(value.get("decision"), dict):
         event = value["decision"]
         if event.get("id") and event["id"] != st.session_state.get(response_key, {}).get("id"):
@@ -2088,7 +2195,10 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                         component_graph[field_name] = copy.deepcopy(graph[field_name])
                     else:
                         component_graph.pop(field_name, None)
-                history = st.session_state.get(prefix + "-form-history", ()) if value.get("restore_settings") is True else ()
+                history = set()
+                if value.get("restore_settings") is True:
+                    history.update(st.session_state.get(prefix + "-form-history", ()))
+                    history.update(*st.session_state.get(prefix + "-schema-history", ()))
                 updated = _restore_component_parameters(component_graph, graph, form_history=history)
                 updated["name"] = component_graph.get("name") or graph["name"]
                 action=value.get("action") or {}

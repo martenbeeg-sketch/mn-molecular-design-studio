@@ -139,9 +139,12 @@ button.wire-disconnect:hover,button.wire-disconnect:focus-visible,button.wire-di
 .schema-dialog header,.schema-dialog footer{display:flex;align-items:center;gap:8px}
 .schema-dialog header{justify-content:space-between;margin-bottom:12px}
 .schema-dialog h2{margin:0;font-size:17px}
+.schema-help{margin:0 0 9px;color:var(--studio-muted)}
+.schema-error{margin:9px 0 0;color:var(--studio-ink);padding:8px 10px;border-left:3px solid #bc4e45;background:var(--studio-background)}
 .schema-dialog textarea{display:block;width:100%;height:min(470px,57vh);resize:vertical;padding:12px;color:var(--studio-ink);background:var(--studio-background);border:1px solid var(--studio-border);border-radius:var(--studio-radius);font:12px/1.5 ui-monospace,monospace;white-space:pre;overflow:auto}
 .schema-dialog footer{justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
 .schema-dialog footer span{margin-right:auto;color:var(--studio-muted)}
+.schema-dialog .schema-apply:not(:disabled){background:var(--studio-accent);border-color:var(--studio-accent);color:var(--studio-accent-ink)}
 
 @media(max-width:760px){
   .tool-palette{width:215px;max-width:43%;padding-left:7px;padding-right:7px}

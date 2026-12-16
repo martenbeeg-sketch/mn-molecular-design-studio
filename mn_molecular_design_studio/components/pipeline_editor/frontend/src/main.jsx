@@ -106,14 +106,15 @@ function downloadGraph(json) {
   URL.revokeObjectURL(url);
 }
 
-function SchemaDialog({json, close}) {
+function SchemaDialog({json, close, apply, pending, error, clearError}) {
   const dialog = useRef(null);
   const source = useRef(null);
+  const [text, setText] = useState(json);
   const [message, setMessage] = useState('');
   useEffect(() => {dialog.current.showModal();}, []);
   const copyJson = async () => {
     try {
-      await navigator.clipboard.writeText(json);
+      await navigator.clipboard.writeText(text);
       setMessage('JSON copied.');
     } catch {
       source.current.focus();
@@ -121,16 +122,23 @@ function SchemaDialog({json, close}) {
       setMessage('Use your keyboard shortcut to copy the selected JSON.');
     }
   };
-  return <dialog ref={dialog} className="schema-dialog" aria-labelledby="pipeline-schema-title" onClose={close}>
+  return <dialog ref={dialog} className="schema-dialog" aria-labelledby="pipeline-schema-title" onClose={close}
+    onCancel={event => {if (pending) event.preventDefault();}}>
     <header>
       <h2 id="pipeline-schema-title">Pipeline schema</h2>
-      <button type="button" aria-label="Close schema" onClick={() => dialog.current.close()}>×</button>
+      <button type="button" aria-label="Close schema" disabled={pending} onClick={() => dialog.current.close()}>×</button>
     </header>
-    <textarea ref={source} aria-label="Pipeline JSON" readOnly spellCheck={false} value={json}/>
+    {apply && <p className="schema-help" id="schema-help">Paste or edit Studio graph JSON. Use Configure step for saved inputs and specialized settings.</p>}
+    <textarea ref={source} aria-label="Pipeline JSON" aria-describedby={apply ? 'schema-help' : undefined}
+      aria-invalid={Boolean(error)} readOnly={!apply || pending} spellCheck={false} value={text}
+      onChange={event => {setText(event.target.value); setMessage(''); clearError();}}/>
+    {error && <p className="schema-error" role="alert">{error}</p>}
     <footer>
       <span role="status">{message}</span>
       <button type="button" onClick={copyJson}>Copy JSON</button>
-      <button type="button" onClick={() => downloadGraph(json)}>Download JSON</button>
+      <button type="button" onClick={() => downloadGraph(text)}>Download JSON</button>
+      {apply && <button type="button" className="schema-apply" disabled={pending || !text.trim() || text === json}
+        onClick={() => apply(text)}>{pending ? 'Applying…' : 'Apply to canvas'}</button>}
     </footer>
   </dialog>;
 }
@@ -165,6 +173,8 @@ function Editor({args}){
   const [groups,setGroups]=useState(initial.layout_groups || []);
   const [decisions,setDecisions]=useState(false);
   const [schemaOpen,setSchemaOpen]=useState(false);
+  const [schemaRequest,setSchemaRequest]=useState(null);
+  const [schemaError,setSchemaError]=useState('');
   const [panel,setPanel]=useState('');
   const [pipelineName,setPipelineName]=useState(initial.name||'Untitled pipeline');
   const [notice,setNotice]=useState(''),[selection,setSelection]=useState(null),[branch,setBranch]=useState(null);
@@ -188,9 +198,32 @@ function Editor({args}){
     post('streamlit:setComponentValue',{value:{graph,restore_settings,...(action?{action:{...(typeof action==='string'?{type:action}:action),id:uid()}}:{})}});
   },[rf,snapshot]);
   const pushHistory=useCallback((snap=null)=>{const h=history.current;h.past.push(snap||snapshot());if(h.past.length>60)h.past.shift();h.future=[];setHistoryTick(x=>x+1);},[snapshot]);
-  const restore=useCallback(g=>{restoring.current=true;setSelection(null);setBranch(null);setPanel('');base.current={...base.current,name:g.name};setPipelineName(g.name||'Untitled pipeline');setNodes(copy(g.nodes));setEdges(copy(g.edges));setGroups(copy(g.layout_groups||[]));if(g.viewport){viewport.current=g.viewport;rf.setViewport(g.viewport);}},[rf]);
+  const restore=useCallback((g, syncBack=true)=>{restoring.current=syncBack;setSelection(null);setBranch(null);setPanel('');base.current={...base.current,name:g.name};setPipelineName(g.name||'Untitled pipeline');setNodes(copy(g.nodes));setEdges(copy(g.edges));setGroups(copy(g.layout_groups||[]));if(g.viewport){viewport.current=g.viewport;rf.setViewport(g.viewport);}},[rf]);
   const undo=useCallback(()=>{const h=history.current;if(!h.past.length)return;h.future.push(snapshot());restore(h.past.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   const redo=useCallback(()=>{const h=history.current;if(!h.future.length)return;h.past.push(snapshot());restore(h.future.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
+  const applySchema = text => {
+    const request = {id: uid(), pipeline_id: base.current.id, text};
+    setSchemaError('');
+    setSchemaRequest(request.id);
+    post('streamlit:setComponentValue', {value: {schema_edit: request}});
+  };
+  useEffect(() => {
+    const response = args.schema_response;
+    if (!schemaRequest || response?.id !== schemaRequest) return;
+    setSchemaRequest(null);
+    if (response.error) {
+      setSchemaError(response.error);
+      return;
+    }
+    if (response.applied) {
+      const graph = args.graph;
+      pushHistory();
+      lastSent.current = changeKey(authored(graph.nodes, graph.edges, {...graph, layout_groups: graph.layout_groups || []}, graph.viewport));
+      restore(graph, false);
+      setNotice('Pipeline JSON applied. Undo restores the previous graph.');
+    }
+    setSchemaOpen(false);
+  }, [args.schema_response, args.graph, schemaRequest, pushHistory, restore]);
   useEffect(()=>{
     if(reset.current!==args.reset_token){reset.current=args.reset_token;restoring.current=false;lastSent.current=null;base.current=args.graph;setPipelineName(args.graph.name||'Untitled pipeline');setNodes(copy(args.graph.nodes));setEdges(copy(args.graph.edges));setGroups(copy(args.graph.layout_groups||[]));history.current={past:[],future:[]};setSelection(null);viewport.current=args.graph.viewport;fitPending.current=!args.restore_viewport;arrangePending.current=!args.restore_viewport&&args.graph.edges.length>0;if(args.restore_viewport&&viewport.current)rf.setViewport(viewport.current);}
 
@@ -213,7 +246,7 @@ function Editor({args}){
     setNodes(prev=>prev.map(n=>args.input_contexts[n.id]?{...n,data:{...n.data,params:{...n.data.params,...args.input_contexts[n.id]}}}:n));
   },[JSON.stringify(args.input_contexts)]);
   useEffect(()=>{
-    if(readOnly||decisions)return;
+    if(readOnly||decisions||schemaOpen)return;
     // Pan, zoom and selecting a node are local interactions. Include the
     // latest viewport with the next actual edit or explicit save.
     if(lastSent.current===null) lastSent.current=changeKey(authored(initial.nodes,initial.edges,
@@ -222,7 +255,7 @@ function Editor({args}){
       if(restoring.current||changeKey(snapshot())!==lastSent.current)emit();
     },500);
     return()=>clearTimeout(timer);
-  },[nodes,edges,groups,pipelineName,readOnly,snapshot,emit,decisions]);
+  },[nodes,edges,groups,pipelineName,readOnly,snapshot,emit,decisions,schemaOpen]);
   useEffect(()=>{
     if (!initialized || !fitPending.current) return;
     if (arrangePending.current) {
@@ -617,7 +650,7 @@ function Editor({args}){
           <span className={'draft-chip'+(args.save_warning?' save-warning':'')}>{args.shared_template?'Shared template':args.save_warning?'Unsaved changes':args.autosave?'Autosave on':'Unsaved pipeline'}</span>
         </div>
         <div className="toolbar-actions primary-actions">
-          <button type="button" aria-haspopup="dialog" onClick={()=>setSchemaOpen(true)}>View schema</button>
+          <button type="button" aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>
           {args.shared_template ? <>
             <button className={readOnly?'run-button':undefined} disabled={!nodes.length} onClick={()=>openCanvasDialog('use_template')}>Use template</button>
             {!readOnly&&<button className="run-button" disabled={!nodes.length} onClick={()=>emit('save')}>Save template</button>}
@@ -747,7 +780,8 @@ function Editor({args}){
       </aside>}
       {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Select a step to inspect its connections. Double-click to open its input form.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
     </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph ↗</button></footer>
-    {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}/>}
+    {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
+      apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}
   </div>;
 }
 
