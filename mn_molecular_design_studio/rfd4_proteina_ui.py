@@ -125,37 +125,44 @@ def _remove_object(key,index):
     st.session_state[key+'-rows']=max(0,count-1)
 
 
-def _objects(label,key,kind='range'):
+def _objects(label, key, kind="range", *, initial=()):
     st.markdown(f'**{label}**')
-    count_key=key+'-rows'; st.session_state.setdefault(count_key,0)
+    if kind == "favor":
+        initial = [{"amino_acid": aa, "probability": probability} for aa, probability in dict(initial).items()]
+    count_key = key + "-rows"
+    st.session_state.setdefault(count_key, len(initial))
     values=[]
     for i in range(st.session_state[count_key]):
+        row = initial[i] if i < len(initial) else {}
         with st.container(border=True):
             if kind=='range':
                 a,b=st.columns(2)
                 maximum=40 if 'cdr' in key else 1024
-                low=a.number_input('Lower Bound',min_value=1,max_value=maximum,value=None,key=f'{key}-{i}-low')
-                high=b.number_input('Upper Bound',min_value=1,max_value=maximum,value=None,key=f'{key}-{i}-high')
+                low=a.number_input('Lower Bound',min_value=1,max_value=maximum,value=row.get("lower_bound"),key=f'{key}-{i}-low')
+                high=b.number_input('Upper Bound',min_value=1,max_value=maximum,value=row.get("upper_bound"),key=f'{key}-{i}-high')
                 if low is not None or high is not None: values.append({'lower_bound':low if low is not None else high,'upper_bound':high if high is not None else low})
             elif kind=='interaction':
-                interaction=st.selectbox('Interaction',list(inputs.LIGAND_INTERACTIONS),key=f'{key}-{i}-type')
-                atoms=st.text_input('Ligand Atoms',key=f'{key}-{i}-atoms',placeholder='e.g. SAM:N3, SAM:O4')
+                interactions = list(inputs.LIGAND_INTERACTIONS)
+                interaction=st.selectbox('Interaction',interactions,index=interactions.index(row["interaction"]) if row else 0,key=f'{key}-{i}-type')
+                atoms=st.text_input('Ligand Atoms',value=row.get("ligand_atoms", ""),key=f'{key}-{i}-atoms',placeholder='e.g. SAM:N3, SAM:O4')
                 values.append({'interaction':interaction,'ligand_atoms':atoms})
             else:
-                aa=st.selectbox('Amino Acid',list('ACDEFGHIKLMNPQRSTVWY'),key=f'{key}-{i}-aa')
-                probability=st.number_input('Probability',0.,1.,.1,key=f'{key}-{i}-probability')
+                alphabet = list("ACDEFGHIKLMNPQRSTVWY")
+                aa=st.selectbox('Amino Acid',alphabet,index=alphabet.index(row["amino_acid"]) if row else 0,key=f'{key}-{i}-aa')
+                probability=st.number_input('Probability',0.,1.,float(row.get("probability", .1)),key=f'{key}-{i}-probability')
                 values.append({'amino_acid':aa,'probability':probability})
             st.button('Delete Object',key=f'{key}-{i}-delete',on_click=_remove_object,args=(key,i))
-    if st.button('Add New Object',key=key+'-add'):
-        st.session_state[count_key]+=1; st.rerun()
+    st.button("Add New Object", key=key+"-add",
+              on_click=lambda: st.session_state.update({count_key: st.session_state[count_key] + 1}))
     return values
 
 
-def _source(owner_id,key='rfd4-target',label='Input Structure',multiple=False,project_id=""):
+def _source(owner_id, key="rfd4-target", label="Input Structure", multiple=False, project_id="", initial_paths=()):
     extension = _pills("File format", ["PDB", "CIF"], "PDB", key=key + "-format")
     formats = ("pdb", "ent") if extension == "PDB" else ("cif", "mmcif")
     if multiple:
-        choices = select_dataset_files(label, formats=formats, multiple=True, key=key + "-datasets", project_id=project_id)
+        choices = select_dataset_files(label, formats=formats, multiple=True, key=key + "-datasets",
+                                       project_id=project_id, initial_paths=initial_paths)
         paths = [str(path) for path in inputs.store_structure_uploads(choices, owner_id)]
     else:
         source = render_saved_protein_source(owner_id=owner_id, project_id=project_id or "", key_prefix=key, formats=formats)
@@ -219,124 +226,384 @@ def _chain_choices(path):
     return list(protein_chains(read_structure(Path(path))))
 
 
-def _residues(title,path,chains,key):
+def _residues(title, path, chains, key, *, initial="", rerun_scope=None, viewer_heading=False):
     st.markdown(f'**{title}**')
     if not path or not chains:
         st.caption('Please upload a structure and select chains to enable residue selection')
         return ''
-    from mn_molecular_design_studio.target_editor import TargetDesignInput,_render_residue_viewer,_increment_session_counter
+    from mn_molecular_design_studio.target_editor import TargetDesignInput,_render_residue_viewer,_increment_session_counter,_rerun
     from mn_molecular_design_studio.design_validation import read_structure,protein_chains
     rows=protein_chains(read_structure(Path(path))); valid={(c,r.id[1]) for c in chains for r in rows.get(c,[])}
-    st.session_state.setdefault(key,'')
+    st.session_state[key] = st.session_state.get(key, initial)
     revision=key+'-revision';st.session_state.setdefault(revision,0)
     pending=key+'-pending-viewer-selection'
     if pending in st.session_state: st.session_state[key]=st.session_state.pop(pending)
     a,b,c=st.columns([5,1,1],vertical_alignment='bottom')
     if b.button('Select all',key=key+'-all'):
-        st.session_state[key]=','.join(f'{chain}:{number}' if not chain.isalpha() else f'{chain}{number}' for chain,number in sorted(valid));_increment_session_counter(revision);st.rerun()
-    if c.button('Clear',key=key+'-clear',disabled=not st.session_state[key]): st.session_state[key]='';_increment_session_counter(revision);st.rerun()
+        st.session_state[key]=','.join(f'{chain}:{number}' if not chain.isalpha() else f'{chain}{number}' for chain,number in sorted(valid));_increment_session_counter(revision);_rerun(rerun_scope)
+    if c.button('Clear',key=key+'-clear',disabled=not st.session_state[key]): st.session_state[key]='';_increment_session_counter(revision);_rerun(rerun_scope)
     value=a.text_input('Chosen Residues',key=key,placeholder='e.g. A25, A30-35',on_change=_increment_session_counter,args=(revision,))
     target=TargetDesignInput(label=title,key_prefix=key,source_path=Path(path),design_path=Path(path),chains=chains,
                             source_text=Path(path).read_text(),design_text=Path(path).read_text(),hotspot_state_key=key,valid_residues=valid)
-    _render_residue_viewer(target,kind='hotspots',height=280,show_structure_tools=False)
+    if viewer_heading:
+        st.markdown("#### MolView")
+    _render_residue_viewer(target,kind='hotspots',height=280,show_structure_tools=False,rerun_scope=rerun_scope)
     return value
 
 
-def _optional(task,o,p,path,chains,folding,*,condition_spec=False,cuda=False):
+def _optional(task, o, p, path, chains, folding, *, condition_spec=False, cuda=False, key="rfd4", rerun_scope=None):
     from mn_molecular_design_studio.rfd4_settings_ui import (
         render_design_run_options, render_folding_sampling, render_sampling_steps, render_seed,
     )
 
     if task != 'score_structures':
-        p['nsteps'] = render_sampling_steps(60, key='rfd4-steps-'+task)
-        p['seed'] = render_seed(None, key='rfd4-seed-'+task)
+        p['nsteps'] = render_sampling_steps(p.get("nsteps", 60), key=f"{key}-steps-{task}")
+        p['seed'] = render_seed(p.get("seed"), key=f"{key}-seed-{task}")
     if folding:
-        o.update(render_folding_sampling(o, key='rfd4', cuda=cuda, suffix='-'+task))
+        o.update(render_folding_sampling(o, key=key, cuda=cuda, suffix='-'+task))
         return
     if task != 'score_structures':
-        settings, _ = render_design_run_options(o, key='rfd4', cuda=cuda, suffix='-'+task)
+        settings, _ = render_design_run_options(o, key=key, cuda=cuda, suffix='-'+task)
         o.update(settings)
     with st.popover("Native model overrides"):
-        _native_design_options(task,o,p,path,chains,condition_spec=condition_spec,cuda=cuda)
+        _native_design_options(task, o, p, path, chains, condition_spec=condition_spec, cuda=cuda,
+                               key=key, rerun_scope=rerun_scope)
 
 
-def _native_design_options(task,o,p,path,chains,*,condition_spec,cuda):
+def _native_design_options(task, options, params, path, chains, *, condition_spec, cuda, key, rerun_scope):
     from mn_molecular_design_studio.rfd4_settings_ui import render_folding_recycles, render_sampler_overrides
 
-    antibody=task in ('nanobody','antibody','tcr')
-    design_type=o.get('score_design_type',task)
-    if task=='score_structures':
-        o['refold']=st.checkbox('Check Designs by Refolding',value=True,key='rfd4-score-refold')
+    def choice(name, title, choices, default, widget, labels=None):
+        options[name] = _pills(title, choices, options.get(name, default), key=f"{key}-{widget}", labels=labels)
+
+    def toggle(name, title, widget, default=False):
+        options[name] = st.checkbox(title, value=options.get(name, default), key=f"{key}-{widget}")
+
+    def text(name, title, widget, placeholder=None):
+        options[name] = st.text_input(title, value=options.get(name, ""), key=f"{key}-{widget}", placeholder=placeholder)
+
+    antibody = task in ("nanobody", "antibody", "tcr")
+    design_type = options.get("score_design_type", task)
+    if task == "score_structures":
+        toggle("refold", "Check Designs by Refolding", "score-refold", True)
     else:
-        if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):o['cath']=st.text_input('Fold Class (CATH)',placeholder='e.g. 2.60.40',key='rfd4-cath-'+task)
-        if antibody:o['cdr_lengths']=_objects('CDR Lengths','rfd4-cdr-lengths-'+task)
-        if task in ('protein_binder','nanobody','antibody','tcr') and not condition_spec:
-            o['hotspot_atoms']=_pills('Hotspot Atoms',['whole','sidechain','tip','single'],'whole',key='rfd4-hotspot-atoms-'+task,labels={'whole':'Whole residue','sidechain':'Side chain','tip':'Side-chain tip','single':'Single atom'})
-            st.caption({'whole':'Mark all resolved atoms in each chosen residue.','sidechain':'Mark side-chain atoms; use CA for glycine.','tip':'Mark atoms beyond CB; use CB for alanine and CA for glycine.','single':'Mark the resolved side-chain atom farthest from CA.'}[o['hotspot_atoms']])
-        if task in ('protein_binder','nanobody','antibody','tcr','small_molecule_binder','dna_binder') and not condition_spec:
-            o['repack_target']=st.checkbox('Repack Target Side Chains',value=True,key='rfd4-repack-'+task)
+        if task in ("protein_binder", "small_molecule_binder", "dna_binder", "unconditional"):
+            text("cath", "Fold Class (CATH)", f"cath-{task}", "e.g. 2.60.40")
         if antibody:
-            o['framework_atoms']=_pills('Framework Atoms To Hold',['backbone','all'],'backbone',key='rfd4-framework-atoms-'+task,labels={'backbone':'Backbone only','all':'All atoms'})
-            if task in ('antibody','tcr'):o['dock_independently']=st.checkbox('Dock Chains Independently',key='rfd4-dock-'+task)
-            if task!='nanobody' or o.get('nanobody_framework')=='Your own nanobody':o['keep_constant_domains']=st.checkbox('Keep Constant Domains',key='rfd4-constant-'+task)
-        if task in ('motif_scaffolding','enzyme'):
-            o['scaffold_lengths']=_objects('Scaffold Lengths','rfd4-scaffold-lengths-'+task)
-            if task=='enzyme':
-                p['length_min']=st.number_input('Minimum Scaffold Length',20,1024,value=None,key='rfd4-scaffold-min')
-                p['length_max']=st.number_input('Maximum Scaffold Length',20,1024,value=None,key='rfd4-scaffold-max')
-                o['scaffold_total_explicit']=p['length_min'] is not None or p['length_max'] is not None
-                if p['length_min'] is None:p['length_min']=p['length_max'] or 180
-                if p['length_max'] is None:p['length_max']=p['length_min']
-                o['active_site_atoms']=st.text_input('Active Site Atoms By Residue',placeholder='A102:CG,OD2 A195:NE2')
-        if task in ('enzyme','small_molecule_binder'):
-            o['ligands_to_keep']=st.text_input('Ligands To Keep',placeholder='SAM, ATP, MG',key='rfd4-ligands-'+task)
-            o['ligand_atoms_to_hold']=st.text_input('Ligand Atoms To Hold',placeholder='SAM:O2, SAM:C5',key='rfd4-ligandhold-'+task)
-            if task=='enzyme':
-                o['ligand_hbond_donors']=st.text_input('Ligand H-Bond Donors',placeholder='SAM:N3')
-                o['ligand_hbond_acceptors']=st.text_input('Ligand H-Bond Acceptors',placeholder='SAM:O2')
+            options["cdr_lengths"] = _objects("CDR Lengths", f"{key}-cdr-lengths-{task}",
+                                               initial=options.get("cdr_lengths") or ())
+        if task in ("protein_binder", "nanobody", "antibody", "tcr") and not condition_spec:
+            choice("hotspot_atoms", "Hotspot Atoms", ["whole", "sidechain", "tip", "single"], "whole", f"hotspot-atoms-{task}",
+                   {"whole": "Whole residue", "sidechain": "Side chain", "tip": "Side-chain tip", "single": "Single atom"})
+            st.caption({
+                "whole": "Mark all resolved atoms in each chosen residue.",
+                "sidechain": "Mark side-chain atoms; use CA for glycine.",
+                "tip": "Mark atoms beyond CB; use CB for alanine and CA for glycine.",
+                "single": "Mark the resolved side-chain atom farthest from CA.",
+            }[options["hotspot_atoms"]])
+        if task in ("protein_binder", "nanobody", "antibody", "tcr", "small_molecule_binder", "dna_binder") and not condition_spec:
+            toggle("repack_target", "Repack Target Side Chains", f"repack-{task}", True)
+        if antibody:
+            choice("framework_atoms", "Framework Atoms To Hold", ["backbone", "all"], "backbone", f"framework-atoms-{task}",
+                   {"backbone": "Backbone only", "all": "All atoms"})
+            if task in ("antibody", "tcr"):
+                toggle("dock_independently", "Dock Chains Independently", f"dock-{task}")
+            if task != "nanobody" or options.get("nanobody_framework") == "Your own nanobody":
+                toggle("keep_constant_domains", "Keep Constant Domains", f"constant-{task}")
+        if task in ("motif_scaffolding", "enzyme"):
+            options["scaffold_lengths"] = _objects("Scaffold Lengths", f"{key}-scaffold-lengths-{task}",
+                                                    initial=options.get("scaffold_lengths") or ())
+            if task == "enzyme":
+                explicit = options.get("scaffold_total_explicit")
+                low = st.number_input("Minimum Scaffold Length", 20, 1024,
+                                      value=params.get("length_min") if explicit else None, key=f"{key}-scaffold-min")
+                high = st.number_input("Maximum Scaffold Length", 20, 1024,
+                                       value=params.get("length_max") if explicit else None, key=f"{key}-scaffold-max")
+                options["scaffold_total_explicit"] = low is not None or high is not None
+                params["length_min"] = low if low is not None else high or 180
+                params["length_max"] = high if high is not None else params["length_min"]
+                text("active_site_atoms", "Active Site Atoms By Residue", "active-site-atoms", "A102:CG,OD2 A195:NE2")
+        if task in ("enzyme", "small_molecule_binder"):
+            text("ligands_to_keep", "Ligands To Keep", f"ligands-{task}", "SAM, ATP, MG")
+            text("ligand_atoms_to_hold", "Ligand Atoms To Hold", f"ligandhold-{task}", "SAM:O2, SAM:C5")
+            if task == "enzyme":
+                text("ligand_hbond_donors", "Ligand H-Bond Donors", "ligand-hbond-donors", "SAM:N3")
+                text("ligand_hbond_acceptors", "Ligand H-Bond Acceptors", "ligand-hbond-acceptors", "SAM:O2")
             else:
-                o['ligand_burial']=_pills('Ligand Burial',['model','buried','intermediate','exposed'],'model',key='rfd4-burial',labels={'model':'Model decides','buried':'Buried','intermediate':'Partly buried','exposed':'Exposed'})
-                o['exposed_ligand_atoms']=st.text_input('Exposed Ligand Atoms',placeholder='SAM:N6')
-                o['ligand_interactions']=_objects('Ligand Interactions','rfd4-ligand-interactions','interaction')
-        if task=='existing_structure':
-            if o.get('operation')=='diversify':
-                o['noise_mode']=_pills('Noise Mode',['fraction','levels'],'fraction',key='rfd4-noise-mode',labels={'fraction':'Fraction','levels':'Levels'})
-                if o['noise_mode']=='levels':
-                    o['backbone_level']=st.number_input('Backbone Level',.01,.99,.8)
-                    o['sequence_level']=st.number_input('Sequence Level',.01,.99,.8)
-                o['redesign_shell']=st.number_input('Redesign Shell (Angstroms)',1.,30.,value=None)
-            if o.get('operation') in ('diversify','inverse_folding'):
-                o['hold_kept_in_place']=st.checkbox('Hold Kept Residues In Place',value=True)
-            if o.get('operation')=='diversify':
-                for key,title in [('helix_residues','Helix Residues'),('strand_residues','Strand Residues'),('loop_residues','Loop Residues')]:o[key]=_residues(title,path,chains,'rfd4-'+key)
-        if task!='rna_design' and not cuda:o['reward_search']=_pills('Reward Search',['Off','Interface contacts','Low clashes','Best by refolding'],'Off',key='rfd4-reward-'+task)
-        o.update(render_sampler_overrides(o, key='rfd4', suffix='-'+task))
-        if task not in ('rna_design','custom_conditions'):
-            o['exclude_amino_acids']=st.multiselect('Exclude Amino Acids',list('ACDEFGHIKLMNPQRSTVWY'),key='rfd4-exclude-'+task)
-        if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):
-            o['favor_amino_acids']={r['amino_acid']:r['probability'] for r in _objects('Favor Amino Acids','rfd4-favor-'+task,'favor')}
-        if not cuda:o['cluster']=st.checkbox('Cluster Designs',key='rfd4-cluster-'+task)
-        o['filter_conditions']=st.checkbox('Drop Designs That Break Conditions',value=True,key='rfd4-filter-'+task)
-        if not cuda and task not in ('antibody','tcr','rna_design',inputs.CYCLIC_TASK):o['refold']=st.checkbox('Check Designs by Refolding',value=True,key='rfd4-refold-'+task)
-        else:o['refold']=False
-    if o.get('refold'):
-        fields=[]
-        if design_type in ('protein_binder','nanobody','antibody','tcr','small_molecule_binder','dna_binder','enzyme'):fields.append(('interface_error_limit','Interface Error Limit'))
-        if design_type in ('protein_binder','nanobody','antibody','tcr','dna_binder'):fields.append(('binder_rmsd_limit','Binder RMSD Limit'))
-        if design_type in ('unconditional','small_molecule_binder','enzyme','motif_scaffolding'):fields.append(('refold_backbone_rmsd_limit','Refold Backbone RMSD Limit'))
-        if design_type in ('enzyme','motif_scaffolding'):fields.append(('motif_rmsd_limit','Motif RMSD Limit'))
-        for key,label in fields:o[key]=st.number_input(label,.1,30.,value=None,placeholder="Authors' limit",key='rfd4-'+key+'-'+task)
-    if not cuda and task in ('protein_binder','small_molecule_binder','dna_binder'):
-        o['apo']=st.checkbox('Check Binders Fold Alone',key='rfd4-apo-'+task)
-    if not cuda and task in ('protein_binder','small_molecule_binder'):
-        o['energy']=st.checkbox('Score Interface Energy',key='rfd4-energy-'+task)
-    if not cuda and task not in ('antibody','tcr','rna_design','score_structures'):o['developability']=st.checkbox('Score Developability',key='rfd4-developability-'+task)
-    if o.get('refold') or o.get('apo') or o.get('reward_search')=='Best by refolding':
+                choice("ligand_burial", "Ligand Burial", ["model", "buried", "intermediate", "exposed"], "model", "burial",
+                       {"model": "Model decides", "buried": "Buried", "intermediate": "Partly buried", "exposed": "Exposed"})
+                text("exposed_ligand_atoms", "Exposed Ligand Atoms", "exposed-ligand-atoms", "SAM:N6")
+                options["ligand_interactions"] = _objects("Ligand Interactions", f"{key}-ligand-interactions", "interaction",
+                                                          initial=options.get("ligand_interactions") or ())
+        if task == "existing_structure":
+            operation = options.get("operation")
+            if operation == "diversify":
+                choice("noise_mode", "Noise Mode", ["fraction", "levels"], "fraction", "noise-mode",
+                       {"fraction": "Fraction", "levels": "Levels"})
+                if options["noise_mode"] == "levels":
+                    for name, title in (("backbone_level", "Backbone Level"), ("sequence_level", "Sequence Level")):
+                        options[name] = st.number_input(title, .01, .99, value=options.get(name, .8), key=f"{key}-{name}")
+                options["redesign_shell"] = st.number_input("Redesign Shell (Angstroms)", 1., 30.,
+                                                            value=options.get("redesign_shell"), key=f"{key}-redesign-shell")
+            if operation in ("diversify", "inverse_folding"):
+                toggle("hold_kept_in_place", "Hold Kept Residues In Place", "hold-kept", True)
+            if operation == "diversify":
+                for name, title in (("helix_residues", "Helix Residues"), ("strand_residues", "Strand Residues"), ("loop_residues", "Loop Residues")):
+                    options[name] = _residues(title, path, chains, f"{key}-{name}",
+                                              initial=options.get(name, ""), rerun_scope=rerun_scope)
+        if task != "rna_design" and not cuda:
+            choice("reward_search", "Reward Search", ["Off", "Interface contacts", "Low clashes", "Best by refolding"],
+                   "Off", f"reward-{task}")
+        options.update(render_sampler_overrides(options, key=key, suffix=f"-{task}"))
+        if task not in ("rna_design", "custom_conditions"):
+            options["exclude_amino_acids"] = st.multiselect("Exclude Amino Acids", list("ACDEFGHIKLMNPQRSTVWY"),
+                default=options.get("exclude_amino_acids") or [], key=f"{key}-exclude-{task}")
+        if task in ("protein_binder", "small_molecule_binder", "dna_binder", "unconditional"):
+            preferences = _objects("Favor Amino Acids", f"{key}-favor-{task}", "favor",
+                                   initial=options.get("favor_amino_acids") or {})
+            options["favor_amino_acids"] = {row["amino_acid"]: row["probability"] for row in preferences}
+        if not cuda:
+            toggle("cluster", "Cluster Designs", f"cluster-{task}")
+        toggle("filter_conditions", "Drop Designs That Break Conditions", f"filter-{task}", True)
+        if not cuda and task not in ("antibody", "tcr", "rna_design", inputs.CYCLIC_TASK):
+            toggle("refold", "Check Designs by Refolding", f"refold-{task}", True)
+        else:
+            options["refold"] = False
+    if options.get("refold"):
+        fields = []
+        if design_type in ("protein_binder", "nanobody", "antibody", "tcr", "small_molecule_binder", "dna_binder", "enzyme"):
+            fields.append(("interface_error_limit", "Interface Error Limit"))
+        if design_type in ("protein_binder", "nanobody", "antibody", "tcr", "dna_binder"):
+            fields.append(("binder_rmsd_limit", "Binder RMSD Limit"))
+        if design_type in ("unconditional", "small_molecule_binder", "enzyme", "motif_scaffolding"):
+            fields.append(("refold_backbone_rmsd_limit", "Refold Backbone RMSD Limit"))
+        if design_type in ("enzyme", "motif_scaffolding"):
+            fields.append(("motif_rmsd_limit", "Motif RMSD Limit"))
+        for name, title in fields:
+            options[name] = st.number_input(title, .1, 30., value=options.get(name),
+                                            placeholder="Authors' limit", key=f"{key}-{name}-{task}")
+    if not cuda and task in ("protein_binder", "small_molecule_binder", "dna_binder"):
+        toggle("apo", "Check Binders Fold Alone", f"apo-{task}")
+    if not cuda and task in ("protein_binder", "small_molecule_binder"):
+        toggle("energy", "Score Interface Energy", f"energy-{task}")
+    if not cuda and task not in ("antibody", "tcr", "rna_design", "score_structures"):
+        toggle("developability", "Score Developability", f"developability-{task}")
+    if options.get("refold") or options.get("apo") or options.get("reward_search") == "Best by refolding":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.rfd4_oracle import compatible_engines
-        engines=compatible_engines(design_type)
-        o['folding_engine']=st.selectbox('Folding Engine',list(engines),format_func=engines.get,key='rfd4-engine-'+task)
-        o['folding_recycles']=render_folding_recycles(key='rfd4-recycles-'+task)
-        if o['folding_engine']=='alphafold3':o['accept_alphafold3_terms']=st.checkbox('Accept official AlphaFold3 weight terms')
+
+        engines = compatible_engines(design_type)
+        choices = list(engines)
+        initial = options.get("folding_engine")
+        initial = initial if initial in engines else choices[0]
+        options["folding_engine"] = st.selectbox("Folding Engine", choices, index=choices.index(initial),
+                                                 format_func=engines.get, key=f"{key}-engine-{task}")
+        options["folding_recycles"] = render_folding_recycles(
+            options.get("folding_recycles") or 5, key=f"{key}-recycles-{task}",
+        )
+        if options["folding_engine"] == "alphafold3":
+            toggle("accept_alphafold3_terms", "Accept official AlphaFold3 weight terms", f"af3-terms-{task}")
+
+
+def _structure_task_settings(task, options, params, path, chains, *, key="rfd4", sequence_input=False,
+                             initial_chains=None, initial_hotspots="", rerun_scope=None, connected=False):
+    ready = True
+    if task == "nanobody":
+        options["nanobody_framework"] = _pills(
+            "Nanobody Framework", inputs.FRAMEWORKS, options.get("nanobody_framework", "Vobarilizumab"), key=f"{key}-framework",
+        )
+        st.caption("Upload one structure containing your nanobody and its target."
+                   if options["nanobody_framework"] == "Your own nanobody"
+                   else "A built-in framework. Provide the target alone.")
+    if task == "score_structures":
+        labels = {
+            "unconditional": "Single Protein", "protein_binder": "Protein Binder", "nanobody": "Nanobody",
+            "antibody": "Antibody", "tcr": "TCR", "motif_scaffolding": "Motif Scaffold", "enzyme": "Enzyme",
+            "small_molecule_binder": "Small Molecule Binder", "dna_binder": "DNA Binder",
+        }
+        options["score_design_type"] = _pills(
+            "Design Type", list(labels), options.get("score_design_type", "protein_binder"), key=f"{key}-score-type", labels=labels,
+        )
+        designed = options.get("designed_chain")
+        options["designed_chain"] = st.selectbox("Designed Chain", chains,
+            index=chains.index(designed) if designed in chains else None, placeholder="Select a chain", key=f"{key}-score-chain") or ""
+        ready = bool(options["designed_chain"])
+    if task in ("protein_binder", "nanobody", "antibody", "tcr", "small_molecule_binder", "dna_binder"):
+        selected = chains[:1] if task in ("protein_binder", "nanobody", "antibody", "tcr") else []
+        if initial_chains is not None:
+            selected = [chain for chain in initial_chains if chain in chains]
+        params["target_chains"] = st.multiselect("Target Chains", chains, default=selected, key=f"{key}-target-chains-{task}")
+    if task in ("antibody", "tcr") or (task == "nanobody" and options["nanobody_framework"] == "Your own nanobody"):
+        options["design_chains"] = st.multiselect("Design Chains", chains,
+            default=[chain for chain in options.get("design_chains", []) if chain in chains], key=f"{key}-design-chains-{task}")
+        options["cdr_residues"] = _residues("CDR Residues", path, options["design_chains"], f"{key}-cdr-{task}",
+                                           initial=options.get("cdr_residues", ""), rerun_scope=rerun_scope)
+        ready = ready and bool(options["design_chains"]) and bool(options["cdr_residues"])
+        if set(options["design_chains"]) & set(params["target_chains"]):
+            st.error("Target and design chains must be separate.")
+            ready = False
+    if task in ("protein_binder", "small_molecule_binder", "dna_binder", "unconditional"):
+        low, high = {"small_molecule_binder": (100, 155), "dna_binder": (120, 150), "unconditional": (100, 100)}.get(task, (60, 120))
+        params["length_min"], params["length_max"] = render_length_limits(
+            params.get("length_min", low), params.get("length_max", high),
+            keys=(f"{key}-min-{task}", f"{key}-max-{task}"), binder=task != "unconditional",
+        )
+        ready = ready and params["length_min"] <= params["length_max"]
+    if task in ("protein_binder", "nanobody", "antibody", "tcr"):
+        params["hotspots"] = _residues("Hotspot Residues", path, params["target_chains"], f"{key}-hotspots-{task}",
+                                      initial=initial_hotspots, rerun_scope=rerun_scope, viewer_heading=connected)
+    if task in ("motif_scaffolding", "enzyme"):
+        options["motif_residues"] = _residues("Motif Residues", path, chains, f"{key}-motif-{task}",
+                                            initial=options.get("motif_residues", ""), rerun_scope=rerun_scope)
+        labels = {"all": "All atoms", "backbone": "Backbone only", "sidechain_beyond_cb": "Side chain beyond CB", "tip": "Functional tips"}
+        order = ["sidechain_beyond_cb", "tip", "all", "backbone"] if task == "enzyme" else ["all", "backbone", "sidechain_beyond_cb"]
+        if task == "enzyme":
+            labels["all"] = "All resolved atoms"
+        default_atoms = "tip" if task == "enzyme" else "all"
+        chosen_atoms = options.get("motif_atoms", default_atoms)
+        options["motif_atoms"] = _pills("Active Site Atoms To Hold" if task == "enzyme" else "Motif Atoms To Hold",
+            order, chosen_atoms if chosen_atoms in order else default_atoms, key=f"{key}-motif-atoms-{task}", labels=labels)
+        options["unindex_motif"] = st.checkbox("Let The Model Place The Motif",
+            value=options.get("unindex_motif", task == "enzyme"), key=f"{key}-motif-place-{task}")
+        ready = ready and bool(options["motif_residues"])
+    if task in ("enzyme", "small_molecule_binder"):
+        options["ligand_pose"] = _pills("Ligand Pose", ["generated", "fixed"], options.get("ligand_pose", "generated"),
+            key=f"{key}-ligand-pose-{task}", labels={"generated": "Generated", "fixed": "Held as uploaded"})
+    if task == "dna_binder":
+        options["dna_conditioning"] = _pills("DNA Conditioning", ["sequence", "structure"], options.get("dna_conditioning", "sequence"),
+            key=f"{key}-dna-conditioning", labels={"sequence": "Sequence", "structure": "Structure"})
+    if task == "existing_structure" and not sequence_input:
+        operation = options["operation"]
+        if operation != "structure_prediction":
+            options["fixed_chains"] = st.multiselect("Chains To Keep Fixed" if operation == "diversify" else "Target Chains",
+                chains, default=[chain for chain in options.get("fixed_chains", []) if chain in chains], key=f"{key}-fixed-chains")
+        if operation == "sidechain_packing":
+            options["ligand_pose"] = _pills("Ligand Pose", ["generated", "fixed"], options.get("ligand_pose", "generated"),
+                key=f"{key}-ligand-pose-{task}", labels={"generated": "Generated", "fixed": "Held as uploaded"})
+        if operation == "diversify" and st.session_state.get(f"{key}-noise-mode", options.get("noise_mode", "fraction")) == "fraction":
+            options["noise_fraction"] = st.number_input("Noise Fraction", .05, 1., value=options.get("noise_fraction", .3),
+                                                        key=f"{key}-noise-fraction")
+        if operation in ("diversify", "inverse_folding"):
+            options["keep_residues"] = _residues("Residues To Keep", path, chains, f"{key}-keep",
+                                                initial=options.get("keep_residues", ""), rerun_scope=rerun_scope)
+    return ready
+
+
+def _compute_settings(params, *, key="rfd4", folding=False, cuda=False, standalone=False):
+    from mn_molecular_design_studio.rfd4_settings_ui import render_compile_model, render_gpu_batch_size
+
+    with st.popover("Compute settings"):
+        if not cuda:
+            params["batch_size"] = render_gpu_batch_size(
+                params.get("batch_size", inputs.MODEL_COMPUTE_DEFAULTS["batch_size"]),
+                key=f"{key}-batch-size", folding=folding,
+            )
+        params["cpu_cores"] = st.number_input("CPU Cores", 1, 256, params.get("cpu_cores", inputs.DESIGN_CPU_DEFAULT),
+                                             key=f"{key}-cpu-cores")
+        if not cuda:
+            params["compile_model"] = render_compile_model(
+                params.get("compile_model", inputs.MODEL_COMPUTE_DEFAULTS["compile_model"]), key=f"{key}-compile-model",
+            )
+        if standalone:
+            return st.checkbox("Prioritize in Scheduler Queue", key=f"{key}-prioritize")
+    return False
+
+
+def render_connected_design(params, target, selections, *, key, owner_id, project_id, allowed_tasks):
+    """Render the native design controls using the structure wired to the step."""
+    import json
+    import re
+
+    from mn_molecular_design_studio.dataset_structure_input import readable_input_path
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sample_count
+    from mn_molecular_design_studio.target_editor import _hash, render_input_structure
+
+    labels = {name: inputs.TASKS[name] for name in allowed_tasks}
+    task = render_design_task(params["task"], labels, key=key + "-task")
+    same_task = task == params["task"]
+    values = {**params, "task": task, "target_structure": "", "target_chains": [], "hotspots": ""}
+    selections = selections or {}
+    try:
+        options = inputs.parse_task_options(params["options_json"]) if same_task else {}
+        if same_task:
+            inputs.validate_options({"task": task, "num_designs": params["num_designs"], "options": options})
+    except ValueError as exc:
+        st.error(f"Check the saved RFD4 options. {exc}")
+        return params, selections, False
+    if not same_task:
+        values.pop("length_min")
+        values.pop("length_max")
+        values.update(input_mode="condition_spec" if task == "custom_conditions" else "guided",
+                      condition_spec="", input_files="")
+    st.caption(inputs.TASK_HELP[task])
+    path = readable_input_path(target.get("target_pdb")) if task != "unconditional" else None
+    try:
+        chains = _chain_choices(path)
+    except (OSError, ValueError) as exc:
+        st.error(f"Could not read the connected structure. {exc}")
+        return params, selections, False
+    ready = bool(path) or task == "unconditional"
+    if task == "existing_structure":
+        options["operation"] = _pills("Operation", list(inputs.OPERATIONS), options.get("operation", "diversify"),
+                                     key=key + "-operation", labels=inputs.OPERATIONS)
+    if not ready:
+        st.info("Load a structure in the connected Target Structure step.")
+    if task == "custom_conditions" or values["input_mode"] != "guided":
+        modes = ("condition_spec", "annotated_cif") if task == "custom_conditions" else ("guided", "annotated_cif", "condition_spec")
+        values["input_mode"] = render_input_method(values["input_mode"], modes, key=f"{key}-mode-{task}")
+        if values["input_mode"] == "condition_spec":
+            values["condition_spec"] = render_condition_spec(
+                values["condition_spec"] or EXAMPLE_SPEC, key=key + "-condition-spec",
+            )
+    saved_chains = selections.get("target_chains") or target.get("target_chains", "")
+    if isinstance(saved_chains, str):
+        saved_chains = re.findall(r"[^,;\s]+", saved_chains)
+    hotspots = selections.get("hotspots", target.get("hotspots", ""))
+    structure_key = f"{key}-{_hash(str(path))}"
+    ready = _structure_task_settings(
+        task, options, values, path, chains, key=structure_key, initial_chains=saved_chains or None,
+        initial_hotspots=hotspots, rerun_scope="fragment", connected=True,
+    ) and ready
+    residue_tasks = {"protein_binder", "nanobody", "antibody", "tcr", "motif_scaffolding", "enzyme"}
+    if path and (task not in residue_tasks or (task in {"protein_binder", "nanobody", "antibody", "tcr"}
+                                              and not values["target_chains"])):
+        render_input_structure(path.read_text(errors="replace"), key=structure_key + "-preview", height=340)
+    if task in ("protein_binder", "nanobody", "antibody", "tcr", "dna_binder"):
+        ready = bool(values["target_chains"]) and ready
+    values["num_designs"] = render_sample_count(values["num_designs"], key=key + "-count",
+                                               folding=False, maximum=inputs.DESIGN_COUNT_MAX)
+    if task == "protein_binder":
+        for field, title in (("avoid_structures", "Structures to Avoid"), ("also_bind_structures", "Structures to Also Bind")):
+            if any(readable_input_path(value) is None for value in values[field]):
+                st.caption(f"One or more saved entries under {title} are unavailable on this workstation.")
+                continue
+            try:
+                values[field] = _source(owner_id, key=f"{key}-{field}", label=title, multiple=True,
+                                        project_id=project_id, initial_paths=values[field])
+            except (OSError, ValueError) as exc:
+                st.error(str(exc))
+                ready = False
+        if len(values["avoid_structures"]) + len(values["also_bind_structures"]) > 6:
+            st.error("Use at most six structures across both specificity lists.")
+            ready = False
+    else:
+        values.update(avoid_structures=[], also_bind_structures=[])
+    with st.expander("Advanced settings"):
+        _optional(task, options, values, path, chains, False, condition_spec=values["input_mode"] == "condition_spec",
+                  key=key, rerun_scope="fragment")
+    _compute_settings(values, key=key)
+    try:
+        inputs.validate_options({**values, "options": options})
+    except ValueError as exc:
+        st.error(str(exc))
+        ready = False
+    values["options_json"] = json.dumps(options)
+    if not same_task:
+        values.setdefault("length_min", 60)
+        values.setdefault("length_max", 120)
+    local = {"hotspots": values.pop("hotspots"), "coldspots": ""}
+    if selected := values.pop("target_chains"):
+        local["target_chains"] = ",".join(selected)
+    return values, local, ready
 
 
 def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False,cuda=False,generation_only=False):
@@ -437,54 +704,11 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         if task=='custom_conditions' and p['input_mode']=='condition_spec':
             upload=st.file_uploader('Condition File',type=['yaml','yml','json'],key='rfd4-custom-yaml')
             p['condition_spec']=render_condition_spec(upload.getvalue().decode() if upload else EXAMPLE_SPEC)
-    if task=='nanobody':
-        o['nanobody_framework']=_pills('Nanobody Framework',inputs.FRAMEWORKS,'Vobarilizumab',key='rfd4-framework')
-        st.caption('A built-in framework. Upload the target alone.' if o['nanobody_framework']!='Your own nanobody' else 'Upload one structure containing your nanobody and its target.')
-    if task=='score_structures':
-        labels={
-            'unconditional':'Single Protein','protein_binder':'Protein Binder','nanobody':'Nanobody',
-            'antibody':'Antibody','tcr':'TCR','motif_scaffolding':'Motif Scaffold','enzyme':'Enzyme',
-            'small_molecule_binder':'Small Molecule Binder','dna_binder':'DNA Binder',
-        }
-        o['score_design_type']=_pills('Design Type',list(labels),'protein_binder',key='rfd4-score-type',labels=labels)
-        o['designed_chain']=st.selectbox('Designed Chain',chains,index=None,placeholder='Select a chain',key='rfd4-score-chain') or ''
-        ready=ready and bool(o['designed_chain'])
-    if task in ('protein_binder','nanobody','antibody','tcr','small_molecule_binder','dna_binder'):
-        p['target_chains']=st.multiselect('Target Chains',chains,default=chains[:1] if task in ('protein_binder','nanobody','antibody','tcr') else [],key='rfd4-target-chains-'+task)
-    if task in ('antibody','tcr') or (task=='nanobody' and o['nanobody_framework']=='Your own nanobody'):
-        o['design_chains']=st.multiselect('Design Chains',chains,key='rfd4-design-chains-'+task)
-        o['cdr_residues']=_residues('CDR Residues',path,o['design_chains'],'rfd4-cdr-'+task)
-        ready=ready and bool(o['design_chains']) and bool(o['cdr_residues'])
-        if set(o['design_chains'])&set(p['target_chains']):st.error('Target and design chains must be separate.');ready=False
-    if task in ('protein_binder','small_molecule_binder','dna_binder','unconditional'):
-        low,high={'small_molecule_binder':(100,155),'dna_binder':(120,150),'unconditional':(100,100)}.get(task,(60,120))
-        p['length_min'],p['length_max']=render_length_limits(
-            low,high,keys=('rfd4-min-'+task,'rfd4-max-'+task),binder=task!='unconditional',
-        )
-        ready=ready and p['length_min']<=p['length_max']
-    if task in ('protein_binder','nanobody','antibody','tcr'):
-        p['hotspots']=_residues('Hotspot Residues',path,p['target_chains'],'rfd4-hotspots-'+task)
-    if task in ('motif_scaffolding','enzyme'):
-        o['motif_residues']=_residues('Motif Residues',path,chains,'rfd4-motif-'+task)
-        labels={'all':'All atoms','backbone':'Backbone only','sidechain_beyond_cb':'Side chain beyond CB','tip':'Functional tips'}
-        order=['sidechain_beyond_cb','tip','all','backbone'] if task=='enzyme' else ['all','backbone','sidechain_beyond_cb']
-        if task=='enzyme':labels['all']='All resolved atoms'
-        o['motif_atoms']=_pills('Active Site Atoms To Hold' if task=='enzyme' else 'Motif Atoms To Hold',order,'tip' if task=='enzyme' else 'all',key='rfd4-motif-atoms-'+task,labels=labels)
-        o['unindex_motif']=st.checkbox('Let The Model Place The Motif',value=task=='enzyme',key='rfd4-motif-place-'+task)
-        ready=ready and bool(o['motif_residues'])
-    if task in ('enzyme','small_molecule_binder'):
-        o['ligand_pose']=_pills('Ligand Pose',['generated','fixed'],'generated',key='rfd4-ligand-pose-'+task,labels={'generated':'Generated','fixed':'Held as uploaded'})
-    if task=='dna_binder':o['dna_conditioning']=_pills('DNA Conditioning',['sequence','structure'],'sequence',key='rfd4-dna-conditioning',labels={'sequence':'Sequence','structure':'Structure'})
-    if task=='existing_structure' and not sequence_input:
-        if o['operation']!='structure_prediction':
-            o['fixed_chains']=st.multiselect('Chains To Keep Fixed' if o['operation']=='diversify' else 'Target Chains',chains,key='rfd4-fixed-chains')
-        if o['operation']=='sidechain_packing':o['ligand_pose']=_pills('Ligand Pose',['generated','fixed'],'generated',key='rfd4-ligand-pose-'+task,labels={'generated':'Generated','fixed':'Held as uploaded'})
-        if o['operation']=='diversify' and st.session_state.get('rfd4-noise-mode','fraction')=='fraction':o['noise_fraction']=st.number_input('Noise Fraction',.05,1.,.3)
-        if o['operation'] in ('diversify','inverse_folding'):o['keep_residues']=_residues('Residues To Keep',path,chains,'rfd4-keep')
+    ready = _structure_task_settings(task, o, p, path, chains, sequence_input=sequence_input) and ready
     from mn_molecular_design_studio.rfd4_settings_ui import render_folding_recycles, render_sample_count
 
     p['num_designs'] = 1 if task == 'score_structures' else render_sample_count(
-        1 if folding else 8, key='rfd4-count', folding=folding, maximum=500000,
+        1 if folding else inputs.DESIGN_COUNT_DEFAULT, key='rfd4-count', folding=folding, maximum=inputs.DESIGN_COUNT_MAX,
     )
     if task=='protein_binder' and not cuda:
         p['avoid_structures']=_source(owner_id,key='rfd4-avoid',label='Structures to Avoid',multiple=True)
@@ -498,17 +722,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
         if not generation_only:
             o['folding_recycles'] = render_folding_recycles(key='rfd4-cuda-recycles', cuda=True)
     if folding:o.update(refold=False,filter_conditions=False)
-    from mn_molecular_design_studio.rfd4_settings_ui import render_compile_model, render_gpu_batch_size
-
-    with st.popover('Compute settings'):
-        if not cuda:p['batch_size']=render_gpu_batch_size(
-            inputs.MODEL_COMPUTE_DEFAULTS['batch_size'], key='rfd4-batch-size', folding=folding,
-        )
-        p['cpu_cores']=st.number_input('CPU Cores',1,256,8,key='rfd4-cpu-cores')
-        if not cuda:p['compile_model']=render_compile_model(
-            inputs.MODEL_COMPUTE_DEFAULTS['compile_model'], key='rfd4-compile-model',
-        )
-        prioritize=st.checkbox('Prioritize in Scheduler Queue',key='rfd4-prioritize')
+    prioritize = _compute_settings(p, folding=folding, cuda=cuda, standalone=True)
     campaign_ready = True
     if not folding and not cuda and task in {'protein_binder', 'idr_peptide_binder'}:
         with st.expander('Campaign objective (optional)'):

@@ -752,6 +752,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
 
     @st.dialog("Configure pipeline step", width="large", on_dismiss=lambda: _close_node_editor(prefix))
     def dialog():
+        key = f"{prefix}-editor-{editor['id']}-{editor['revision']}"
         working = copy.deepcopy(selected)
         working["data"]["params"] = copy.deepcopy(editor["params"])
         if editor.get("reset_interface_overrides"):

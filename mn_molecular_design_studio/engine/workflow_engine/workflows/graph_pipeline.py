@@ -654,6 +654,15 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             chains=target.get("target_chains") or []
             p["target_chains"]=[x for x in re.split(r"[,;\s]+",chains) if x] if isinstance(chains,str) else chains
             p["hotspots"]=target.get("hotspots","")
+            if kind == "rfd4_full":
+                if p["task"] == "unconditional":
+                    p.update(target_structure=None, target_chains=[], hotspots="")
+                elif target.get("target_pdb"):
+                    p["target_structure"] = target["target_pdb"]
+                if p["input_mode"] == "annotated_cif" and not p["input_files"] and p["target_structure"]:
+                    p["input_files"] = [p["target_structure"]]
+                if p["task"] != "protein_binder":
+                    p.update(avoid_structures=[], also_bind_structures=[])
             if p.get("task") in {"antibody", "tcr"} and p.get("input_mode") == "guided":
                 design_chains = p["options"].get("design_chains") or []
                 if not design_chains or not p["options"].get("cdr_residues"):
@@ -979,6 +988,8 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
     request["resources"] = {**request.get("resources", {}), "gpu_device": "none" if cpu_analysis or workflow in {"design.kejia_idr", "design.peptide_trap"} else gpu_device}
     if not uses_parallel_cpu(workflow):
         request["resources"].setdefault("cpu_cores", 4)
+    if node.get("data", {}).get("kind") == "rfd4_full":
+        request["resources"]["cpu_cores"] = request["parameters"].get("cpu_cores", 8)
     if tile:
         if request["parameters"].get("cpu_cores") is not None:
             request["resources"]["cpu_cores"] = request["parameters"]["cpu_cores"]

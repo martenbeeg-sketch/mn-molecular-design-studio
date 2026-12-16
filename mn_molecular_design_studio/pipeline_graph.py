@@ -18,7 +18,8 @@ from mn_molecular_design_studio.binder_pipeline import (
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
-    GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, MAX_MODEL_BATCH_SIZE, MAX_SEED, MODEL_COMPUTE_DEFAULTS,
+    DESIGN_COUNT_DEFAULT, DESIGN_COUNT_MAX, DESIGN_CPU_DEFAULT, GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
+    MAX_MODEL_BATCH_SIZE, MAX_SEED, MODEL_COMPUTE_DEFAULTS,
     folding_sampling_overrides, parse_task_options, validate_cuda_option_support,
 )
 from mn_molecular_design_studio.workflow_modes import MODES, capability as workflow_capability
@@ -34,13 +35,14 @@ RFD4_FOLDING_NODES = frozenset({"rfd4_fold", "rfd4_fold_cuda"})
 
 def rfd4_node_options(kind: str, options_json: str) -> dict:
     options = parse_task_options(options_json)
-    if kind in {"rfd4_full", "rfd4_engine"}:
-        refold = kind == "rfd4_full"
-        if options.get("refold", refold) is not refold:
+    if kind == "rfd4_full":
+        return {"refold": True, **options}
+    if kind == "rfd4_engine":
+        if options.get("refold", False) is not False:
             raise ValueError("Select the RFD4 design node that matches the requested refolding mode.")
-        if not refold and (options.get("apo") or options.get("reward_search") == "Best by refolding"):
+        if options.get("apo") or options.get("reward_search") == "Best by refolding":
             raise ValueError("Use a separate prediction node for refolding after RFD4-Proteina Engine.")
-        return {**options, "refold": refold}
+        return {**options, "refold": False}
     if kind in {"rfd4_cuda", "rfd4_engine_cuda"}:
         refold = kind == "rfd4_cuda"
         validate_cuda_option_support(options, refold=refold)
@@ -689,7 +691,7 @@ for _kind in TEMPLATE_IDR_STEPS:
 NODE_CATALOG["rfd4"]["inputs"][0].update(optional=True, label="Target (when required by task)")
 for _kind, _label, _category, _description, _excluded_tasks in (
     ("rfd4_full", "RFD4-Proteina", "Design pipeline",
-     "Generate designs and refold them internally with OpenFold3 by default.",
+     "Generate designs with optional native refolding. Use the connected structure as the target.",
      {"cyclic_peptide_binder", "rna_design", "score_structures"}),
     ("rfd4_engine", "RFD4-Proteina Engine", "Design engine",
      "Generate designs. Connect a compatible prediction node for independent refolding.", {"score_structures"}),
@@ -700,7 +702,18 @@ for _kind, _label, _category, _description, _excluded_tasks in (
         if _field["name"] == "task":
             _field["options"] = [task for task in _field["options"] if task not in _excluded_tasks]
         if _field["name"] == "options_json":
-            _field["help"] = "Advanced RFD4 task settings. The selected node determines whether internal refolding runs."
+            _field["help"] = "Advanced RFD4 task and native evaluation settings."
+        if _kind == "rfd4_full" and _field["name"] == "num_designs":
+            _field.update(default=DESIGN_COUNT_DEFAULT, max=DESIGN_COUNT_MAX)
+        if _kind == "rfd4_full" and _field["name"] == "seed":
+            _field.update(default=None, nullable=True, integer=True)
+NODE_CATALOG["rfd4_full"]["fields"].extend([
+    field("batch_size", "RFD4 GPU Batch Size", MODEL_COMPUTE_DEFAULTS["batch_size"], minimum=1, maximum=MAX_MODEL_BATCH_SIZE),
+    field("compile_model", "Compile Model", MODEL_COMPUTE_DEFAULTS["compile_model"], kind="boolean"),
+    field("cpu_cores", "CPU Cores", DESIGN_CPU_DEFAULT, minimum=1, maximum=256),
+    field("avoid_structures", "Structures to Avoid", [], kind="json"),
+    field("also_bind_structures", "Structures to Also Bind", [], kind="json"),
+])
 for _kind, _label, _workflow, _description in (
     ("rfd4_cuda", CUDA_LABEL, CUDA_WORKFLOW, "Generate with the CUDA engine and retain OpenFold3 PAE with each refolded structure."),
     ("rfd4_engine_cuda", GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, "Run the CUDA design engine. Connect a prediction node for independent refolding."),
@@ -1995,11 +2008,13 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
         for f in NODE_CATALOG[kind]["fields"]:
             value = params.setdefault(f["name"], f["default"])
             if f["type"] == "number":
+                if value is None and f.get("nullable"):
+                    continue
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                     raise ValueError(f"{f['label']} must be a finite number.")
                 if "min" in f and value < f["min"] or "max" in f and value > f["max"]:
                     raise ValueError(f"{f['label']} is outside its supported range.")
-                if isinstance(f["default"], int) and not float(value).is_integer():
+                if (f.get("integer") or isinstance(f["default"], int)) and not float(value).is_integer():
                     raise ValueError(f"{f['label']} must be a whole number.")
             elif f["type"] == "boolean" and type(value) is not bool:
                 raise ValueError(f"{f['label']} must be true or false.")
@@ -2025,6 +2040,10 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             bindcraft2_native_overrides(params)
         if kind in {"rfd4_full", "rfd4_engine"}:
             rfd4_node_options(kind, params["options_json"])
+        if kind == "rfd4_full":
+            for name in ("avoid_structures", "also_bind_structures"):
+                if len(params[name]) > 128 or any(not isinstance(path, str) or not path.strip() for path in params[name]):
+                    raise ValueError("RFD4 secondary structures must be a list of up to 128 file paths.")
         if kind in RFD4_FOLDING_NODES:
             sampling = folding_sampling_overrides(params.pop("sampling_options"), cuda=kind == "rfd4_fold_cuda")
             if sampling:

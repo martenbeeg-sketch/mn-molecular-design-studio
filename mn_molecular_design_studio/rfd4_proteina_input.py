@@ -494,6 +494,9 @@ SAMPLING_EFFORTS = ("Fast", "Balanced", "Thorough")
 MAX_SEED = 4_294_967_295
 MAX_MODEL_BATCH_SIZE = 16
 MODEL_COMPUTE_DEFAULTS = {"batch_size": 1, "compile_model": False}
+DESIGN_COUNT_DEFAULT = 8
+DESIGN_COUNT_MAX = 500_000
+DESIGN_CPU_DEFAULT = 8
 SAMPLING_RANGES = {
     "backbone_noise": (1., .01, 1.5),
     "latent_noise": (1., .01, 5.),
@@ -658,8 +661,9 @@ def _map_structure_parameters(p,target):
 
 def validate_run_counts(parameters: dict[str, Any]) -> None:
     for key, default, low, high in (
-        ('num_designs', 8, 1, 500000), ('batch_size', MODEL_COMPUTE_DEFAULTS["batch_size"], 1, MAX_MODEL_BATCH_SIZE),
-        ('nsteps', 60, 60, 120), ('cpu_cores', 8, 1, 256),
+        ('num_designs', DESIGN_COUNT_DEFAULT, 1, DESIGN_COUNT_MAX),
+        ('batch_size', MODEL_COMPUTE_DEFAULTS["batch_size"], 1, MAX_MODEL_BATCH_SIZE),
+        ('nsteps', 60, 60, 120), ('cpu_cores', DESIGN_CPU_DEFAULT, 1, 256),
     ):
         value = parameters.get(key, default)
         if type(value) is not int or not low <= value <= high:

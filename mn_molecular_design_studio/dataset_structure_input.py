@@ -95,7 +95,7 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
 
 
 def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
-                         initial_path=None):
+                         initial_path=None, initial_paths=()):
     from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
     from mn_molecular_design_studio.database_actions_ui import read_only_workspace
     from mn_molecular_design_studio.navigation import request_dataset_import
@@ -120,10 +120,19 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
                      } if database.path.is_file() else {}
         scope = (project_id or "", search, tuple(formats))
         choice_key = key + "-selection-" + hashlib.sha256(repr(scope).encode()).hexdigest()[:10]
+        saved = {}
         if multiple:
-            remembered = st.session_state.get(choice_key, [])
+            for value in initial_paths:
+                path = readable_input_path(value)
+                if path is None:
+                    continue
+                digest = hashlib.sha256(str(path).encode()).hexdigest()
+                identifier = "saved-file-" + digest
+                saved[identifier] = path
+                available[identifier] = {"id": identifier, "name": path.name, "label": f"{path.name} · Selected for this step"}
+            remembered = st.session_state.get(choice_key, list(saved))
             visible = [identifier for identifier in remembered if identifier in available]
-            if visible != remembered:
+            if choice_key not in st.session_state or visible != remembered:
                 st.session_state[choice_key] = visible
             selected = st.multiselect(label, list(available), format_func=lambda value: available[value]["label"],
                                       key=choice_key, help=help, persist_state="session")
@@ -142,8 +151,8 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
         files = []
         for identifier in selected:
             row = available[identifier]
-            path = database.structure_file(user, identifier)
-            files.append(DatasetFile(row["name"], path, row["molecule_id"], identifier))
+            path = saved.get(identifier) or database.structure_file(user, identifier)
+            files.append(DatasetFile(row["name"], path, row.get("molecule_id", ""), identifier))
         if not available:
             st.caption("No saved ligand SDF files match." if ligand else "No saved structures match.")
         return files if multiple else next(iter(files), None)

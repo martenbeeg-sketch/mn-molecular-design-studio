@@ -1615,9 +1615,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif coldspot_support == "unsupported":
             st.caption("Coldspots are unavailable for this step.")
         label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
-        annotations, interface_ready, interface_viewer = _render_design_interface(
-            node, graph, key=key + "-interface", owner_id=owner_id,
-        )
+        rfd4_target = _target_connection(graph, node["id"]) if kind == "rfd4_full" else None
+        native_rfd4_form = rfd4_target is not None and rfd4_target.get("target_input") != "idr"
+        if native_rfd4_form:
+            annotations, interface_ready, interface_viewer = None, True, True
+        else:
+            annotations, interface_ready, interface_viewer = _render_design_interface(
+                node, graph, key=key + "-interface", owner_id=owner_id,
+            )
         if preview_inputs:
             from mn_molecular_design_studio.pipeline_input_previews import render_connected_structures
 
@@ -1638,7 +1643,16 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     "antibody", "tcr", "cyclic_peptide_binder", "small_molecule_binder",
                 } else None)
         ready = True
-        if kind in TILES:
+        if native_rfd4_form:
+            from mn_molecular_design_studio.rfd4_proteina_ui import render_connected_design
+
+            _render_connection_card(node, graph)
+            allowed = next(field["options"] for field in spec["fields"] if field["name"] == "task")
+            values, annotations, ready = render_connected_design(
+                values, rfd4_target, node["data"].get("interface_overrides"), key=key + "-rfd4",
+                owner_id=owner_id, project_id=project_id, allowed_tasks=allowed,
+            )
+        elif kind in TILES:
             tile = TILES[kind]
             if tile.design_modes:
                 from mn_molecular_design_studio.pipeline_tile_workflows import LIGAND_DESIGN_MODES
@@ -2437,7 +2451,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     with steps:
                         values["nsteps"] = rfd4_settings_ui.render_sampling_steps(values["nsteps"], key=key + "-nsteps")
                     with seed:
-                        values["seed"] = rfd4_settings_ui.render_seed(int(values["seed"]), key=key + "-seed")
+                        values["seed"] = rfd4_settings_ui.render_seed(values["seed"], key=key + "-seed")
                 if kind in RFD4_FOLDING_NODES:
                     from mn_molecular_design_studio.rfd4_proteina_input import folding_sampling_overrides
 

@@ -10,6 +10,7 @@ from mn_molecular_design_studio import rfd4_proteina_input as inputs
 
 REPO = Path(__file__).resolve().parents[1]
 TARGET = REPO / "mn_molecular_design_studio/assets/proteina_complexa/PD-L1.pdb"
+CRAMBIN = REPO / "mn_molecular_design_studio/assets/inverse_folding/1CRN.pdb"
 
 
 def page(*, folding=False, target=False):
@@ -281,6 +282,66 @@ st.session_state["values"] = render_node_form(
             app.text_area(key="tool-options_json").set_value(json.dumps(expected)).run()
             assert not app.exception
             assert not app.button(key="tool-apply").disabled
+
+
+def test_connected_rfd4_shares_tile_defaults_and_passes_native_edits():
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+from mn_molecular_design_studio.pipeline_graph import clean_graph
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+from mn_molecular_design_studio.binder_pipeline import apply_step_interface
+from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+
+st.session_state["_molecular_database_user"] = {{"id": "qa", "role": "admin"}}
+if "draft" not in st.session_state:
+    draft, source = add_block(blank_program(), "target")
+    draft, design = add_block(draft, "rfd4_full", source=source)
+    draft, _ = add_block(draft, "results", source=design)
+    draft["nodes"][0]["data"]["params"]["target_pdb"] = {str(CRAMBIN)!r}
+    st.session_state["draft"] = draft
+draft = st.session_state["draft"]
+node = draft["nodes"][1]
+values, label, action, replacement, updates = render_node_form(
+    node, draft, key="tool", render_input=None, owner_id="qa", include_node_updates=True
+)
+if action == "apply":
+    node["data"].update(params=values, **updates)
+    draft = clean_graph(draft)
+    st.session_state["draft"] = draft
+    data = draft["nodes"][1]["data"]
+    source = apply_step_interface(draft["nodes"][0]["data"]["params"], data["interface_overrides"],
+                                  data["kind"], data["params"])
+    st.session_state["request"] = node_request(data["kind"], data["params"], {{"target": source}}, label)
+""").run()
+    assert not app.exception
+    standalone = page(target=True)
+    assert not standalone.exception
+    for label in ("Designs per input", "Minimum Binder Length", "Maximum Binder Length", "Sampling steps",
+                  "Random seed", "Folding Recycles", "RFD4 GPU Batch Size", "CPU Cores"):
+        assert next(w.value for w in app.number_input if w.label == label) == next(
+            w.value for w in standalone.number_input if w.label == label
+        )
+    for label in ("Deterministic Sampling", "Repack Target Side Chains", "Check Designs by Refolding", "Compile Model"):
+        assert next(w.value for w in app.checkbox if w.label == label) == next(
+            w.value for w in standalone.checkbox if w.label == label
+        )
+    assert next(w.value for w in app.multiselect if w.label == "Target Chains") == ["A"]
+    next(w for w in app.text_input if w.label == "Chosen Residues").set_value("A2")
+    next(w for w in app.checkbox if w.label == "Repack Target Side Chains").uncheck()
+    next(w for w in app.checkbox if w.label == "Check Designs by Refolding").uncheck()
+    next(w for w in app.number_input if w.label == "CPU Cores").set_value(12)
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    request = app.session_state["request"]["parameters"]
+    assert request["target_structure"] == str(CRAMBIN)
+    assert request["hotspots"] == "A2"
+    assert request["target_chains"] == ["A"]
+    assert request["seed"] is None
+    assert request["cpu_cores"] == 12
+    assert request["options"]["repack_target"] is False
+    assert request["options"]["refold"] is False
+    assert app.session_state["draft"]["nodes"][1]["data"]["params"]["target_structure"] == ""
 
 
 def test_load_example_button_populates_page_inputs(tmp_path):
