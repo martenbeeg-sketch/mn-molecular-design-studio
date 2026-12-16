@@ -13,6 +13,41 @@ DOCKING_WORKFLOWS = {
 }
 
 
+BOX_FIELDS = {f"{part}_{axis}" for part in ("center", "size") for axis in "xyz"}
+
+
+def render_box_coordinates(initial, *, key, include_size=True, widget_keys=None):
+    keys = widget_keys or {name: f"{key}-{name}" for name in BOX_FIELDS}
+    centers = st.columns(3)
+    center = {axis: initial.get(f"center_{axis}") for axis in "xyz"}
+    box = {
+        f"center_{axis}": column.number_input(
+            f"Box center {axis.upper()} (Å)", value=float(center[axis]) if center[axis] is not None else None,
+            step=0.1, format="%.3f", key=keys[f"center_{axis}"],
+        )
+        for axis, column in zip("xyz", centers)
+    }
+    if include_size:
+        sizes = st.columns(3)
+        box.update({
+            f"size_{axis}": column.number_input(
+                f"Box {label} (Å)", value=min(60.0, max(1.0, float(initial[f"size_{axis}"]))),
+                min_value=1.0, max_value=60.0, step=1.0, key=keys[f"size_{axis}"],
+            )
+            for axis, label, column in zip("xyz", ("width", "height", "depth"), sizes)
+        })
+    return box
+
+
+def docking_box_structure(coordinates, box, *, highlights=()):
+    from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization
+
+    return StructureVisualization(
+        pdb=coordinates, color="uniform", color_params={"value": "318c70"}, representation_type="cartoon",
+        highlighted_selections=list(highlights), docking_box=box,
+    )
+
+
 def _choice(container, label, labels, initial, *, key):
     options = list(labels)
     return container.selectbox(label, options, index=options.index(initial) if initial in labels else 0,

@@ -4,15 +4,11 @@ import hashlib
 
 import streamlit as st
 
-from mn_molecular_design_studio.auth import accessible_project_ids, user_input_root
-from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
-from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+from mn_molecular_design_studio.dataset_structure_input import readable_input_path, select_dataset_files
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
-from mn_molecular_design_studio.job_catalog import path_is_within_accessible_job
 from mn_molecular_design_studio.md_settings import (
     AMBER_ENGINES, AMBER_PROTEIN_FORCE_FIELDS, LIGAND_CHARGES, SOLVENT_BOXES, WATER_MODELS,
 )
-from mn_molecular_design_studio.runtime import reference_root
 
 MOLECULAR_INPUT_FIELDS = {"complex_pdb", "ligand_sdf", "ligand_key"}
 
@@ -81,27 +77,6 @@ def bound_ligand_label(residue):
             f"· {residue['heavy_atom_count']} heavy atoms")
 
 
-def _readable_input_path(value, formats):
-    user = st.session_state.get("_molecular_database_user")
-    if not value or not user:
-        return None
-    try:
-        path = resolve_stored_path(value, must_exist=True)
-        if path is None or path.suffix.lower().lstrip(".") not in formats or not path.is_file():
-            return None
-        path = path.resolve()
-        owner_id = str(user["id"])
-        if ((user.get("role") == "admin" and not user.get("mcp_session"))
-                or path.is_relative_to(user_input_root(owner_id))
-                or path.is_relative_to(reference_root().resolve())
-                or path_is_within_accessible_job(
-                    path, access_owner_id=owner_id, accessible_project_ids=accessible_project_ids(user))):
-            return path
-    except (OSError, ValueError):
-        return None
-    return None
-
-
 def select_md_dataset_input(values, field, label, formats, *, project_id, key, help=None):
     previous = values.get(field)
     chosen = select_dataset_files(label, key=f"{key}-{field}", formats=formats, project_id=project_id,
@@ -110,7 +85,7 @@ def select_md_dataset_input(values, field, label, formats, *, project_id, key, h
         values[field] = str(chosen.path)
         return chosen.path
     if previous:
-        path = _readable_input_path(previous, formats)
+        path = readable_input_path(previous, formats)
         if path is not None:
             st.caption(f"Saved input · {path.name}")
             return path
@@ -130,7 +105,7 @@ def render_inputs(values, sources, *, key, project_id, prepared_source=None):
                 complex_path = select_md_dataset_input(
                     values, "complex_pdb", "Protein–ligand complex (PDB)", ("pdb", "ent"), project_id=project_id, key=key)
             elif prepared_source is not None:
-                complex_path = _readable_input_path(prepared_source, ("pdb", "ent"))
+                complex_path = readable_input_path(prepared_source, ("pdb", "ent"))
                 if complex_path is not None:
                     st.caption("Residues are listed from the source PDB. The simulation uses the prepared complex.")
                 elif not prepared_source:

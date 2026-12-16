@@ -22,6 +22,7 @@ from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_vi
 from mn_molecular_design_studio.engine.workflow_engine.core.structures import STANDARD_PROTEIN_RESIDUES, filter_pdb_text, residue_inventory
 from mn_molecular_design_studio.target_editor import (
     _sequence_entries_by_chain,
+    render_input_structure,
     render_target_source,
 )
 
@@ -130,11 +131,12 @@ def render_scannet_options(mode, use_msa, *, key):
     return mode, use_msa
 
 
-def render_masif_chain(chains, value, *, key):
+def render_masif_chain(chains, value, *, key, combined=True):
     return st.selectbox(
-        "MaSIF-seed chain", chains, index=chains.index(value) if value in chains else 0,
+        "MaSIF-seed chain" if combined else "Target chain", chains, index=chains.index(value) if value in chains else 0,
         key=key + "-masif-chain",
-        help="MaSIF-seed searches one chain surface. The other methods use all selected chains.",
+        help=("MaSIF-seed searches one chain surface. The other methods use all selected chains."
+              if combined else "MaSIF-seed searches one chain surface."),
     )
 
 
@@ -179,10 +181,9 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
             if chain_options:
                 chain_key = f"{slug}-chains-{hashlib.sha1(str(source.path).encode()).hexdigest()[:10]}"
                 if config["selection"] == "single":
-                    default_chain = chain_options[0]
-                    if st.session_state.get(chain_key) not in chain_options:
-                        st.session_state[chain_key] = default_chain
-                    selected = st.selectbox("Target chain", chain_options, key=chain_key)
+                    selected = render_masif_chain(
+                        chain_options, st.session_state.get(chain_key + "-masif-chain"), key=chain_key, combined=False,
+                    )
                     selected_chains = [str(selected)] if selected else []
                 else:
                     if st.session_state.get(chain_key) is None:
@@ -194,18 +195,9 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
                 residues = sum(len(sequence_by_chain.get(chain, [])) for chain in selected_chains)
                 st.caption(f"{len(selected_chains)} chain(s) selected · {residues:,} residues")
                 if selected_chains:
-                    view_text = filter_pdb_text(structure_text, keep_chains=set(selected_chains))
-                    st.markdown("#### MolView")
-                    molstar_custom_component(
-                        [StructureVisualization(
-                            pdb=view_text,
-                            color="chain-id",
-                            representation_type="molecular-surface",
-                        )],
-                        key=f"{slug}-input-view-{hashlib.sha1((str(source.path)+','.join(selected_chains)).encode()).hexdigest()[:12]}",
-                        height=450,
-                        show_controls=True,
-                        show_structure_tools=False,
+                    render_input_structure(
+                        structure_text, key=f"{slug}-input-view-{source.path}", chains=selected_chains,
+                        representation="molecular-surface", height=450,
                     )
 
                 if workflow_id in {"detection.surf2spot", "detection.masif_seed"} and selected_chains:

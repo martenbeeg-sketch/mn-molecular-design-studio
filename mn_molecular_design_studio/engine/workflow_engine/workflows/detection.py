@@ -645,8 +645,11 @@ def enqueue_surf2spot(target_pdb: Path, gpu_device: object = "0") -> Path:
     return job.run_dir
 
 
-def run_surf2spot(target_pdb: Path, gpu_device: object = "0", existing_job: JobPaths | None = None, _defer_finish: bool = False) -> Path:
-    validate_surface_target(target_pdb)
+def run_surf2spot(
+    target_pdb: Path, gpu_device: object = "0", existing_job: JobPaths | None = None,
+    _defer_finish: bool = False, *, chain_ids: list[str] | None = None,
+) -> Path:
+    selected = validate_surface_target(target_pdb, chain_ids or None)
     manifest = load_manifest("surf2spot")
     normalized_gpu = normalize_gpu_device(gpu_device)
     job = existing_job or create_job(
@@ -657,7 +660,10 @@ def run_surf2spot(target_pdb: Path, gpu_device: object = "0", existing_job: JobP
         params={"mode": "HS", "gpu_device": normalized_gpu, "queue_resource": gpu_queue_resource(normalized_gpu)},
     )
     input_pdb = artifact_path(job.run_dir, "surf2spot", "input", "target.pdb")
-    sanitized_text, sanitize_metrics = sanitize_pdb_for_surface_tools(target_pdb.read_text(errors="ignore"))
+    target_text = target_pdb.read_text(errors="ignore")
+    if chain_ids:
+        target_text = filter_pdb_text(target_text, keep_chains=set(selected), remove_hetero=True)
+    sanitized_text, sanitize_metrics = sanitize_pdb_for_surface_tools(target_text)
     artifact_path(job.run_dir, "surf2spot", "source", "target.pdb").write_text(sanitized_text)
     input_pdb.write_text(_surf2spot_numbered_input(sanitized_text))
     base = ["docker", "run", "--rm", *docker_gpu_args(normalized_gpu), "-v", f"{job.run_dir}/artifacts/surf2spot:/work"]

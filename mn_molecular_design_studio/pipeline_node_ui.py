@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -10,7 +11,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
+from mn_molecular_design_studio.dataset_structure_input import readable_input_path, select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 
@@ -157,6 +158,131 @@ def _connected_inputs(graph, node_id):
             upstream.append(node)
         queue.extend(nodes[e["source"]] for e in graph["edges"] if e["target"] == node["id"] and e["source"] in nodes)
     return parents, upstream
+
+
+def _target_connection(graph, node_id, *, handle=None):
+    """Follow a target socket through Interface Constraints to its structure."""
+    from mn_molecular_design_studio.binder_pipeline import effective_interface_constraints
+
+    nodes = {item["id"]: item["data"] for item in graph["nodes"]}
+
+    def resolve(destination, seen, required_handle=None):
+        for edge in graph["edges"]:
+            if edge["target"] != destination or (required_handle and edge.get("targetHandle", "in") != required_handle):
+                continue
+            source_id = edge["source"]
+            source = nodes.get(source_id)
+            if source_id in seen or not source or not source.get("enabled", True):
+                continue
+            params = source.get("params", {})
+            if source.get("kind") == "target":
+                return params
+            if source.get("kind") == "binder_context":
+                target = resolve(source_id, seen | {source_id})
+                if target is not None:
+                    return {**target, **effective_interface_constraints(params, target)}
+        return None
+
+    return resolve(node_id, {node_id}, handle)
+
+
+def _target_chains(target):
+    chains = target.get("target_chains") or []
+    return re.findall(r"[^,;\s]+", chains) if isinstance(chains, str) else list(chains)
+
+
+def _input_coordinates(path_value):
+    path = readable_input_path(path_value)
+    if path is not None:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            st.caption("The saved structure is unavailable for preview.")
+    return ""
+
+
+def _render_target_preview(target, *, key, chains=None, representation="cartoon", highlights=True):
+    from mn_molecular_design_studio.target_editor import render_input_structure
+
+    if not target or target.get("target_input") == "idr":
+        return
+    coordinates = _input_coordinates(target.get("target_pdb"))
+    if coordinates:
+        render_input_structure(
+            coordinates, key=key + "-molview", chains=_target_chains(target) if chains is None else chains,
+            representation=representation, highlights=target.get("hotspots", "") if highlights else "",
+        )
+    elif target.get("target_pdb"):
+        st.caption("The saved structure is unavailable for preview.")
+
+
+def _select_tile_target(values, *, label, owner_id, project_id, key):
+    from mn_molecular_design_studio.ligand_tools_ui import _save_target_upload
+
+    upload = select_dataset_files(label, formats=("pdb", "ent"), project_id=project_id, key=key)
+    if upload:
+        try:
+            values["target_pdb"] = str(_save_target_upload(owner_id, upload.name, upload.getvalue()))
+        except (OSError, ValueError) as exc:
+            st.error(str(exc))
+            return False
+    elif values.get("target_pdb"):
+        st.caption(Path(values["target_pdb"]).name)
+    return True
+
+
+def _render_surface_tile_input(values, connected_target, *, connected, masif, owner_id, project_id, key):
+    from mn_molecular_design_studio.surface_ui import render_masif_chain
+    from mn_molecular_design_studio.target_editor import _sequence_entries_by_chain, render_input_structure
+
+    if not connected and not _select_tile_target(
+        values, label="Target structure", owner_id=owner_id, project_id=project_id, key=key + "-surface-target",
+    ):
+        return False
+
+    source = connected_target if connected else values
+    coordinates = _input_coordinates((source or {}).get("target_pdb"))
+    chains = _target_chains(connected_target) if connected_target else sorted(_sequence_entries_by_chain(coordinates))
+    if masif and chains:
+        values["chain_id"] = render_masif_chain(chains, values.get("chain_id"), key=key, combined=False)
+        chains = [values["chain_id"]]
+    elif chains and not connected:
+        chains = st.multiselect("Target chains", chains, key=key + "-surface-chains",
+                                default=[chain for chain in values.get("chain_ids", chains) if chain in chains])
+        values["chain_ids"] = chains
+        if not chains:
+            return False
+    if coordinates and chains:
+        render_input_structure(coordinates, key=key + "-molview", chains=chains, representation="molecular-surface")
+    return True
+
+
+def _render_docking_box(values, defaults, target, *, key, rosetta=False):
+    from mn_molecular_design_studio.docking_settings_ui import docking_box_structure, render_box_coordinates
+    from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
+    from mn_molecular_design_studio.vina_ui import default_docking_box
+
+    path = readable_input_path(target)
+    coordinates = _input_coordinates(path)
+    initial = {**defaults, **values}
+    if coordinates and any(initial.get(f"center_{axis}") is None for axis in "xyz"):
+        initial = {**defaults, **default_docking_box(path, coordinates), **values}
+    with st.container(border=True):
+        st.markdown("**Docking box**")
+        box = render_box_coordinates(initial, key=key, include_size=not rosetta)
+        values.update({name: value for name, value in box.items()
+                       if value is not None and (name in values or value != defaults.get(name))})
+        if rosetta:
+            st.caption("RosettaLigand anchors the search at the displayed center. Set search padding in Docking settings.")
+        if coordinates:
+            center = [box[f"center_{axis}"] for axis in "xyz"]
+            size = [box.get(f"size_{axis}", 10.0) for axis in "xyz"]
+            geometry = {"center": center, "size": size} if all(value is not None for value in center) else None
+            st.markdown("#### MolView")
+            molstar_custom_component(
+                [docking_box_structure(coordinates, geometry)], key=key + "-docking-molview", height=400,
+                show_controls=False, show_structure_tools=False, minimal_viewer=True,
+            )
 
 
 def _render_step_execution(node, graph, key):
@@ -772,6 +898,25 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
     values = dict(settings)
     ready = True
+    connected_target = _target_connection(graph, node["id"], handle="target") if "target_pdb" in sources or "target_structure" in sources else None
+    if tile.workflow.startswith("detection."):
+        managed = {"target_pdb", "chain_id", "chain_ids"}
+        ready = _render_surface_tile_input(
+            values, connected_target, connected="target_pdb" in sources, masif=tile.workflow == "detection.masif_seed",
+            owner_id=owner_id, project_id=project_id, key=key,
+        )
+        descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
+    elif tile.workflow in docking_settings_ui.DOCKING_WORKFLOWS:
+        if "target_pdb" not in sources:
+            ready = _select_tile_target(values, label="Target protein structure", owner_id=owner_id,
+                                        project_id=project_id, key=key + "-docking-target")
+        defaults = {parameter["name"]: parameter.get("default") for parameter in descriptors}
+        target_path = connected_target.get("target_pdb") if connected_target is not None else (
+            values.get("target_pdb") if "target_pdb" not in sources else None
+        )
+        _render_docking_box(values, defaults, target_path, key=key, rosetta=tile.workflow.endswith(".rosetta_ligand"))
+        descriptors = [parameter for parameter in descriptors
+                       if parameter["name"] not in docking_settings_ui.BOX_FIELDS | {"target_pdb"}]
     if tile.workflow == "analysis.validation_acceptance":
         from mn_molecular_design_studio.design_validation_ui import render_canvas_acceptance_policy
 
@@ -1222,6 +1367,13 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     values[name] = value
     if tile.workflow in {"design.rfantibody", "design.rfantibody_mimosa"} and values.get("mimosa_enabled"):
         rfantibody_ui.render_mimosa_source_preview(values, owner_id=owner_id, key=key + "-mimosa")
+    if tile.category in {"Design engine", "Design pipeline", "Antibody and peptide design"}:
+        complex_tasks = node["data"].get("kind") in {"tile_design_rfd3_tasks", "tile_design_boltzgen_tasks"}
+        target = connected_target
+        if not sources.keys() & {"target_pdb", "target_structure"}:
+            target = {**values, "target_pdb": values.get("target_structure") or values.get("target_pdb")}
+        _render_target_preview(target, key=key, chains=[] if complex_tasks else None,
+                               representation="cartoon+ball-and-stick" if complex_tasks else "cartoon")
     if preparing_library:
         paths = values.get("source_files", [])
         sdf_only = bool(paths) and all(Path(path).suffix.lower() == ".sdf" for path in paths)
@@ -1344,6 +1496,18 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif coldspot_support == "unsupported":
             st.caption("This engine does not accept coldspots. Connected Target or Interface Constraints coldspots are ignored for this step.")
         label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
+        if kind in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES or kind in {
+            "bindcraft2", "bindcraft2_generator", "turbocraft2", "complexa", "boltzgen", "boltzgen_generator",
+            "rfd3", "rfdiffusion_beta_pairing", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",
+        }:
+            target = _target_connection(graph, node["id"]) or {}
+            override = values.get("target_structure") or values.get("target_pdb")
+            if override:
+                target = {**target, "target_pdb": override}
+            if values.get("task") not in {"unconditional", "symmetry"}:
+                _render_target_preview(target, key=key, chains=[] if values.get("task") in {
+                    "antibody", "tcr", "cyclic_peptide_binder", "small_molecule_binder",
+                } else None)
         ready = True
         if kind in TILES:
             tile = TILES[kind]
@@ -1648,10 +1812,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
             _render_connection_card(node, graph)
             st.caption("Structure and selected chains only. Surface inspection ignores binder hotspots and coldspots; those annotations remain available to connected design branches.")
-            _, upstream = _connected_inputs(graph, node["id"])
-            target_node = next((source for source in upstream if source["data"]["kind"] == "target"), None)
-            target_chains = target_node["data"]["params"].get("target_chains", "") if target_node else ""
-            target_chains = [chain for chain in target_chains.replace(";", ",").replace(" ", ",").split(",") if chain] if isinstance(target_chains, str) else list(target_chains or [])
+            connected_target = _target_connection(graph, node["id"]) or {}
+            target_chains = _target_chains(connected_target)
+            if target_chains:
+                _render_target_preview(connected_target, key=key, representation="molecular-surface", highlights=False)
             if not target_chains:
                 st.warning("Connect a Target block and select at least one protein chain.")
                 ready = False
@@ -1910,8 +2074,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.caption(error)
         elif kind in {'pxdesign','rfdiffusion','genie3','protpardelle'}:
             from mn_molecular_design_studio.generator_ui import render_inputs
-            parents,upstream=_connected_inputs(graph,node['id'])
-            connected=next((n['data']['params'] for n in upstream if n['data']['kind']=='target'),None)
+            parents, _ = _connected_inputs(graph, node["id"])
+            connected = _target_connection(graph, node["id"])
             if parents:_render_connection_card(node,graph)
             updated,_,error=render_inputs(kind,owner_id=owner_id,key_prefix='generator-node-'+key,
                                           initial=values,connected_target=connected,include_jobs=False)
@@ -1938,8 +2102,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 ))
         elif kind=='complexa_generator':
             from mn_molecular_design_studio.complexa_ui import render_inputs
-            parents,upstream=_connected_inputs(graph,node['id'])
-            connected=next((n['data']['params'] for n in upstream if n['data']['kind']=='target'),None)
+            parents, _ = _connected_inputs(graph, node["id"])
+            connected = _target_connection(graph, node["id"])
             if parents:_render_connection_card(node,graph)
             # This is the same structure, task and sampling form as the tile.
             updated,_,error=render_inputs(owner_id=owner_id,key_prefix=key+'-complexa',generation_only=True,
@@ -1954,8 +2118,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
 
             _render_connection_card(node, graph)
-            _, upstream = _connected_inputs(graph, node["id"])
-            connected_target = next((item["data"]["params"] for item in upstream if item["data"]["kind"] == "target"), {})
             generator_only = kind == "bindcraft2_generator"
             initial_modality = values["modality"]
             with st.container(border=True):
@@ -2224,6 +2386,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                                                          key=f"{key}-{name}-{template.name}")
                             if values["binder_chain"] == values["peptide_chain"]:
                                 raise ValueError("Choose distinct binder and peptide chains.")
+                            from mn_molecular_design_studio.kejia_idr_ui import _render_template_preview
+
+                            _render_template_preview(template, values["binder_chain"], values["peptide_chain"])
                     except (ValueError, OSError) as exc:
                         st.error(str(exc))
                         ready = False

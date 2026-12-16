@@ -188,7 +188,7 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     for port in connected_ports:
         supplied.update(connected_parameter_names(tile, port))
     if "target" in connected_ports:
-        supplied.add("chain_id")  # A single connected chain can fill this optional override.
+        supplied.add("chain_id")
     mode_fields = ligand_mode_fields(tile, design_mode)
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
@@ -269,7 +269,12 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             for key in ("target_chains", "chain_ids"):
                 if key in accepted and chains:
                     parameters[key] = chains
-            if "chain_id" in accepted and "chain_id" not in parameters and len(chains) == 1:
+            if tile.workflow == "detection.masif_seed" and chains:
+                chain = parameters.get("chain_id") or chains[0]
+                if chain not in chains:
+                    raise ValueError("Choose a MaSIF-seed chain from the connected target chains.")
+                parameters["chain_id"] = chain
+            elif "chain_id" in accepted and "chain_id" not in parameters and len(chains) == 1:
                 parameters["chain_id"] = chains[0]
             if tile.workflow.endswith("_mimosa") and not parameters.get("mimosa_target_chain") and len(chains) == 1:
                 parameters["mimosa_target_chain"] = chains[0]

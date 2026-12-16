@@ -27,6 +27,33 @@ class DatasetFile:
         return self.path.read_bytes()
 
 
+def readable_input_path(value, formats=COORDINATE_FORMATS):
+    """Resolve a saved input the current Studio account can read."""
+    from mn_molecular_design_studio.auth import accessible_project_ids, user_input_root
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+    from mn_molecular_design_studio.job_catalog import path_is_within_accessible_job
+    from mn_molecular_design_studio.runtime import reference_root
+
+    user = st.session_state.get("_molecular_database_user")
+    if not value or not user:
+        return None
+    try:
+        path = resolve_stored_path(value, must_exist=True)
+        if path is None or path.suffix.lower().lstrip(".") not in formats or not path.is_file():
+            return None
+        path = path.resolve()
+        owner_id = str(user["id"])
+        if ((user.get("role") == "admin" and not user.get("mcp_session"))
+                or path.is_relative_to(user_input_root(owner_id))
+                or path.is_relative_to(reference_root().resolve())
+                or path_is_within_accessible_job(
+                    path, access_owner_id=owner_id, accessible_project_ids=accessible_project_ids(user))):
+            return path
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search=""):
     from mn_molecular_design_studio.dataset_inventory import (
         ACCESSION_SEARCH, INPUT_COORDINATES, PROJECT_REPRESENTATION, structure_accession, structure_title,

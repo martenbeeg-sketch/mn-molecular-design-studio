@@ -111,6 +111,22 @@ def _default_co_crystallized_ligand(path: Path):
     return None, None, None
 
 
+def default_docking_box(path: Path, coordinates: str) -> dict:
+    from mn_molecular_design_studio.ligand_tools_ui import _vina_protein_atom_coordinates
+
+    _, center, size = _default_co_crystallized_ligand(path)
+    if center is None:
+        points = [point for atoms in _vina_protein_atom_coordinates(coordinates).values() for point in atoms]
+        center = {
+            axis: round((min(point[i] for point in points) + max(point[i] for point in points)) / 2, 3)
+            if points else 0.0
+            for i, axis in enumerate("xyz")
+        }
+        size = dict.fromkeys("xyz", 10.0)
+    return {f"{part}_{axis}": value for part, dimensions in (("center", center), ("size", size))
+            for axis, value in dimensions.items()}
+
+
 def _load_example(owner_id: str, project_id: str = "", *, job_name_key: str = "ligand-vina-job-name", example_job_name: str = "autodock-vina-example") -> None:
     for key in list(st.session_state):
         if key.startswith("vina-target-dataset-"):
@@ -1022,11 +1038,11 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             with st.container(horizontal=True, horizontal_alignment="center"):
                 with st.container(key="vina-viewer", width=400):
                     overlay_pdb = st.session_state.get("vina-prediction-overlay-pdb", "")
-                    viewer_structures = [StructureVisualization(
-                        pdb=target_text, color="uniform", color_params={"value": "318c70"}, representation_type="cartoon",
-                        highlighted_selections=[f"{c}:{n}" for c, n in st.session_state.get("ligand-vina-selected-residues", [])],
-                        docking_box={"center": [float(st.session_state.get(f"vina-box-center-{a}", 0)) for a in "xyz"],
-                                     "size": [float(st.session_state.get(f"vina-box-size-{a}", 10)) for a in "xyz"]},
+                    viewer_structures = [docking_settings_ui.docking_box_structure(
+                        target_text,
+                        {"center": [float(st.session_state.get(f"vina-box-center-{a}", 0)) for a in "xyz"],
+                         "size": [float(st.session_state.get(f"vina-box-size-{a}", 10)) for a in "xyz"]},
+                        highlights=[f"{c}:{n}" for c, n in st.session_state.get("ligand-vina-selected-residues", [])],
                     )]
                     if overlay_pdb:
                         viewer_structures.append(StructureVisualization(
@@ -1117,10 +1133,14 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                 st.session_state["vina-derived-box-signature"] = None
         with st.container(horizontal=True, horizontal_alignment="center"):
             with st.container(key="vina-box-fields", width=850):
-                cols = st.columns(3, gap="large")
-                center = {f"center_{axis}": float(cols[i].number_input(f"box{axis.upper()}", value=0.0, step=.1, format="%.3f", key=f"vina-box-center-{axis}", help=f"{axis.upper()} coordinate of bounding box center")) for i, axis in enumerate("xyz")}
-                cols = st.columns(3, gap="large")
-                size = {f"size_{axis}": float(cols[i].number_input(label, value=10.0, min_value=1.0, max_value=60.0, step=1.0, key=f"vina-box-size-{axis}", help=f"{label.capitalize()} of bounding box in Å")) for i, (axis, label) in enumerate(zip("xyz", ("width", "height", "depth")))}
+                box_keys = {field: "vina-box-" + field.replace("_", "-") for field in docking_settings_ui.BOX_FIELDS}
+                box = docking_settings_ui.render_box_coordinates(
+                    {field: float(st.session_state.get(widget, 0.0 if field.startswith("center_") else 10.0))
+                     for field, widget in box_keys.items()},
+                    key="vina-box", widget_keys=box_keys,
+                )
+                center = {field: value for field, value in box.items() if field.startswith("center_")}
+                size = {field: value for field, value in box.items() if field.startswith("size_")}
         if is_rosetta:
             st.caption("RosettaLigand anchors the search at the displayed box center. Its protocol-specific search padding is set below.")
         compounds = _render_ligand_input(owner_id, project_id, compound_sets)

@@ -889,6 +889,27 @@ def render_target_editor(
     return target
 
 
+def render_input_structure(
+    coordinates: str, *, key: str, chains=(), highlights="", representation="cartoon", height=400,
+) -> None:
+    """Show an input structure without changing its upstream selections."""
+    is_cif = coordinates.lstrip().startswith("data_")
+    if chains and not is_cif:
+        coordinates = filter_pdb_text(coordinates, keep_chains=set(chains))
+    st.markdown("#### MolView")
+    if chains and is_cif:
+        st.caption("MolView displays the full mmCIF. Selected chains: " + ", ".join(chains) + ".")
+    molstar_custom_component(
+        [StructureVisualization(
+            pdb=coordinates,
+            color="molecule-type" if representation == "cartoon+ball-and-stick" else "chain-id",
+            representation_type=representation,
+            highlighted_selections=[f"{chain}{residue}" for chain, residue in sorted(_hotspot_pairs(highlights))],
+        )],
+        key=key, height=height, show_controls=True, show_structure_tools=False,
+    )
+
+
 def _render_residue_viewer(
     target: TargetDesignInput,
     *,
