@@ -49,6 +49,30 @@ def test_rfd3_native_task_receives_connected_structure_under_the_workflow_field(
     }
 
 
+@pytest.mark.parametrize("kind", ["bindcraft2", "turbocraft2"])
+@pytest.mark.parametrize("target_input", ["structure", "idr"])
+def test_bindcraft_campaign_forms_open_with_a_connected_target(kind, target_input):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+target = {{"id": "target", "data": {{"kind": "target", "label": "Target", "params": {{
+    "target_input": {target_input!r}, "target_pdb": "/test/target.pdb", "target_chains": "A",
+}}}}}}
+context = {{"id": "context", "data": {{"kind": "binder_context", "label": "Interface Constraints", "params": {{}}}}}}
+node = {{"id": "tool", "data": {{"kind": {kind!r}, "label": NODE_CATALOG[{kind!r}]["label"], "params": {{}}}}}}
+graph = {{"nodes": [target, context, node], "edges": [
+    {{"source": "target", "target": "context"}}, {{"source": "context", "target": "tool"}},
+]}}
+render_node_form(node, graph, key="tool", render_input=dict, owner_id="qa")
+""").run()
+    assert not app.exception
+    assert app.button(key="tool-apply").label == "Save step"
+    assert any("takes the target sequence" in caption.value for caption in app.caption) == (target_input == "idr")
+
+
 @pytest.mark.parametrize(("kind", "count_key", "sampling_key", "sampling_field", "parameters"), [
     ("rfd3", "tool-count", "tool-steps", "timesteps", {"binder_length": "74", "timesteps": 43}),
     ("tile_design_rfd3_tasks", "tool-count", "tool-steps", "timesteps",

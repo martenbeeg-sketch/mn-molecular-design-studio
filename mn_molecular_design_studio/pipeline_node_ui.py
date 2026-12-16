@@ -2141,6 +2141,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio.engine.workflow_engine.workflows.bindcraft2 import BC2_SCAFFOLD_EDIT_DEFAULTS
             from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
 
+            connected_target = _target_connection(graph, node["id"]) or {}
             _render_connection_card(node, graph)
             generator_only = kind == "bindcraft2_generator"
             initial_modality = values["modality"]
