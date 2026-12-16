@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from mn_molecular_design_studio.auth import job_in_scope, job_scope_sql
+
 from . import config, workstation_access as access
 
 TERMINAL = {"completed", "failed", "cancelled", "succeeded"}
@@ -31,8 +33,7 @@ def encoded(value):
 
 
 def visible(row, user):
-    return (user.get("role") == "admin" or row.get("owner_id") == user.get("id")
-            or row.get("project_id") in set(user.get("project_ids") or []))
+    return user.get("role") == "admin" or job_in_scope(row, user.get("id"), user.get("project_ids") or [])
 
 
 class Store:
@@ -398,13 +399,9 @@ class Store:
         clauses = []
         values = []
         if user.get("role") != "admin":
-            project_ids = sorted({str(value) for value in user.get("project_ids") or [] if value})
-            visibility = ["s.owner_id=?"]
-            values.append(user.get("id"))
-            if project_ids:
-                visibility.append("s.project_id IN (" + ",".join("?" for _ in project_ids) + ")")
-                values.extend(project_ids)
-            clauses.append("(" + " OR ".join(visibility) + ")")
+            scope, params = job_scope_sql("s", user.get("id"), user.get("project_ids"))
+            clauses.append(scope)
+            values.extend(params)
         if node_id:
             clauses.append("s.node_id=?")
             values.append(node_id)

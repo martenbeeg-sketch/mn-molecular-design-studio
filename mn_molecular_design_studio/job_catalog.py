@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from mn_molecular_design_studio.auth import job_scope_sql
 from mn_molecular_design_studio.engine.workflow_engine.core.job_identity import job_display_tool, job_name, job_tool
 
 _SCHEMA_LOCK = threading.Lock()
@@ -371,8 +372,9 @@ def database_analysis_jobs(user, sources):
     parameters = [_root_id(root)]
     access = "j.storage_root_id=? AND j.task_group='analysis'"
     if user.get("role") != "admin":
-        access += " AND (j.owner_id=? OR j.project_id IN (SELECT value FROM json_each(?)))"
-        parameters += [str(user.get("id") or ""), json.dumps(accessible_project_ids(user))]
+        scope, values = job_scope_sql("j", user.get("id"), accessible_project_ids(user))
+        access += " AND " + scope
+        parameters.extend(values)
     with _connection() as connection:
         if not connection.execute("SELECT 1 FROM storage_roots WHERE id=?", (parameters[0],)).fetchone():
             raise RuntimeError("Analysis job index is not initialized; refresh through the existing Results catalog before submitting.")
@@ -896,15 +898,9 @@ def _job_selection(
             clauses.append("json_extract(j.run_identity_json,'$." + field + "')=?")
             params.append(value)
     if not access_admin:
-        access_clauses: list[str] = []
-        if access_owner_id:
-            access_clauses.append("j.owner_id=?")
-            params.append(access_owner_id)
-        selected_access_projects = sorted({value for value in (accessible_project_ids or []) if value})
-        if selected_access_projects:
-            access_clauses.append("j.project_id IN (" + ",".join("?" for _ in selected_access_projects) + ")")
-            params.extend(selected_access_projects)
-        clauses.append("(" + " OR ".join(access_clauses) + ")" if access_clauses else "0=1")
+        scope, values = job_scope_sql("j", access_owner_id, accessible_project_ids)
+        clauses.append(scope)
+        params.extend(values)
     if owner_id:
         clauses.append("j.owner_id=?")
         params.append(owner_id)
@@ -997,18 +993,12 @@ def job_list_facets(
     params: list[Any] = [_root_id(root)]
     clauses = ["storage_root_id=?", "hidden=0", "capacity_parent=0"]
     if not access_admin:
-        access_clauses: list[str] = []
-        if access_owner_id:
-            access_clauses.append("owner_id=?")
-            params.append(access_owner_id)
-        selected_access_projects = sorted({value for value in (accessible_project_ids or []) if value})
-        if selected_access_projects:
-            access_clauses.append("project_id IN (" + ",".join("?" for _ in selected_access_projects) + ")")
-            params.extend(selected_access_projects)
-        clauses.append("(" + " OR ".join(access_clauses) + ")" if access_clauses else "0=1")
+        scope, values = job_scope_sql("j", access_owner_id, accessible_project_ids)
+        clauses.append(scope)
+        params.extend(values)
     with _connection() as connection:
         rows = connection.execute(
-            "SELECT DISTINCT status, tool, job_type FROM jobs WHERE " + " AND ".join(clauses),
+            "SELECT DISTINCT status, tool, job_type FROM jobs j WHERE " + " AND ".join(clauses),
             params,
         ).fetchall()
     return {
@@ -1056,19 +1046,12 @@ def path_is_within_accessible_job(
         return True
     root = _results_root()
     _reconcile_for_read(root)
-    project_ids = sorted({value for value in (accessible_project_ids or []) if value})
-    access_clauses = ["j.owner_id=?"]
-    clauses = ["j.storage_root_id=?"]
-    params: list[Any] = [_root_id(root), access_owner_id]
-    if project_ids:
-        access_clauses.append("j.project_id IN (" + ",".join("?" for _ in project_ids) + ")")
-        params.extend(project_ids)
-    clauses.append("(" + " OR ".join(access_clauses) + ")")
+    scope, values = job_scope_sql("j", access_owner_id, accessible_project_ids)
     with _connection() as connection:
         rows = connection.execute(
             "SELECT s.path AS storage_path, j.run_relative_path FROM jobs j "
-            "JOIN storage_roots s ON s.id=j.storage_root_id WHERE " + " AND ".join(clauses),
-            params,
+            "JOIN storage_roots s ON s.id=j.storage_root_id WHERE j.storage_root_id=? AND " + scope,
+            [_root_id(root), *values],
         ).fetchall()
     for row in rows:
         try:

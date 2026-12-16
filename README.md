@@ -398,7 +398,9 @@ as hashes and expire after 12 hours.
 If you forget the admin password, recover it from the Studio host with
 `mn-molecular-design-studio reset-admin-password`.
 
-Users can see their own jobs and jobs in projects they have been granted.
+Users can see jobs in their current projects. Removing project membership also
+removes access to jobs and artifacts they created in that project. Jobs without
+a project remain private to their owner and administrators.
 Admins can see all jobs and projects, including existing runs that predate
 accounts. Job listing, result details, artifact downloads, cancellation, and
 the workflow API all check access on the server. The API is still bound to

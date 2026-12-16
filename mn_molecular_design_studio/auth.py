@@ -10,6 +10,7 @@ import base64
 from contextlib import contextmanager, nullcontext
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import sqlite3
@@ -631,15 +632,33 @@ def require_project_access(user: dict[str, Any], project_id: str | None) -> None
         raise PermissionError("You do not have access to this project.")
 
 
+def job_in_scope(job: dict[str, Any], user_id: str | None, project_ids: list[str]) -> bool:
+    """A project controls its jobs even when the caller created the job."""
+    project_id = job.get("project_id")
+    if project_id not in (None, ""):
+        return project_id in project_ids
+    return bool(user_id) and job.get("owner_id") == user_id
+
+
+def job_scope_sql(alias: str, user_id: str | None, project_ids: list[str] | None) -> tuple[str, list]:
+    """SQL equivalent of job_in_scope for catalog and coordinator queries."""
+    if alias not in ("j", "s"):
+        raise ValueError("Unknown job table alias.")
+    projects = sorted({value for value in project_ids or () if value})
+    clause = (
+        f"(({alias}.owner_id=? AND ({alias}.project_id IS NULL OR {alias}.project_id='')) "
+        f"OR {alias}.project_id IN (SELECT value FROM json_each(?)))"
+    )
+    return clause, [user_id or None, json.dumps(projects)]
+
+
 def can_access_job(user: dict[str, Any], job: dict[str, Any] | None) -> bool:
-    if not job:
-        return user.get("role") == "admin"
     if user.get("role") == "admin":
         return True
-    if str(job.get("owner_id") or "") == str(user.get("id") or ""):
-        return True
-    project_id = str(job.get("project_id") or "")
-    return bool(project_id and project_id in set(accessible_project_ids(user)))
+    if not job:
+        return False
+    projects = accessible_project_ids(user) if job.get("project_id") else []
+    return job_in_scope(job, user.get("id"), projects)
 
 
 def require_job_access(user: dict[str, Any], job: dict[str, Any] | None) -> None:

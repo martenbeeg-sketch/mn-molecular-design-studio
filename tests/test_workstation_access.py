@@ -12,8 +12,9 @@ from mn_molecular_design_studio.cluster.store import Store
 
 USERS = [
     {"id": "a", "username": "admin", "role": "admin"},
-    {"id": "s", "username": "student", "role": "user"},
-    {"id": "g", "username": "guest", "role": "user"},
+    # Both accounts belong to the project. Their workstation permissions differ.
+    {"id": "s", "username": "student", "role": "user", "project_ids": ["project"]},
+    {"id": "g", "username": "guest", "role": "user", "project_ids": ["project"]},
     {"id": "d", "username": "disabled", "role": "user", "disabled": True},
 ]
 SNAPSHOT = {"scheduler_online": True, "accept_jobs": True, "resources": {
