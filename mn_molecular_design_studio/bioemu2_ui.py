@@ -83,7 +83,7 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
     mode = settings.get("mode", "propagate")
     if connected:
         mode = "propagate"
-        st.caption("Propagate Structure uses the connected project designs as starting structures.")
+        st.caption("Propagate Structure uses the connected starting structures.")
     else:
         modes = list(BIOEMU2_MODES)
         mode = st.selectbox("BioEmu-2 mode", modes, index=modes.index(mode) if mode in modes else modes.index("propagate"),

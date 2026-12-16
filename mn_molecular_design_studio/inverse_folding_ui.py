@@ -92,8 +92,11 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
             st.markdown("**Input structure(s) to design**" if engine == "caliby" else "**PDB File**")
             p, error = _structure_fields(p, prefix, owner_id, single_chain=engine == "esm_if1", allow_non_protein=engine == "boltzgen_inverse")
     else:
-        st.caption("Connected structures and binder chain roles are inherited. The target and fixed motifs remain protected.")
-        p["design_chains"] = st.text_input("Designed chains (optional)", p["design_chains"], key=prefix + "-field-connected-chains", help="Blank uses the upstream candidate's designed chains.")
+        if not batch:
+            st.caption("Connected structures and binder chain roles are inherited. The target and fixed motifs remain protected.")
+        chain_help = "Blank designs every protein chain in each structure." if batch else "Blank uses the upstream candidate's designed chains."
+        p["design_chains"] = st.text_input("Designed chains (optional)", p["design_chains"],
+                                           key=prefix + "-field-connected-chains", help=chain_help)
         p["designed_residues"] = st.text_input("Designed residues (optional)", p["designed_residues"], key=prefix + "-field-connected-residues", placeholder="e.g. B26-32 B52-56")
     if engine == "caliby":
         p["model_type"] = st.pills("Model", list(inputs.CALIBY_MODELS), default=p["model_type"], format_func=inputs.CALIBY_MODELS.get,

@@ -13,11 +13,11 @@ import streamlit as st
 from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, readable_input_path
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
-from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, clean_graph
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, clean_graph, connected_target
 
 
 CANDIDATE_TYPES = {"backbone", "sequence", "prediction", "candidates", "ligand_pose_evidence"}
-STRUCTURE_TYPES = CANDIDATE_TYPES | {"prepared_complex", "prepared_amber_system", "md_trajectory", "ligand_sdf", "molecule_task", "docking_result"}
+STRUCTURE_TYPES = CANDIDATE_TYPES | {"prepared_complex", "prepared_amber_system", "md_trajectory", "ligand_sdf", "molecule_task", "docking_result", "structure_set"}
 FORMATS = (*COORDINATE_FORMATS, "sdf")
 PREVIEW_BYTES = 8 * 1024 * 1024
 PREVIEW_CHOICES = 40
@@ -53,7 +53,8 @@ def _structure_edges(node, graph):
             continue
         handle = edge.get("sourceHandle", "out")
         port = next((p for p in NODE_CATALOG[source["kind"]]["outputs"] if p["id"] == handle), None)
-        if port and port["type"] in STRUCTURE_TYPES:
+        if port and (port["type"] in STRUCTURE_TYPES
+                     or port["type"] == "target" and edge.get("targetHandle") == "structures"):
             edges.append((edge, source, port))
     return edges
 
@@ -154,10 +155,18 @@ def connected_inputs(node, graph, project_id, search_jobs):
         records = _run_outputs(graph, edges, project_id, search_jobs) if edges and project_id else {}
     except (OSError, RuntimeError, ValueError, KeyError):
         records = {}
-    return [
-        ConnectedInput(edge["id"], source, port["type"], port["label"], *records.get(edge["id"], ()))
-        for edge, source, port in edges
-    ]
+    inputs = []
+    for edge, source, port in edges:
+        if source["kind"] == "cofold_input":
+            target = connected_target(graph, edge["source"], handle="target")
+            if target:
+                source = {**source, "params": {**source["params"], "target_pdb": target["target_pdb"]}}
+        elif source["kind"] == "binder_context" and port["type"] == "target":
+            target = connected_target(graph, node["id"], handle="structures")
+            if target:
+                source = {**source, "params": {**source["params"], "target_pdb": target["target_pdb"]}}
+        inputs.append(ConnectedInput(edge["id"], source, port["type"], port["label"], *records.get(edge["id"], ())))
+    return inputs
 
 
 def _candidate_rows(output, *, read_path=None):
@@ -260,6 +269,12 @@ def _docking_structures(root, row=None, *, read_path=None):
 
 
 def _structures(output, artifact_type, run_root=None, *, read_path=None):
+    if artifact_type == "structure_set":
+        return [Structure(path, path.name) for value in (output.get("structure_paths") or [])[:PREVIEW_CHOICES]
+                if (path := _path(value, root=run_root)) is not None]
+    if artifact_type == "target":
+        value = (output.get("target") or {}).get("target_pdb")
+        return [Structure(path, path.name)] if (path := _path(value, root=run_root)) else []
     if artifact_type in CANDIDATE_TYPES:
         structures = _candidate_structures(output, read_path=read_path)
         from mn_molecular_design_studio.cluster.config import identity
@@ -302,6 +317,10 @@ def _saved_structures(source, artifact_type, *, owner_id, project_id):
         return _structures({"tile_artifact": {"path": params.get("ligand_sdf")}}, artifact_type)
     if kind == "cofold_input":
         return _structures({"molecule_task": params}, artifact_type)
+    if kind == "structure_set_input":
+        return _structures(params, artifact_type)
+    if kind in {"target", "binder_context"} and params.get("target_input") != "idr":
+        return _structures({"target": params}, artifact_type)
     if kind == "md_source":
         from mn_molecular_design_studio.md_pipeline import resolve_source, source_selections
 

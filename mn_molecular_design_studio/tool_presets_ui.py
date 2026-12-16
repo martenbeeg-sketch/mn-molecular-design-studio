@@ -42,11 +42,11 @@ _CATEGORIES = {
 }
 # Standalone inputs have no workflow discovery tags.
 _INPUTS = {
-    "design": {"design_source", "generation_source", "project_design_source", "backbone_source"},
-    "prediction": {"design_source", "project_design_source"},
+    "design": {"design_source", "generation_source", "project_design_source", "backbone_source", "structure_set_input"},
+    "prediction": {"design_source", "project_design_source", "compound_set_input", "sequence_set_input", "structure_set_input"},
     "docking": {"compound_set_input", "ligand_sdf_input", "docked_pose_source"},
     "screening": {"compound_set_input", "docked_pose_source"},
-    "dynamics": {"md_source", "docked_pose_source", "ligand_sdf_input"},
+    "dynamics": {"md_source", "docked_pose_source", "ligand_sdf_input", "structure_set_input"},
     "ligands": {"ligand_sdf_input", "compound_set_input"},
 }
 _KEY = "studio-tool-preset"

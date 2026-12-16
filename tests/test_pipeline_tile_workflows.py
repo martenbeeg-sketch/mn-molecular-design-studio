@@ -1332,3 +1332,33 @@ def test_rfd3_nucleic_acid_task_uses_its_own_chain_selection():
     assert request["parameters"]["target_structure"] == "/test/target.cif"
     assert request["parameters"]["target_chains"] == ["B"]
     assert request["parameters"]["hotspots"] == "B3"
+
+
+@pytest.mark.parametrize("kind,port,field", [
+    ("esm_if1", "in", "structure_paths"),
+    ("caliby", "in", "structure_paths"),
+    ("boltzgen_inverse", "in", "structure_paths"),
+    ("rfd4_fold", "in", "input_files"),
+    ("rfd4_fold_cuda", "in", "input_files"),
+    ("tile_tmol", "structures", "structure_paths"),
+    ("tile_bioemu2", "structures", "structure_paths"),
+    ("tile_bioemu2_cuda", "structures", "structure_paths"),
+])
+def test_wired_saved_structures_use_each_tiles_native_batch(kind, port, field):
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+    from mn_molecular_design_studio.pipeline_graph import validate_graph
+
+    paths = [str(Path("mn_molecular_design_studio/assets/inverse_folding", name).resolve())
+             for name in ("1CRN.pdb", "3HTN.pdb")]
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = paths
+    graph, tool = add_block(graph, kind, source=structures, target_port=port)
+    graph["nodes"][-1]["data"]["params"].get("workflow_parameters", {}).update(
+        {"mode": "score"} if kind == "tile_tmol" else {"mode": "propagate"} if kind.startswith("tile_bioemu") else {}
+    )
+    graph, _ = add_block(graph, "results", source=tool)
+    plan = validate_graph(graph, require_inputs=True)
+    source = {"structure_paths": paths}
+    request = node_request(kind, plan["graph"]["nodes"][1]["data"]["params"],
+                           source if port == "in" else {"workflow_inputs": {port: source}}, "Two structures")
+    assert request["parameters"][field] == paths

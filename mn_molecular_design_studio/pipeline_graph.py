@@ -2894,6 +2894,17 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                     raise PipelineInputError(node_id, "Enter the IDR sequence in the Target step.")
             elif require_inputs and node_id != grouped_target and not params.get("target_pdb"):
                 raise PipelineInputError(node_id, "Load a target structure before running the pipeline.")
+        if require_inputs and kind in {"sequence_set_input", "structure_set_input"}:
+            from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection, structure_collection
+
+            params = node["data"]["params"]
+            try:
+                if kind == "sequence_set_input":
+                    sequence_collection(params["sequences"])
+                else:
+                    structure_collection(params["structure_paths"], require_files=require_files)
+            except ValueError as exc:
+                raise PipelineInputError(node_id, str(exc)) from exc
         if require_inputs and kind == "compound_set_input":
             from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
             from mn_molecular_design_studio.ligand_compounds import load_compound_set
@@ -3010,23 +3021,32 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 raise PipelineInputError(node_id, "Choose an existing imported receptor structure.")
         if require_inputs and kind == 'cofold_input':
             params = node['data']['params']
+            from mn_molecular_design_studio.pipeline_molecule_inputs import PROTEIN_PARTNER_TASKS, WIRED_FIELDS
+
             task = params.get('task_type')
-            if not params.get('target_protein_sequences', '').strip() and not params.get('sequence_file'):
+            ports = {edge["targetHandle"] for edge in incoming_edges[node_id]}
+            target_batch = "sequences" in ports or params.get("sequence_file")
+            compound_batch = "compounds" in ports or params.get("compound_set_file")
+            if "compounds" in ports and task != "protein_ligand":
+                raise PipelineInputError(node_id, "Choose Protein–ligand complex to use the connected compounds.")
+            if "partners" in ports and task not in PROTEIN_PARTNER_TASKS:
+                raise PipelineInputError(node_id, "Choose a protein partner task to use the connected partner sequences.")
+            if not (params.get('target_protein_sequences', '').strip() or target_batch or "target" in ports):
                 raise PipelineInputError(node_id, 'Enter at least one target protein sequence in Molecular inputs.')
             target_count = len([part for part in re.split(r'[:\n\r]+', params.get('target_protein_sequences', '')) if part.strip()])
             partner_count = len([part for part in re.split(r'[:\n\r]+', params.get('partner_protein_sequences', '')) if part.strip()])
-            if task == 'protein' and target_count != 1 and not params.get('sequence_file'):
+            if task == 'protein' and target_count != 1 and not target_batch and "target" not in ports:
                 raise PipelineInputError(node_id, 'The protein monomer task accepts exactly one protein sequence.')
-            if task in {'protein_protein', 'protein_macrocyclic'} and not params.get('partner_protein_sequences', '').strip():
+            if task in PROTEIN_PARTNER_TASKS and "partners" not in ports and not params.get('partner_protein_sequences', '').strip():
                 raise PipelineInputError(node_id, 'Enter at least one partner protein sequence for this cofolding task.')
-            if task == 'protein_macrocyclic' and partner_count != 1:
+            if task == 'protein_macrocyclic' and "partners" not in ports and partner_count != 1:
                 raise PipelineInputError(node_id, 'The protein–macrocyclic peptide task accepts exactly one cyclic partner sequence.')
-            if task == 'protein_ligand' and not (params.get('compound_set_file') or params.get('ligand_ccd_codes', '').strip() or params.get('ligand_smiles', '').strip()):
+            if task == 'protein_ligand' and not (compound_batch or params.get('ligand_ccd_codes', '').strip() or params.get('ligand_smiles', '').strip()):
                 raise PipelineInputError(node_id, 'Enter a CCD code or SMILES string for the protein–ligand task.')
             ligand_format = params.get('ligand_input_type', 'smiles')
-            if task == 'protein_ligand' and not params.get('compound_set_file') and ligand_format == 'ccd' and not params.get('ligand_ccd_codes', '').strip():
+            if task == 'protein_ligand' and not compound_batch and ligand_format == 'ccd' and not params.get('ligand_ccd_codes', '').strip():
                 raise PipelineInputError(node_id, 'Enter a CCD code for the selected ligand notation.')
-            if task == 'protein_ligand' and not params.get('compound_set_file') and ligand_format == 'smiles' and not params.get('ligand_smiles', '').strip():
+            if task == 'protein_ligand' and not compound_batch and ligand_format == 'smiles' and not params.get('ligand_smiles', '').strip():
                 raise PipelineInputError(node_id, 'Enter a SMILES string for the selected ligand notation.')
             if task == 'protein_dna' and not params.get('dna_sequences', '').strip():
                 raise PipelineInputError(node_id, 'Enter a DNA sequence for the protein–DNA task.')
@@ -3036,7 +3056,10 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 raise PipelineInputError(node_id, 'Mark the protein partner as cyclic for the macrocyclic task.')
             if require_files:
                 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+                wired_fields = {field for port in ports for field in WIRED_FIELDS[port]}
                 for field in ('compound_set_file', 'sequence_file', 'target_pdb'):
+                    if field in wired_fields:
+                        continue
                     value = str(params.get(field) or '').strip()
                     if not value:
                         continue
@@ -3049,7 +3072,8 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if not source_id or cofold_task_context.get(node_id) != "protein_ligand":
                 raise PipelineInputError(node_id, "Connect Molecular inputs set to Protein–ligand complex for Boltz-2 affinity.")
             source = nodes[source_id]["data"]["params"]
-            if not source.get("compound_set_file"):
+            if not source.get("compound_set_file") and not any(
+                    edge["targetHandle"] == "compounds" for edge in incoming_edges[source_id]):
                 if not source.get("compound_name", "").strip():
                     raise PipelineInputError(source_id, "Enter a compound name for the ligand in Molecular inputs.")
                 try:
@@ -3062,9 +3086,13 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if cofold_task_context.get(node_id):
                 source_id = cofold_source_context.get(node_id)
                 source_input = nodes[source_id]['data']['params'] if source_id in nodes else None
-                path = str((source_input or {}).get('target_pdb') or '').strip()
-                if not path or (require_files and not Path(path).expanduser().is_file()):
-                    raise ValueError(f"{node['data']['label']} requires an existing target PDB path in Molecular inputs.")
+                ports = {edge["targetHandle"]: edge["source"] for edge in incoming_edges[source_id]}
+                target_node = nodes[ports["target"]]["data"]["params"] if "target" in ports else source_input
+                path = str((target_node or {}).get("target_pdb") or "").strip()
+                if "sequences" in ports or source_input.get("sequence_file"):
+                    raise PipelineInputError(source_id, f"{node['data']['label']} uses a fixed target structure. Connect a collection to Partner sequences.")
+                if not path:
+                    raise PipelineInputError(source_id, f"{node['data']['label']} requires a target structure in Molecular inputs.")
                 if kind == 'af2' and Path(path).suffix.lower() != '.pdb':
                     raise ValueError('AlphaFold2 Initial Guess requires a PDB file (mmCIF is not supported by this input mode).')
         if (require_inputs or allow_incomplete) and cofold_task_context.get(node_id) and NODE_CATALOG[kind].get('molecule_tasks'):
@@ -3074,7 +3102,9 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if requested_task == 'protein_ligand' and NODE_CATALOG[kind].get('ligand_input_formats'):
                 source_id = cofold_source_context.get(node_id)
                 inputs = nodes[source_id]["data"]["params"] if source_id in nodes else {}
-                ligand_format = "smiles" if inputs.get("compound_set_file") else inputs.get("ligand_input_type", "smiles")
+                compound_set = inputs.get("compound_set_file") or any(
+                    edge["targetHandle"] == "compounds" for edge in incoming_edges[source_id])
+                ligand_format = "smiles" if compound_set else inputs.get("ligand_input_type", "smiles")
                 if ligand_format not in NODE_CATALOG[kind]['ligand_input_formats']:
                     raise ValueError(f"{node['data']['label']} does not accept {ligand_format.upper()} ligand inputs.")
         if require_inputs and kind == "complexa_generator" and not incoming[node_id] and not node["data"]["params"].get("target_pdb"):
@@ -3780,6 +3810,29 @@ NODE_CATALOG["compound_set_input"] = _spec(
     output="compound_set", fields=[field("compound_set_file", "Compound set", "", kind="text", section="basic")],
 )
 NODE_CATALOG["compound_set_input"]["outputs"][0]["label"] = "Compound set"
+
+NODE_CATALOG["sequence_set_input"] = _spec(
+    "sequence_set_input", "Sequence collection", "Input",
+    "Use one or more protein sequences as independent prediction inputs.",
+    output="sequence_set", formats=(), fields=[field("sequences", "Protein sequences", "", kind="text", section="basic")],
+)
+NODE_CATALOG["sequence_set_input"]["outputs"][0]["label"] = "Sequence collection"
+NODE_CATALOG["structure_set_input"] = _spec(
+    "structure_set_input", "Structure collection", "Input",
+    "Select one or more saved coordinate files and pass the full selection to connected steps.",
+    output="structure_set", fields=[field("structure_paths", "Structures", [], kind="json", section="basic")],
+)
+NODE_CATALOG["structure_set_input"]["outputs"][0]["label"] = "Structure collection"
+NODE_CATALOG["cofold_input"]["inputs"] = [
+    {"id": handle, "label": label, "accepts": [artifact], "optional": True}
+    for handle, label, artifact in (
+        ("target", "Target structure", "target"), ("sequences", "Target sequences", "sequence_set"),
+        ("partners", "Partner sequences", "sequence_set"), ("compounds", "Compounds", "compound_set"),
+    )
+]
+for _kind in (*inverse_folding_input.ENGINES, *RFD4_FOLDING_NODES):
+    NODE_CATALOG[_kind]["inputs"][0]["accepts"].append("structure_set")
+
 NODE_CATALOG["ligand_sdf_input"] = _spec(
     "ligand_sdf_input", "Ligand SDF", "Input", "Use an uploaded ligand structure as a separate workflow input.",
     output="ligand_sdf", formats=("sdf",),
@@ -3817,6 +3870,9 @@ for _kind, _tile in tile_workflows.TILES.items():
         for handle, artifact in _tile.inputs
     ]
     _node["outputs"][0]["label"] = tile_workflows.PORT_LABELS.get(_tile.output, _tile.output)
+    for _port in _node["inputs"]:
+        if _port["id"] == "structures":
+            _port.update(accepts=["structure_set", "target"], label="Starting structures")
     if _kind == "tile_complex_prepare":
         _node["inputs"][0].update(label="Structure to prepare", accepts=["target", "prepared_complex"])
     if _kind == "tile_af3_jax":
@@ -3922,6 +3978,32 @@ def connection_restriction(source_kind: str, target_kind: str, artifact_type: st
             and (source_kind, source_handle, target_kind, target_handle) not in SCREENING_WIRES):
         return "Use the connections defined by the active-learning docking template."
     return None
+
+
+def connected_target(graph, node_id, *, handle=None):
+    """Follow a target socket through Interface Constraints to its structure."""
+    from mn_molecular_design_studio.binder_pipeline import effective_interface_constraints
+
+    nodes = {item["id"]: item["data"] for item in graph["nodes"]}
+
+    def resolve(destination, seen, required_handle=None):
+        for edge in graph["edges"]:
+            if edge["target"] != destination or (required_handle and edge.get("targetHandle", "in") != required_handle):
+                continue
+            source_id = edge["source"]
+            source = nodes.get(source_id)
+            if source_id in seen or not source or not source.get("enabled", True):
+                continue
+            params = source.get("params", {})
+            if source.get("kind") == "target":
+                return params
+            if source.get("kind") == "binder_context":
+                target = resolve(source_id, seen | {source_id})
+                if target is not None:
+                    return {**target, **effective_interface_constraints(params, target)}
+        return None
+
+    return resolve(node_id, {node_id}, handle)
 
 
 def connection_compatibility(source_kind: str, target_kind: str, *, source_handle: str = "out", target_handle: str = "in") -> dict:

@@ -27,7 +27,7 @@ def block_action(kind):
         return "Select", "control"
     if not spec["outputs"]:
         return "Collect", "result"
-    if (not spec["inputs"] and not spec["workflow"]) or kind in SCREEN_INPUTS:
+    if (not spec["inputs"] and not spec["workflow"]) or kind in (*SCREEN_INPUTS, "cofold_input"):
         return "Use", "source"
     if category == "Analysis" or kind == "md_analysis":
         return "Measure", "analysis"
