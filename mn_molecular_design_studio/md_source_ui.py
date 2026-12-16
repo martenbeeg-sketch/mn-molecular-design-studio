@@ -44,6 +44,10 @@ def _select_study(rows, *, key, initial):
     if not studies:
         st.info("No MD Results match these filters.")
         return None
+    active_key = key + "-active-production"
+    previous = st.session_state.get(active_key)
+    if any(row["id"] == previous for group in studies for row in group):
+        initial = previous
     size = 20
     initial_page = next((index // size + 1 for index, group in enumerate(studies)
                          if any(row["id"] == initial for row in group)), 1)
@@ -60,7 +64,8 @@ def _select_study(rows, *, key, initial):
         def study_label(value):
             first = groups[value][0]
             count = len({entry["replica"] for entry in groups[value] if entry["replica"]})
-            return " · ".join(filter(None, (first["title"], first["collection"], f"{count} replicas" if count else "")))
+            replicas_label = f"{count} matching {'replica' if count == 1 else 'replicas'}" if count else ""
+            return " · ".join(filter(None, (first["title"], first["collection"], replicas_label)))
 
         choice = st.selectbox("Study or run", list(groups), index=default, format_func=study_label,
                               placeholder="Choose a study or run", key=f"{key}-study-{view}-{page}")
@@ -88,8 +93,11 @@ def _select_study(rows, *, key, initial):
             chosen = st.selectbox("Production segment", list(segments),
                                   index=list(segments).index(initial) if initial in segments else 0,
                                   format_func=segment_label, key=f"{key}-record-{choice}-{records[0]['replica']}-{view}")
-            return segments[chosen], preview
-    return records[0], preview
+            row = segments[chosen]
+        else:
+            row = records[0]
+    st.session_state[active_key] = row["id"]
+    return row, preview
 
 
 def select_md_result(params, *, user, project_id, key, indexed_record=None):
@@ -174,14 +182,21 @@ def select_md_result(params, *, user, project_id, key, indexed_record=None):
                                       format_func=lambda value: segments[value]["label"], key=choice_key + "-trajectory")
         selected = segments[identifier]
         trajectory = selected["trajectory_relative_path"]
-        st.caption("Verified file pair")
-        st.text(trajectory)
+        st.caption("Verified trajectory")
+        st.text(Path(trajectory).name)
         topologies = list(dict.fromkeys(path for option in options if option["option_id"] == identifier
                                       for path in option["topologies"]))
         previous_topology = params.get("topology_relative_path")
+        topology_names = [Path(path).name for path in topologies]
         topology = st.selectbox("Matching topology", topologies,
                                 index=topologies.index(previous_topology) if previous_topology in topologies else 0,
+                                format_func=lambda value: Path(value).name if topology_names.count(Path(value).name) == 1 else value,
                                 key=choice_key + "-topology-" + identifier)
+        with st.expander("File locations"):
+            st.caption("Trajectory")
+            st.text(trajectory)
+            st.caption("Matching topology")
+            st.text(topology)
         render_saved_analysis(database, user, row, token, key=key)
         label = f"{row['title']} · {Path(trajectory).name}"
         return {"source_run_dir": source, "option_id": identifier, "topology_relative_path": topology}, label
