@@ -201,9 +201,9 @@ def _binder_options(key, routes, *, label="Workflow variant"):
     options = {}
     supported = supported_interface_constraints(route)
     if supported:
-        st.caption("Set shared annotations in Target Structure. The design step has optional interface overrides.")
+        st.caption("Connect a structure, then choose optional interface residues in the design step.")
     elif route.id == "rfd4-idr":
-        st.caption("Set sequence hotspot positions in the Target step.")
+        st.caption("Enter the sequence in the Target step and choose optional hotspot positions in the design step.")
     if route.id in RFD4_MODULAR_ROUTES:
         options["soluble_mpnn"] = st.checkbox(
             "Add SolubleMPNN sequence redesign", key=key + "-soluble", help="Keep the original designs and protect their interface in redesign variants."

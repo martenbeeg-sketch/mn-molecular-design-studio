@@ -135,9 +135,8 @@ chemical hydrogen-bond classification. See [MD analysis contracts and limits](md
 - Branch an output to compare downstream engines; Results can collect several branches.
 - Select a block to inspect it. Double-click to open the form. Main controls and **Optional settings** start with the saved values. **Reset to tool defaults** loads the tool's defaults.
 - **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
-- Click a Target block to use the familiar structure upload/fetch, chain, trim, and hotspot editor. The Successful project designs block opens the project’s eligible design selection. **Target & inputs** above the canvas also provides shortcuts to these forms.
-- Connected upstream structures and sequences appear as inherited inputs in engine forms; editing the engine settings preserves those connections.
-- Set shared residue selections in **Target Structure**. Use **Interface overrides** in a compatible design step to edit or clear that step's inherited selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
+- Click **Target Structure** to choose or upload the shared structure. The Successful project designs block opens the project’s eligible design selection. **Target & inputs** above the canvas also provides shortcuts to these forms.
+- Connected structures and sequences appear in engine forms. In a compatible design step, choose target chains and optional hotspots or coldspots in MolView. Each design step saves its own selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
 - Scroll to zoom; drag the background to pan; press **F** to fit.
 - Press **Ctrl+F** on the canvas to find a step by name, tool, identifier or missing input. Press **Enter** to locate the first match. **Escape** clears the search and a second press closes it.
 - Shift-select several blocks. **Ctrl+D** duplicates them. **Ctrl+C** and **Ctrl+V** copy and paste a selection with its internal connections. Repeated pastes move to free space. **Delete** removes selected blocks or wires.

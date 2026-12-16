@@ -299,13 +299,10 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             parameters[structure_parameter] = target["target_pdb"]
             chains = target.get("target_chains") or []
             for key in ("target_chains", "chain_ids"):
-                if key in accepted and chains:
+                if key in accepted and chains and (key != "chain_ids" or not parameters.get(key)):
                     parameters[key] = chains
             if tile.workflow == "detection.masif_seed" and chains:
-                chain = parameters.get("chain_id") or chains[0]
-                if chain not in chains:
-                    raise ValueError("Choose a MaSIF-seed chain from the connected target chains.")
-                parameters["chain_id"] = chain
+                parameters["chain_id"] = parameters.get("chain_id") or chains[0]
             elif "chain_id" in accepted and "chain_id" not in parameters and len(chains) == 1:
                 parameters["chain_id"] = chains[0]
             if tile.workflow.endswith("_mimosa") and not parameters.get("mimosa_target_chain") and len(chains) == 1:

@@ -1267,6 +1267,33 @@ def test_inline_overrides_match_legacy_input_and_stay_on_their_branch(execution_
     assert hotspots == {generator["id"]: "", sibling["id"]: "A1"}
 
 
+def test_connected_design_steps_select_their_own_interface(execution_harness, monkeypatch):
+    draft, _, _ = execution_harness
+    target, generator = draft["nodes"][:2]
+    generator["data"]["interface_overrides"] = {"target_chains": "A", "hotspots": "A2"}
+    sibling = copy.deepcopy(generator)
+    sibling["id"] = "sibling"
+    sibling["data"]["interface_overrides"]["hotspots"] = ""
+    draft["nodes"].extend([sibling, node("results", "sibling-results")])
+    draft["edges"].extend([edge(target["id"], sibling["id"]), edge(sibling["id"], "sibling-results")])
+    submit = runner._submit
+    selections = {}
+
+    def record(request, parent, step, **kwargs):
+        if step["data"]["kind"] == "rfd3":
+            params = request["parameters"]
+            selections[step["id"]] = (params["target_structure"], params["target_chains"], params["hotspots"])
+        return submit(request, parent, step, **kwargs)
+
+    monkeypatch.setattr(runner, "_submit", record)
+    run = runner.run_graph_pipeline(draft, "per-step", "owner", "project", reuse_completed=False)
+    structure, chains, hotspots = selections[generator["id"]]
+    assert (chains, hotspots) == (["A"], "A2")
+    assert selections[sibling["id"]] == (structure, ["A"], "")
+    snapshot = json.loads((run / "graph_snapshot.json").read_text())
+    assert snapshot["nodes"][0]["data"]["params"]["hotspots"] == ""
+
+
 def test_preflight_validates_the_inline_selection_and_can_clear_unsupported_annotations(design_source_factory, monkeypatch):
     from mn_molecular_design_studio.candidate_pipeline import preflight
     from mn_molecular_design_studio.engine.workflow_engine.services import workflow_automation

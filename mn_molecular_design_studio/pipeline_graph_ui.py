@@ -471,7 +471,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             }}
         return {}
     from mn_molecular_design_studio.target_editor import (
-        TargetSource, _hash, _target_widget_keys, render_saved_target_sequence, render_target_coldspots,
+        TargetSource, _hash, _target_widget_keys, render_saved_target_sequence,
         render_target_editor, render_target_source,
     )
     from mn_molecular_design_studio.design_validation import design_candidates
@@ -484,11 +484,11 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
 
         sequence = st.text_area("Target sequence or FASTA", value=params.get("target_sequence", ""),
                                 key=key + "-idr-sequence")
-        hotspots = st.text_input("Hotspot residues (optional)", value=params.get("hotspots", ""),
-                                key=key + "-idr-hotspots", help="Use 1-based residue positions in the sequence.")
         if sequence.strip():
             try:
-                values = stage_idr_target(sequence, owner_id, hotspots=hotspots)
+                values = stage_idr_target(sequence, owner_id)
+                if values["target_sequence"] == params.get("target_sequence"):
+                    values.pop("hotspots")  # Keep legacy selections for existing drafts.
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 values = {"target_pdb": "", "target_sequence": ""}
@@ -537,22 +537,19 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
         if source.path:
             chain_key = f"{key}-chains-" + _hash(str(source.path))
             st.session_state.setdefault(chain_key, [c.strip() for c in params.get("target_chains", "A").split(",") if c.strip()])
-            st.session_state.setdefault(_target_widget_keys(key, source.path)["hotspots"], params.get("hotspots", ""))
-        target = render_target_editor(source, key_prefix=key, label="Target Structure", show_structure_tools=False, rerun_scope="fragment")
-        if target.source_path:
-            coldspot_key = _target_widget_keys(key, target.source_path)["coldspots"]
-            if coldspot_key not in st.session_state:
-                st.session_state[coldspot_key] = params.get("coldspots", "")
-            with st.expander("Coldspot residues (optional)", expanded=bool(params.get("coldspots"))):
-                st.caption("Coldspots are inherited only by generator engines that support them; each generator node shows its support status.")
-                render_target_coldspots(target, key_prefix=key, show_structure_tools=False, rerun_scope="fragment")
+        target = render_target_editor(
+            source, key_prefix=key, label="Target Structure", show_structure_tools=False,
+            allow_trimming=False, show_chain_selection=False, show_residue_selection=False,
+            rerun_scope="fragment",
+        )
         if target.design_path and target.ready and target.valid_trim_ranges:
             contexts[node_id] = {
                 "target_pdb": str(target.design_path), "target_chains": ",".join(target.chains),
-                "hotspots": target.hotspots, "coldspots": target.coldspots,
                 "target_source_molecule_id": source.molecule_id,
                 "target_source_structure_id": source.structure_id,
             }
+            if target.design_path != path:
+                contexts[node_id].update(hotspots="", coldspots="")
             params.update(contexts[node_id])
     elif selected["data"]["kind"] == "active_library":
         chosen = _render_active_library(params, key, library_catalog_available=library_catalog_available)
@@ -803,7 +800,8 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 for name, value in node_updates.items():
                     if name == "interface_overrides" and value is not None:
                         allowed = interface_fields(replacement_kind)
-                        value = ({field: entry for field, entry in value.items() if field in allowed or entry == ""}
+                        value = ({field: entry for field, entry in value.items()
+                                  if field in allowed or field == "target_chains" or entry == ""}
                                  if accepts_interface_overrides(replacement_kind) else None)
                     if name in {"execution", "interface_overrides"} and value is None:
                         node["data"].pop(name, None)

@@ -191,51 +191,62 @@ def _target_chains(target):
     return re.findall(r"[^,;\s]+", chains) if isinstance(chains, str) else list(chains)
 
 
-def _render_interface_overrides(node, graph, *, key, owner_id):
+def _render_design_interface(node, graph, *, key, owner_id):
     from mn_molecular_design_studio.binder_pipeline import accepts_interface_overrides, interface_fields
     from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
 
     data = node["data"]
     saved = data.get("interface_overrides")
-    fields = interface_fields(data["kind"], data["params"])
-    target = _target_connection(graph, node["id"]) if accepts_interface_overrides(data["kind"]) else None
-    if not target or target.get("target_input") == "idr":
+    kind, params = data["kind"], data["params"]
+    target = _target_connection(graph, node["id"]) if accepts_interface_overrides(kind) else None
+    if not target:
         return saved, True, False
-    clearable = tuple(name for name in ("hotspots", "coldspots")
-                      if name in fields or target.get(name) or (saved or {}).get(name) == "")
-    if not clearable:
+    fields = interface_fields(kind, params)
+    if target.get("target_input") == "idr":
+        from mn_molecular_design_studio.binder_pipeline import uses_sequence_hotspots
+        from mn_molecular_design_studio.rfd4_proteina_input import idr_binder_condition_spec
+
+        if not uses_sequence_hotspots(kind, params):
+            return saved, True, False
+        hotspots = st.text_input("Hotspot residues (optional)", value=(saved or {}).get("hotspots", target.get("hotspots", "")),
+                                 key=key + "-sequence", help="Use 1-based residue positions in the connected sequence.").strip()
+        if target.get("target_sequence"):
+            try:
+                idr_binder_condition_spec(target["target_sequence"], hotspots=hotspots)
+            except ValueError as exc:
+                st.error(str(exc))
+                return saved, False, False
+        return {"hotspots": hotspots}, True, False
+
+    # Older graphs may carry target annotations. A saved design step supplies
+    # its complete selection, including empty lists, for its own branch.
+    annotations = {name: "" for name in ("hotspots", "coldspots")
+                   if name not in fields and (target.get(name) or (saved or {}).get(name) == "")}
+    if not fields:
+        return annotations or saved, True, False
+    path = readable_input_path(target.get("target_pdb"))
+    if path is None:
+        st.caption("Load a structure in the connected Target Structure step to edit residue selections.")
         return saved, True, False
 
-    with st.expander("Interface overrides", expanded=saved is not None):
-        if not st.checkbox("Override annotations for this step", value=saved is not None, key=key + "-override"):
-            return None, True, False
-        saved = saved or {}
-        inherited = {name: target.get(name, "") for name in fields}
-        clear = {name: "" for name in clearable if st.checkbox(
-            f"Clear inherited {name}" + (" when the selection is blank" if name in fields else ""),
-            value=saved.get(name) == "", key=key + "-clear-" + name,
-        )}
-        if not fields:
-            return clear, True, False
-        path = readable_input_path(target.get("target_pdb"))
-        if path is None:
-            st.caption("Load a structure in the connected Target Structure step to edit residue selections.")
-            return {**saved, **clear}, True, False
-        for name in clear:
-            inherited.pop(name, None)
-        structure = TargetSource(path=path, name=path.stem, owner_id=owner_id)
-        st.session_state[f"{key}-chains-" + _hash(str(path))] = _target_chains(target)
-        widgets = _target_widget_keys(key, path)
-        for name in fields:
-            st.session_state.setdefault(widgets[name], saved.get(name, ""))
+    structure = TargetSource(path=path, name=path.stem, owner_id=owner_id,
+                             structure_id=target.get("target_source_structure_id", ""))
+    chain_key = f"{key}-chains-" + _hash(str(path))
+    st.session_state.setdefault(chain_key, _target_chains(saved or {}) or _target_chains(target))
+    widgets = _target_widget_keys(key, path)
+    native = params.get("workflow_parameters", params)
+    for name in fields:
+        native_value = native.get(name) or (native.get("non_binding_residues") if name == "coldspots" else "")
+        legacy_value = "" if NODE_CATALOG[kind].get("hotspot_support") == "local" else target.get(name, "")
+        st.session_state.setdefault(widgets[name], (saved or {}).get(name, native_value or legacy_value))
+    with st.container(border=True):
         current = render_target_editor(
             structure, key_prefix=key, show_structure_tools=False, allow_trimming=False,
-            chain_selection_disabled=True, viewer_height=400, rerun_scope="fragment",
-            residue_selection_input_label="Step hotspots",
-            inherited_interface=inherited if "coldspots" in fields else None,
+            viewer_height=400, rerun_scope="fragment",
+            residue_selection_input_label="Chosen hotspot residues", show_coldspots="coldspots" in fields,
         )
-        annotations = {**clear, **{name: getattr(current, name) for name in fields if getattr(current, name)}}
-        return annotations, current.ready and not current.interface_conflict, True
+    annotations.update({name: getattr(current, name) for name in fields}, target_chains=",".join(current.chains))
+    return annotations, current.ready and not current.interface_conflict, True
 
 
 def _input_coordinates(path_value):
@@ -311,13 +322,17 @@ def _render_surface_tile_input(values, connected_target, *, connected, masif, ow
 
     source = connected_target if connected else values
     coordinates = _input_coordinates((source or {}).get("target_pdb"))
-    chains = _target_chains(connected_target) if connected_target else sorted(_sequence_entries_by_chain(coordinates))
+    chains = sorted(_sequence_entries_by_chain(coordinates))
+    if not chains:
+        return False
+    defaults = _target_chains(connected_target) if connected_target else chains
     if masif and chains:
-        values["chain_id"] = render_masif_chain(chains, values.get("chain_id"), key=key, combined=False)
+        default = next((chain for chain in defaults if chain in chains), chains[0])
+        values["chain_id"] = render_masif_chain(chains, values.get("chain_id") or default, key=key, combined=False)
         chains = [values["chain_id"]]
-    elif chains and not connected:
+    elif chains:
         chains = st.multiselect("Target chains", chains, key=key + "-surface-chains",
-                                default=[chain for chain in values.get("chain_ids", chains) if chain in chains])
+                                default=[chain for chain in (values.get("chain_ids") or defaults) if chain in chains])
         values["chain_ids"] = chains
         if not chains:
             return False
@@ -618,11 +633,8 @@ def _render_connection_card(node, graph):
             params = source["data"]["params"]
             if source["data"]["kind"] == "target":
                 path = params.get("target_pdb")
-                a, b = st.columns(2)
-                a.caption("TARGET STRUCTURE")
-                a.write(Path(path).name if path else "Choose a structure in the Target block")
-                b.caption("CHAINS · HOTSPOTS · COLDSPOTS")
-                b.write(f"{params.get('target_chains') or '—'} · {params.get('hotspots') or 'No hotspots'} · {params.get('coldspots') or 'No coldspots'}")
+                st.caption("TARGET STRUCTURE")
+                st.write(Path(path).name if path else "Choose a structure in the Target block")
             elif source["data"]["kind"] == "binder_context":
                 empty_state = "No annotation" if params.get("clear_unselected") else "Inherited"
                 context_name = source["data"].get("label", "Interface Constraints").upper()
@@ -630,7 +642,7 @@ def _render_connection_card(node, graph):
             else:
                 st.caption(source['data']['label']+" · " + str(len(params.get("selected_candidate_ids") or [])) + " selected")
         if inputs:
-            st.caption("Structures, sequences, and hotspot selections follow the connections. Click their input block to edit them.")
+            st.caption("Structures and sequences follow the connections. Click an input block to edit it.")
 
 
 def _render_field(field, values, key):
@@ -904,7 +916,7 @@ def _render_rfantibody_mimosa_source(values, *, owner_id, project_id, key):
 
 
 def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id="",
-                                   shared_parameters=(), preview_inputs=()):
+                                   shared_parameters=(), preview_inputs=(), local_interface=()):
     from mn_molecular_design_studio import docking_settings_ui
     from mn_molecular_design_studio.pipeline_tile_workflows import (
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
@@ -935,7 +947,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 st.caption(f"{input_label.get(name, name.replace('_', ' ').capitalize())} · {label}")
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
-                   if parameter["name"] not in sources and parameter["name"] not in shared_parameters]
+                   if parameter["name"] not in sources and parameter["name"] not in shared_parameters
+                   and parameter["name"] not in local_interface]
     opengbsa = tile.workflow == "ligand.md.opengbsa"
     if opengbsa:
         source_fields = connected_parameter_names(tile, "trajectory")
@@ -1477,7 +1490,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                     values[name] = value
     if tile.workflow in {"design.rfantibody", "design.rfantibody_mimosa"} and values.get("mimosa_enabled"):
         rfantibody_ui.render_mimosa_source_preview(values, owner_id=owner_id, key=key + "-mimosa")
-    if tile.category in {"Design engine", "Design pipeline", "Antibody and peptide design"}:
+    if not local_interface and tile.category in {"Design engine", "Design pipeline", "Antibody and peptide design"}:
         complex_tasks = node["data"].get("kind") in {"tile_design_rfd3_tasks", "tile_design_boltzgen_tasks"}
         target = connected_target
         if not sources.keys() & {"target_pdb", "target_structure"}:
@@ -1593,28 +1606,28 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             action = None
         coldspot_support = spec.get("coldspot_support")
         hotspot_support = spec.get("hotspot_support")
-        if hotspot_support == "native":
-            st.caption("This step inherits hotspots from its connected target.")
-        elif hotspot_support == "conditional":
+        if hotspot_support == "conditional":
             st.caption("Hotspots are used for the protein-binder task; ligand-design tasks use their ligand or motif constraints instead.")
         elif hotspot_support == "unsupported":
-            st.caption("This step does not accept binder hotspots. Connected interface annotations are ignored here.")
-        if coldspot_support == "native":
-            st.caption("This step inherits coldspots from its connected target.")
-        elif coldspot_support == "mapped":
-            st.caption("BoltzGen maps inherited coldspots to chain-local non-binding residues.")
+            st.caption("This step does not accept binder hotspots.")
+        if coldspot_support == "mapped":
+            st.caption("BoltzGen maps coldspots to chain-local non-binding residues.")
         elif coldspot_support == "unsupported":
             st.caption("Coldspots are unavailable for this step.")
         label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
-        overrides, interface_ready, interface_viewer = _render_interface_overrides(node, graph, key=key + "-interface", owner_id=owner_id)
+        annotations, interface_ready, interface_viewer = _render_design_interface(
+            node, graph, key=key + "-interface", owner_id=owner_id,
+        )
         if preview_inputs:
             from mn_molecular_design_studio.pipeline_input_previews import render_connected_structures
 
             render_connected_structures(preview_inputs, graph, key=key, owner_id=owner_id,
                                         project_id=project_id, search_cluster_runs=search_cluster_runs)
+        if kind == "prediction_af3_cuda":
+            _render_target_preview(_target_connection(graph, node["id"], handle="target"), key=key, highlights=False)
         if kind in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES or kind in {
             "bindcraft2", "bindcraft2_generator", "turbocraft2", "complexa", "boltzgen", "boltzgen_generator",
-            "rfd3", "rfdiffusion_beta_pairing", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",
+            "rfd3", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",
         }:
             target = _target_connection(graph, node["id"]) or {}
             override = values.get("target_structure") or values.get("target_pdb")
@@ -1640,6 +1653,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 tile, values["workflow_parameters"], node, graph, key, owner_id,
                 design_mode=values.get("ligand_design_mode", ""), project_id=project_id,
                 shared_parameters=prediction_defaults, preview_inputs=preview_inputs,
+                local_interface=({"non_binding_residues" if name == "coldspots" else name for name in annotations}
+                                 if interface_viewer else ()),
             )
         elif kind == "active_results":
             _render_connection_card(node, graph)
@@ -1928,13 +1943,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio.surface_ui import render_masif_chain, render_pesto_interface, render_scannet_options
 
             _render_connection_card(node, graph)
-            st.caption("Structure and selected chains only. Surface inspection ignores binder hotspots and coldspots; those annotations remain available to connected design branches.")
             connected_target = _target_connection(graph, node["id"]) or {}
-            target_chains = _target_chains(connected_target)
-            if target_chains:
-                _render_target_preview(connected_target, key=key, representation="molecular-surface", highlights=False)
-            if not target_chains:
-                st.warning("Connect a Target block and select at least one protein chain.")
+            ready = _render_surface_tile_input(
+                values, connected_target, connected=True, masif=False, owner_id=owner_id,
+                project_id=project_id, key=key,
+            )
+            target_chains = values["chain_ids"]
+            if not ready:
+                st.warning("Connect a target structure and select at least one protein chain.")
                 ready = False
             else:
                 values["masif_chain_id"] = render_masif_chain(target_chains, values["masif_chain_id"], key=key)
@@ -1980,14 +1996,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "esm_binder":
             _render_connection_card(node, graph)
             st.caption("Uses the selected target chain’s sequence; no MSA is required. The output contains designed sequences and ESMFold2-predicted complexes for downstream ProteinMPNN or structure-prediction steps.")
-            _, upstream = _connected_inputs(graph, node["id"])
-            target_node = next((source for source in upstream if source["data"]["kind"] == "target"), None)
-            if target_node:
-                target_chains = target_node["data"]["params"].get("target_chains", "")
-                target_chains = [chain for chain in target_chains.replace(";", ",").replace(" ", ",").split(",") if chain] if isinstance(target_chains, str) else list(target_chains or [])
-                if len(target_chains) != 1:
-                    st.warning("ESMFold2 Binder Design requires exactly one selected target chain. Select one chain in the connected Target block.")
-                    ready = False
+            if interface_viewer and len(_target_chains(annotations)) != 1:
+                st.warning("ESMFold2 Binder Design requires exactly one target chain.")
+                ready = False
             from mn_molecular_design_studio.esmfold2_binder_ui import (
                 render_binder_shape, render_binder_type, render_design_count, render_sampling_options,
             )
@@ -2201,8 +2212,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             connected = _target_connection(graph, node["id"])
             if parents:_render_connection_card(node,graph)
             updated,_,error=render_inputs(kind,owner_id=owner_id,key_prefix='generator-node-'+key,
-                                          initial=values,connected_target=connected,include_jobs=False)
+                                          initial=values,connected_target={**connected, **annotations}
+                                          if interface_viewer else connected,include_jobs=False,
+                                          show_connected_preview=not interface_viewer)
             updated['target_chains']=','.join(updated['target_chains'])
+            if interface_viewer:
+                updated.update(target_pdb="", target_chains="", hotspots="")
             allowed={f['name'] for f in spec['fields']}
             values.update({k:('' if v is None else v) for k,v in updated.items() if k in allowed})
             ready=not error
@@ -2230,8 +2245,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if parents:_render_connection_card(node,graph)
             # This is the same structure, task and sampling form as the tile.
             updated,_,error=render_inputs(owner_id=owner_id,key_prefix=key+'-complexa',generation_only=True,
-                                          initial=values,connected_target=connected,include_jobs=False)
+                                          initial=values,connected_target={**connected, **annotations}
+                                          if interface_viewer else connected,include_jobs=False,
+                                          show_connected_preview=not interface_viewer)
             updated['target_chains']=','.join(updated['target_chains'])
+            if interface_viewer:
+                updated.update(target_pdb="", target_chains="", hotspots="")
             values.update(updated)
             ready=not error
             if error:st.caption(error)
@@ -2277,8 +2296,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         values["campaign_seed"] = settings_ui.render_seed(int(values["campaign_seed"]), key=key)
                     values["workers_per_gpu"] = str(settings_ui.render_workers(worker_column, values["workers_per_gpu"], key=key))
                     values["engine_overrides_json"] = settings_ui.render_engine_overrides(values["engine_overrides_json"], key=key)
-                    coldspots = next(field for field in spec["fields"] if field["name"] == "coldspots")
-                    values["coldspots"] = _render_field(coldspots, values, key)
+                    if not interface_viewer:
+                        coldspots = next(field for field in spec["fields"] if field["name"] == "coldspots")
+                        values["coldspots"] = _render_field(coldspots, values, key)
                     try:
                         bindcraft2_native_overrides(values)
                     except ValueError as exc:
@@ -2288,7 +2308,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
 
             _render_connection_card(node, graph)
-            st.caption("The connected Target step provides structure, chains, and hotspots.")
             lengths = values["binder_length"].split("-", 1)
             try:
                 minimum, maximum = int(lengths[0]), int(lengths[-1])
@@ -2335,9 +2354,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["sampling_steps"] = settings_ui.render_sampling_steps(
                     values["sampling_steps"], key=key + "-sampling_steps", maximum=fields["sampling_steps"]["max"],
                 )
-                if generator:
+                if generator and not interface_viewer:
                     values["hotspots"] = _render_field(fields["hotspots"], values, key)
-                else:
+                if not generator:
                     values["budget"] = _render_field(fields["budget"], values, key)
                     values["omit_amino_acids"] = settings_ui.render_omit_amino_acids(
                         values["omit_amino_acids"], key=key + "-omit_amino_acids",
@@ -2345,7 +2364,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values["filter_binding_site_adherence"] = settings_ui.render_binding_site_filter(
                         values["filter_binding_site_adherence"], key=key + "-filter_binding_site_adherence",
                     )
-                values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
+                if not interface_viewer:
+                    values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
         else:
             _render_connection_card(node, graph)
             native_fields = [field for field in spec["fields"] if field["name"] not in prediction_defaults]
@@ -2436,12 +2456,42 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                 values["compile_model"], key=key + "-compile-model",
                             )
             if kind == "rfdiffusion_beta_pairing":
+                from mn_molecular_design_studio.rfdiffusion_beta_pairing_input import prepare_request
                 from mn_molecular_design_studio.rfdiffusion_beta_pairing_ui import (
                     render_backbone_sampling, render_optional_sampling,
                 )
 
                 primary = [f for f in primary if f["name"] not in {"binder_length", "binder_strand_length", "num_designs"}]
                 optional = [f for f in optional if f["name"] not in {"timesteps", "systematic_sampling", "seed"}]
+                if connected_target:
+                    from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
+
+                    primary = [f for f in primary if f["name"] not in {"target_pdb", "target_chain", "target_beta_strands"}]
+                    beta_path = readable_input_path(connected_target.get("target_pdb"), ("pdb", "ent"))
+                    if beta_path:
+                        beta_key = key + "-beta-target"
+                        chain_key = f"{beta_key}-chains-" + _hash(str(beta_path))
+                        st.session_state.setdefault(chain_key, [values["target_chain"]] if values["target_chain"]
+                                                    else _target_chains(connected_target)[:1])
+                        st.session_state.setdefault(_target_widget_keys(beta_key, beta_path)["hotspots"],
+                                                    values["target_beta_strands"])
+                        strands = render_target_editor(
+                            TargetSource(path=beta_path, name=beta_path.stem, owner_id=owner_id),
+                            key_prefix=beta_key, show_structure_tools=False, allow_trimming=False,
+                            residue_selection_title="Exposed target β-strand residues",
+                            residue_selection_input_label="Target β-strand residue(s)",
+                            viewer_height=400, rerun_scope="fragment",
+                        )
+                        if len(strands.chains) == 1:
+                            values.update(target_pdb="", target_chain=strands.chains[0], target_beta_strands=strands.hotspots)
+                            annotations = {**(annotations or {}), "target_chains": strands.chains[0]}
+                        else:
+                            st.error("Choose exactly one protein chain for the β-pairing target.")
+                            ready = False
+                    else:
+                        st.caption("Load a PDB target in the connected Target Structure step.")
+                else:
+                    _render_target_preview({"target_pdb": values["target_pdb"]}, key=key, highlights=False)
             if primary:
                 with st.container(border=True):
                     st.markdown("**Design settings**" if spec["category"].startswith("Design") else "**Prediction settings**" if spec["category"]=="Structure prediction" else "**Step settings**")
@@ -2454,6 +2504,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values.update(render_backbone_sampling(values, key=key))
                 with st.expander("Optional settings"):
                     values.update(render_optional_sampling(values, key=key))
+                if connected_target and beta_path and ready:
+                    try:
+                        prepare_request({**values, "target_pdb": str(beta_path)})
+                    except ValueError as exc:
+                        st.error(str(exc))
+                        ready = False
             if optional:
                 design_options = None
                 if kind in RFD4_DESIGN_NODES:
@@ -2525,7 +2581,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         options["rna_secondary_structure"] = st.text_input("RNA secondary structure (dot-bracket)",
                             value=options.get("rna_secondary_structure", ""), key=key + "-secondary-structure")
                     else:
-                        st.caption("Load the full framework–target complex in the Target step and select the target chains there.")
+                        st.caption("Load the full framework–target complex in Target Structure. Select the target chains in this step.")
                         with st.container(border=True):
                             st.markdown("**Framework to redesign**")
                             chains = st.text_input("Framework chain IDs", value=", ".join(options.get("design_chains") or []),
@@ -2598,8 +2654,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 node_updates, execution_ready = _render_step_execution(node, graph, key)
         else:
             node_updates, execution_ready = _render_step_execution(node, graph, key)
-        if overrides is not None or "interface_overrides" in node["data"]:
-            node_updates["interface_overrides"] = overrides
+        if annotations is not None or "interface_overrides" in node["data"]:
+            node_updates["interface_overrides"] = annotations
         ready = ready and execution_ready and interface_ready
         st.caption("Save step updates the pipeline draft. Use the pipeline’s Run button when you’re ready to start it.")
         if shared_prediction:

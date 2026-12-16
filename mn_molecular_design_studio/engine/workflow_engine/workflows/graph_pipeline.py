@@ -729,13 +729,13 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     if kind == "surface_analysis":
         target = source.get("target") or {}
         target_pdb = target.get("target_pdb")
-        chains = target.get("target_chains") or []
+        chains = p.get("chain_ids") or target.get("target_chains") or []
         chains = [value for value in re.split(r"[,;\s]+", chains) if value] if isinstance(chains, str) else list(chains)
         if not target_pdb or not chains:
             raise ValueError("Protein Surface Analysis needs a connected target with selected protein chains.")
         masif_chain_id = str(p.get("masif_chain_id") or chains[0])
         if masif_chain_id not in chains:
-            raise ValueError("Choose a MaSIF-seed chain from the connected target chains.")
+            raise ValueError("Choose a MaSIF-seed chain from the chains selected for surface analysis.")
         return {
             "schema_version": 1,
             "workflow": workflow,
@@ -863,6 +863,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             if len(chains) != 1:
                 raise ValueError("ESMFold2 Binder Design currently accepts one target chain.")
             p["target_chain"] = chains[0]
+            p["hotspots"] = params.get("hotspots", "")
     elif kind == "af3":
         p = {
             "engine": "alphafold3",
@@ -1462,7 +1463,7 @@ def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, pr
 
 
 def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str, reuse_completed: bool = True, gpu_device: str = "all") -> Path:
-    from mn_molecular_design_studio.binder_pipeline import native_interface_parameters, step_interface_overrides
+    from mn_molecular_design_studio.binder_pipeline import apply_step_interface, native_interface_parameters, step_interface_overrides
 
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
@@ -1549,9 +1550,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
             overrides = interface_overrides.get(edge["target"])
             if overrides and nodes[edge["source"]]["data"]["kind"] in {"target", "binder_context"}:
                 target = source.get("target") or {}
-                if (target.get("target_pdb") and not target.get("target_sequence")
-                        and any(target.get(key, "") != value for key, value in overrides.items())):
-                    return {**source, "target": {**target, **overrides},
+                destination = nodes[edge["target"]]["data"]
+                selected = apply_step_interface(target, overrides, destination["kind"], destination["params"])
+                if selected is not target:
+                    return {**source, "target": selected,
                             "fingerprint": fingerprint("interface_overrides", overrides, [source["fingerprint"]])}
             return source
         if not branch.get("fingerprint"):

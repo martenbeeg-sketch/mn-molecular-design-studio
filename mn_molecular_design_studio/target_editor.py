@@ -670,6 +670,9 @@ def render_target_editor(
     residue_selection_input_label: str = "Chosen residues",
     show_structure_tools: bool = True,
     allow_trimming: bool = True,
+    show_chain_selection: bool = True,
+    show_residue_selection: bool = True,
+    show_coldspots: bool = False,
     viewer_height: int = 640,
     rerun_scope: str | None = None,
     before_residue_selection: Callable[[TargetDesignInput], None] | None = None,
@@ -718,7 +721,10 @@ def render_target_editor(
         if not current_chains and st.session_state[chain_key]:
             current_chains = [preferred]
         st.session_state[chain_key] = current_chains
-    target.chains = st.multiselect(chain_selection_label or f"{label} chains", chain_options, key=chain_key, disabled=chain_selection_disabled)
+    if show_chain_selection:
+        target.chains = st.multiselect(chain_selection_label or f"{label} chains", chain_options, key=chain_key, disabled=chain_selection_disabled)
+    else:
+        target.chains = st.session_state[chain_key] or [preferred]
 
     if is_mmcif:
         if not sequence_carrier:
@@ -754,7 +760,12 @@ def render_target_editor(
         for number, _ in target.sequence_by_chain.get(chain, [])
     }
     residue_count = sum(len(target.sequence_by_chain.get(chain, [])) for chain in target.chains)
-    st.caption(f"{len(target.chains)} chain(s) selected · {residue_count:,} residues" + (" after trimming" if allow_trimming else ""))
+    if show_chain_selection:
+        st.caption(f"{len(target.chains)} chain(s) selected · {residue_count:,} residues" + (" after trimming" if allow_trimming else ""))
+
+    if not show_residue_selection:
+        render_input_structure(target.design_text, key=key_prefix + "-structure", height=viewer_height)
+        return target
 
     keys = _target_widget_keys(key_prefix, source.path)
     hotspot_key = keys["hotspots"]
@@ -770,9 +781,9 @@ def render_target_editor(
         st.session_state[hotspot_key] = st.session_state.pop(pending_key)
     revision_key = hotspot_key + "-revision"
     st.session_state.setdefault(revision_key, 0)
-    normalized_hotspots = _hotspot_text(_hotspot_pairs(st.session_state[hotspot_key]) & target.valid_residues)
-    if normalized_hotspots != st.session_state[hotspot_key]:
-        st.session_state[hotspot_key] = normalized_hotspots
+    # Send the canonical value to the input on fragment reruns, including
+    # when MolView reports the selection that it just restored.
+    st.session_state[hotspot_key] = _hotspot_text(_hotspot_pairs(st.session_state[hotspot_key]) & target.valid_residues)
 
     if before_residue_selection is not None:
         before_residue_selection(target)
@@ -845,12 +856,12 @@ def render_target_editor(
 
     viewer_kind = "hotspots"
     summary_highlights = None
-    if inherited_interface is not None:
+    if show_coldspots or inherited_interface is not None:
         from mn_molecular_design_studio.binder_pipeline import effective_interface_constraints
 
         render_target_coldspots(target, key_prefix=key_prefix, rerun_scope=rerun_scope, show_viewer=False)
         descriptions = effective_interface_constraints(
-            {"hotspots": target.hotspots, "coldspots": target.coldspots}, inherited_interface)
+            {"hotspots": target.hotspots, "coldspots": target.coldspots}, inherited_interface or {})
         contact, avoid = (_hotspot_pairs(descriptions[kind]) & target.valid_residues for kind in ("hotspots", "coldspots"))
         st.caption(f"Hotspots: {len(contact)} · Coldspots: {len(avoid)} on this branch")
         if overlap := (contact & avoid):
@@ -1005,9 +1016,7 @@ def render_target_coldspots(
         st.session_state[coldspot_key] = st.session_state.pop(pending_key)
     revision_key = coldspot_key + "-revision"
     st.session_state.setdefault(revision_key, 0)
-    normalized = _hotspot_text(_hotspot_pairs(st.session_state[coldspot_key]) & target.valid_residues)
-    if normalized != st.session_state[coldspot_key]:
-        st.session_state[coldspot_key] = normalized
+    st.session_state[coldspot_key] = _hotspot_text(_hotspot_pairs(st.session_state[coldspot_key]) & target.valid_residues)
 
     with st.container(border=True):
         st.markdown("#### Coldspot residues")

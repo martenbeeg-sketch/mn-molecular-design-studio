@@ -85,7 +85,8 @@ def render_sampling_options(initial, *, task, key, generation_only=False, search
     return settings
 
 
-def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, initial=None, connected_target=None, include_jobs=True):
+def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, initial=None, connected_target=None,
+                  include_jobs=True, show_connected_preview=True):
     """The same task/structure/sampling form in a tool page or canvas node."""
     initial = copy.deepcopy(initial or {})
     st.markdown("**Design task**")
@@ -139,8 +140,9 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
                     if isinstance(chains, str):
                         chains = [chain.strip() for chain in chains.split(",") if chain.strip()]
                     p.update(target_chains=chains, hotspots=fallback.get("hotspots", ""))
-                    render_input_structure(source.path.read_text(), key=prefix + "-connected-view",
-                                           chains=chains, highlights=p["hotspots"])
+                    if show_connected_preview:
+                        render_input_structure(source.path.read_text(), key=prefix + "-connected-view",
+                                               chains=chains, highlights=p["hotspots"])
                 elif task=="protein_binder":
                     from mn_molecular_design_studio.target_editor import _hash
                     chains=fallback.get("target_chains",[])

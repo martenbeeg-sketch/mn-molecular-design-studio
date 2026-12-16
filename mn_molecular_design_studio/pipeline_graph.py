@@ -115,7 +115,7 @@ NODE_CATALOG = {
         field("target_pdb", "Optional target PDB path", "", kind="text", help="Required by AlphaFold2 Initial Guess and BoltzGen Fold; optional as a target template for engines that support templates."),
         field("target_chain_id", "Target PDB chain ID", "A", kind="text", help="Single chain selected from the optional target PDB. Used by AlphaFold2 Initial Guess and BoltzGen Fold."),
     ]),
-    "target": _spec("target", "Target Structure", "Target inputs", "Shared PDB or mmCIF structure, selected protein chains and optional baseline interface annotations. Downstream acceptance infers structured versus FASTA/IDR context from this input and the connected design conditions.", output="target", color="#758f84", fields=[
+    "target": _spec("target", "Target Structure", "Target inputs", "Provide a shared PDB or mmCIF structure to connected steps. Choose interface residues in the design step.", output="target", color="#758f84", fields=[
         field("target_pdb", "Target structure", "", kind="text"), field("target_chains", "Target chains", "A", kind="text"),
         field("target_input", "Target input", "structure", kind="select", options=[*STRUCTURE_TARGET_INPUTS, "idr"]),
         field("target_sequence", "Target sequence", "", kind="text"),
@@ -217,6 +217,7 @@ NODE_CATALOG = {
         field("diversity_field", "Cluster measurement (optional)", "", kind="text"),
         field("max_per_cluster", "Maximum selected per cluster", 1, minimum=1, maximum=100000)]),
     "surface_analysis": _spec("surface_analysis", "Protein Surface Analysis", "Analysis", "Run PeSTo, ScanNet, Surf2Spot, and MaSIF-seed against one target and compare predicted PPI and hotspot residues.", accepts=["target"], output="analysis", workflow="detection.surface_analysis", color="#397b5b", formats=("pdb",), fields=[
+        field("chain_ids", "Target chains", [], kind="json"),
         field("pesto_interface", "PeSTo interface class", "protein", kind="select", options=["protein", "dna_rna", "ion", "ligand", "lipid"]),
         field("scannet_mode", "ScanNet prediction mode", "interface", kind="select", options=["interface", "epitope", "idp"]),
         field("scannet_use_msa", "Use MSA with ScanNet", False, kind="boolean"),
@@ -721,7 +722,7 @@ NODE_CATALOG["rfd4_fold"]["fields"].extend([
     field("batch_size", "RFD4 GPU Batch Size", MODEL_COMPUTE_DEFAULTS["batch_size"], minimum=1, maximum=MAX_MODEL_BATCH_SIZE),
     field("compile_model", "Compile Model", MODEL_COMPUTE_DEFAULTS["compile_model"], kind="boolean"),
 ])
-# Coldspots are target-wide context, but only BindCraft2 and BoltzGen expose
+# Only BindCraft2 and BoltzGen expose
 # matching engine inputs. The canvas shows this support state on every generator.
 for _kind in ('rfd3','rfdiffusion','genie3','pxdesign','pxdesign_pipeline','genie3_pipeline',
               'protpardelle','protpardelle_pipeline','complexa','complexa_generator','esm_binder'):
@@ -735,8 +736,10 @@ for _kind in ('rfd3', 'rfdiffusion', 'genie3', 'pxdesign', 'pxdesign_pipeline',
               'boltzgen_generator', 'complexa'):
     NODE_CATALOG[_kind]['hotspot_support'] = 'native'
 NODE_CATALOG['complexa_generator']['hotspot_support'] = 'conditional'
-for _kind in ('protpardelle', 'protpardelle_pipeline', 'esm_binder'):
+for _kind in ('protpardelle', 'protpardelle_pipeline'):
     NODE_CATALOG[_kind]['hotspot_support'] = 'unsupported'
+NODE_CATALOG['esm_binder']['hotspot_support'] = 'local'
+NODE_CATALOG['esm_binder']['fields'].append(field("hotspots", "Target hotspot residues", "", kind="text"))
 NODE_CATALOG['surface_analysis']['hotspot_support'] = 'unsupported'
 NODE_CATALOG['surface_analysis']['coldspot_support'] = 'unsupported'
 NODE_CATALOG['surface_analysis']['target_context_support'] = 'structure_only'
@@ -1166,7 +1169,7 @@ def _template_graph(template) -> dict[str, Any]:
         # condition YAML belong in a saved experiment, not in this starter.
         kinds = ["target", "rfd4", "candidate_merge", "shared_filter", "campaign_stop", "results"]
         labels = {
-            "target": "Target input · structure, chains and hotspots",
+            "target": "Target input · structure",
             "rfd4": "RFD4 native binder workflow · task-specific settings",
             "candidate_merge": "Candidate collection · identity and provenance",
             "shared_filter": "Validation & Acceptance · automatic BindCraft2 profile",
@@ -2045,10 +2048,11 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             overrides = data["interface_overrides"]
             supported = interface_fields(kind)
             if (not accepts_interface_overrides(kind) or not isinstance(overrides, dict)
-                    or set(overrides) - {"hotspots", "coldspots"}
+                    or set(overrides) - {"hotspots", "coldspots", "target_chains"}
                     or any(not isinstance(value, str) or len(value) > 10_000
-                           or (key not in supported and value.strip()) for key, value in overrides.items())):
-                raise ValueError(f"Invalid interface overrides for {NODE_CATALOG[kind]['label']}.")
+                           or (key == "target_chains" and not value.strip())
+                           or (key not in (*supported, "target_chains") and value.strip()) for key, value in overrides.items())):
+                raise ValueError(f"Invalid interface selections for {NODE_CATALOG[kind]['label']}.")
             node_data["interface_overrides"] = {key: value.strip() for key, value in overrides.items()}
         if "enabled" in data or "retained_run_dir" in data:
             if NODE_CATALOG[kind]["category"] not in {"Design engine", "Design pipeline", "Structure prediction"}:

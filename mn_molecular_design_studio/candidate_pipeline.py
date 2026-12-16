@@ -224,7 +224,8 @@ def retained_source(node, project_id):
 def preflight(graph, plan, project_id):
     """Check the common target and generator handoffs before creating any jobs."""
     from mn_molecular_design_studio.binder_pipeline import (
-        effective_interface_constraints, interface_fields, native_interface_parameters, step_interface_overrides,
+        apply_step_interface, effective_interface_constraints, interface_fields, native_interface_parameters,
+        step_interface_overrides,
     )
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
@@ -263,10 +264,11 @@ def preflight(graph, plan, project_id):
         if kind == "binder_context":
             target.update(effective_interface_constraints(params, target))
         elif (parents and nodes[parents[0]]["data"]["kind"] in {"target", "binder_context"}
-              and target.get("target_pdb") and not target.get("target_sequence")
+              and target.get("target_pdb")
               and (overrides := step_interface_overrides(node["data"]))):
-            target.update(overrides)
-            params = native_interface_parameters(kind, params, overrides)
+            target = apply_step_interface(target, overrides, kind, params)
+            if not target.get("target_sequence"):
+                params = native_interface_parameters(kind, params, overrides)
         contexts[node_id] = target
         if node["data"].get("enabled") is False:
             continue
@@ -288,7 +290,7 @@ def preflight(graph, plan, project_id):
         supported = interface_fields(kind, params)
         for constraint in ("hotspots", "coldspots"):
             if target.get(constraint) and constraint not in supported:
-                raise ValueError(f"Clear inherited {constraint} in Interface overrides for {NODE_CATALOG[kind]['label']}.")
+                raise ValueError(f"Clear inherited {constraint} by saving the design settings for {NODE_CATALOG[kind]['label']}.")
         request = node_request(kind, params, {"target": target}, "pipeline-preflight")
         # Native request validation performs the existing engine-specific input
         # checks, without containers, scheduling or scientific output generation.

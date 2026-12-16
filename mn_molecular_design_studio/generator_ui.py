@@ -118,7 +118,8 @@ def _file(label,current,prefix,owner_id):
     return current
 
 
-def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=None,include_jobs=True):
+def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=None,include_jobs=True,
+                  show_connected_preview=True):
     spec=inputs.ENGINES[engine];initial=copy.deepcopy(initial or {})
     st.markdown("**Choose task**")
     task=st.pills('Design task',list(spec['tasks']),format_func=spec['tasks'].get,selection_mode='single',
@@ -174,8 +175,9 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
             try:
                 if task in {'binder','fold'}:
                     if inherits_input:
-                        render_input_structure(source.path.read_text(), key=prefix+'-connected-view',
-                                               chains=p['target_chains'], highlights=p['hotspots'])
+                        if show_connected_preview:
+                            render_input_structure(source.path.read_text(), key=prefix+'-connected-view',
+                                                   chains=p['target_chains'], highlights=p['hotspots'])
                     else:
                         _picker(source,p,prefix)
                 elif engine=='protpardelle' and task=='partial':

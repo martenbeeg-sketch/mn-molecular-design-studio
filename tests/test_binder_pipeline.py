@@ -262,7 +262,7 @@ else:
     external = next(route for route in compatible_routes("multidomain", "miniprotein") if route.id == "rfd4-external")
     selector.set_value(external).run()
     app.selectbox(key=key + "-refold").set_value("rf3").run()
-    assert any("optional interface overrides" in caption.value for caption in app.caption)
+    assert any("choose optional interface residues in the design step" in caption.value for caption in app.caption)
     app.checkbox(key=key + "-analysis").check().run()
     app.button(key=key + "-create-pipeline").click().run()
     assert not app.exception
