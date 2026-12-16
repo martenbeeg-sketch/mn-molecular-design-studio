@@ -73,7 +73,8 @@ COUNT = field(
 LENGTH = field("binder_length", "Binder length", "60-100", kind="text")
 STEPS = field("timesteps", "Diffusion steps", 50, minimum=1, maximum=1000)
 SEED = field("seed", "Random seed", 0, minimum=0, maximum=2147483647)
-RFD4_SEED = field("seed", "Random seed", 0, minimum=0, maximum=MAX_SEED, section="basic")
+RFD4_SEED = {**field("seed", "Random seed", None, minimum=0, maximum=MAX_SEED, section="basic"),
+            "nullable": True, "integer": True}
 SEQUENCES = field("sequences", "Sequences per backbone", 1, minimum=1, maximum=1000)
 MSA = field("use_target_msa", "Use cached target MSA; fetch if missing", True, kind="boolean")
 TEMPLATE = field("use_target_template", "Use target structure as template", True, kind="boolean", section="basic",
@@ -142,14 +143,17 @@ NODE_CATALOG = {
         field("condition_spec", "Condition specification", "", kind="text", help="Native YAML or JSON for the Condition File input method."),
         field("input_files", "Input structure files (one path per line)", "", kind="text", help="Advanced: for annotated_cif mode, list one annotated CIF path per design. Structure scoring can also take multiple inputs."),
         field("options_json", "Task options (JSON)", "{}", kind="text", help="Advanced: multiline JSON matching RFD4 task options, including native refolding and optional motif, active-site, or ligand controls."),
-        field("num_designs", "Number of designs (Studio total)", 10, minimum=1, maximum=10000,
+        field("num_designs", "Designs per input", DESIGN_COUNT_DEFAULT, minimum=1, maximum=DESIGN_COUNT_MAX,
               section="basic", help="Design outputs requested for this target. Separate from RFD4's internal GPU batch size; distributed campaigns may execute the count as repeated jobs."),
         field("length_min", "Minimum length", 60, minimum=20, maximum=1024, section="basic"), field("length_max", "Maximum length", 120, minimum=20, maximum=1024, section="basic"),
-        field("nsteps", "Sampling steps", 60, minimum=60, maximum=120, section="basic"), copy.deepcopy(RFD4_SEED)], formats=("cif",)),
+        field("nsteps", "Sampling steps", 60, minimum=60, maximum=120, section="basic"), copy.deepcopy(RFD4_SEED),
+        field("cpu_cores", "CPU Cores", DESIGN_CPU_DEFAULT, minimum=1, maximum=256)], formats=("cif",)),
     "rfd4_fold": _spec("rfd4_fold", "RFD4-Proteina Structure Prediction", "Structure prediction", "Fold supplied protein sequences or connected generated structures using RFD4 itself.", accepts=["sequence","prediction","target","molecule_task"], output="prediction", workflow="refolding.rfd4_proteina", fields=[
         field("protein_sequences", "Protein sequence(s) / FASTA", "", kind="text"), field("target_structure", "Input structure", "", kind="text"),
-        field("num_designs", "Predictions per input", 1, minimum=1, maximum=1000),field("nsteps", "Sampling steps",60,minimum=60,maximum=120),
+        field("num_designs", "Predictions per input", 1, minimum=1, maximum=DESIGN_COUNT_MAX),
+        field("nsteps", "Sampling steps", 60, minimum=60, maximum=120),
         copy.deepcopy(RFD4_SEED),
+        field("cpu_cores", "CPU Cores", DESIGN_CPU_DEFAULT, minimum=1, maximum=256),
         field("sampling_options", "Advanced sampling", {}, kind="object")], formats=("cif",)),
     "rfd3": _spec("rfd3", "RFdiffusion3", "Design engine", "Generate backbones only; sequence design and refolding are separate nodes.", accepts=["target"], workflow="design.rfdiffusion3", fields=[COUNT, LENGTH, STEPS, SEED], formats=("cif",)),
     "rfdiffusion": _spec("rfdiffusion", "RFdiffusion", "Design engine", "Generate binder backbones without running the bundled downstream pipeline.", accepts=["target"], workflow="design.rfdiffusion_classic", fields=[COUNT, LENGTH, STEPS], formats=("pdb",)),
@@ -703,17 +707,6 @@ for _kind, _label, _category, _description, _excluded_tasks in (
             _field["options"] = [task for task in _field["options"] if task not in _excluded_tasks]
         if _field["name"] == "options_json":
             _field["help"] = "Advanced RFD4 task and native evaluation settings."
-        if _kind == "rfd4_full" and _field["name"] == "num_designs":
-            _field.update(default=DESIGN_COUNT_DEFAULT, max=DESIGN_COUNT_MAX)
-        if _kind == "rfd4_full" and _field["name"] == "seed":
-            _field.update(default=None, nullable=True, integer=True)
-NODE_CATALOG["rfd4_full"]["fields"].extend([
-    field("batch_size", "RFD4 GPU Batch Size", MODEL_COMPUTE_DEFAULTS["batch_size"], minimum=1, maximum=MAX_MODEL_BATCH_SIZE),
-    field("compile_model", "Compile Model", MODEL_COMPUTE_DEFAULTS["compile_model"], kind="boolean"),
-    field("cpu_cores", "CPU Cores", DESIGN_CPU_DEFAULT, minimum=1, maximum=256),
-    field("avoid_structures", "Structures to Avoid", [], kind="json"),
-    field("also_bind_structures", "Structures to Also Bind", [], kind="json"),
-])
 for _kind, _label, _workflow, _description in (
     ("rfd4_cuda", CUDA_LABEL, CUDA_WORKFLOW, "Generate with the CUDA engine and retain OpenFold3 PAE with each refolded structure."),
     ("rfd4_engine_cuda", GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW, "Run the CUDA design engine. Connect a prediction node for independent refolding."),
@@ -725,6 +718,13 @@ for _kind, _label, _workflow, _description in (
             _field["options"] = [task for task in _field["options"] if task not in CUDA_TASKS_EXCLUDED]
         if _field["name"] == "options_json":
             _field["help"] = "Advanced settings for CUDA generation."
+for _kind in RFD4_ORIGINAL_DESIGN_NODES:
+    NODE_CATALOG[_kind]["fields"].extend([
+        field("batch_size", "RFD4 GPU Batch Size", MODEL_COMPUTE_DEFAULTS["batch_size"], minimum=1, maximum=MAX_MODEL_BATCH_SIZE),
+        field("compile_model", "Compile Model", MODEL_COMPUTE_DEFAULTS["compile_model"], kind="boolean"),
+        field("avoid_structures", "Structures to Avoid", [], kind="json"),
+        field("also_bind_structures", "Structures to Also Bind", [], kind="json"),
+    ])
 NODE_CATALOG["rfd4"]["hidden"] = True
 NODE_CATALOG["rfd4_fold_cuda"] = {
     **copy.deepcopy(NODE_CATALOG["rfd4_fold"]), "key": "rfd4_fold_cuda", "label": CUDA_FOLDING_LABEL,
@@ -2040,7 +2040,7 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
             bindcraft2_native_overrides(params)
         if kind in {"rfd4_full", "rfd4_engine"}:
             rfd4_node_options(kind, params["options_json"])
-        if kind == "rfd4_full":
+        if kind in RFD4_ORIGINAL_DESIGN_NODES:
             for name in ("avoid_structures", "also_bind_structures"):
                 if len(params[name]) > 128 or any(not isinstance(path, str) or not path.strip() for path in params[name]):
                     raise ValueError("RFD4 secondary structures must be a list of up to 128 file paths.")

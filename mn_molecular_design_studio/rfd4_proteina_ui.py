@@ -251,7 +251,8 @@ def _residues(title, path, chains, key, *, initial="", rerun_scope=None, viewer_
     return value
 
 
-def _optional(task, o, p, path, chains, folding, *, condition_spec=False, cuda=False, key="rfd4", rerun_scope=None):
+def _optional(task, o, p, path, chains, folding, *, condition_spec=False, cuda=False, key="rfd4",
+              rerun_scope=None, generation_only=False):
     from mn_molecular_design_studio.rfd4_settings_ui import (
         render_design_run_options, render_folding_sampling, render_sampling_steps, render_seed,
     )
@@ -267,10 +268,11 @@ def _optional(task, o, p, path, chains, folding, *, condition_spec=False, cuda=F
         o.update(settings)
     with st.popover("Native model overrides"):
         _native_design_options(task, o, p, path, chains, condition_spec=condition_spec, cuda=cuda,
-                               key=key, rerun_scope=rerun_scope)
+                               key=key, rerun_scope=rerun_scope, generation_only=generation_only)
 
 
-def _native_design_options(task, options, params, path, chains, *, condition_spec, cuda, key, rerun_scope):
+def _native_design_options(task, options, params, path, chains, *, condition_spec, cuda, key, rerun_scope,
+                           generation_only):
     from mn_molecular_design_studio.rfd4_settings_ui import render_folding_recycles, render_sampler_overrides
 
     def choice(name, title, choices, default, widget, labels=None):
@@ -352,8 +354,10 @@ def _native_design_options(task, options, params, path, chains, *, condition_spe
                     options[name] = _residues(title, path, chains, f"{key}-{name}",
                                               initial=options.get(name, ""), rerun_scope=rerun_scope)
         if task != "rna_design" and not cuda:
-            choice("reward_search", "Reward Search", ["Off", "Interface contacts", "Low clashes", "Best by refolding"],
-                   "Off", f"reward-{task}")
+            rewards = ["Off", "Interface contacts", "Low clashes"]
+            if not generation_only:
+                rewards.append("Best by refolding")
+            choice("reward_search", "Reward Search", rewards, "Off", f"reward-{task}")
         options.update(render_sampler_overrides(options, key=key, suffix=f"-{task}"))
         if task not in ("rna_design", "custom_conditions"):
             options["exclude_amino_acids"] = st.multiselect("Exclude Amino Acids", list("ACDEFGHIKLMNPQRSTVWY"),
@@ -365,7 +369,7 @@ def _native_design_options(task, options, params, path, chains, *, condition_spe
         if not cuda:
             toggle("cluster", "Cluster Designs", f"cluster-{task}")
         toggle("filter_conditions", "Drop Designs That Break Conditions", f"filter-{task}", True)
-        if not cuda and task not in ("antibody", "tcr", "rna_design", inputs.CYCLIC_TASK):
+        if not cuda and not generation_only and task not in ("antibody", "tcr", "rna_design", inputs.CYCLIC_TASK):
             toggle("refold", "Check Designs by Refolding", f"refold-{task}", True)
         else:
             options["refold"] = False
@@ -382,7 +386,7 @@ def _native_design_options(task, options, params, path, chains, *, condition_spe
         for name, title in fields:
             options[name] = st.number_input(title, .1, 30., value=options.get(name),
                                             placeholder="Authors' limit", key=f"{key}-{name}-{task}")
-    if not cuda and task in ("protein_binder", "small_molecule_binder", "dna_binder"):
+    if not cuda and not generation_only and task in ("protein_binder", "small_molecule_binder", "dna_binder"):
         toggle("apo", "Check Binders Fold Alone", f"apo-{task}")
     if not cuda and task in ("protein_binder", "small_molecule_binder"):
         toggle("energy", "Score Interface Energy", f"energy-{task}")
@@ -508,7 +512,17 @@ def _compute_settings(params, *, key="rfd4", folding=False, cuda=False, standalo
     return False
 
 
-def render_connected_design(params, target, selections, *, key, owner_id, project_id, allowed_tasks):
+def _cuda_refold_settings(options, *, generation_only, key):
+    from mn_molecular_design_studio.rfd4_settings_ui import DEFAULT_FOLDING_RECYCLES, render_folding_recycles
+
+    options["refold"] = not generation_only
+    if not generation_only:
+        options["folding_recycles"] = render_folding_recycles(
+            options.get("folding_recycles") or DEFAULT_FOLDING_RECYCLES, key=key + "-cuda-recycles", cuda=True,
+        )
+
+
+def render_connected_design(params, target, selections, *, kind, key, owner_id, project_id, allowed_tasks):
     """Render the native design controls using the structure wired to the step."""
     import json
     import re
@@ -517,6 +531,8 @@ def render_connected_design(params, target, selections, *, key, owner_id, projec
     from mn_molecular_design_studio.rfd4_settings_ui import render_sample_count
     from mn_molecular_design_studio.target_editor import _hash, render_input_structure
 
+    cuda = kind in {"rfd4_cuda", "rfd4_engine_cuda"}
+    generation_only = kind in {"rfd4_engine", "rfd4_engine_cuda"}
     labels = {name: inputs.TASKS[name] for name in allowed_tasks}
     task = render_design_task(params["task"], labels, key=key + "-task")
     same_task = task == params["task"]
@@ -524,8 +540,12 @@ def render_connected_design(params, target, selections, *, key, owner_id, projec
     selections = selections or {}
     try:
         options = inputs.parse_task_options(params["options_json"]) if same_task else {}
-        if same_task:
+        if same_task and task != "rna_design":
             inputs.validate_options({"task": task, "num_designs": params["num_designs"], "options": options})
+        if generation_only and not cuda:
+            options["refold"] = False
+        if kind == "rfd4":
+            options.setdefault("refold", False)
     except ValueError as exc:
         st.error(f"Check the saved RFD4 options. {exc}")
         return params, selections, False
@@ -535,25 +555,41 @@ def render_connected_design(params, target, selections, *, key, owner_id, projec
         values.update(input_mode="condition_spec" if task == "custom_conditions" else "guided",
                       condition_spec="", input_files="")
     st.caption(inputs.TASK_HELP[task])
-    path = readable_input_path(target.get("target_pdb")) if task != "unconditional" else None
+    needs_structure = task not in {"unconditional", "rna_design"}
+    path = readable_input_path(target.get("target_pdb")) if needs_structure else None
     try:
         chains = _chain_choices(path)
     except (OSError, ValueError) as exc:
         st.error(f"Could not read the connected structure. {exc}")
         return params, selections, False
-    ready = bool(path) or task == "unconditional"
+    ready = bool(path) or not needs_structure
     if task == "existing_structure":
         options["operation"] = _pills("Operation", list(inputs.OPERATIONS), options.get("operation", "diversify"),
                                      key=key + "-operation", labels=inputs.OPERATIONS)
     if not ready:
         st.info("Load a structure in the connected Target Structure step.")
-    if task == "custom_conditions" or values["input_mode"] != "guided":
+    if task == inputs.CYCLIC_TASK:
+        values["input_mode"] = "annotated_cif"
+        values["input_files"] = values["condition_spec"] = ""
+        if path:
+            try:
+                ring, receptors = inputs.cyclic_complex_chains(path)
+                values["target_chains"] = receptors
+                st.caption(f"Receptor chains {', '.join(receptors)} · cyclic chain {ring}")
+            except (OSError, ValueError) as exc:
+                st.error(str(exc))
+                ready = False
+    elif task == "custom_conditions" or values["input_mode"] != "guided":
         modes = ("condition_spec", "annotated_cif") if task == "custom_conditions" else ("guided", "annotated_cif", "condition_spec")
         values["input_mode"] = render_input_method(values["input_mode"], modes, key=f"{key}-mode-{task}")
         if values["input_mode"] == "condition_spec":
             values["condition_spec"] = render_condition_spec(
                 values["condition_spec"] or EXAMPLE_SPEC, key=key + "-condition-spec",
             )
+    if task == "rna_design":
+        options["rna_secondary_structure"] = st.text_area("Secondary Structure (Dot-Bracket)",
+            value=options.get("rna_secondary_structure", ""), placeholder="(((....)))", key=key + "-rna-structure")
+        ready = bool(options["rna_secondary_structure"].strip()) and ready
     saved_chains = selections.get("target_chains") or target.get("target_chains", "")
     if isinstance(saved_chains, str):
         saved_chains = re.findall(r"[^,;\s]+", saved_chains)
@@ -569,9 +605,10 @@ def render_connected_design(params, target, selections, *, key, owner_id, projec
         render_input_structure(path.read_text(errors="replace"), key=structure_key + "-preview", height=340)
     if task in ("protein_binder", "nanobody", "antibody", "tcr", "dna_binder"):
         ready = bool(values["target_chains"]) and ready
-    values["num_designs"] = render_sample_count(values["num_designs"], key=key + "-count",
-                                               folding=False, maximum=inputs.DESIGN_COUNT_MAX)
-    if task == "protein_binder":
+    values["num_designs"] = 1 if task == "score_structures" else render_sample_count(
+        values["num_designs"], key=key + "-count", folding=False, maximum=inputs.DESIGN_COUNT_MAX,
+    )
+    if task == "protein_binder" and not cuda:
         for field, title in (("avoid_structures", "Structures to Avoid"), ("also_bind_structures", "Structures to Also Bind")):
             if any(readable_input_path(value) is None for value in values[field]):
                 st.caption(f"One or more saved entries under {title} are unavailable on this workstation.")
@@ -585,14 +622,18 @@ def render_connected_design(params, target, selections, *, key, owner_id, projec
         if len(values["avoid_structures"]) + len(values["also_bind_structures"]) > 6:
             st.error("Use at most six structures across both specificity lists.")
             ready = False
-    else:
+    elif not cuda:
         values.update(avoid_structures=[], also_bind_structures=[])
     with st.expander("Advanced settings"):
         _optional(task, options, values, path, chains, False, condition_spec=values["input_mode"] == "condition_spec",
-                  key=key, rerun_scope="fragment")
-    _compute_settings(values, key=key)
+                  cuda=cuda, key=key, rerun_scope="fragment", generation_only=generation_only)
+    if cuda:
+        _cuda_refold_settings(options, generation_only=generation_only, key=key)
+    _compute_settings(values, key=key, cuda=cuda)
     try:
         inputs.validate_options({**values, "options": options})
+        if cuda:
+            inputs.validate_cuda_option_support(options, refold=not generation_only)
     except ValueError as exc:
         st.error(str(exc))
         ready = False
@@ -604,6 +645,22 @@ def render_connected_design(params, target, selections, *, key, owner_id, projec
     if selected := values.pop("target_chains"):
         local["target_chains"] = ",".join(selected)
     return values, local, ready
+
+
+def render_connected_folding(params, *, key, cuda):
+    """Render the folding tile's settings for an input supplied by the graph."""
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sample_count
+
+    values = {**params, "target_structure": "", "protein_sequences": ""}
+    sampling = dict(values["sampling_options"])
+    values["num_designs"] = render_sample_count(
+        values["num_designs"], key=key + "-count", folding=True, maximum=inputs.DESIGN_COUNT_MAX,
+    )
+    with st.expander("Advanced settings"):
+        _optional("existing_structure", sampling, values, None, [], True, cuda=cuda, key=key)
+    _compute_settings(values, key=key, folding=True, cuda=cuda)
+    values["sampling_options"] = inputs.folding_sampling_overrides(sampling, cuda=cuda)
+    return values
 
 
 def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False,cuda=False,generation_only=False):
@@ -705,7 +762,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
             upload=st.file_uploader('Condition File',type=['yaml','yml','json'],key='rfd4-custom-yaml')
             p['condition_spec']=render_condition_spec(upload.getvalue().decode() if upload else EXAMPLE_SPEC)
     ready = _structure_task_settings(task, o, p, path, chains, sequence_input=sequence_input) and ready
-    from mn_molecular_design_studio.rfd4_settings_ui import render_folding_recycles, render_sample_count
+    from mn_molecular_design_studio.rfd4_settings_ui import render_sample_count
 
     p['num_designs'] = 1 if task == 'score_structures' else render_sample_count(
         1 if folding else inputs.DESIGN_COUNT_DEFAULT, key='rfd4-count', folding=folding, maximum=inputs.DESIGN_COUNT_MAX,
@@ -718,9 +775,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     elif not preview_task:
         with st.expander('Advanced settings'):_optional(task,o,p,path,chains,folding,cuda=cuda)
     if cuda and not folding:
-        o['refold'] = not generation_only
-        if not generation_only:
-            o['folding_recycles'] = render_folding_recycles(key='rfd4-cuda-recycles', cuda=True)
+        _cuda_refold_settings(o, generation_only=generation_only, key="rfd4")
     if folding:o.update(refold=False,filter_conditions=False)
     prioritize = _compute_settings(p, folding=folding, cuda=cuda, standalone=True)
     campaign_ready = True

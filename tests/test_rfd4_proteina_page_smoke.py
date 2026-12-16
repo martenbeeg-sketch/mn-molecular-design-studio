@@ -13,7 +13,7 @@ TARGET = REPO / "mn_molecular_design_studio/assets/proteina_complexa/PD-L1.pdb"
 CRAMBIN = REPO / "mn_molecular_design_studio/assets/inverse_folding/1CRN.pdb"
 
 
-def page(*, folding=False, target=False):
+def page(*, folding=False, target=False, cuda=False, generation_only=False):
     source = f'''from pathlib import Path
 import streamlit as st
 from mn_molecular_design_studio import rfd4_proteina_ui as ui
@@ -22,7 +22,8 @@ ui.user_input_root=lambda owner:Path('/tmp/rfd4-proteina-page-smoke')/owner
     if target:
         source += f"st.session_state['rfd4-target-fetched-target']={str(TARGET)!r}\n"
     source += f'''ui.render_setup({{}},owner_id='page-smoke-user',
-    project_selector=lambda _: 'project-smoke',submit=lambda *args:None,folding={folding!r})
+    project_selector=lambda _: 'project-smoke',submit=lambda *args:None,folding={folding!r},
+    cuda={cuda!r},generation_only={generation_only!r})
 '''
     return AppTest.from_string(source).run()
 
@@ -284,8 +285,8 @@ st.session_state["values"] = render_node_form(
             assert not app.button(key="tool-apply").disabled
 
 
-def test_connected_rfd4_shares_tile_defaults_and_passes_native_edits():
-    app = AppTest.from_string(f"""
+def connected_rfd4_page(kind):
+    return AppTest.from_string(f"""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
 from mn_molecular_design_studio.pipeline_graph import clean_graph
@@ -296,7 +297,7 @@ from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline 
 st.session_state["_molecular_database_user"] = {{"id": "qa", "role": "admin"}}
 if "draft" not in st.session_state:
     draft, source = add_block(blank_program(), "target")
-    draft, design = add_block(draft, "rfd4_full", source=source)
+    draft, design = add_block(draft, {kind!r}, source=source)
     draft, _ = add_block(draft, "results", source=design)
     draft["nodes"][0]["data"]["params"]["target_pdb"] = {str(CRAMBIN)!r}
     st.session_state["draft"] = draft
@@ -310,26 +311,46 @@ if action == "apply":
     draft = clean_graph(draft)
     st.session_state["draft"] = draft
     data = draft["nodes"][1]["data"]
-    source = apply_step_interface(draft["nodes"][0]["data"]["params"], data["interface_overrides"],
+    source = apply_step_interface(draft["nodes"][0]["data"]["params"], data.get("interface_overrides"),
                                   data["kind"], data["params"])
     st.session_state["request"] = node_request(data["kind"], data["params"], {{"target": source}}, label)
 """).run()
+
+
+@pytest.mark.parametrize("kind", ["rfd4_full", "rfd4", "rfd4_engine", "rfd4_cuda", "rfd4_engine_cuda"])
+def test_connected_rfd4_shares_tile_defaults_and_passes_native_edits(kind):
+    app = connected_rfd4_page(kind)
     assert not app.exception
-    standalone = page(target=True)
+    cuda = kind.endswith("_cuda")
+    generation_only = kind in {"rfd4_engine", "rfd4_engine_cuda"}
+    standalone = page(target=True, cuda=cuda, generation_only=generation_only)
     assert not standalone.exception
-    for label in ("Designs per input", "Minimum Binder Length", "Maximum Binder Length", "Sampling steps",
-                  "Random seed", "Folding Recycles", "RFD4 GPU Batch Size", "CPU Cores"):
+    numbers = ["Designs per input", "Minimum Binder Length", "Maximum Binder Length", "Sampling steps",
+               "Random seed", "CPU Cores"]
+    checks = ["Deterministic Sampling", "Repack Target Side Chains"]
+    if not cuda:
+        numbers.append("RFD4 GPU Batch Size")
+        checks.append("Compile Model")
+    if kind == "rfd4_full":
+        numbers.append("Folding Recycles")
+        checks.append("Check Designs by Refolding")
+    elif kind == "rfd4_cuda":
+        numbers.append("OpenFold3 Recycles")
+    for label in numbers:
         assert next(w.value for w in app.number_input if w.label == label) == next(
             w.value for w in standalone.number_input if w.label == label
         )
-    for label in ("Deterministic Sampling", "Repack Target Side Chains", "Check Designs by Refolding", "Compile Model"):
+    for label in checks:
         assert next(w.value for w in app.checkbox if w.label == label) == next(
             w.value for w in standalone.checkbox if w.label == label
         )
     assert next(w.value for w in app.multiselect if w.label == "Target Chains") == ["A"]
     next(w for w in app.text_input if w.label == "Chosen Residues").set_value("A2")
     next(w for w in app.checkbox if w.label == "Repack Target Side Chains").uncheck()
-    next(w for w in app.checkbox if w.label == "Check Designs by Refolding").uncheck()
+    if kind == "rfd4_full":
+        next(w for w in app.checkbox if w.label == "Check Designs by Refolding").uncheck()
+    if kind == "rfd4_cuda":
+        next(w for w in app.number_input if w.label == "OpenFold3 Recycles").set_value(7)
     next(w for w in app.number_input if w.label == "CPU Cores").set_value(12)
     app.button(key="tool-apply").click().run()
     assert not app.exception
@@ -340,8 +361,39 @@ if action == "apply":
     assert request["seed"] is None
     assert request["cpu_cores"] == 12
     assert request["options"]["repack_target"] is False
-    assert request["options"]["refold"] is False
+    assert request["options"]["refold"] is (kind == "rfd4_cuda")
+    if kind == "rfd4_cuda":
+        assert request["options"]["folding_recycles"] == 7
+    if cuda:
+        assert all(field not in request for field in ("batch_size", "compile_model", "avoid_structures"))
     assert app.session_state["draft"]["nodes"][1]["data"]["params"]["target_structure"] == ""
+
+
+@pytest.mark.parametrize("kind", ["rfd4_fold", "rfd4_fold_cuda"])
+def test_connected_rfd4_folding_shares_tile_defaults_and_sampling(kind):
+    cuda = kind.endswith("_cuda")
+    app = connected_rfd4_page(kind)
+    standalone = page(folding=True, cuda=cuda)
+    assert not app.exception and not standalone.exception
+    labels = ["Predictions per input", "Sampling steps", "Random seed", "CPU Cores"]
+    if not cuda:
+        labels.append("RFD4 GPU Batch Size")
+    for label in labels:
+        assert next(w.value for w in app.number_input if w.label == label) == next(
+            w.value for w in standalone.number_input if w.label == label
+        )
+    assert any(widget.label == "Save Trajectory" for widget in app.checkbox) == (not cuda)
+    assert not app.text_area
+    next(w for w in app.checkbox if w.label == "Deterministic Sampling").check()
+    next(w for w in app.number_input if w.label == "Sampling steps").set_value(90)
+    app.button(key="tool-apply").click().run()
+    assert not app.exception
+    request = app.session_state["request"]["parameters"]
+    assert request["target_structure"] == str(CRAMBIN)
+    assert request["protein_sequences"] == ""
+    assert request["seed"] is None
+    assert request["nsteps"] == 90
+    assert request["options"] == {"deterministic": True}
 
 
 def test_load_example_button_populates_page_inputs(tmp_path):

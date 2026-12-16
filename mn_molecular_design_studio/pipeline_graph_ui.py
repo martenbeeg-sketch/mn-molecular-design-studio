@@ -497,10 +497,11 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
         params.update(values)
         return {node_id: values}
     if selected["data"]["kind"] == "target":
+        from mn_molecular_design_studio.pipeline_graph import RFD4_ORIGINAL_DESIGN_NODES
         from mn_molecular_design_studio.rfd4_proteina_input import CYCLIC_TASK
 
         successors = {edge["target"] for edge in (graph or {}).get("edges", []) if edge["source"] == node_id}
-        if any(node["id"] in successors and node["data"]["kind"] == "rfd4"
+        if any(node["id"] in successors and node["data"]["kind"] in RFD4_ORIGINAL_DESIGN_NODES
                and node["data"]["params"].get("task") == CYCLIC_TASK for node in (graph or {}).get("nodes", [])):
             from mn_molecular_design_studio import rfd4_proteina_input as inputs
 

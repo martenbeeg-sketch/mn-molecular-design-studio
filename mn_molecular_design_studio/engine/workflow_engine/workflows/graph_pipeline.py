@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from mn_molecular_design_studio.pipeline_graph import (
-    NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, fingerprint,
+    NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES, fingerprint,
     rfd4_node_options, scope_root, validate_graph,
 )
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, read_json, update_status, utc_now, write_json
@@ -624,7 +624,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     if kind in RFD4_DESIGN_NODES or kind in RFD4_FOLDING_NODES:
         from mn_molecular_design_studio import design_validation
         target=source.get("target") or {}
-        p["target_structure"]=p.get("target_structure") or target.get("target_pdb") or None
+        p["target_structure"]=target.get("target_pdb") or p.get("target_structure") or None
         p["job_name"]=name
         if kind in RFD4_FOLDING_NODES:
             from mn_molecular_design_studio.rfd4_proteina_input import folding_sampling_overrides
@@ -632,11 +632,14 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             sampling = folding_sampling_overrides(p.pop("sampling_options", {}), cuda=kind == "rfd4_fold_cuda")
             if sampling:
                 p["options"] = sampling
+            if target.get("target_pdb"):
+                p["protein_sequences"] = ""
             if source.get("molecule_task"):
                 task=source["molecule_task"]
                 if any(task.get(k) for k in ("dna_sequences","rna_sequences","ligand_smiles","ligand_ccd_codes")):
                     raise ValueError("The RFD4 protein folding node accepts protein sequences; use the design tool for RNA or molecule-conditioned tasks.")
                 p["protein_sequences"]=":".join(str(task.get(k) or "").strip() for k in ("target_protein_sequences","partner_protein_sequences") if task.get(k))
+                p["target_structure"] = None
             if source.get("candidates_jsonl"):
                 rows=_absolute_candidates(source)
                 p["input_files"]=[str(design_validation.candidate_description(_path(source["run_dir"]),row)["structure_path"]) for row in rows]
@@ -648,21 +651,20 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                     p.setdefault("options", {})["source_candidates"] = dict(zip(
                         (Path(path).name for path in p["input_files"]), parents, strict=True))
                 p["target_structure"]=None
+                p["protein_sequences"] = ""
         else:
             p["options"] = rfd4_node_options(kind, p.pop("options_json", "{}"))
             p["input_files"]=[x.strip() for x in str(p.get("input_files") or "").splitlines() if x.strip()]
             chains=target.get("target_chains") or []
             p["target_chains"]=[x for x in re.split(r"[,;\s]+",chains) if x] if isinstance(chains,str) else chains
             p["hotspots"]=target.get("hotspots","")
-            if kind == "rfd4_full":
-                if p["task"] == "unconditional":
-                    p.update(target_structure=None, target_chains=[], hotspots="")
-                elif target.get("target_pdb"):
-                    p["target_structure"] = target["target_pdb"]
-                if p["input_mode"] == "annotated_cif" and not p["input_files"] and p["target_structure"]:
-                    p["input_files"] = [p["target_structure"]]
-                if p["task"] != "protein_binder":
-                    p.update(avoid_structures=[], also_bind_structures=[])
+            if p["task"] in {"unconditional", "rna_design"}:
+                p.update(target_structure=None, target_chains=[], hotspots="")
+            if (p["task"] != "cyclic_peptide_binder" and (p["input_mode"] == "annotated_cif" or p["task"] == "score_structures")
+                    and not p["input_files"] and target.get("target_pdb")):
+                p["input_files"] = [target["target_pdb"]]
+            if kind in RFD4_ORIGINAL_DESIGN_NODES and p["task"] != "protein_binder":
+                p.update(avoid_structures=[], also_bind_structures=[])
             if p.get("task") in {"antibody", "tcr"} and p.get("input_mode") == "guided":
                 design_chains = p["options"].get("design_chains") or []
                 if not design_chains or not p["options"].get("cdr_residues"):
@@ -988,7 +990,7 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
     request["resources"] = {**request.get("resources", {}), "gpu_device": "none" if cpu_analysis or workflow in {"design.kejia_idr", "design.peptide_trap"} else gpu_device}
     if not uses_parallel_cpu(workflow):
         request["resources"].setdefault("cpu_cores", 4)
-    if node.get("data", {}).get("kind") == "rfd4_full":
+    if node.get("data", {}).get("kind") in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES:
         request["resources"]["cpu_cores"] = request["parameters"].get("cpu_cores", 8)
     if tile:
         if request["parameters"].get("cpu_cores") is not None:

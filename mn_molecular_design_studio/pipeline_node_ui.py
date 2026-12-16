@@ -1615,8 +1615,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif coldspot_support == "unsupported":
             st.caption("Coldspots are unavailable for this step.")
         label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
-        rfd4_target = _target_connection(graph, node["id"]) if kind == "rfd4_full" else None
+        rfd4_target = _target_connection(graph, node["id"]) if kind in RFD4_DESIGN_NODES else None
         native_rfd4_form = rfd4_target is not None and rfd4_target.get("target_input") != "idr"
+        connected_rfd4_folding = kind in RFD4_FOLDING_NODES and any(
+            edge["target"] == node["id"] for edge in graph["edges"]
+        )
         if native_rfd4_form:
             annotations, interface_ready, interface_viewer = None, True, True
         else:
@@ -1635,7 +1638,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             "rfd3", "pxdesign_pipeline", "genie3_pipeline", "protpardelle_pipeline",
         }:
             target = _target_connection(graph, node["id"]) or {}
-            override = values.get("target_structure") or values.get("target_pdb")
+            override = None if connected_rfd4_folding else values.get("target_structure") or values.get("target_pdb")
             if override:
                 target = {**target, "target_pdb": override}
             if not interface_viewer and values.get("task") not in {"unconditional", "symmetry"}:
@@ -1649,9 +1652,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             _render_connection_card(node, graph)
             allowed = next(field["options"] for field in spec["fields"] if field["name"] == "task")
             values, annotations, ready = render_connected_design(
-                values, rfd4_target, node["data"].get("interface_overrides"), key=key + "-rfd4",
+                values, rfd4_target, node["data"].get("interface_overrides"), kind=kind, key=key + "-rfd4",
                 owner_id=owner_id, project_id=project_id, allowed_tasks=allowed,
             )
+        elif connected_rfd4_folding:
+            from mn_molecular_design_studio.rfd4_proteina_ui import render_connected_folding
+
+            _render_connection_card(node, graph)
+            values = render_connected_folding(values, key=key + "-rfd4", cuda=kind == "rfd4_fold_cuda")
         elif kind in TILES:
             tile = TILES[kind]
             if tile.design_modes:
