@@ -697,7 +697,7 @@ if action == "apply":
     app.session_state["step"] = "md_analysis"
     app.run()
     assert not app.exception
-    assert app.text_input(key="md_analysis-ligand_selection").value == "resname LIG"
+    assert app.text_input(key="md_analysis-ligand_selection").value == ""
     assert any(expander.label == "Optional settings" for expander in app.expander)
     app.text_input(key="md_analysis-end_ns").set_value("-1").run()
     assert app.button(key="md_analysis-apply").disabled

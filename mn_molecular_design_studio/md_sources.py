@@ -360,6 +360,8 @@ def _native_source_options(source_root: Path, job: dict[str, Any]) -> list[dict[
         "target_pdb_id": metadata.get("pdb_id") or result.get("pdb_id"),
         "source_pose_id": metadata.get("source_pose_id") or metadata.get("selected_ligand_key"),
         "source_tool": metadata.get("tool") or job.get("tool"),
+        "ligand_resname": (metadata.get("ligand_resname") or metadata.get("selected_ligand_resname")
+                           or result.get("ligand_resname") or result.get("selected_ligand_resname")),
     }
     output = []
     for trajectory in trajectories:

@@ -245,7 +245,7 @@ def test_openmm_mmgbsa_reports_ace_once_and_preserves_polar_energy():
 
 @pytest.mark.parametrize("field,value", [("stride", 1.5), ("stride", True), ("start_ns", float("nan")),
     ("end_ns", "0"), ("end_ns", "invalid"), ("cpu_cores", -1), ("dcd_frame_interval_ps", "10"),
-    ("ligand_selection", "")])
+    ("protein_selection", "")])
 def test_md_pipeline_rejects_invalid_analysis_configuration(field, value):
     graph = pipeline_graph.new_graph("md_analysis")
     graph["nodes"][1]["data"]["params"][field] = value
@@ -259,12 +259,18 @@ def test_md_node_request_preserves_exact_lineage_without_joining_segments():
     params.update(end_ns="25", dcd_frame_interval_ps="10", dcd_first_time_ps="1000")
     source = {"md_source": {"source_run_dir": "/runs/ligand-md/source", "topology_path": "/runs/ligand-md/source/system.pdb",
         "trajectory_path": "/runs/ligand-md/source/trajectory.dcd",
-        "source_segments": [{"study_id": "study-a", "run_id": "segment-2", "previous_duration_ns": 1., "segment_duration_ns": 99.}]}}
+        "source_segments": [{"study_id": "study-a", "run_id": "segment-2", "previous_duration_ns": 1., "segment_duration_ns": 99.}]},
+        "source_metadata": {"ligand_resname": "DRG"}}
     request = runner.node_request("md_analysis", params, source, "test")
     assert request["workflow"] == "ligand.md.analysis"
     assert request["parameters"]["end_ns"] == 25.
     assert request["parameters"]["source_segments"] == source["md_source"]["source_segments"]
     assert request["parameters"]["dcd_first_time_ps"] == 1000.
+    assert request["parameters"]["ligand_selection"] == ""
+    assert request["parameters"]["ligand_resname_hint"] == "DRG"
+    override = runner.node_request("md_analysis", {**params, "ligand_selection": "resname XYZ"}, source, "test")
+    assert override["parameters"]["ligand_selection"] == "resname XYZ"
+    assert "ligand_resname_hint" not in override["parameters"]
     with pytest.raises(ValueError, match="Saved MD run"):
         runner.node_request("md_analysis", params, {}, "test")
 
@@ -288,7 +294,7 @@ def md_source(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "list_users", lambda: [{"id": "owner", "role": "user"}, {"id": "other", "role": "user"}])
     monkeypatch.setattr(auth, "require_job_access", lambda user, record: None if user["id"] == "owner" else (_ for _ in ()).throw(PermissionError("not accessible")))
     monkeypatch.setattr(md_sources, "discover_source_options", lambda row: [{"option_id": "segment-2", "label": "Ligand A · replica 2",
-        "trajectory_path": trajectory, "topology_paths": [topology], "study": {"study_id": "study-a"},
+        "trajectory_path": trajectory, "topology_paths": [topology], "study": {"study_id": "study-a", "ligand_resname": "DRG"},
         "segment": {"run_id": "production-2", "replica_index": 2, "segment_duration_ns": 99.}}])
     return {"source_run_dir": str(source), "option_id": "segment-2", "topology_relative_path": "system.pdb"}, access
 
@@ -298,6 +304,7 @@ def test_pipeline_source_requires_access_exact_topology_and_project(md_source, t
     original = (Path(params["source_run_dir"]) / "trajectory.xtc").read_bytes()
     output = md_pipeline.source_output(params, owner_id="owner", project_id="project")
     assert output["md_source"]["source_segments"][0]["run_id"] == "production-2"
+    assert output["source_metadata"]["ligand_resname"] == "DRG"
     assert output["md_source"]["expected_source_sha256"]["trajectory"] == hashlib.sha256(original).hexdigest()
     assert runner._cache_valid(output)
     assert (Path(params["source_run_dir"]) / "trajectory.xtc").read_bytes() == original
@@ -313,6 +320,39 @@ def test_pipeline_source_requires_access_exact_topology_and_project(md_source, t
         md_pipeline.source_output({**params, "topology_relative_path": str(other)}, owner_id="owner", project_id="project")
     (Path(params["source_run_dir"]) / "trajectory.xtc").write_bytes(b"changed")
     assert not runner._cache_valid(output)
+
+
+def test_md_analysis_form_uses_connected_topology_for_custom_selection(md_source):
+    params, _ = md_source
+    topology = Path(params["source_run_dir"]) / params["topology_relative_path"]
+    topology.write_text(
+        "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "HETATM    2  C1  DRG B   1       3.000   0.000   0.000  1.00  0.00           C\n"
+        "HETATM    3  O1  DRG B   1       4.000   0.000   0.000  1.00  0.00           O\nEND\n"
+    )
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+graph = new_graph("md_analysis")
+graph["nodes"][0]["data"]["params"].update({params!r})
+st.session_state["values"] = render_node_form(
+    graph["nodes"][1], graph, key="test", render_input=None, owner_id="owner", project_id="project"
+)[0]
+""").run()
+    assert not app.exception
+    assert any("Ligand candidates in this topology · DRG" in caption.value for caption in app.caption)
+    assert app.text_input(key="test-ligand_selection").value == ""
+    app.text_input(key="test-ligand_selection").set_value("resname UNK").run()
+    assert app.button(key="test-apply").disabled
+    assert any("Residue UNK is absent" in error.value for error in app.error)
+    app.text_input(key="test-ligand_selection").set_value("resname DRG").run()
+    assert not app.button(key="test-apply").disabled
+    assert app.session_state["values"]["ligand_selection"] == "resname DRG"
+    app.text_input(key="test-ligand_selection").set_value("none").run()
+    assert not app.button(key="test-apply").disabled
+    assert app.checkbox(key="test-run_plip").disabled
 
 
 def _analysis_child(tmp_path, *, success=True):

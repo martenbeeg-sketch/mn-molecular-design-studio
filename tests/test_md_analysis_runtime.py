@@ -166,6 +166,33 @@ def test_streaming_analysis_writes_unit_labeled_outputs_and_exact_source_identit
     assert contact["residue"] == "A:10:ALA"
     assert float(contact["contact_occupancy_fraction"]) == pytest.approx(1.0)
     assert (output_dir / "representative_frame.pdb").is_file()
+    detected = analyze({**config, "output_dir": str(tmp_path / "automatic"),
+                        "ligand_selection": "", "ligand_resname_hint": "LIG"})
+    assert detected["selection"]["ligand"] == "resname LIG"
+    assert detected["selection"]["ligand_residue_names"] == ["LIG"]
+    assert detected["metrics"] == summary["metrics"]
+
+    protein = trajectory.atom_slice(range(4))
+    protein_pdb, protein_xtc = tmp_path / "protein.pdb", tmp_path / "protein.xtc"
+    protein[0].save_pdb(str(protein_pdb))
+    protein.save_xtc(str(protein_xtc))
+    automatic_only = analyze({**config, "topology_path": str(protein_pdb), "trajectory_path": str(protein_xtc),
+                              "output_dir": str(tmp_path / "without-ligand"), "ligand_selection": ""})
+    assert automatic_only["ligand_present"] is False
+    assert automatic_only["selection"]["ligand_residue_names"] == []
+    assert automatic_only["selected_frame_count"] == 3
+    assert "ligand_rmsd_mean_angstrom" not in automatic_only["metrics"]
+    with (tmp_path / "without-ligand" / "timeseries.csv").open() as handle:
+        assert next(csv.DictReader(handle)).keys() == {
+            "frame_index_after_stride", "time_ns", "protein_aligned_backbone_rmsd_angstrom", "protein_rg_angstrom",
+        }
+    assert automatic_only["artifacts"]["residue_contacts_csv"] is None
+    assert not (tmp_path / "without-ligand" / "ligand_interactions.json").exists()
+    explicit_only = analyze({**config, "output_dir": str(tmp_path / "protein-only"), "ligand_selection": "none"})
+    assert explicit_only["ligand_present"] is False
+    assert explicit_only["metrics"] == automatic_only["metrics"]
+    with pytest.raises(ValueError, match="Ligand selection matched no atoms"):
+        analyze({**config, "output_dir": str(tmp_path / "bad-selection"), "ligand_selection": "resname UNK"})
     with pytest.raises(ValueError, match="changed after the pipeline selected"):
         analyze({"topology_path": str(topology_path), "trajectory_path": str(trajectory_path),
             "output_dir": str(tmp_path / "changed-source"), "ligand_selection": "resname LIG",

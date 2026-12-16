@@ -369,7 +369,9 @@ def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, 
         if plot == "Radius of gyration" and (semantics := summary.get("radius_of_gyration_semantics")):
             st.caption(semantics)
         y_title, columns = _TIME_PLOTS[plot]
-        st.line_chart(dynamics[plot], x="Time (ns)", y=list(columns), y_label=y_title)
+        samples = dynamics[plot]
+        measured = [label for label in columns if any(row[label] is not None for row in samples)]
+        st.line_chart(samples, x="Time (ns)", y=measured, y_label=y_title)
         return
     if plot in rmsf:
         if semantics := summary.get("rmsf_semantics"):

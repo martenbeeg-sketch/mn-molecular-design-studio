@@ -1707,9 +1707,21 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             ready = _render_filter_options(values, spec, graph, node["id"], observed_candidates, key=key)
         elif kind == "md_analysis":
             from mn_molecular_design_studio.md_analysis_ui import render_md_analysis_options
+            from mn_molecular_design_studio.md_pipeline import recorded_ligand_resname, resolve_source
 
             _render_connection_card(node, graph)
-            values, analysis = render_md_analysis_options(values, key=key)
+            parents, _ = _connected_inputs(graph, node["id"])
+            source = next((parent["data"]["params"] for parent in parents if parent["data"]["kind"] == "md_source"), {})
+            ligand_hint = ""
+            topology = None
+            if project_id and all(source.get(key) for key in ("source_run_dir", "option_id", "topology_relative_path")):
+                try:
+                    _, topology, _, _, option = resolve_source(source, owner_id=owner_id, project_id=project_id)
+                except (OSError, ValueError, RuntimeError):
+                    st.caption("The recorded ligand name is unavailable. The analysis will check the connected topology.")
+                else:
+                    ligand_hint = recorded_ligand_resname(option.get("study"))
+            values, analysis = render_md_analysis_options(values, key=key, ligand_hint=ligand_hint, topology_path=topology)
             ready = analysis is not None
         elif kind == "shared_filter":
             _render_connection_card(node, graph)

@@ -22,7 +22,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths impor
 from mn_molecular_design_studio.engine.workflow_engine.core.scheduler import CPU_THREAD_ENV_VARS
 from mn_molecular_design_studio.engine.workflow_engine.runtime import runs_root
 from mn_molecular_design_studio import md_residue_numbering
-from mn_molecular_design_studio.md_pipeline import md_analysis_cpu_cores, parse_ligand_formal_charges
+from mn_molecular_design_studio.md_pipeline import md_analysis_cpu_cores, parse_ligand_formal_charges, recorded_ligand_resname
 
 
 _RUNTIME_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "md_analysis.py"
@@ -137,7 +137,7 @@ def run_md_analysis(
     source_run_dir: str | Path,
     topology_path: str | Path,
     trajectory_path: str | Path,
-    ligand_selection: str,
+    ligand_selection: str = "",
     protein_selection: str = "protein",
     stride: int = 1,
     start_ns: float = 0.0,
@@ -153,6 +153,7 @@ def run_md_analysis(
     ligand_formal_charges: dict[str, int] | None = None,
     run_plip: bool = False,
     run_pandamap: bool = False,
+    ligand_resname_hint: str = "",
 ) -> Path:
     """Run streamed trajectory dynamics and classified ligand interactions.
 
@@ -163,8 +164,6 @@ def run_md_analysis(
     """
     ligand_selection = str(ligand_selection or "").strip()
     protein_selection = str(protein_selection or "protein").strip()
-    if not ligand_selection:
-        raise ValueError("Enter an MDTraj atom selection for the ligand.")
     if not protein_selection:
         raise ValueError("Enter an MDTraj atom selection for the protein.")
     if type(stride) is not int or stride < 1:
@@ -269,6 +268,7 @@ def run_md_analysis(
         write_json(input_root / "residue_mapping.json", residue_mapping)
     source_study = _source_study(source, source_segments or [], source_ref)
     source_smiles = (source_study or {}).get("ligand_smiles") or (source_study or {}).get("identity_smiles") or ""
+    recorded_resname = recorded_ligand_resname(source_study)
     metadata_path = job.run_dir / "metadata.json"
     metadata = read_json(metadata_path)
     allocation = (metadata.get("resource_allocation") or {}).get("cpu_cores")
@@ -277,6 +277,7 @@ def run_md_analysis(
     config = {
         **params,
         "cpu_cores": worker_budget,
+        "ligand_resname_hint": recorded_ligand_resname({"ligand_resname": ligand_resname_hint}) or recorded_resname,
         "source_ligand_smiles": source_smiles,
         "residue_mapping": residue_mapping,
         "topology_path": f"/source/{topology_rel}",
@@ -333,11 +334,13 @@ def run_md_analysis(
     summary["success"] = success
     if success and residue_mapping:
         summary.setdefault("artifacts", {})["residue_mapping_json"] = "artifacts/input/residue_mapping.json"
-    if success:
-        depiction_smiles = source_smiles or saved_ligand_depiction_smiles(source, artifact_root / "selected_ligand.pdb")
+    if success and summary.get("ligand_present") is not False:
+        selected_resnames = summary.get("selection", {}).get("ligand_residue_names", [])
+        depiction_smiles = source_smiles if recorded_resname and selected_resnames == [recorded_resname] else ""
+        depiction_smiles = depiction_smiles or saved_ligand_depiction_smiles(source, artifact_root / "selected_ligand.pdb")
         if depiction_smiles:
             summary["ligand_smiles"] = depiction_smiles
-    if success and methods:
+    if success and methods and summary.get("ligand_present") is not False:
         from mn_molecular_design_studio.md_trajectory_interactions import run_methods
 
         summary["additional_interaction_methods"] = run_methods(job.run_dir, summary, methods, cpu_cores=worker_budget)
@@ -363,9 +366,9 @@ def run_md_analysis(
     expected_outputs = {
         "analysis_summary": "artifacts/md_analysis/summary.json",
         "timeseries": "artifacts/md_analysis/timeseries.csv",
-        "residue_contacts": "artifacts/md_analysis/residue_contacts.csv",
     }
-    for name, filename in (("ligand_interactions", "ligand_interactions.json"), ("ligand_atom_pairs", "ligand_atom_pairs.csv"),
+    for name, filename in (("residue_contacts", "residue_contacts.csv"),
+                           ("ligand_interactions", "ligand_interactions.json"), ("ligand_atom_pairs", "ligand_atom_pairs.csv"),
                            ("selected_ligand", "selected_ligand.pdb")):
         if (artifact_root / filename).is_file():
             expected_outputs[name] = "artifacts/md_analysis/" + filename

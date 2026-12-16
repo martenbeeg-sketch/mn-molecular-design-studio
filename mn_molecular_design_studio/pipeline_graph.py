@@ -226,7 +226,7 @@ NODE_CATALOG = {
         field("option_id", "Recorded production segment", "", kind="text", section="basic"),
         field("topology_relative_path", "Matching topology", "", kind="text", section="basic")]),
     "md_analysis": _spec("md_analysis", "MD Analysis", "Analysis", "Run streamed protein-aligned RMSD, protein/ligand RMSF, radius of gyration and classified ligand interactions. Outputs remain attached to the exact source study, trajectory and sampling window.", accepts=["md_trajectory"], output="md_analysis", workflow="ligand.md.analysis", formats=(), fields=[
-        field("ligand_selection", "Ligand atom selection (MDTraj)", "resname LIG", kind="text", section="basic"),
+        field("ligand_selection", "Ligand atom selection (MDTraj)", "", kind="text", section="basic"),
         field("protein_selection", "Protein atom selection (MDTraj)", "protein", kind="text", section="basic"),
         field("stride", "Frame stride", 1, minimum=1, maximum=100000, section="basic"),
         field("start_ns", "Window start (ns)", 0., minimum=0., section="basic"),

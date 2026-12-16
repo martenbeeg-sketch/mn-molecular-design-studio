@@ -566,6 +566,16 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
     timeseries = _csv_rows(_artifact_text(run_root, time_path, text_loader=text_loader, description="MD analysis timeseries CSV"))
     if len(timeseries) == 20000:
         st.caption("The inline view reads at most 20,000 recorded rows. The complete numerical output remains in Results files.")
+
+    def load_plot_artifact(path, description):
+        return _artifact_text(run_root, path, text_loader=text_loader, description=description)
+
+    if summary.get("ligand_present") is False:
+        st.caption("Protein-only analysis. Ligand measurements and protein–ligand contacts were skipped.")
+        render_trajectory_plots(st, summary, {}, "", timeseries, [],
+                                load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)
+        return
+
     method = "native_ligand_interactions"
     available, reports = _trajectory_interaction_reports(st, summary, run_root, text_loader=text_loader)
     if len(available) > 1:
@@ -575,9 +585,6 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
                               key=key_prefix + "-trajectory-method")
     contacts_path = artifacts.get("residue_contacts_csv") or "artifacts/md_analysis/residue_contacts.csv"
     contacts = _csv_rows(_artifact_text(run_root, contacts_path, text_loader=text_loader, description="MD residue contact CSV"))
-
-    def load_plot_artifact(path, description):
-        return _artifact_text(run_root, path, text_loader=text_loader, description=description)
 
     render_trajectory_plots(st, summary, reports, method, timeseries, contacts,
                             load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)

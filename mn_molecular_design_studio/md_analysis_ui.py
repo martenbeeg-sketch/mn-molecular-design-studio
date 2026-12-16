@@ -233,16 +233,66 @@ def render_opengbsa_options(initial, *, key):
     return values, True
 
 
-def render_md_analysis_options(initial, *, key):
+@st.cache_data(max_entries=16, show_spinner=False)
+def _topology_residue_names(path, modified_ns, size):
+    from Bio.PDB.Polypeptide import is_aa
+    from openmm.app import AmberPrmtopFile, CharmmPsfFile, PDBFile, PDBxFile
+
+    suffix = Path(path).suffix.lower()
+    parsers = {".pdb": PDBFile, ".ent": PDBFile, ".cif": PDBxFile, ".mmcif": PDBxFile,
+               ".prmtop": AmberPrmtopFile, ".parm7": AmberPrmtopFile, ".psf": CharmmPsfFile}
+    if suffix == ".gro":
+        # GRO has no standalone bond topology in OpenMM. Use the fixed-width residue fields.
+        from itertools import groupby
+
+        with Path(path).open(encoding="utf-8") as handle:
+            next(handle)
+            atom_count = int(next(handle))
+            entries = [(key[5:].strip(), sum(1 for _ in atoms)) for key, atoms in
+                       groupby((next(handle) for _ in range(atom_count)), key=lambda row: row[:10])]
+    elif suffix in parsers:
+        topology = parsers[suffix](path).topology
+        entries = [(residue.name, sum(1 for _ in residue.atoms())) for residue in topology.residues()]
+    else:
+        return None
+    water = {"HOH", "WAT", "SOL", "H2O", "TIP3", "TIP3P", "SPC", "SPCE", "TIP4", "TIP4P", "TIP5P"}
+    all_names = {name for name, _ in entries if name}
+    candidates = {name for name, count in entries if count > 1 and name not in water
+                  and name not in {"ACE", "NME", "NHE"} and not is_aa(name)}
+    return all_names, sorted(candidates)
+
+
+def render_md_analysis_options(initial, *, key, ligand_hint="", topology_path=None):
     """Return editable MD settings and the validated workflow parameters."""
     from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
 
+    import re
+
+    topology_names, ligand_names = None, []
+    if topology_path is not None:
+        try:
+            info = Path(topology_path).stat()
+            names = _topology_residue_names(str(topology_path), info.st_mtime_ns, info.st_size)
+            if names is not None:
+                topology_names, ligand_names = names
+        except (ImportError, OSError, ValueError, RuntimeError, KeyError, StopIteration, IndexError):
+            pass  # The worker validates the exact selected topology and MDTraj query.
+    recorded = ligand_hint if topology_names is None or ligand_hint in topology_names else ""
+    choices = list(dict.fromkeys([recorded, *ligand_names])) if recorded else ligand_names
+    suggested = recorded or (choices[0] if len(choices) == 1 else "")
     selections = st.columns(2)
     ligand = selections[0].text_input(
-        "Ligand atom selection (MDTraj syntax)", value=initial.get("ligand_selection", "resname LIG"),
+        "Ligand atom selection (MDTraj syntax)", value=initial.get("ligand_selection", ""),
         key=key + "-ligand_selection",
-        help="Use the residue name or an MDTraj selection such as `resname LIG and not element H`.",
+        placeholder=f"Auto · resname {suggested}" if suggested else "Auto · detect from the topology",
+        help="Leave blank for automatic selection, enter an MDTraj selection to override it, or enter `none` for protein-only analysis.",
     ).strip()
+    if topology_names is not None and choices:
+        selections[0].caption("Ligand candidates in this topology · " + ", ".join(choices))
+    elif topology_names is not None:
+        selections[0].caption("The topology contains protein and no apparent ligand. Auto uses protein-only analysis when the worker confirms this.")
+    elif ligand_hint:
+        selections[0].caption(f"Recorded ligand residue · {ligand_hint}")
     protein = selections[1].text_input("Protein atom selection (MDTraj syntax)",
                                    value=initial.get("protein_selection", "protein"), key=key + "-protein_selection").strip()
     columns = st.columns(3)
@@ -262,12 +312,14 @@ def render_md_analysis_options(initial, *, key):
                              value=float(initial.get("contact_cutoff_angstrom", 4.5)), step=0.1, key=key + "-contact_cutoff_angstrom")
     with st.expander("Additional trajectory interaction methods"):
         st.caption("PLIP and PandaMap score the same selected frames using the dry protein–ligand complex.")
-        plip = st.checkbox("Run PLIP", value=initial.get("run_plip", False), key=key + "-run_plip")
-        pandamap = st.checkbox("Run PandaMap", value=initial.get("run_pandamap", False), key=key + "-run_pandamap")
+        protein_only = ligand.casefold() == "none"
+        plip = st.checkbox("Run PLIP", value=initial.get("run_plip", False), key=key + "-run_plip", disabled=protein_only)
+        pandamap = st.checkbox("Run PandaMap", value=initial.get("run_pandamap", False), key=key + "-run_pandamap", disabled=protein_only)
         charges = st.text_input(
             "Formal charges by topology atom name (optional JSON)",
             value=initial.get("ligand_formal_charges_json", ""), key=key + "-ligand_formal_charges_json",
             help='For known topology atom identities, enter e.g. {"N1": 1, "O2": -1}. Leave blank to use explicit topology charges.',
+            disabled=protein_only,
         )
     with st.expander("Optional settings"):
         columns = st.columns(2)
@@ -281,9 +333,13 @@ def render_md_analysis_options(initial, *, key):
                                       key=key + "-dcd_first_time_ps")
     settings = {"ligand_selection": ligand, "protein_selection": protein, "stride": stride,
                 "start_ns": start, "end_ns": end, "contact_cutoff_angstrom": cutoff, "pbc_mode": pbc,
-                "run_plip": plip, "run_pandamap": pandamap, "ligand_formal_charges_json": charges,
+                "run_plip": bool(plip and not protein_only), "run_pandamap": bool(pandamap and not protein_only),
+                "ligand_formal_charges_json": "" if protein_only else charges,
                 "chunk_size": chunk, "cpu_cores": cores, "dcd_frame_interval_ps": interval, "dcd_first_time_ps": first}
     try:
+        if topology_names is not None and (query := re.fullmatch(r"resname\s+([A-Za-z0-9_]+)", ligand)):
+            if query[1] not in topology_names:
+                raise ValueError(f"Residue {query[1]} is absent from the selected topology.")
         return settings, validate_analysis_parameters(settings)
     except ValueError as exc:
         st.error(str(exc))
@@ -474,9 +530,14 @@ def render_md_analysis_setup(
                 st.error(f"Could not start OpenGBSA: {exc}")
         return
 
-    selected_ligand = str(study.get("ligand_resname") or study.get("selected_ligand_resname") or "LIG")
+    from mn_molecular_design_studio.md_pipeline import recorded_ligand_resname
+
+    selected_ligand = recorded_ligand_resname(study)
     key = f"md-analysis-{selected['option_id']}"
-    _, analysis = render_md_analysis_options({"ligand_selection": f"resname {selected_ligand}"}, key=key)
+    _, analysis = render_md_analysis_options({}, key=key, ligand_hint=selected_ligand,
+                                            topology_path=topology_path if not is_remote else None)
+    if analysis is not None and not analysis["ligand_selection"] and selected_ligand:
+        analysis["ligand_resname_hint"] = selected_ligand
     settings: dict[str, Any] = {}
     try:
         from mn_molecular_design_studio.cluster import config as cluster_config

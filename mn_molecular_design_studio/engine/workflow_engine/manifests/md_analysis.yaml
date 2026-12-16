@@ -8,7 +8,8 @@ inputs:
   topology_path: {type: md_topology, required: true}
   trajectory_path: {type: md_trajectory, required: true}
 params:
-  ligand_selection: {type: str, required: true}
+  ligand_selection: {type: str, default: ""}
+  ligand_resname_hint: {type: str, default: ""}
   protein_selection: {type: str, default: protein}
   stride: {type: int, default: 1}
   start_ns: {type: float, default: 0.0}

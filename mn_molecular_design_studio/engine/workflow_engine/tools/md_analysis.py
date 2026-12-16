@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 import struct
 import traceback
 from collections import deque
@@ -228,25 +229,48 @@ def _periodic_molecules(topology, protein_indices, ligand_indices):
     return [molecules[i] for i in anchor_indices], [molecule for i, molecule in enumerate(molecules) if i not in anchor_set]
 
 
+def _resolve_ligand_selection(topology, selection, residue_name_hint):
+    if selection.casefold() == "none":
+        return ""
+    if selection:
+        return selection
+    solutes = [residue for residue in topology.residues
+               if not residue.is_protein and not residue.is_water and residue.name not in {"ACE", "NME", "NHE"}]
+    recorded = [residue for residue in solutes
+                if residue.name == residue_name_hint and re.fullmatch(r"[A-Za-z0-9_]{1,16}", residue.name)]
+    if len(recorded) == 1:
+        return f"resname {recorded[0].name}"
+    if recorded:
+        raise ValueError(f"Several residues are named {residue_name_hint}. Choose the ligand with an explicit atom selection.")
+    candidates = [residue for residue in solutes if sum(1 for _ in residue.atoms) > 1]
+    if not candidates:
+        return ""
+    if len(candidates) == 1 and re.fullmatch(r"[A-Za-z0-9_]{1,16}", candidates[0].name):
+        return f"resname {candidates[0].name}"
+    raise ValueError("A unique ligand could not be identified. Enter an explicit ligand atom selection or use 'none'.")
+
+
 def _measure_frame(coordinates, box, *, reference, backbone, ligand, protein_heavy, ligand_heavy,
                    residue_indices, cutoff, reference_centroid, fluctuation_indices, gyration_indices,
                    gyration_masses, classifier):
     aligned, protein_rmsd = kabsch_align(coordinates, reference, backbone)
+    row = {"protein_aligned_backbone_rmsd_angstrom": protein_rmsd,
+           **{name + "_rg_angstrom": radius_of_gyration(aligned[indices], gyration_masses[name])
+              for name, indices in gyration_indices.items()}}
+    if classifier is None:
+        return row, {}, aligned[fluctuation_indices], None
     ligand_delta = aligned[ligand] - reference[ligand]
     ligand_rmsd = float(np.sqrt(np.mean(np.sum(ligand_delta * ligand_delta, axis=1))))
     distances = residue_contact_metrics(aligned[protein_heavy], aligned[ligand_heavy], residue_indices, cutoff)
     displacement = float(np.linalg.norm(aligned[ligand_heavy].mean(axis=0) - reference_centroid))
     minimum_distance = min(distances.values())
-    row = {
-        "protein_aligned_backbone_rmsd_angstrom": protein_rmsd,
+    row.update({
         "ligand_rmsd_angstrom": ligand_rmsd,
         "protein_ligand_minimum_distance_angstrom": minimum_distance,
         "ligand_centroid_displacement_angstrom": displacement,
         "reference_site_retained": int(displacement <= SITE_DISPLACEMENT_CUTOFF_ANGSTROM and minimum_distance <= cutoff),
         "geometric_residue_contacts": sum(distance <= cutoff for distance in distances.values()),
-        **{name + "_rg_angstrom": radius_of_gyration(aligned[indices], gyration_masses[name])
-           for name, indices in gyration_indices.items()},
-    }
+    })
     return row, distances, aligned[fluctuation_indices], classifier.frame(coordinates, box=box)
 
 
@@ -301,8 +325,6 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
         raise FileNotFoundError("The mounted topology or trajectory is missing.")
     ligand_selection = str(config.get("ligand_selection") or "").strip()
     protein_selection = str(config.get("protein_selection") or "protein").strip()
-    if not ligand_selection:
-        raise ValueError("Enter an MDTraj atom selection for the ligand.")
     stride = config.get("stride", 1)
     if type(stride) is not int or stride < 1:
         raise ValueError("Stride must be a positive integer.")
@@ -332,10 +354,12 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     # this keeps memory bounded independently of trajectory length.
     first = md.load_frame(str(trajectory_path), 0, top=str(topology_path))
     atom_count = int(first.n_atoms)
-    ligand_indices = np.asarray(first.topology.select(ligand_selection), dtype=np.int64)
+    ligand_selection = _resolve_ligand_selection(first.topology, ligand_selection, config.get("ligand_resname_hint"))
+    has_ligand = bool(ligand_selection)
+    ligand_indices = np.asarray(first.topology.select(ligand_selection) if has_ligand else [], dtype=np.int64)
     protein_indices = np.asarray(first.topology.select(protein_selection), dtype=np.int64)
     backbone_indices = np.asarray(first.topology.select(f"({protein_selection}) and backbone"), dtype=np.int64)
-    if len(ligand_indices) == 0:
+    if has_ligand and len(ligand_indices) == 0:
         raise ValueError(f"Ligand selection matched no atoms: {ligand_selection!r}.")
     if len(protein_indices) == 0:
         raise ValueError(f"Protein selection matched no atoms: {protein_selection!r}.")
@@ -351,14 +375,15 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
         [index for index in ligand_indices if str(first.topology.atom(int(index)).element).lower() not in {"h", "hydrogen"}],
         dtype=np.int64,
     )
-    if len(protein_heavy) == 0 or len(ligand_heavy) == 0:
-        raise ValueError("Protein and ligand contact selections must each contain heavy atoms.")
+    if len(protein_heavy) == 0 or (has_ligand and len(ligand_heavy) == 0):
+        raise ValueError("Each selected protein or ligand must contain heavy atoms.")
     ca_indices = np.asarray([index for index in protein_indices
         if first.topology.atom(int(index)).name == "CA" and first.topology.atom(int(index)).residue.is_protein], dtype=np.int64)
     fluctuation_indices = np.concatenate((ca_indices, ligand_heavy))
     fluctuations = CoordinateFluctuations(len(fluctuation_indices))
-    gyration_indices = {"protein": protein_heavy, "ligand": ligand_heavy,
-        "complex": np.concatenate((protein_heavy, ligand_heavy))}
+    gyration_indices = {"protein": protein_heavy}
+    if has_ligand:
+        gyration_indices.update(ligand=ligand_heavy, complex=np.concatenate((protein_heavy, ligand_heavy)))
     gyration_masses = {name: np.asarray([float(first.topology.atom(int(index)).element.mass) for index in indices])
         for name, indices in gyration_indices.items()}
     residue_indices = np.asarray(
@@ -400,16 +425,16 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     interactions = trajectory_classifier(
         first.topology, topology_path, protein_heavy, ligand_heavy, residue_label, cutoff,
         formal_charge_override=config.get("ligand_formal_charges"), ligand_smiles=config.get("source_ligand_smiles"),
-    )
+    ) if has_ligand else None
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        frame_archive = ContactFrameArchive(output_dir / "interaction_frames", first, protein_heavy, ligand_heavy,
-                                            author_labels=source_labels)
-        frame_view_error = None
-    except (OSError, ValueError) as exc:
-        frame_archive = None
-        frame_view_error = str(exc)
+    frame_archive = frame_view_error = None
+    if has_ligand:
+        try:
+            frame_archive = ContactFrameArchive(output_dir / "interaction_frames", first, protein_heavy, ligand_heavy,
+                                                author_labels=source_labels)
+        except (OSError, ValueError) as exc:
+            frame_view_error = str(exc)
     before_hashes = {}
     for name, path in (("topology", topology_path), ("trajectory", trajectory_path)):
         digest, size = _sha256(path)
@@ -423,7 +448,7 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     first_selected = None
     contacts: dict[int, dict[str, float | int]] = {
         resid: {"minimum_distance_angstrom": math.inf, "distance_sum_angstrom": 0.0, "contact_frames": 0}
-        for resid in residue_labels
+        for resid in residue_labels if has_ligand
     }
     backbone_rmsd_sum = ligand_rmsd_sum = contact_count_sum = 0.0
     backbone_rmsd_max = ligand_rmsd_max = 0.0
@@ -437,12 +462,16 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     frame_path = output_dir / "timeseries.csv"
     frame_headers = [
         "frame_index_after_stride", "time_ns", "protein_aligned_backbone_rmsd_angstrom",
-        "ligand_rmsd_angstrom", "protein_ligand_minimum_distance_angstrom",
-        "ligand_centroid_displacement_angstrom", "reference_site_retained",
-        "geometric_residue_contacts",
-        "protein_rg_angstrom", "ligand_rg_angstrom", "complex_rg_angstrom",
-        *(kind + "_residues" for kind in KINDS if kind != "contact"),
     ]
+    if has_ligand:
+        frame_headers.extend([
+            "ligand_rmsd_angstrom", "protein_ligand_minimum_distance_angstrom",
+            "ligand_centroid_displacement_angstrom", "reference_site_retained", "geometric_residue_contacts",
+            "protein_rg_angstrom", "ligand_rg_angstrom", "complex_rg_angstrom",
+            *(kind + "_residues" for kind in KINDS if kind != "contact"),
+        ])
+    else:
+        frame_headers.append("protein_rg_angstrom")
     def selected_frames():
         nonlocal first_selected, total_frame_count, pbc_observed, pbc_applied, raw_frame_index
         previous_time_ns = None
@@ -516,9 +545,9 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             workers = min(cpu_cores, max(1, (128 * 1024**2) // (3 * reference.nbytes)))
             measure = partial(_measure_frame, reference=reference, backbone=backbone_indices, ligand=ligand_indices,
                               protein_heavy=protein_heavy, ligand_heavy=ligand_heavy, residue_indices=residue_indices,
-                              cutoff=cutoff, reference_centroid=reference[ligand_heavy].mean(axis=0),
+                              cutoff=cutoff, reference_centroid=reference[ligand_heavy].mean(axis=0) if has_ligand else None,
                               fluctuation_indices=fluctuation_indices, gyration_indices=gyration_indices,
-                              gyration_masses=gyration_masses, classifier=interactions.classifier)
+                              gyration_masses=gyration_masses, classifier=interactions.classifier if interactions else None)
             with closing(_measure_in_order(chain((first_frame,), frames), measure, workers)) as measured:
                 for (source_index, time_ns, coordinates, _), (row, distances, rmsf_coordinates, hits) in measured:
                     fluctuations.update(rmsf_coordinates)
@@ -528,7 +557,9 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
                         aggregate["distance_sum_angstrom"] = float(aggregate["distance_sum_angstrom"]) + distance
                         if distance <= cutoff:
                             aggregate["contact_frames"] = int(aggregate["contact_frames"]) + 1
-                    classified = interactions.update(hits)
+                    if interactions:
+                        classified = interactions.update(hits)
+                        row.update({key: value for key, value in classified.items() if key != "contact_residues"})
                     if frame_archive is not None:
                         try:
                             frame_archive.add(source_index, time_ns, coordinates, hits)
@@ -536,15 +567,15 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
                             frame_archive = None
                             frame_view_error = str(exc)
                     row.update(frame_index_after_stride=selected_frame_count, time_ns=time_ns)
-                    row.update({key: value for key, value in classified.items() if key != "contact_residues"})
                     frame_writer.writerow(row)
                     backbone_rmsd = row["protein_aligned_backbone_rmsd_angstrom"]
-                    ligand_rmsd = row["ligand_rmsd_angstrom"]
                     backbone_rmsd_sum += backbone_rmsd
-                    ligand_rmsd_sum += ligand_rmsd
                     backbone_rmsd_max = max(backbone_rmsd_max, backbone_rmsd)
-                    ligand_rmsd_max = max(ligand_rmsd_max, ligand_rmsd)
-                    contact_count_sum += row["geometric_residue_contacts"]
+                    if has_ligand:
+                        ligand_rmsd = row["ligand_rmsd_angstrom"]
+                        ligand_rmsd_sum += ligand_rmsd
+                        ligand_rmsd_max = max(ligand_rmsd_max, ligand_rmsd)
+                        contact_count_sum += row["geometric_residue_contacts"]
                     selected_frame_count += 1
                     selected_end_ns = time_ns
 
@@ -569,11 +600,11 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     scalar_metrics = {
         "backbone_rmsd_mean_angstrom": backbone_rmsd_sum / selected_frame_count,
         "backbone_rmsd_max_angstrom": backbone_rmsd_max,
-        "ligand_rmsd_mean_angstrom": ligand_rmsd_sum / selected_frame_count,
-        "ligand_rmsd_max_angstrom": ligand_rmsd_max,
         "selected_frame_count": int(selected_frame_count),
-        "contact_count_mean": contact_count_sum / selected_frame_count,
     }
+    if has_ligand:
+        scalar_metrics.update(ligand_rmsd_mean_angstrom=ligand_rmsd_sum / selected_frame_count,
+                              ligand_rmsd_max_angstrom=ligand_rmsd_max, contact_count_mean=contact_count_sum / selected_frame_count)
     # Check inputs again after analysis so a source replacement/modification is
     # reported instead of yielding results tied to ambiguous bytes.
     after_hashes = {}
@@ -598,12 +629,14 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             "contact_cutoff_angstrom": cutoff,
             "contact_definition": "minimum heavy-atom distance <= cutoff; geometric contact, not a hydrogen bond",
         })
-    contact_path = output_dir / "residue_contacts.csv"
-    _write_csv(contact_path, list(contact_rows[0].keys()) if contact_rows else [], contact_rows)
-    interaction_report = interactions.report()
-    interaction_report["analysis_window"].update(trajectory_stride=stride, start_ns=selected_start_ns, end_ns=selected_end_ns)
-    (output_dir / "ligand_interactions.json").write_text(json.dumps(interaction_report, indent=2), encoding="utf-8")
-    _write_csv(output_dir / "ligand_atom_pairs.csv", list(PAIR_COLUMNS), interactions.pair_rows())
+    interaction_report = {}
+    if interactions:
+        contact_path = output_dir / "residue_contacts.csv"
+        _write_csv(contact_path, list(contact_rows[0].keys()) if contact_rows else [], contact_rows)
+        interaction_report = interactions.report()
+        interaction_report["analysis_window"].update(trajectory_stride=stride, start_ns=selected_start_ns, end_ns=selected_end_ns)
+        (output_dir / "ligand_interactions.json").write_text(json.dumps(interaction_report, indent=2), encoding="utf-8")
+        _write_csv(output_dir / "ligand_atom_pairs.csv", list(PAIR_COLUMNS), interactions.pair_rows())
     rmsf_values = fluctuations.rmsf()
     rmsf_rows = [{"selection": "protein_ca" if position < len(ca_indices) else "ligand_heavy",
         "atom_index": int(atom_index), "atom": first.topology.atom(int(atom_index)).name,
@@ -615,8 +648,8 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     representative_path = output_dir / "representative_frame.pdb"
     representative_saved = False
     ligand_block_saved = False
+    ligand_residues = {first.topology.atom(int(index)).residue for index in ligand_heavy}
     if first_selected is not None:
-        ligand_residues = {first.topology.atom(int(index)).residue.index for index in ligand_heavy}
         if len(ligand_residues) == 1 and len(ligand_heavy) <= 300:
             ligand_path = output_dir / "selected_ligand.pdb"
             try:
@@ -634,12 +667,14 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
     summary = {
         "schema_version": 1,
         "success": True,
-        "analysis": "RMSD, RMSF, radius of gyration and classified protein–ligand interactions",
+        "analysis": ("RMSD, RMSF, radius of gyration and classified protein–ligand interactions" if has_ligand
+                     else "Protein RMSD, RMSF and radius of gyration"),
+        "ligand_present": has_ligand,
         "analysis_version": 2,
         "units": {
             "time": "ns", "distance": "angstrom", "rmsd": "angstrom",
             "selected_frame_count": "frames",
-            "contact_count_mean": "geometric heavy-atom residue contacts per analyzed frame",
+            **({"contact_count_mean": "geometric heavy-atom residue contacts per analyzed frame"} if has_ligand else {}),
             "rmsf": "angstrom", "radius_of_gyration": "angstrom",
         },
         "metrics": scalar_metrics,
@@ -665,7 +700,8 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             **({"author_labels": frame_archive.author_labels} if frame_archive.author_labels else {}),
         } if frame_archive is not None else {"error": frame_view_error}),
         "selected_time_range_ns": {"start": selected_start_ns, "end": selected_end_ns},
-        "selection": {"ligand": ligand_selection, "protein": protein_selection, "alignment": f"({protein_selection}) and backbone"},
+        "selection": {"ligand": ligand_selection, "ligand_residue_names": sorted({residue.name for residue in ligand_residues}),
+                      "protein": protein_selection, "alignment": f"({protein_selection}) and backbone"},
         "parameters": {
             "analysis_version": 2,
             "stride": stride, "chunk_size": chunk_size, "start_ns": start_ns,
@@ -673,18 +709,21 @@ def analyze(config: dict[str, Any]) -> dict[str, Any]:
             "pbc_mode_requested": pbc_mode, "periodic_unit_cell_present": pbc_observed,
             "pbc_imaging_applied": pbc_applied,
         },
-        "ligand_interaction_methods": interaction_report["methods"],
+        "ligand_interaction_methods": interaction_report.get("methods", {}),
         "residue_numbering": numbering_metadata("source_author" if mapping else "trajectory_internal", mapping),
-        "contact_map_semantics": "Per-residue minimum distance among selected heavy atoms; occupancy is the fraction of selected frames with distance <= cutoff. This is a geometric contact measure, not a hydrogen-bond analysis.",
-        "rmsf_semantics": "Population RMSF about the selected-window mean coordinates after backbone alignment to the first selected frame. Protein Cα and ligand heavy atoms only; one frame gives zero fluctuation, not evidence of stability.",
-        "radius_of_gyration_semantics": "Mass-weighted heavy-atom radius of gyration, separately for the selected protein, ligand and combined complex.",
+        **({"contact_map_semantics": "Per-residue minimum distance among selected heavy atoms; occupancy is the fraction of selected frames with distance <= cutoff. This is a geometric contact measure, not a hydrogen-bond analysis."} if has_ligand else {}),
+        "rmsf_semantics": ("Population RMSF about the selected-window mean coordinates after backbone alignment to the first selected frame. "
+                           + ("Protein Cα and ligand heavy atoms only. " if has_ligand else "Protein Cα atoms only. ")
+                           + "One frame gives zero fluctuation, not evidence of stability."),
+        "radius_of_gyration_semantics": ("Mass-weighted heavy-atom radius of gyration for protein, ligand and complex."
+                                        if has_ligand else "Mass-weighted heavy-atom radius of gyration for the selected protein."),
         "artifacts": {
             "timeseries_csv": "artifacts/md_analysis/timeseries.csv",
-            "residue_contacts_csv": "artifacts/md_analysis/residue_contacts.csv",
+            "residue_contacts_csv": "artifacts/md_analysis/residue_contacts.csv" if has_ligand else None,
             "rmsf_csv": "artifacts/md_analysis/rmsf.csv",
             "selected_ligand_pdb": "artifacts/md_analysis/selected_ligand.pdb" if ligand_block_saved else None,
-            "ligand_interactions_json": "artifacts/md_analysis/ligand_interactions.json",
-            "ligand_atom_pairs_csv": "artifacts/md_analysis/ligand_atom_pairs.csv",
+            "ligand_interactions_json": "artifacts/md_analysis/ligand_interactions.json" if has_ligand else None,
+            "ligand_atom_pairs_csv": "artifacts/md_analysis/ligand_atom_pairs.csv" if has_ligand else None,
             "representative_frame_pdb": "artifacts/md_analysis/representative_frame.pdb" if representative_saved else None,
         },
         "warnings": pbc_notes,

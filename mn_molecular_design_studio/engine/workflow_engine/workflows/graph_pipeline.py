@@ -599,10 +599,13 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             raise ValueError("Enable the interaction method selected for contact filtering.")
         p["cpu_cores"] = 4
     if kind == "md_analysis":
-        from mn_molecular_design_studio.md_pipeline import validate_analysis_parameters
+        from mn_molecular_design_studio.md_pipeline import recorded_ligand_resname, validate_analysis_parameters
         if not source.get("md_source"):
             raise ValueError("Connect an exact Saved MD run before MD Analysis.")
-        return {"schema_version": 1, "workflow": workflow, "parameters": {**validate_analysis_parameters(p), **source["md_source"]}}
+        parameters = {**validate_analysis_parameters(p), **source["md_source"]}
+        if not p.get("ligand_selection", "").strip() and (name := recorded_ligand_resname(source.get("source_metadata"))):
+            parameters["ligand_resname_hint"] = name
+        return {"schema_version": 1, "workflow": workflow, "parameters": parameters}
     if kind == "af2" and source.get("target", {}).get("pipeline_task") in {"ligand_binder", "motif_ligand"}:
         raise ValueError("AlphaFold2 does not predict ligand complexes. Use RosettaFold3, or ESMFold for the binder alone.")
     if kind in {"peptide_trap", "kejia_idr"}:

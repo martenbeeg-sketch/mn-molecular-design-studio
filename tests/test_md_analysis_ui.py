@@ -10,18 +10,18 @@ from mn_molecular_design_studio import md_analysis_ui, md_sources
 
 def test_opengbsa_tile_and_node_display_amber_compatible_defaults():
     app = AppTest.from_string("""
-from mn_molecular_design_studio.md_analysis_ui import _opengbsa_options
+from mn_molecular_design_studio.md_analysis_ui import render_opengbsa_options
 from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
 from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
-_opengbsa_options("tile")
+render_opengbsa_options({}, key="tile")
 node = {"id": "gbsa", "data": {"kind": "tile_opengbsa"}}
 _render_tile_workflow_settings(TILES["tile_opengbsa"], {}, node, {"nodes": [node], "edges": []}, "node")
 """).run()
     assert not app.exception
     for model_key, surface_key, typing_key, amber_key, salt_key in (
         ("tile-gb", "tile-sa", "tile-lcpo-typing", "tile-amber", "tile-salt"),
-        ("node-gb_model", "node-sa_model", "node-lcpo_typing", "node-amber_compatible", "node-salt_concentration"),
+        ("node-gb", "node-sa", "node-lcpo-typing", "node-amber", "node-salt"),
     ):
         assert app.selectbox(key=model_key).value == "OBC1"
         assert app.selectbox(key=surface_key).value == "LCPO"

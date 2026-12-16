@@ -4,7 +4,15 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
+
+
+def recorded_ligand_resname(study):
+    if not isinstance(study, dict):
+        return ""
+    name = str(study.get("ligand_resname") or study.get("selected_ligand_resname") or "").strip()
+    return name if re.fullmatch(r"[A-Za-z0-9_]{1,16}", name) else ""
 
 
 def parse_ligand_formal_charges(value):
@@ -43,9 +51,8 @@ def validate_analysis_parameters(params):
             params[field] = float(params[field]) if str(params.get(field) or "").strip() else None
         except (ValueError, TypeError):
             raise ValueError("MD Analysis " + field + " must be a number or blank.") from None
-    for field in ("ligand_selection", "protein_selection"):
-        if not str(params.get(field) or "").strip():
-            raise ValueError("MD Analysis needs explicit protein and ligand selections.")
+    if not str(params.get("protein_selection") or "").strip():
+        raise ValueError("MD Analysis needs a protein atom selection.")
     for field, maximum in (("stride", 100000), ("chunk_size", 10000)):
         value = params.get(field)
         if type(value) is not int or not 1 <= value <= maximum:
@@ -138,7 +145,8 @@ def source_output(params, *, owner_id, project_id):
         "source_run_dir": str(source), "target": {},
         "content_manifest": digests,
         "source_metadata": {"run_id": source.name, "task_group": source.parent.name,
-            "status": read_json(source / "metadata.json").get("status"), "label": option["label"]}}
+            "status": read_json(source / "metadata.json").get("status"), "label": option["label"],
+            "ligand_resname": recorded_ligand_resname(option.get("study"))}}
 
 
 def analysis_output(child):
