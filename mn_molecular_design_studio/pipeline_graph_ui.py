@@ -1833,6 +1833,60 @@ def _screen_run_requirements(graph):
         yield label, node["id"], detail, False
 
 
+def _show_run_inputs(prefix, plan, *, expand_predictions):
+    from mn_molecular_design_studio.dataset_structure_input import readable_input_path
+    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview, step_batching
+
+    def read_path(value, formats):
+        path = readable_input_path(value, formats)
+        if path is None:
+            raise ValueError("File is unavailable to this account on this workstation.")
+        return path
+
+    def caption(text):
+        # File and item names are text, even when they contain Markdown syntax.
+        safe = text.replace("\\", "\\\\").replace("[", "\\[").replace("<", "\\<")
+        st.caption(safe)
+
+    def show_selection(selection):
+        caption(selection.summary)
+        if selection.labels:
+            limit = 12
+            names = " · ".join(selection.labels[:limit])
+            extra = len(selection.labels) - limit
+            caption(f"{names} · +{extra:,} more" if extra > 0 else names)
+
+    graph = plan["graph"]
+    scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
+    for node_id, data, selection, connections, source_types in run_input_preview(
+        plan, read_path=read_path, expand_predictions=expand_predictions,
+    ):
+        with st.container(border=True):
+            st.write(data["label"])
+            if selection:
+                show_selection(selection)
+            for origin, source_selection in connections:
+                st.text(origin)
+                if source_selection:
+                    show_selection(source_selection)
+                else:
+                    st.caption("Input details resolve when the source step runs.")
+            if not data.get("enabled", True) or data.get("retained_run_dir"):
+                continue
+            native, scheduler, editor = step_batching(graph, data, source_types)
+            for label, value in native:
+                st.caption(f"{label} · {value:,}" if value is not None else f"{label} · Tool default")
+            if native:
+                st.button("Edit tool batching", key=f"{prefix}-run-tool-batch-{node_id}",
+                          on_click=_open_node_editor, args=(prefix, node_id))
+            if scheduler:
+                st.caption(scheduler)
+            if editor:
+                st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
+                          on_click=st.session_state.update, args=({prefix + "-resources-open": True,
+                              scheduler_key: node_id if editor == "step" else None},))
+
+
 def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None):
     from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     graph = automatic_graph(graph)
@@ -1856,6 +1910,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     inputs = list(_screen_run_requirements(graph)) if screen else []
     blocked = any(row[3] for row in inputs)
     graph_problem = ""
+    plan = None
     try:
         plan = validate_graph(graph, require_inputs=True, require_files=False)
     except PipelineInputError as exc:
@@ -1866,6 +1921,12 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     except ValueError as exc:
         blocked = True
         graph_problem = str(exc)
+    review_plan = plan
+    if review_plan is None:
+        try:
+            review_plan = validate_graph(graph, require_files=False, allow_incomplete=True)
+        except ValueError:
+            pass
 
     input_column, execution_column = st.columns([1.5, 1], gap="large")
     with input_column, st.container(border=True):
@@ -1881,6 +1942,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             if node_id:
                 action.button("Configure", key=prefix + "-run-input-" + node_id,
                               help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
+        if review_plan:
+            _show_run_inputs(prefix, review_plan, expand_predictions=plan is not None)
     with execution_column, st.container(border=True):
         st.subheader("Execution")
         if screen:

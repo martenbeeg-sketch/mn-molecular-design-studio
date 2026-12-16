@@ -1694,10 +1694,124 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "projec
     }
     assert app.button(key=prefix + "-submit-run").disabled
     draft = app.session_state[prefix + "-graph"]
+    docking = next(node for node in draft["nodes"] if node["data"]["kind"] == "active_docking")
+    assert "Compounds per distributed batch · 2,000" in [item.value for item in app.caption]
+    app.button(key=f"{prefix}-run-tool-batch-{docking['id']}").click().run()
+    assert app.session_state[prefix + "-editor"]["node_id"] == docking["id"]
     target = next(node for node in draft["nodes"] if node["data"]["kind"] == "active_target")
     app.button(key=prefix + "-run-input-" + target["id"]).click().run()
     assert not app.exception
     assert app.session_state[prefix + "-editor"]["node_id"] == target["id"]
+
+
+def test_run_setup_previews_wired_inputs_without_submitting(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import dataset_structure_input
+    from mn_molecular_design_studio.ligand_compounds import write_compound_set
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+
+    compounds = tmp_path / "compounds.json"
+    write_compound_set(
+        compounds, name="Demo compounds", owner_id="owner", project_id="project", created_at="2026-01-01",
+        compounds=[{"compound_id": "ethanol", "smiles": "CCO"}, {"compound_id": "acetamide", "smiles": "CC(=O)N"}],
+    )
+
+    def read_path(value, formats):
+        assert value == str(compounds) and "json" in formats
+        return compounds
+
+    monkeypatch.setattr(dataset_structure_input, "readable_input_path", read_path)
+    draft, sequences = add_block(blank_program(), "sequence_set_input")
+    draft["nodes"][-1]["data"]["params"]["sequences"] = ">first\nACDE\n>second\nGHIK\n"
+    draft, compound_set = add_block(draft, "compound_set_input")
+    draft["nodes"][-1]["data"]["params"]["compound_set_file"] = str(compounds)
+    draft, molecules = add_block(draft, "cofold_input", source=sequences, target_port="sequences")
+    draft["nodes"][-1]["data"]["params"].update(task_type="protein_ligand", compound_set_file="ignored.json")
+    draft = connect_blocks(draft, compound_set, "out", molecules, "compounds")
+    draft, prediction = add_block(draft, "boltz2", source=molecules)
+    draft, structures = add_block(draft, "structure_set_input")
+    draft["nodes"][-1]["data"]["params"]["structure_paths"] = ["first.pdb", "second.cif"]
+    draft, design = add_block(draft, "esm_if1", source=structures)
+    draft, score = add_block(draft, "tile_tmol", source=structures, target_port="structures")
+    draft, results = add_block(draft, "results", source=prediction)
+    draft = connect_blocks(draft, design, "out", results, "in")
+    draft = connect_blocks(draft, score, "out", results, "in")
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+
+def submit(*args):
+    raise AssertionError("Opening Run setup must not submit or validate a run")
+
+_render_pipeline_run_setup("test", "project", st.session_state["graph"], submit, True)
+""")
+    app.session_state["graph"] = draft
+    app.run()
+
+    assert not app.exception
+    assert not app.button(key="test-submit-run").disabled
+    captions = [item.value for item in app.caption]
+    assert "4 sequence–compound pairs · 5 samples per input" in captions
+    assert "first + ethanol · first + acetamide · second + ethanol · second + acetamide" in captions
+    assert captions.count("first.pdb · second.cif") == 3
+    assert "Input details resolve when the source step runs." in captions
+    connections = [item.value for item in app.text]
+    assert "Target sequences ← Sequence collection · Sequence collection" in connections
+    assert "Compounds ← Compound set · Compound set" in connections
+    assert "Starting structures ← Structure collection · Structure collection" in connections
+    assert not any(button.label == "Edit scheduler batching" for button in app.button)
+
+
+def test_run_setup_edits_scheduler_batches_independently_for_connected_steps():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+
+    draft, inputs = add_block(blank_program(), "cofold_input")
+    draft["nodes"][-1]["data"]["params"].update(target_protein_sequences="ACDE", partner_protein_sequences="GHIK")
+    draft, predictor = add_block(draft, "boltz2", source=inputs)
+    draft, first = add_block(draft, "esm_if1", source=predictor)
+    draft["nodes"][-1]["data"]["execution"] = {"mode": "sharded", "batch_size": 10_000}
+    draft, second = add_block(draft, "ligandmpnn", source=predictor)
+    draft, results = add_block(draft, "results", source=first)
+    draft = connect_blocks(draft, second, "out", results, "in")
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup, _show_pipeline_resources
+
+def submit(*args):
+    raise AssertionError("This view should not submit a run")
+
+_render_pipeline_run_setup("test", "project", st.session_state["test-graph"], submit, True)
+_show_pipeline_resources("test", "owner", None, submit)
+""")
+    app.session_state["test-graph"] = draft
+    app.run()
+    assert not app.exception
+    assert "10,000 candidates per scheduler batch · Step override" in [item.value for item in app.caption]
+    batch_key = f"test-{draft['id']}"
+    app.button(key=f"test-run-scheduler-batch-{second}").click().run()
+    assert app.selectbox(key=batch_key + "-scheduled-step").value == second
+    app.checkbox(key=f"{batch_key}-{second}-execution-override").set_value(True).run()
+    app.checkbox(key=f"{batch_key}-{second}-execution-sharded").set_value(True).run()
+    app.number_input(key=f"{batch_key}-{second}-execution-batch-size").set_value(50).run()
+    app.button(key=batch_key + "-resources-apply").click().run()
+
+    assert not app.exception
+    assert {item.value for item in app.caption} >= {
+        "10,000 candidates per scheduler batch · Step override",
+        "50 candidates per scheduler batch · Step override",
+    }
+
+
+def test_run_setup_reads_native_batch_sizes_from_registered_tool_settings():
+    from mn_molecular_design_studio.pipeline_run_preview import step_batching
+
+    data = {"kind": "tile_generation_conditar", "params": {"workflow_parameters": {}}}
+    assert step_batching({}, data, {"target"}) == ([('Native batch size', 8)], "", "")
+    data["params"]["workflow_parameters"]["batch_size"] = 50
+    assert step_batching({}, data, {"target"}) == ([('Native batch size', 50)], "", "")
 
 
 @pytest.mark.parametrize(("job", "reference", "manual_check"), [
