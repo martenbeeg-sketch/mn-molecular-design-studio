@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid} from '../src/canvasTools.js';
+import {arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -46,6 +46,12 @@ test('downward wires use a direct right-angle path or bypass an intervening card
   const card = {left: 80, right: 200, top: 190, bottom: 370};
   assert.deepEqual(downwardWire(wire, [card]), ['M100 100L100 120L80 120L80 480L150 480L150 500', 80, 300]);
   assert.equal(downwardWire({...wire, targetY: 50}, [card]), null);
+});
+
+test('wire removal is centered on a straight run rather than a bend', () => {
+  assert.deepEqual(wireActionAnchor('M10 15L10 30L10 30L10 85'), {x: 10, y: 50});
+  assert.deepEqual(wireActionAnchor('M10 0L10 30L110 30L110 240'), {x: 60, y: 30});
+  assert.deepEqual(wireActionAnchor('M10 0L 10,40Q 10,40 10,40L 14,40Q 14,40 14,40L14 150'), {x: 14, y: 95});
 });
 
 test('new cards clear a stack of obstacles without drifting sideways', () => {

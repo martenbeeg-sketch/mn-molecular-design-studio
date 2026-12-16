@@ -130,8 +130,10 @@ button.palette-card-content[draggable=true]{cursor:grab}
 .node-socket-row>.react-flow__handle-bottom{bottom:-13px}
 .socket-branch{flex-shrink:0;min-width:17px;height:17px;padding:0;background:#fff;border:1px solid #b8d2c2;color:#33674a;font-size:12px;font-weight:600;line-height:14px}
 .socket-branch:hover,.socket-branch:focus-visible{background:#bee0cb}
-.wire-disconnect{position:absolute;pointer-events:auto;display:grid;place-items:center;width:22px;height:22px;padding:0;border:1px solid var(--studio-border);border-radius:50%;background:var(--studio-surface);color:var(--studio-ink);font-size:16px;line-height:1}
-.wire-disconnect:hover,.wire-disconnect:focus-visible{color:var(--studio-accent);border-color:var(--studio-accent)}
+button.wire-disconnect{position:absolute;pointer-events:auto;display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--studio-muted);font-size:13px;line-height:1}
+.wire-disconnect span{display:grid;place-items:center;width:14px;height:14px;border:1px solid var(--studio-border);border-radius:50%;background:var(--studio-surface)}
+button.wire-disconnect:hover,button.wire-disconnect:focus-visible,button.wire-disconnect[data-selected="true"]{z-index:1;background:transparent;color:var(--studio-accent)}
+.wire-disconnect:hover span,.wire-disconnect:focus-visible span{border-color:var(--studio-accent)}
 .schema-dialog{width:min(780px,calc(100% - 32px));padding:16px;border:1px solid var(--studio-border);border-radius:var(--studio-radius);background:var(--studio-surface);color:var(--studio-ink)}
 .schema-dialog::backdrop{background:#10271d67}
 .schema-dialog header,.schema-dialog footer{display:flex;align-items:center;gap:8px}

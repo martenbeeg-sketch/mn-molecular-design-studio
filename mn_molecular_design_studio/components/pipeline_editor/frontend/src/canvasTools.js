@@ -116,6 +116,34 @@ export function downwardWire({sourceX, sourceY, targetX, targetY}, obstacles) {
   return null;
 }
 
+export function wireActionAnchor(path) {
+  // React Flow's square step path can include zero-radius Q commands at bends.
+  const points = Array.from(path.matchAll(/[MLQ]([^MLQ]+)/g), ([, coordinates]) =>
+    coordinates.trim().split(/[\s,]+/).slice(-2).map(Number));
+  const segments = [];
+  for (let index = 1; index < points.length; index++) {
+    const [x, y] = points[index - 1];
+    const [endX, endY] = points[index];
+    const dx = endX - x, dy = endY - y;
+    const length = Math.abs(dx) + Math.abs(dy);
+    if (!length) continue;
+    const direction = `${Math.sign(dx)},${Math.sign(dy)}`;
+    const previous = segments.at(-1);
+    if (previous?.direction === direction) {
+      previous.endX = endX;
+      previous.endY = endY;
+      previous.length += length;
+    } else {
+      segments.push({x, y, endX, endY, length, direction, horizontal: dy === 0});
+    }
+  }
+  // A horizontal run keeps the control clear of the shared stems at ports.
+  const bridges = segments.filter(segment => segment.horizontal && segment.length >= 24);
+  const best = (bridges.length ? bridges : segments).reduce((longest, segment) =>
+    !longest || segment.length > longest.length ? segment : longest, null);
+  return best && {x: (best.x + best.endX) / 2, y: (best.y + best.endY) / 2};
+}
+
 // Translate the entire selection together so repeated paste keeps every wire
 // in the same relative position and never stacks several copies in one place.
 export function pasteOffset(selection, occupied) {

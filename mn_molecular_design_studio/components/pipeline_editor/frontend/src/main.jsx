@@ -2,7 +2,7 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Panel, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid} from './canvasTools.js';
+import {arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
@@ -82,13 +82,16 @@ const nodeTypes={studio:StudioNode, collapsedGroup:CollapsedGroup, frame:Frame};
 function PipelineWire({id, data, selected, label, style, interactionWidth, ...geometry}) {
   const obstacles = data.boxes.filter(box => box.id !== geometry.source && box.id !== geometry.target);
   const [path, x, y] = downwardWire(geometry, obstacles) ?? getSmoothStepPath({...geometry, borderRadius: 0});
+  const action = data.disconnect && wireActionAnchor(path);
+  const nearLabel = action && Math.abs(action.x - x) < 40 && Math.abs(action.y - y) < 16;
   return <>
-    <BaseEdge id={id} path={path} label={label} labelX={x} labelY={y - (selected && data?.disconnect ? 18 : 0)}
+    <BaseEdge id={id} path={path} label={label} labelX={x} labelY={y - (nearLabel ? 18 : 0)}
       style={style} interactionWidth={interactionWidth}/>
-    {selected && data?.disconnect && <EdgeLabelRenderer>
-      <button type="button" className="wire-disconnect nodrag nopan" aria-label="Remove connection" title="Remove connection"
-        style={{transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`}}
-        onClick={() => data.disconnect(id)}>×</button>
+    {action && <EdgeLabelRenderer>
+      <button type="button" className="wire-disconnect nodrag nopan" data-selected={Boolean(selected)}
+        aria-label="Remove connection" title="Remove connection"
+        style={{transform: `translate(-50%, -50%) translate(${action.x}px, ${action.y}px)`}}
+        onClick={() => data.disconnect(id)}><span aria-hidden="true">×</span></button>
     </EdgeLabelRenderer>}
   </>;
 }
