@@ -115,7 +115,7 @@ def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_
         assert kwargs["selected_id"] == pdb["children"][1]["id"]
 
     monkeypatch.setattr("mn_molecular_design_studio.datasets_ui.render_tree", select_prepared)
-    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    app = _app(database, monkeypatch, inputs=True, projects=[project], state={"datasets-folder-order": "PDB ID"})
     assert not app.exception
     assert app.session_state["datasets-selected"] == recovered["group_id"]
     table = next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id)

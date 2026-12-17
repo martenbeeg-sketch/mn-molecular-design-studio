@@ -36,3 +36,58 @@ def test_results_source_offers_a_direct_route_and_import(database, monkeypatch):
     assert not app.exception
     assert app.segmented_control(key="datasets-view").value == "Imported data"
     assert app.session_state["molecular-import-kind"] == "sequence"
+
+
+def _table(app):
+    assert not app.exception
+    return next(frame.value for frame in app.dataframe if "datasets-members-" in frame.proto.id)
+
+
+def test_one_search_finds_folders_and_matching_members_across_the_library(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from test_database_browser import OTHER
+    from test_molecular_database_policy import _pdb_acd
+
+    compounds = _library(database)
+    _library(database, user=OTHER, name="Restricted collection")
+    record, = molecule_imports.parse_structure(_pdb_acd().encode(), "source.pdb")
+    record["files"][0]["pdb_id"] = "1ABC"
+    database.import_records(USER, [record], name="Example structures", origin=datasets.input_origin(USER))
+    sequences = database.import_records(USER, molecule_imports.parse_sequences(">First\nALDF\n>Second\nVGLY"),
+                                        name="Protein collection", origin=datasets.input_origin(USER))
+    app = _app(database, monkeypatch, inputs=True)
+    assert app.selectbox(key="datasets-folder-order").value == "Input type"
+    assert len([item for item in app.text_input if item.key.startswith("datasets-")]) == 1
+    app.button(key="datasets-select-page").click().run()
+    for query, expected in [("1abc", ["source"]), ("vGlY", ["Second"]), ("CCO", ["Ethanol"]),
+                            ("Research compounds", ["Ethanol", "Methanol"])]:
+        app.text_input(key="datasets-member-query").set_value(query).run()
+        assert sorted(_table(app)["Name"]) == expected
+        assert not app.session_state["datasets-page-selection"]["ids"]
+    assert app.session_state["datasets-selected"] == compounds["group_id"]
+    app.selectbox(key="datasets-folder-order").select("PDB ID").run()
+    app.text_input(key="datasets-member-query").set_value("ALDF").run()
+    assert _table(app)["Name"].tolist() == ["First"]
+    assert app.session_state["datasets-selected"] == sequences["group_id"]
+    app.text_input(key="datasets-member-query").set_value("Restricted collection").run()
+    assert app.button(key="datasets-clear-member-search")
+    assert app.session_state["datasets-selected"] == ""
+
+
+def test_filters_keep_the_search_and_respect_literal_compound_ids(database, monkeypatch):
+    from mn_molecular_design_studio import molecule_imports
+
+    database.import_records(USER, molecule_imports.parse_sequences(">Sample_1\nACD"), name="Sequence library")
+    database.import_records(USER, [
+        {"name": name, "metadata": {"compound_id": code},
+         "components": [{"chain": "L", "type": "small_molecule", "smiles": smiles}]}
+        for name, code, smiles in [("One", "Sample_1", "C"), ("Two", "SampleX1", "CC")]], name="Compound library")
+    app = _app(database, monkeypatch, inputs=True)
+    app.text_input(key="datasets-member-query").set_value("Sample_1").run()
+    app.selectbox(key="datasets-molecule-type").select("Small molecules").run()
+    assert _table(app)["Name"].tolist() == ["One"]
+    app.selectbox(key="datasets-molecule-type").select("My proteins").run()
+    assert _table(app)["Name"].tolist() == ["Sample_1"]
+    app.button(key="datasets-reset-filters").click().run()
+    assert app.text_input(key="datasets-member-query").value == "Sample_1"
+    assert app.selectbox(key="datasets-molecule-type").value == "All molecules"

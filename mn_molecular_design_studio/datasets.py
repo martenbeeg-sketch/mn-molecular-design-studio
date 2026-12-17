@@ -215,6 +215,37 @@ def display_labels(groups, projects):
             for identifier, label in labels.items()}
 
 
+def search_folders(database, groups, query, *, member_kinds=(), surface=None):
+    """Filter authorized catalog entries and specify the remaining search for each table.
+
+    A folder-name match opens the whole folder. Otherwise the member table
+    shows just the matching entries. Never materialize an entire library to
+    discover whether it has a hit.
+    """
+    from mn_molecular_design_studio import dataset_inventory as inventory
+    from mn_molecular_design_studio.entity_names import visible_records
+
+    if not query or not groups:
+        return {group["id"]: "" for group in groups}
+    matches = {}
+    with database.connection() as connection:
+        connection.execute("BEGIN")
+        labels = visible_records(connection, {g["id"]: g for g in groups})
+        for group in groups:
+            gid = group["id"]
+            names = [group["name"], *group.get("name_aliases", []), *group.get("entity_properties", {}).values()]
+            if any(query.casefold() in str(name).casefold() for name in names):
+                matches[gid] = ""
+                continue
+            view = DatasetView(database, gid)
+            clause, params, join = view._member_clause(
+                connection, group, labels, inventory.filtered_project_inputs(group), query=query,
+                member_kinds=member_kinds, molecule_ids=list(surface.get(gid, {})) if surface is not None else None)
+            if connection.execute("SELECT 1 FROM molecule_members mm" + join + " WHERE " + clause + " LIMIT 1", params).fetchone():
+                matches[gid] = query
+    return matches
+
+
 class DatasetView:
     input_only = True
 
@@ -238,15 +269,12 @@ class DatasetView:
             parameters = (self._selected_structures,)
         return scope, parameters
 
-    def list_molecules(self, user, **kwargs):
+    def _member_clause(self, connection, group, labels, project_inputs, *, query="", member_kinds=(), molecule_ids=None):
+        """Use identical visibility, type and literal search predicates for folders and rows."""
         from mn_molecular_design_studio import dataset_inventory as inventory
-        from mn_molecular_design_studio.entity_names import component_id, group_scope, resolve_record, visible_records
-        from mn_molecular_design_studio.entity_properties import entry_subject, label_for
-        group = self.database.group(self.group_id, user)
-        limit, offset = int(kwargs.get("limit", 100)), int(kwargs.get("offset", 0))
-        if not 1 <= limit <= 100_000 or offset < 0:
-            raise ValueError("Invalid dataset page size or offset.")
-        project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        from mn_molecular_design_studio.entity_names import component_id, group_scope
+        from mn_molecular_design_studio.entity_properties import entry_subject
+
         scope, scope_parameters = self._structure_scope(project_inputs, input_only=not self.saved_results)
         member_kind = inventory.member_kind_sql(project_inputs=project_inputs)
         clause, parameters = "mm.group_id=?", [self.group_id]
@@ -256,40 +284,58 @@ class DatasetView:
             clause += (" AND EXISTS (SELECT 1 FROM molecule_structures s "
                        "WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id" + scope + ")")
             parameters.extend(scope_parameters)
-        if kinds := kwargs.get("member_kinds"):
+        if member_kinds:
             clause += f" AND ({member_kind}) IN (SELECT value FROM json_each(?))"
-            parameters.append(json.dumps(list(kinds)))
-        if kwargs.get("molecule_ids") is not None:
+            parameters.append(json.dumps(list(member_kinds)))
+        if molecule_ids is not None:
             clause += " AND mm.molecule_id IN (SELECT value FROM json_each(?))"
-            parameters.append(json.dumps(kwargs["molecule_ids"]))
+            parameters.append(json.dumps(molecule_ids))
+        if query:
+            # Match literal identifiers and values, not SQL wildcards or
+            # ubiquitous JSON keys such as compound_id.
+            needle = "%" + query.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+            # Most members won't match. Only parse components that could
+            # contain the text, including JSON with escaped characters.
+            match = (
+                "mm.name LIKE ? ESCAPE '!' OR "
+                "((mm.components LIKE ? ESCAPE '!' OR instr(mm.components, char(92))) AND EXISTS ("
+                "SELECT 1 FROM json_each(mm.components) c WHERE json_extract(c.value,'$.sequence') LIKE ? ESCAPE '!' "
+                "OR json_extract(c.value,'$.smiles') LIKE ? ESCAPE '!' OR json_extract(c.value,'$.ccd') LIKE ? ESCAPE '!')) "
+                "OR (mm.metadata <> '{}' AND EXISTS (SELECT 1 FROM json_each(mm.metadata) WHERE value LIKE ? ESCAPE '!')) "
+                "OR EXISTS (SELECT 1 FROM molecule_structures s WHERE s.group_id=? AND s.molecule_id=mm.molecule_id "
+                f"{scope} AND (s.label LIKE ? ESCAPE '!' OR json_extract(s.context,'$.source_filename') LIKE ? ESCAPE '!' "
+                f"OR ({inventory.ACCESSION_SEARCH}) LIKE ? ESCAPE '!' "
+                "OR json_extract(s.context,'$.input_version.label') LIKE ? ESCAPE '!'))"
+            )
+            parameters.extend((*([needle] * 6), self.group_id, *scope_parameters, needle, needle, needle, needle))
+            if labels:
+                connection.create_function("studio_component_id", 1, component_id, deterministic=True)
+                connection.create_function("studio_dataset_entry", 1, lambda identifier: entry_subject(group, identifier), deterministic=True)
+                match += (" OR EXISTS (SELECT 1 FROM entity_names label WHERE label.scope=? AND (label.name LIKE ? ESCAPE '!' OR label.aliases LIKE ? ESCAPE '!') "
+                    "AND ((label.kind='entry' AND label.subject_id=studio_dataset_entry(mm.molecule_id)) OR (label.kind='target' AND EXISTS "
+                    "(SELECT 1 FROM json_each(mm.components) component WHERE label.subject_id=studio_component_id(component.value)))))")
+                parameters.extend([group_scope(group), needle, needle])
+            clause += " AND (" + match + ")"
+        count_join = " JOIN molecules m ON mm.molecule_id=m.id" if project_inputs or member_kinds else ""
+        return clause, parameters, count_join
+
+    def list_molecules(self, user, **kwargs):
+        from mn_molecular_design_studio import dataset_inventory as inventory
+        from mn_molecular_design_studio.entity_names import group_scope, resolve_record, visible_records
+        from mn_molecular_design_studio.entity_properties import entry_subject, label_for
+        group = self.database.group(self.group_id, user)
+        limit, offset = int(kwargs.get("limit", 100)), int(kwargs.get("offset", 0))
+        if not 1 <= limit <= 100_000 or offset < 0:
+            raise ValueError("Invalid dataset page size or offset.")
+        project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        scope, scope_parameters = self._structure_scope(project_inputs, input_only=not self.saved_results)
+        member_kind = inventory.member_kind_sql(project_inputs=project_inputs)
         with self.database.connection() as connection:
             connection.execute("BEGIN")
             labels = visible_records(connection, {group["id"]: group})
-            if kwargs.get("query"):
-                # Match literal identifiers and values, not SQL wildcards or
-                # ubiquitous JSON keys such as compound_id.
-                needle = "%" + kwargs["query"].replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
-                # Most members won't match. Only parse components that could
-                # contain the text, including JSON with escaped characters.
-                match = (
-                    "mm.name LIKE ? ESCAPE '!' OR "
-                    "((mm.components LIKE ? ESCAPE '!' OR instr(mm.components, char(92))) AND EXISTS ("
-                    "SELECT 1 FROM json_each(mm.components) c WHERE json_extract(c.value,'$.sequence') LIKE ? ESCAPE '!' "
-                    "OR json_extract(c.value,'$.smiles') LIKE ? ESCAPE '!' OR json_extract(c.value,'$.ccd') LIKE ? ESCAPE '!')) "
-                    "OR (mm.metadata <> '{}' AND EXISTS (SELECT 1 FROM json_each(mm.metadata) WHERE value LIKE ? ESCAPE '!')) "
-                    "OR mm.molecule_id IN (SELECT s.molecule_id FROM molecule_structures s WHERE s.group_id=? "
-                    f"{scope} AND (s.label LIKE ? ESCAPE '!' OR json_extract(s.context,'$.source_filename') LIKE ? ESCAPE '!'))"
-                )
-                parameters.extend((*([needle] * 6), self.group_id, *scope_parameters, needle, needle))
-                if labels:
-                    connection.create_function("studio_component_id", 1, component_id, deterministic=True)
-                    connection.create_function("studio_dataset_entry", 1, lambda identifier: entry_subject(group, identifier), deterministic=True)
-                    match += (" OR EXISTS (SELECT 1 FROM entity_names label WHERE label.scope=? AND (label.name LIKE ? ESCAPE '!' OR label.aliases LIKE ? ESCAPE '!') "
-                        "AND ((label.kind='entry' AND label.subject_id=studio_dataset_entry(mm.molecule_id)) OR (label.kind='target' AND EXISTS "
-                        "(SELECT 1 FROM json_each(mm.components) component WHERE label.subject_id=studio_component_id(component.value)))))")
-                    parameters.extend([group_scope(group), needle, needle])
-                clause += " AND (" + match + ")"
-            count_join = " JOIN molecules m ON mm.molecule_id=m.id" if project_inputs or kinds else ""
+            clause, parameters, count_join = self._member_clause(
+                connection, group, labels, project_inputs, query=kwargs.get("query"),
+                member_kinds=kwargs.get("member_kinds"), molecule_ids=kwargs.get("molecule_ids"))
             total = connection.execute("SELECT count(*) FROM molecule_members mm" + count_join +
                 " WHERE " + clause, parameters).fetchone()[0]
             rows = connection.execute(f"SELECT m.*,mm.name,mm.metadata,mm.components AS member_components, {member_kind} AS member_kind "
