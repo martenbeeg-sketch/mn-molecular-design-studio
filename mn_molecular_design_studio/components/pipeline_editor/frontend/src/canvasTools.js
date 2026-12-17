@@ -62,6 +62,16 @@ export function nodeSize(node) {
   };
 }
 
+export function cardsOverlap(nodes) {
+  const boxes = nodes.filter(node => node.type !== 'frame' && !node.hidden).map(node => {
+    const {x,y} = node.position;
+    const {width,height} = nodeSize(node);
+    return {x,y,right:x+width,bottom:y+height};
+  });
+  return boxes.some((a,i) => boxes.some((b,j) =>
+    i < j && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom));
+}
+
 export function freePosition(position, nodes) {
   const {x} = position;
   let y = position.y;
@@ -179,6 +189,27 @@ export function stepContext(id, edges) {
     wires.add(edge.id);
   }
   return {neighbors, wires};
+}
+
+// Two short lines remain readable in a fitted overview. Keep requests distinct from results.
+export function overviewLines({facts, batching, readiness, count, kind}) {
+  const status = readiness?.status;
+  if (status === 'Disabled' || status === 'Reusing results') return [status];
+  if (status === 'Invalid' || status === 'Needs attention') return [status];
+  const {counts = [], settings = []} = facts || {};
+  const input = counts[0]?.replace(/sequence–compound pair(s?)/, 'pair$1');
+  const batch = batching?.find(text => text.includes('per scheduler batch')) || batching?.[0];
+  const batchSize = batch?.match(/^([\d,]+) .*per scheduler batch/)?.[1] ||
+    batch?.match(/batch.* · ([\d,]+)$/i)?.[1];
+  const design = settings.find(text => text.startsWith('Designs requested'));
+  const requested = counts.find(text => text.endsWith('predictions requested') || text.endsWith('prediction requested'));
+  const setting = design?.replace('Designs requested · ', 'Designs · ') ||
+    requested?.replace(/ predictions? requested$/, ' requested') ||
+    (batchSize ? batchSize + ' per batch' : '') ||
+    settings[0]?.replace(' per input · ', ' · ');
+  const actual = count !== undefined ? count + (count === 1 ? ' candidate' : ' candidates') : '';
+  const rule = kind === 'filter' || kind === 'shared_filter';
+  return [actual || input || (rule && facts?.name), setting].filter(Boolean);
 }
 
 export function pendingSteps(nodes, missing, readiness) {

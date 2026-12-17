@@ -1,19 +1,31 @@
 # Visual pipelines
 
-**Pipelines** opens one canvas for project drafts. Open **Connections**, select a
-step, and choose an output to see compatible tools and their input sockets. Click
-a match to add and connect that tool, or drag a wire between existing sockets.
+Open **Pipelines** and select a draft or choose **New pipeline**. On a blank
+canvas, select **Choose input** to browse sources. **Add step** opens the tool library at any time.
+The **Inputs** tab limits the list to sources. **Details** shows descriptions
+and connection types. To see the current draft, choose **Steps** or press
+**Ctrl+F**. Steps with issues appear first.
+
+Click once to trace a step’s connections. Choose **Connect from…** for a step
+already on the canvas or **Add new source** to create and wire a compatible
+input. Use **Add next step** or the **+** beside an output to extend a branch.
+When a tool has several compatible sockets, choose the one to connect.
+A single Undo removes the newly added step and its wire together.
+
+Cards show selected inputs, key settings, filter rules and known quantities.
+Zoom in or click a card to read more. Planned jobs and requested outputs
+describe the draft. Actual results depend on execution. The canvas omits
+counts it cannot determine from the available inputs.
+
 **Saved-result handoffs** lists tools that read a saved job or manifest. The app,
 API and MCP use the same declared compatibility matrix. In MCP, use
 `tool_connections` with `view="connections"`, `operation`, `direction` and `port`.
 Run validation also checks the graph's inputs and scientific constraints.
 
-Use **Compact** to shorten the cards in the tool library. **On canvas**
-lists the steps already in the draft. Select one to center it in the editor.
 **Actions → Edit a copy** opens a new draft with its own ID. The library hides
 unreadable or incompatible drafts and keeps unfinished, editable graphs.
 
-**Decisions** opens the pipeline’s reporting canvas. **Step outcomes** can
+**More → Decisions** opens the pipeline’s reporting canvas. **Step outcomes** can
 read one step or every step in the recorded run. Route those records through
 **If / Else** and bounded **While** nodes into named reports. You can also
 select a step and choose **Add If / Else for this outcome** to start with that
@@ -21,23 +33,23 @@ step. The decisions are private display settings for a pipeline on this
 workstation. A report cannot trigger a workflow. See the
 [reporting walkthrough](manual-workflows.md#route-recorded-outcomes-to-reports).
 
-In **Connections**, choose **All steps** to find a step by name or check
-unconnected required inputs. Select an input to choose a compatible output
-already on the canvas. Follow an existing link to its other end or disconnect
-the wire in the same panel.
+Follow an existing link in the step inspector to visit its other end.
+To disconnect a wire, select the wire or find its link in the inspector and
+choose **×**.
 
 The **Compound set** form lists accessible compound datasets. **Apply to
 pipeline** freezes a copy with the selected dataset's names, identifiers and
 properties. Later edits to the dataset leave this copy unchanged. Select the
 dataset again to refresh it. The saved-file field remains available.
 
-Shift-select steps and click **Group** to name, collapse or duplicate them. A
+Shift-click several steps, then choose the group action in the footer or
+**More → Group selected steps** to name, collapse or duplicate them. A
 collapsed group exposes its boundary sockets. It keeps the original runnable
 steps and wires in the draft. **Open group** shows the contents on the canvas.
 
 The **Large-library screen** template preconnects the steps on the standard
 canvas. Every step uses the same inputs and outputs as a pipeline assembled by
-hand. In a complete screening graph, **Screening round** opens an outline of
+hand. In a complete screening graph, **More → Screening round** opens an outline of
 the stopping decision and next batch. Select a step in the outline to edit its
 settings. Run setup checks that the screening connections are complete.
 
@@ -56,13 +68,13 @@ fingerprint settings. **Prepare library** and **Create centroids** are reusable
 tools. The stages managed by the active-learning controller are available within
 the complete **Large-library screen** recipe.
 
-Open **Pipelines** and select a project. **New pipeline** opens an empty canvas.
+Open **Pipelines** and select a project. **New pipeline** offers a guided start or an empty canvas.
 Choose an existing draft under **Saved pipelines**, or open a starting graph from
 **Templates**. **Large-library screen** opens the complete screening graph.
 Other template categories offer guided settings for choosing tools and inputs.
 Select a canvas step to inspect its connections or click **Configure step** to
-edit its settings. **Runs** lists project runs in the library and runs of the
-current pipeline in the editor.
+edit its settings. **Runs** lists project runs in the library. Choose **More → Runs** in the editor
+to see runs of the current pipeline.
 
 Search the tool library by name or filter by category, modality, function, and
 input or output artifact. Cards list the registered connector names. Drag
@@ -85,7 +97,7 @@ blocks under **Library screening**. The docking block has separate sockets
 for the initial centroid sample, receptor, and next-round batch. The stopping
 decision has **Continue** and **Stop** outputs. Connect the selection block's
 **Next-round batch** output to the existing docking block to close the round.
-Use the canvas checklist to find missing stages and connections. When the
+Use **Steps** to find missing stages and connections. When the
 topology is complete, Run setup validates data and workstations for the
 screening controller.
 The binder settings offer complete native, comparative and modular workflows.
@@ -132,16 +144,17 @@ contacts; it does not automatically perform GB/PB endpoint calculations or
 chemical hydrogen-bond classification. See [MD analysis contracts and limits](md-data-browser.md#executable-md-analysis-tile-and-pipelines).
 
 - Drag a block to any position. Drag between its sockets to connect steps.
+- If cards overlap, choose **Arrange steps** in the footer to lay out the graph by its connections. Undo restores your previous layout.
 - Branch an output to compare downstream engines; Results can collect several branches.
 - Select a block to inspect it. Double-click to open the form. Main controls and **Optional settings** start with the saved values. **Reset to tool defaults** loads the tool's defaults.
 - **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
-- Click **Target Structure** to choose or upload the shared structure. The Successful project designs block opens the project’s eligible design selection. **Target & inputs** above the canvas also provides shortcuts to these forms.
+- Double-click **Target Structure** to choose or upload the shared structure. Double-click **Successful project designs** to choose eligible designs.
 - Connected structures and sequences appear in engine forms. In a compatible design step, choose target chains and optional hotspots or coldspots in MolView. Each design step saves its own selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
-- Scroll to zoom; drag the background to pan; press **F** to fit.
+- Scroll to zoom, drag the background to pan, or press **F** to fit.
 - Press **Ctrl+F** on the canvas to find a step by name, tool, identifier or missing input. Press **Enter** to locate the first match. **Escape** clears the search and a second press closes it.
 - Shift-select several blocks. **Ctrl+D** duplicates them. **Ctrl+C** and **Ctrl+V** copy and paste a selection with its internal connections. Repeated pastes move to free space. **Delete** removes selected blocks or wires.
-- **Ctrl+Z** undoes an edit. **Ctrl+Shift+Z** redoes it. Double-click a wire to disconnect it.
-- **Focus canvas** expands the working area. **Map** toggles a small overview.
+- **Ctrl+Z** undoes an edit. **Ctrl+Shift+Z** redoes it.
+- Open **More** to arrange steps, fit the graph, show the map, enter fullscreen or find shortcuts.
 
 The library distinguishes a design engine (generation only) from a complete design pipeline.
 Sequence design, prediction, filtering, and collection are explicit downstream steps.
@@ -171,7 +184,7 @@ A **saved version** is a snapshot of one setup. A **run** is an execution with
 its own snapshot and results.
 
 Pan and zoom stay local until the next edit or explicit save. Use **Ctrl+S**
-or **Save** to keep the current framing. If autosave reports an error, keep
+or **More → Save** to keep the current framing. If autosave reports an error, keep
 the tab open. Download the unsaved graph as a backup and retry **Save** when
 the service is available. The editor checks the last saved revision on retry.
 
@@ -184,11 +197,17 @@ templates remain available under **Templates**.
 MCP offers `trash_saved_pipeline`, `save_pipeline_template`,
 `list_saved_pipeline_templates` and `use_saved_pipeline_template`.
 To find trashed pipelines, use `list_saved_pipelines` with `include_trashed=true`.
-Archiving remains available under **Versions** and via `archive_pipeline_draft`.
+Archiving remains available under **More → Versions** and via `archive_pipeline_draft`.
 
-Open **Run setup** to review missing inputs, choose execution settings, and check
-readiness through the Studio API. **Submit run** freezes a separate snapshot and
-queues the coordinator and child jobs through the existing scheduler. On
+Choose **Settings** to adjust batching and resources. Each supported step
+shows its effective batch size. Evaluation steps indicate when they inherit a
+parent’s batch size.
+
+**Run** opens a review before submission. Expand a step to see its input
+sources, selected records and batching controls. Use **Show connections** or
+**Configure** to resolve issues. **Check readiness** validates without queuing.
+**Run pipeline** freezes a separate snapshot and queues the coordinator and
+child jobs through the existing scheduler. On
 distributed submissions the assigned workstation checks its saved files and
 runtime before starting.
 

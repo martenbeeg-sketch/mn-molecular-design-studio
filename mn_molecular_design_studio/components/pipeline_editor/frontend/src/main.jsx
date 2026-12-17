@@ -2,7 +2,7 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useStore, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {acceptsTarget, compatibleSources, connectionProblem, arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {acceptsTarget, compatibleSources, connectionProblem, arrangeNodes, canAddTool, cardsOverlap, downwardWire, fitsCanvas, freePosition, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
@@ -62,11 +62,10 @@ const StudioNode=memo(({id,data,selected})=>{
   const label=data.label||spec.label;
   const status=data.readiness?.status;
   const facts=data.facts;
-  const overviewDetail=(facts?.counts[0] || facts?.settings[0] || data.batching?.[0])
-    ?.replace('sequence–compound pairs','pairs').replace('sequence–compound pair','pair');
   return <div className={'studio-node flow-card'+(selected?' is-selected':'')+(overview?' overview-card':'')}
     data-dimmed={data.dimmed} data-status={status} style={{'--node-color':spec.color}}
-    title={[label,status,...(data.readiness?.issues||[])].filter(Boolean).join(' · ')}>
+    title={[label,status,...(data.readiness?.issues||[]),facts?.name,...(facts?.settings||[]),
+      ...(facts?.counts||[]),...(data.batching||[])].filter(Boolean).join(' · ')}>
     <SocketList ports={portsFor(spec, 'inputs')} side="input" counts={data.inputCounts}/>
     <div className="card-title-row">
       <div className="node-title">{label}</div>
@@ -88,7 +87,7 @@ const StudioNode=memo(({id,data,selected})=>{
     {data.batching?.map(detail=><div key={detail} className="node-summary">{detail}</div>)}
     {overview&&<div className="overview-title" aria-hidden="true">
       <span>{label.split(' · ')[0]}</span>
-      {overviewDetail && <small>{overviewDetail}</small>}
+      {overviewLines(data).map(line=><small key={line}>{line}</small>)}
     </div>}
     {data.count!==undefined&&<div className="node-count">{data.count} candidates</div>}
     <SocketList ports={portsFor(spec, 'outputs')} side="output" counts={data.outputCounts} onBranch={data.onBranch}/>
@@ -353,7 +352,7 @@ function Editor({args}){
     function fitVisibleSteps(){
       if(narrow())setPalette(false);
       clearTimeout(timer);
-      timer=setTimeout(()=>rf.fitView({padding:window.innerWidth<760 ? .14 : .4,maxZoom:1}),100);
+      timer=setTimeout(()=>rf.fitView({padding:fitPadding,maxZoom:1}),100);
     }
     if(!checkedViewport.current && args.restore_viewport && !focusAdded.current && window.innerWidth<760){
       const region=shellRef.current?.querySelector('.flow-region');
@@ -368,7 +367,7 @@ function Editor({args}){
     checkedViewport.current=true;
     window.addEventListener('resize',fitVisibleSteps);
     return()=>{clearTimeout(timer);window.removeEventListener('resize',fitVisibleSteps);};
-  },[rf,initialized,args.reset_token]);
+  },[rf,initialized,args.reset_token,fitPadding]);
   useEffect(()=>{post('streamlit:setFrameHeight',{height:focus?950:760});},[focus]);
   useEffect(()=>{
     const updateFullscreen=()=>{
@@ -451,7 +450,7 @@ function Editor({args}){
     pushHistory();
     const id='group-'+uid();
     setGroups(items=>[...items,{id,name:'New group',members:selectionMembers.map(node=>node.id),collapsed:false}]);
-    setSelection(id);setPanel('group');
+    setSelection(id);showPanel('group');
   };
   const updateGroup=(id,values)=>{
     pushHistory();setGroups(items=>items.map(item=>item.id===id?{...item,...values}:item));
@@ -550,7 +549,7 @@ function Editor({args}){
         requestAnimationFrame(()=>shellRef.current?.querySelector('.connection-list input')?.select());
         return;
       }
-      if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&e.key.toLowerCase()==='f'){e.preventDefault();rf.fitView({padding:fitPadding,duration:250});}
+      if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&e.key.toLowerCase()==='f'){e.preventDefault();rf.fitView({padding:fitPadding,maxZoom:1,duration:250});}
       if(e.key==='Escape'){setSelection(null);setPanel('');setBranch(null);setPalette(false);setHelpOpen(false);}
       if(readOnly)return;
       if(mod&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();}
@@ -752,6 +751,12 @@ function Editor({args}){
     return()=>cancelAnimationFrame(frame);
   },[panel,selection,canvasOnly,rf,branch]);
   const openSettings=id=>openCanvasDialog({type:'edit_node',node_id:id});
+  // React Flow may replace the selection on pointer down before a modified
+  // click reaches this iframe. Toggle against the set from before that change.
+  const beforeClick=useRef(new Set());
+  const rememberSelection=()=>{
+    beforeClick.current=new Set(state.current.nodes.filter(node=>node.selected).map(node=>node.id));
+  };
   const clickNode=(event,node)=>{
     if(event.target.closest('.react-flow__handle,button'))return;
     setHelpOpen(false);
@@ -759,8 +764,14 @@ function Editor({args}){
       setSelection(node.id);setPanel('group');return;
     }
     const id=node.id;
+    if(event.shiftKey||event.ctrlKey||event.metaKey){
+      const selected=beforeClick.current;
+      setNodes(current=>current.map(item=>({...item,selected:item.id===id?!selected.has(id):selected.has(item.id)})));
+      setSelection(null);
+      showPanel('');
+      return;
+    }
     setSelection(id);
-    if(event.shiftKey||event.ctrlKey||event.metaKey)return;
     showPanel('connections');
     if(rf.getZoom()<.54 && event.detail===1)locate(id);
   };
@@ -893,7 +904,7 @@ function Editor({args}){
             ? {target:node.id,targetHandle:port,sourceHandle:handle}
             : {source:node.id,sourceHandle:port,targetHandle:handle});
         }}/>}
-      <main className="flow-region" onDragOver={readOnly?undefined:e=>{e.preventDefault();e.dataTransfer.dropEffect='move';}}
+      <main className="flow-region" onPointerDownCapture={rememberSelection} onDragOver={readOnly?undefined:e=>{e.preventDefault();e.dataTransfer.dropEffect='move';}}
         onDrop={readOnly?undefined:e=>{e.preventDefault();const kind=e.dataTransfer.getData('application/studio-node');if(catalog[kind])addNode(kind,rf.screenToFlowPosition({x:e.clientX,y:e.clientY}));}}>
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
           edges={projection.edges.map(edge => ({...edge, data: {boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
@@ -957,12 +968,49 @@ function Editor({args}){
           <button onClick={()=>removeGroup(selectedGroup.id)}>Ungroup steps</button>
         </>}
       </aside>}
-      {!canvasOnly&&helpOpen&&readOnly&&<aside className="node-inspector" aria-label="Template help">
+      {!canvasOnly&&helpOpen&&readOnly&&<aside className="node-inspector help-panel" aria-label="Template help">
         <div className="panel-heading"><span>Template canvas</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div>
         <p>Select a step to view its settings and connections. Pan by dragging the background and zoom by scrolling.</p>
       </aside>}
-      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Click a step to trace its connections. Double-click or use the pencil to configure it.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Select it, then use ×</dd></dl></div></aside>}
-    </div><footer className="canvas-footer"><span>{nodes.length} {nodes.length===1?'step':'steps'} · {edges.length} {edges.length===1?'connection':'connections'}</span><span>{args.shared_template?'Use template creates a separate pipeline.':inspected?'Linked steps are highlighted.':nodes.length?'Click to inspect · Double-click to configure · F to fit':''}</span>{focus&&<button onClick={()=>setFocus(false)}>Exit focus</button>}</footer>
+      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector help-panel" aria-label="Help and shortcuts">
+        <div className="panel-heading"><span>Help and shortcuts</span>
+          <button onClick={()=>setHelpOpen(false)} aria-label="Close help">×</button>
+        </div>
+        <div className="inspector-welcome">
+          <h2>Build a pipeline</h2>
+          <p>Use <strong>Add step</strong> to find a tool. Choose <strong>Inputs</strong> to start with data.</p>
+          <p>Click a card to trace its wires. Choose <strong>Add new source</strong> for an open input or
+            <strong> Add next step</strong> for an output. You can also drag between sockets.</p>
+          <p>Double-click or use the pencil to configure a step. Open <strong>Steps</strong> to find missing inputs.</p>
+          {!args.shared_template && <p>Open <strong>Settings</strong> to edit batching. <strong>Run</strong> opens
+            a review before submission. The number of results can differ from the requested count.</p>}
+          <dl>
+            <dt>Pan</dt><dd>Drag the background</dd>
+            <dt>Zoom</dt><dd>Scroll</dd>
+            <dt>Fit canvas</dt><dd>F</dd>
+            <dt>Find a step</dt><dd>Ctrl + F</dd>
+            <dt>Select several</dt><dd>Shift + click or drag</dd>
+            <dt>Duplicate</dt><dd>Ctrl + D</dd>
+            <dt>Remove wire</dt><dd>Select it, then use ×</dd>
+            <dt>Undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd>
+            <dt>Save</dt><dd>Ctrl + S</dd>
+          </dl>
+        </div>
+      </aside>}
+    </div>
+    <footer className="canvas-footer">
+      <span>{nodes.length} {nodes.length===1?'step':'steps'} · {edges.length} {edges.length===1?'connection':'connections'}</span>
+      {!readOnly && selectionMembers.length>1
+        ? <button className="footer-action" onClick={groupSelection}>Group {selectionMembers.length} selected steps</button>
+        : !readOnly && initialized && !inspected && !palette && cardsOverlap(projection.nodes)
+        ? <button className="footer-action" onClick={layout}
+            title="Arrange all steps by their connections. Undo restores the previous layout.">
+            Cards overlap · Arrange steps
+          </button>
+        : <span>{args.shared_template?'Use template creates a separate pipeline.':inspected?'Linked steps are highlighted.':
+          nodes.length?'Click to inspect · Double-click to configure · F to fit':''}</span>}
+      {focus&&<button onClick={()=>setFocus(false)}>Exit focus</button>}
+    </footer>
     {recovery && <RecoveryDialog draft={recovery} choose={chooseRecovery}/>}
     {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
       apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}

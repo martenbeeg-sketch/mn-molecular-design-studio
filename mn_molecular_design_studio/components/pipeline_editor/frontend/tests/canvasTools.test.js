@@ -212,3 +212,24 @@ test('direct tool name matches rank above substring and description matches', as
   assert.ok(rank('Results viewer') < rank('Collect results'));
   assert.ok(rank('Collect results') < rank('Analysis'));
 });
+
+test('overview keeps batch sizes, rules and requested or actual counts distinct', async () => {
+  const {overviewLines} = await import('../src/canvasTools.js');
+  const facts = {counts:['4 sequence–compound pairs in','20 predictions requested','1 planned job']};
+  assert.deepEqual(overviewLines({facts}),['4 pairs in','20 requested']);
+  assert.deepEqual(overviewLines({facts,count:15}),['15 candidates','20 requested']);
+  assert.deepEqual(overviewLines({facts,readiness:{status:'Disabled'}}),['Disabled']);
+  assert.deepEqual(overviewLines({batching:['Compounds per distributed batch · 10,000']}),['10,000 per batch']);
+  assert.deepEqual(overviewLines({batching:['50 candidates per scheduler batch · Inherited from parent']}),['50 per batch']);
+  assert.deepEqual(overviewLines({kind:'filter',facts:{name:'Model',settings:['score > 0.8']}}),['Model','score > 0.8']);
+});
+
+test('overlap guidance ignores group frames, hidden steps and cards sharing an edge', async () => {
+  const {cardsOverlap} = await import('../src/canvasTools.js');
+  const nodes = [step('a',100),step('b',320),{...step('frame',90),type:'frame'},{...step('h',102),hidden:true}];
+  assert.equal(cardsOverlap(nodes),false);
+  nodes[0].measured.height += 2;
+  assert.equal(cardsOverlap(nodes),true);
+  nodes[1].position.x += 278;
+  assert.equal(cardsOverlap(nodes),false);
+});
