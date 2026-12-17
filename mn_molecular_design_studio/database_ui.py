@@ -12,7 +12,7 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
-from mn_molecular_design_studio import molecule_imports as imports
+from mn_molecular_design_studio import molecule_imports as imports, dataset_imports
 from mn_molecular_design_studio.database_browser_labels import analysis_status, tool_label
 from mn_molecular_design_studio.molecular_database import MolecularDatabase, IMPORT_METHODS
 from mn_molecular_design_studio.molecular_database_ingest import sync_workspace_async as sync_workspace, workspace_sync_running
@@ -147,7 +147,7 @@ def _show_coordinate_import_coverage(source, kept_chains):
         st.caption("A numbering jump may reflect author numbering. Deposition annotations identify unobserved residues.")
 
 
-def _review_structure_chains(records, key, *, dataset_mode):
+def _review_structure_chains(records, key, *, dataset_mode, ready=True):
     from mn_molecular_design_studio.dataset_preparation_ui import COORDINATE_FORMATS, render_coordinate_preview
 
     sources = {index: record["files"][0] for index, record in enumerate(records) if record.get("files")
@@ -162,7 +162,8 @@ def _review_structure_chains(records, key, *, dataset_mode):
         with options:
             if len(sources) > 1:
                 selected = st.selectbox("Structure to preview", list(sources),
-                                        format_func=lambda index: sources[index]["name"], key=key + "-record")
+                                        format_func=lambda index: str(index + 1) + " · " + (
+                                            sources[index].get("archive_member") or sources[index]["name"]), key=key + "-record")
             else:
                 selected = next(iter(sources))
                 st.caption(sources[selected]["name"])
@@ -190,7 +191,7 @@ def _review_structure_chains(records, key, *, dataset_mode):
         with options:
             _show_coordinate_import_coverage(sources[selected], keep)
             prepare = dataset_mode and any(component.get("sequence") for component in focused["components"]) and st.button(
-                "Import and prepare", type="primary", key="molecular-import-prepare",
+                "Import and prepare", type="primary", key="molecular-import-prepare", disabled=not ready,
                 help="Save the import and open preparation for the structure shown here.")
     return reviewed, selected if prepare else None, True
 
@@ -244,21 +245,21 @@ def _reviewed_preview(content, source_name, batch_id, reviews, manual, pasted, _
     return apply_reviews(content, _original, reviews, manual=manual, pasted=pasted)
 
 
-def _structure_input(content, filename, include_ligands=True, *, prefix="", history=None):
-    from mn_molecular_design_studio.dataset_imports import structure_records
-
-    def choose_model(name, digest, serials):
-        token = hashlib.sha256(repr((prefix, name, digest)).encode()).hexdigest()[:20]
-        return st.selectbox(f"Model for {name}", list(range(1, len(serials) + 1)), index=None,
-                            placeholder="Choose one model to import",
-                            format_func=lambda i: f"Model {i} · file ID {serials[i - 1]}",
-                            key=f"molecular-import-model-{token}")
-
-    return structure_records(content, filename, include_ligands=include_ligands, choose_model=choose_model,
-                             history=history)
+def _choose_model(prefix, name, digest, serials):
+    token = hashlib.sha256(repr((prefix, name, digest)).encode()).hexdigest()[:20]
+    return st.selectbox(f"Model for {name}", list(range(1, len(serials) + 1)), index=None,
+                        placeholder="Choose one model to import",
+                        format_func=lambda i: f"Model {i} · file ID {serials[i - 1]}",
+                        key=f"molecular-import-model-{token}")
 
 
-def _import_content(method, *, recover_preparation=False):
+def _structure_input(content, filename, include_ligands=True, *, history=None):
+    from functools import partial
+    return dataset_imports.structure_records(content, filename, include_ligands=include_ligands,
+        choose_model=partial(_choose_model, ""), history=history)
+
+
+def _import_content(method, *, issues, recover_preparation=False):
     records = []
     audit = None
     source_content = None
@@ -340,7 +341,7 @@ def _import_content(method, *, recover_preparation=False):
             else:
                 records = imports.parse_table(
                     upload_content, upload.name, name_column=name_column,
-                    id_column=id_column, chain_columns=mapping, sheet_name=sheet_name,
+                    id_column=id_column, chain_columns=mapping, sheet_name=sheet_name, issues=issues,
                 )
     elif method in {"FASTA", "Paste sequences"}:
         kind = st.selectbox("Sequence type", ["protein", "dna", "rna"], format_func=TYPE_LABELS.get, key="molecular-import-sequence-type")
@@ -351,7 +352,8 @@ def _import_content(method, *, recover_preparation=False):
             text = st.text_area("Sequences", placeholder=">molecule_1\nM...\n>complex_2\nM...:M...", height=180, key="molecular-import-sequences")
         st.caption("Each FASTA record or plain-text line becomes a molecule. Separate chains of one molecule with colons.")
         if text.strip():
-            records = imports.parse_sequences(text, kind=kind)
+            records = imports.parse_sequences(text, kind=kind, issues=issues,
+                                               source_name=upload.name if method == "FASTA" else "Pasted sequences")
     elif method in {"Structure files", "Protein files"}:
         protein = method == "Protein files"
         formats = ["pdb", "ent", "cif", "mmcif", "gz", "zip"]
@@ -360,15 +362,8 @@ def _import_content(method, *, recover_preparation=False):
         uploads = st.file_uploader("PDB, mmCIF, or preparation ZIP" if protein else "PDB, mmCIF, SDF, MOL, MOL2, or ZIP",
             type=formats, accept_multiple_files=True, key="molecular-import-structures-" + method)
         include_ligands = st.checkbox("Include bound ligands", value=True, key="molecular-import-include-ligands-" + method)
-        for index, upload in enumerate(uploads):
-            content = upload.getvalue()
-            sources = (imports.archive_sources(content) if upload.name.lower().endswith(".zip")
-                       else [(upload.name, content, None)])
-            parsed = [row for member, (name, data, history) in enumerate(sources)
-                      for row in _structure_input(data, name, include_ligands, prefix=(index, member), history=history)]
-            if protein and any(not any(component["type"] == "protein" for component in row["components"]) for row in parsed):
-                raise ValueError(f"{upload.name} has no protein chain.")
-            records.extend(parsed)
+        records = dataset_imports.review_uploads(((file.name, file.getvalue()) for file in uploads),
+            include_ligands=include_ligands, protein=protein, choose_model=_choose_model, issues=issues)
         if records and recover_preparation:
             from mn_molecular_design_studio.legacy_preparation_history import archive_roots
             from mn_molecular_design_studio.preparation_history import COORDINATE_SUFFIXES, sha256
@@ -397,7 +392,7 @@ def _import_content(method, *, recover_preparation=False):
             upload = st.file_uploader(source, type=["sdf", "mol"] if source == "SDF file" else ["smi", "smiles", "txt"], key="molecular-import-smiles-file-" + source)
             if upload:
                 if source == "SDF file":
-                    records = imports.parse_sdf(upload.getvalue(), upload.name)
+                    records = imports.parse_sdf(upload.getvalue(), upload.name, issues=issues)
                 else:
                     source_content = upload.getvalue()
                     audit = _compound_preview(source_content, upload.name)
@@ -434,7 +429,7 @@ def _import_content(method, *, recover_preparation=False):
                 if method == "PDB accession" and any(not any(c["type"] == "protein" for c in row["components"]) for row in records):
                     raise ValueError("This PDB entry has no protein chain.")
             else:
-                records = imports.parse_sequences(fetched["content"].decode())
+                records = imports.parse_sequences(fetched["content"].decode(), source_name=fetched["filename"], issues=issues)
     return records, audit, source_content
 
 
@@ -515,7 +510,9 @@ def _render_import_validation(audit, invalid, changes, *, key):
     if st.session_state.get(active_key) not in numbers:
         st.session_state.pop(active_key, None)
     if rows:
-        display = [{"Row": row["row_number"], "Status": "Reviewed · " + row["status"] if row.get("review") else row["status"],
+        display = [{"Row": row["row_number"],
+                    **({"File line": row["source_line"]} if row.get("source_line") != row["row_number"] else {}),
+                    "Status": "Reviewed · " + row["status"] if row.get("review") else row["status"],
                     **({"Source ID": row["source_id"]} if audit["mapping"].get("id_column") else {}),
                     "Name": row["name"], "Original SMILES": row["raw_smiles"],
                     "Replacement": row.get("corrected_smiles", ""),
@@ -552,6 +549,7 @@ def _render_import_validation(audit, invalid, changes, *, key):
 def _import_report_row(row):
     return {
         "Row": row["row_number"],
+        "File line": row.get("source_line"),
         "Status": row["status"],
         "Source ID": row.get("source_id") or "",
         "Compound ID": row.get("compound_id") or "",
@@ -681,13 +679,23 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
     block_duplicates = False
     prepare_index = None
     coordinate_preview = False
+    issues = []
     try:
         records, audit, source_content = _import_content(
-            method, recover_preparation=dataset_mode and user.get("role") == "admin",
+            method, issues=issues, recover_preparation=dataset_mode and user.get("role") == "admin",
         )
+        if issues:
+            st.warning(f"{len(issues):,} could not be imported. {len(records):,} valid entries remain available.")
+            st.dataframe(issues, hide_index=True, width="stretch")
+            review_confirmed = False
+            if records:
+                token = hashlib.sha256(json.dumps([issues, [(r.get("import_source"), r["components"]) for r in records]],
+                                                  sort_keys=True).encode()).hexdigest()
+                review_confirmed = st.checkbox(f"Skip the listed issues and import only the {len(records):,} valid entries",
+                                              key=f"molecular-import-skip-{import_instance}-{token}")
         if method in {"Protein files", "Structure files", "PDB accession", "PDB coordinates", "Fetch by identifier"}:
             records, prepare_index, coordinate_preview = _review_structure_chains(records,
-                f"import-structure-{import_instance}-{method}", dataset_mode=dataset_mode)
+                f"import-structure-{import_instance}-{method}", dataset_mode=dataset_mode, ready=review_confirmed)
         if audit:
             # SMI analysis normalizes comments and spacing into a temporary CSV.
             # Bind corrections and confirmation to the original upload as well.

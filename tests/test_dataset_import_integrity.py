@@ -82,3 +82,62 @@ def test_identifier_requires_explicit_model_before_import(database, monkeypatch)
     record, = database.list_molecules(USER)["items"]
     assert [row["chain"] for row in record["components"]] == ["C"]
     assert record["structures"][0]["context"]["source_model_number"] == 2
+
+
+def test_mixed_zip_preserves_successes_and_filenames(database):
+    data = _pdb_acd_with_generic_ligand().encode()
+    archive = _zip(**{"one/one.pdb": data, "two/bad.pdb": b"END\n", "three/one.pdb": data})
+    issues = []
+    records = dataset_imports.review_uploads([("example.zip", archive), ("bad.gz", b"broken"), ("last.pdb", data)],
+                        include_ligands=False, protein=False, choose_model=None, issues=issues)
+    assert [issue["Source"] for issue in issues] == ["example.zip / two/bad.pdb", "bad.gz"]
+    assert len(records) == 3
+    assert all(b"HETATM" not in row["files"][0]["content"] for row in records)
+    saved = database.import_records(USER, records)
+    from mn_molecular_design_studio.datasets import DatasetView
+    member, = DatasetView(database, saved["group_id"]).list_molecules(USER)["items"]
+    assert {s.get("archive_member") for s in member["sources"]} == {"one/one.pdb", "three/one.pdb", None}
+    with pytest.raises(ValueError, match="bad.pdb"):
+        molecule_imports.parse_archive(archive)
+
+
+def test_pasted_line_numbers_survive_correction_and_history(database):
+    from mn_molecular_design_studio.compound_import_history import apply_reviews
+    source = b"# comment\nCCO first\n\nC( broken\nOCC second\n"
+    report = molecule_imports.analyze_smiles_text(source.decode())
+    assert [row["row_number"] for row in report["rows"]] == [2, 4, 5]
+    assert report["rows"][-1]["duplicate_of_row"] == 2
+    revised = apply_reviews(source, report, {}, manual={4: "CO"}, pasted=True)
+    records = revised.pop("records")
+    result = database.import_records(USER, records, import_audit=revised, source_content=source)
+    history = database.import_batch_page(USER, result["import_batch_id"], query="#4")
+    row, = history["items"]
+    assert row["source_line"] == 4 and row["raw_smiles"] == "C(" and row["canonical_smiles"] == "CO"
+
+
+def test_original_csv_locations_with_quoted_newlines():
+    table = b'id,smiles,title\n0001,CC,"line\ncontinued"\n\n0002,CO,last\n'
+    rows = molecule_imports.analyze_small_molecule_table(table, "ids.csv", id_column="id", smiles_column="smiles")["rows"]
+    assert [(r["source_id"], r["source_line"]) for r in rows] == [("0001", 2), ("0002", 5)]
+
+
+def test_partial_sequence_import_is_opt_in_and_resets_after_edit(database, monkeypatch):
+    app = _app(database, monkeypatch, inputs=True)
+    app.button(key="datasets-import-sequence").click().run()
+    app.text_input(key="molecular-import-group-name").set_value("Partial").run()
+    app.button(key="molecular-import-next").click().run()
+    app.radio(key="molecular-import-method").set_value("Paste sequences").run()
+    source = ">good\nAA\n\n>problem\n?\n"
+    app.text_area(key="molecular-import-sequences").set_value(source).run()
+    assert app.button(key="molecular-import-commit").disabled
+    assert any("Line 4 · problem" in str(table.value) for table in app.dataframe)
+    next(field for field in app.checkbox if field.label.startswith("Skip the listed")).check().run()
+    assert not app.button(key="molecular-import-commit").disabled
+    app.text_area(key="molecular-import-sequences").set_value(source.replace("AA", "CC")).run()
+    assert app.button(key="molecular-import-commit").disabled
+    assert not database.groups(USER)
+    next(field for field in app.checkbox if field.label.startswith("Skip the listed")).check().run()
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+    row, = database.list_molecules(USER)["items"]
+    assert row["name"] == "good"

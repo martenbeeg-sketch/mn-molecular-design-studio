@@ -10,7 +10,7 @@ from mn_molecular_design_studio.molecular_preparation import cropped_record
 from mn_molecular_design_studio.preparation_history import COORDINATE_SUFFIXES, sha256
 
 
-def structure_records(data, filename, *, include_ligands=True, model_number=None, choose_model=None, history=None):
+def structure_records(data, filename, *, include_ligands=True, model_number=None, choose_model=None, history=None, issues=None):
     """Model numbers are one-based file positions. Keep unmodified coordinates byte-for-byte."""
     name = Path(filename).name
     if name.lower().endswith(".gz"):
@@ -20,7 +20,9 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
     if len(data) > imports.MAX_BYTES:
         raise ValueError("The structure exceeds 100 MB.")
     if Path(name).suffix.lower() not in COORDINATE_SUFFIXES:
-        if Path(name).suffix.lower() not in {".mol", ".mol2", ".sdf"}:
+        if Path(name).suffix.lower() in {".mol", ".sdf"}:
+            return imports.parse_sdf(data, name, issues=issues)
+        if Path(name).suffix.lower() != ".mol2":
             raise ValueError("Choose a PDB, mmCIF, SDF, MOL or MOL2 structure.")
         return imports.parse_structure(data, name)
     try:
@@ -50,4 +52,37 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
         selected = cropped_record(record, keep, model=model, model_number=model_number if len(models) > 1 else None,
                                   select_components=subset)
         record = {**selected, "name": record["name"]}
+    record["import_source"] = {"source_name": filename, "source_sha256": sha256(data),
+                               "source_model_number": model_number, "source_model_id": model.serial_num}
     return [record]
+
+def review_uploads(uploads, *, include_ligands, protein, choose_model, issues):
+    """Review independent files and ZIP members without committing a partial batch."""
+    records = []
+    for index, (filename, content) in enumerate(uploads):
+        archive = filename.lower().endswith(".zip")
+        sources = imports.archive_sources(content, issues=issues, filename=filename) if archive else [(filename, content, None)]
+        try:
+            for member, (name, data, history) in enumerate(sources):
+                label = f"{filename} / {name}" if archive else filename
+                try:
+                    failures = []
+                    parsed = structure_records(data, name, include_ligands=include_ligands, history=history,
+                        choose_model=lambda _, digest, serials: choose_model((index, member), label, digest, serials),
+                        issues=failures)
+                    if protein and any(not any(c["type"] == "protein" for c in row["components"]) for row in parsed):
+                        raise ValueError("No protein chain. Use Import structures for other molecule types.")
+                    issues.extend({**problem, "Source": label} for problem in failures)
+                    for row in parsed:
+                        source = row.setdefault("import_source", {})
+                        source["source_name"] = filename
+                        if archive:
+                            source["archive_member"] = name
+                            for file in row["files"]:
+                                file.update(archive_member=name, source_archive=filename)
+                    records.extend(parsed)
+                except (ValueError, RuntimeError, OSError, EOFError) as exc:
+                    imports._reject(issues, label, "File", exc)
+        except (ValueError, OSError, EOFError) as exc:
+            imports._reject(issues, filename, "Archive", exc)
+    return records

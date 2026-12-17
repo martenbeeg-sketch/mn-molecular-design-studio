@@ -46,7 +46,7 @@ def _set_preparation_history(connection, structure_id, history):
 def _save_import_row_source(connection, group_id, batch_key, source_name, checksum, row, molecule_id):
     provenance = {
         "type": "table_import_row", "import_batch_id": batch_key, "source_name": source_name,
-        "source_sha256": checksum, "source_row": row["row_number"], "source_id": row.get("source_id") or "",
+        "source_sha256": checksum, "source_row": row["row_number"], "source_line": row.get("source_line"), "source_id": row.get("source_id") or "",
         "validation_status": row["status"], "raw_smiles": row["raw_smiles"], "canonical_smiles": row["canonical_smiles"],
         "warnings": row.get("warnings") or [], "errors": row.get("errors") or [],
     }
@@ -672,7 +672,7 @@ class MolecularDatabase:
         if source_key:
             connection.execute("INSERT INTO molecule_sources VALUES (?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET "
                                "molecule_id=excluded.molecule_id,group_id=excluded.group_id,provenance=excluded.provenance",
-                               (source_key, molecule_id, group_id, _json(origin or {})))
+                               (source_key, molecule_id, group_id, _json({**(origin or {}), **record.get("import_source", {})})))
         for item in record.get("files") or []:
             source_path = item.get("path")
             path = Path(source_path) if source_path else self._store_file(item["name"], item["content"])
@@ -851,6 +851,7 @@ class MolecularDatabase:
                 descriptors["corrected_smiles"] = row["corrected_smiles"]
             if row.get("review"):
                 descriptors["compound_review"] = row["review"]
+            descriptors["source_line"] = row.get("source_line")
             descriptors["normalized_compound_id"] = row.get("compound_id") or ""
             descriptors["annotation_stripped_candidate"] = row.get("annotation_stripped_candidate") or ""
             descriptors["candidate_status"] = row.get("candidate_status") or ""
@@ -953,6 +954,7 @@ class MolecularDatabase:
             "warnings": json.loads(row["warnings_json"]),
             "errors": json.loads(row["errors_json"]),
             "compound_id": descriptors.get("normalized_compound_id", ""),
+            "source_line": descriptors.get("source_line"),
             "annotation_stripped_candidate": descriptors.get("annotation_stripped_candidate", ""),
             "candidate_status": descriptors.get("candidate_status", ""),
             "review": descriptors.get("compound_review"),
@@ -1052,6 +1054,8 @@ class MolecularDatabase:
             ids = []
             for index, record in enumerate(records):
                 source_key = record.get("source_key") or _id("import-", _json([group_id, index, record["name"]]))
+                if record.get("import_source") and not record.get("source_key"):
+                    source_key = _id("import-", _json([group_id, record["import_source"], record["components"]]))
                 if audit_batch_id and record.get("source_row_number"):
                     source_key = f"import-row:{audit_batch_id}:{int(record['source_row_number'])}"
                 ids.append(self._put(connection, group_id, record, source_key=source_key, origin=origin,

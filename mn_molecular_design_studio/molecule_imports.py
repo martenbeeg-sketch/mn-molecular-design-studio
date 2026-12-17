@@ -67,31 +67,42 @@ def canonical_components(components: list[dict]) -> tuple[list[dict], str, str]:
     return rows, fingerprint, kind
 
 
-def parse_sequences(text: str, *, kind: str = "protein") -> list[dict]:
+def _reject(issues, source, location, error):
+    if issues is None:
+        raise ValueError(f"{source} · {location}: {error}") from error
+    issues.append({"Source": source, "Location": location, "Issue": str(error)})
+
+
+def parse_sequences(text: str, *, kind: str = "protein", source_name="Sequences", issues=None) -> list[dict]:
     records, current, parts = [], None, []
-    for raw in str(text).splitlines():
+    for line_no, raw in enumerate(str(text).splitlines(), 1):
         line = raw.strip()
         if not line:
             continue
         if line.startswith(">"):
             if current is not None:
-                records.append((current, "".join(parts)))
-            current, parts = line[1:].strip() or f"Molecule {len(records) + 1}", []
+                records.append((*current, "".join(parts)))
+            current, parts = (line_no, line[1:].strip() or f"Molecule {len(records) + 1}"), []
         elif current is None:
-            records.append((f"Molecule {len(records) + 1}", line))
+            records.append((line_no, f"Molecule {len(records) + 1}", line))
         else:
             parts.append(line)
     if current is not None:
-        records.append((current, "".join(parts)))
+        records.append((*current, "".join(parts)))
     if not records:
         raise ValueError("Enter at least one sequence.")
     if len(records) > MAX_ROWS:
         raise ValueError("An import can contain at most 100,000 molecules.")
     result = []
-    for name, sequence in records:
-        components = [canonical_component({"type": kind, "chain": chr(65 + index) if index < 26 else f"C{index+1}",
-                                           "sequence": value}) for index, value in enumerate(sequence.split(":"))]
-        result.append({"name": name, "components": components, "metadata": {}})
+    for line_no, name, sequence in records:
+        try:
+            components = [canonical_component({"type": kind, "chain": chr(65 + index) if index < 26 else f"C{index+1}",
+                                               "sequence": value}) for index, value in enumerate(sequence.split(":"))]
+        except ValueError as exc:
+            _reject(issues, source_name, f"Line {line_no} · {name}", exc)
+            continue
+        result.append({"name": name, "components": components, "metadata": {},
+                       "import_source": {"source_name": source_name, "source_id": name, "source_line": line_no}})
     return result
 
 
@@ -184,6 +195,27 @@ def table_sheets(data: bytes, filename: str) -> tuple[str, ...]:
         raise ValueError(f"Excel workbook could not be read: {exc}") from exc
 
 
+def _source_lines(data, filename, count):
+    """Keep the original file locations alongside the stable one-based data row IDs."""
+    suffix = Path(filename).suffix.lower()
+    if suffix in {".xlsx", ".xls", ".xlsm"}:
+        return list(range(2, count + 2))
+    stream = io.StringIO(data.decode("utf-8-sig"), newline="")
+    reader = csv.reader(stream, delimiter=_table_separator(data, suffix))
+    starts = []
+    try:
+        while len(starts) <= count:
+            start = reader.line_num + 1
+            offset = stream.tell()
+            row = next(reader)
+            if row and (len(row) > 1 or stream.getvalue()[offset:stream.tell()].strip()):
+                starts.append(start)
+    except (StopIteration, csv.Error):
+        # Never invent a physical line if the two CSV parsers disagree.
+        return [None] * count
+    return starts[1:]
+
+
 def parse_table(
     data: bytes,
     filename: str,
@@ -192,6 +224,7 @@ def parse_table(
     name_column: str = "",
     id_column: str = "",
     sheet_name: str = "",
+    issues=None,
 ) -> list[dict]:
     compounds = bool(chain_columns) and all(spec.get("type") == "small_molecule" for spec in chain_columns.values())
     table = read_table(data, filename, sheet_name=sheet_name, compounds=compounds,
@@ -205,20 +238,26 @@ def parse_table(
     ):
         raise ValueError("A mapped column is missing from the table.")
     result = []
+    locations = _source_lines(data, filename, len(table))
     for index, source in enumerate(table.to_dict("records"), 1):
-        components = []
-        for column, mapping in chain_columns.items():
-            value = str(source[column]).strip()
-            if not value:
-                continue
-            field = "smiles" if mapping["type"] == "small_molecule" else "sequence"
-            try:
-                components.append(canonical_component({**mapping, field: value}))
-            except ValueError as exc:
-                raise ValueError(f"Row {index}, column {column}: {exc}") from exc
-        if not components:
-            raise ValueError(f"Row {index} has no molecular chains.")
-        canonical_components(components)
+        location = locations[index - 1]
+        try:
+            components = []
+            for column, mapping in chain_columns.items():
+                value = str(source[column]).strip()
+                if not value:
+                    continue
+                field = "smiles" if mapping["type"] == "small_molecule" else "sequence"
+                try:
+                    components.append(canonical_component({**mapping, field: value}))
+                except ValueError as exc:
+                    raise ValueError(f"Row {index}, column {column}: {exc}") from exc
+            if not components:
+                raise ValueError(f"Row {index} has no molecular chains.")
+            canonical_components(components)
+        except ValueError as exc:
+            _reject(issues, filename, f"Line {location}" if location else f"Row {index}", exc)
+            continue
         molecule_id = str(source.get(id_column) or "").strip() if id_column else ""
         molecule_name = str(source.get(name_column) or "").strip() if name_column else ""
         molecule_name = molecule_name or molecule_id or f"Molecule {index}"
@@ -231,8 +270,10 @@ def parse_table(
                 metadata["compound_id"] = molecule_id
             else:
                 metadata["external_id"] = molecule_id
-        result.append({"name": molecule_name, "components": components, "metadata": metadata})
-    if not result:
+        result.append({"name": molecule_name, "components": components, "metadata": metadata,
+                       "import_source": {"source_name": filename, "sheet": sheet_name, "source_id": molecule_id,
+                                         "source_row": index, "source_line": location}})
+    if not result and (issues is None or not len(table)):
         raise ValueError("The table contains no molecules.")
     return result
 
@@ -344,6 +385,7 @@ def analyze_small_molecule_table(
     id_column: str = "",
     sheet_name: str = "",
     corrections: dict[int, str] | None = None,
+    input_lines=None,
 ) -> dict:
     """Validate every row of a one-SMILES-per-row table and report exact duplicates.
 
@@ -362,7 +404,10 @@ def analyze_small_molecule_table(
     if not table.shape[0]:
         raise ValueError("The table contains no molecule rows.")
     corrections = corrections or {}
-    if any(not isinstance(number, int) or not 1 <= number <= len(table) or not value.strip()
+    locations = input_lines or _source_lines(data, filename, len(table))
+    row_ids = input_lines or range(1, len(table) + 1)
+    valid_rows = set(row_ids)
+    if any(not isinstance(number, int) or number not in valid_rows or not value.strip()
            for number, value in corrections.items()):
         raise ValueError("Each correction needs an existing row number and a replacement SMILES.")
 
@@ -388,7 +433,7 @@ def analyze_small_molecule_table(
 
     excluded = {smiles_column}
     excluded.update(value for value in (name_column, id_column) if value)
-    for row_number, source in enumerate(table.to_dict("records"), 1):
+    for row_number, line, source in zip(row_ids, locations, table.to_dict("records"), strict=True):
         original = str(source.get(smiles_column, "") or "").strip()
         raw = corrections.get(row_number, original).strip()
         source_id = str(source.get(id_column, "") or "").strip() if id_column else ""
@@ -405,7 +450,7 @@ def analyze_small_molecule_table(
         name = str(source.get(name_column, "") or "").strip() if name_column else ""
         name = name or compound_id
         row = {
-            "row_number": row_number,
+            "row_number": row_number, "source_line": line,
             "source_id": source_id,
             "compound_id": compound_id,
             "name": name,
@@ -552,21 +597,25 @@ def analyze_smiles_text(text: str, *, corrections=None) -> dict:
     import pandas as pd
     if len(str(text).encode("utf-8")) > MAX_BYTES:
         raise ValueError("The SMILES input exceeds 100 MB.")
-    lines = []
-    for raw_line in str(text).splitlines():
+    lines, positions = [], []
+    for line_no, raw_line in enumerate(str(text).splitlines(), 1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
         values = line.split(maxsplit=1)
+        positions.append(line_no)
         lines.append({"SMILES": values[0], "Name": values[1] if len(values) > 1 else ""})
         check_compound_import_size(len(lines))
     if not lines:
         raise ValueError("Enter at least one SMILES string.")
     table_bytes = io.BytesIO()
     pd.DataFrame(lines).to_csv(table_bytes, index=False)
-    return analyze_small_molecule_table(
-        table_bytes.getvalue(), "pasted-smiles.csv", smiles_column="SMILES", name_column="Name", corrections=corrections
+    audit = analyze_small_molecule_table(
+        table_bytes.getvalue(), "pasted-smiles.csv", smiles_column="SMILES", name_column="Name",
+        corrections=corrections, input_lines=positions
     )
+    audit.update(source_name="pasted-smiles.smi", source_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return audit
 
 
 def read_mol2(data: bytes):
@@ -585,7 +634,7 @@ def read_mol2(data: bytes):
     return molecule
 
 
-def parse_sdf(data: bytes, filename: str = "molecules.sdf") -> list[dict]:
+def parse_sdf(data: bytes, filename: str = "molecules.sdf", *, issues=None) -> list[dict]:
     from rdkit import Chem
     if len(data) > MAX_BYTES:
         raise ValueError("The structure file exceeds 100 MB.")
@@ -594,16 +643,22 @@ def parse_sdf(data: bytes, filename: str = "molecules.sdf") -> list[dict]:
     for index, molecule in enumerate(supplier, 1):
         check_compound_import_size(index)
         if molecule is None:
-            raise ValueError(f"Could not read molecule {index} in {filename}.")
-        name = molecule.GetProp("_Name").strip() if molecule.HasProp("_Name") else ""
-        smiles = Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True)
-        block = Chem.MolToMolBlock(molecule) + "\n$$$$\n"
-        result.append({"name": name or f"{Path(filename).stem} {index}",
-                       "components": [canonical_component({"type": "small_molecule", "chain": "L", "smiles": smiles})],
-                       "metadata": molecule.GetPropsAsDict(),
-                       "files": [{"name": f"molecule-{index}.sdf", "content": block.encode(), "label": "Imported structure",
-                                  "dimensions": 3 if molecule.GetNumConformers() and molecule.GetConformer().Is3D() else 2}]})
-    if not result:
+            _reject(issues, filename, f"Record {index}", ValueError(f"Could not read molecule {index} in {filename}."))
+            continue
+        try:
+            name = molecule.GetProp("_Name").strip() if molecule.HasProp("_Name") else ""
+            smiles = Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True)
+            block = Chem.MolToMolBlock(molecule) + "\n$$$$\n"
+            result.append({"name": name or f"{Path(filename).stem} {index}",
+                           "components": [canonical_component({"type": "small_molecule", "chain": "L", "smiles": smiles})],
+                           "metadata": molecule.GetPropsAsDict(),
+                           "files": [{"name": f"molecule-{index}.sdf", "content": block.encode(), "label": "Imported structure",
+                                      "dimensions": 3 if molecule.GetNumConformers() and molecule.GetConformer().Is3D() else 2}]})
+            result[-1]["import_source"] = {"source_name": filename, "source_row": index, "source_id": name}
+            result[-1]["files"][0].update(source_filename=filename, source_row=index)
+        except (RuntimeError, ValueError) as exc:
+            _reject(issues, filename, f"Record {index}", exc)
+    if not result and (issues is None or not issues):
         raise ValueError("No molecules were found in this file.")
     return result
 
@@ -740,7 +795,7 @@ def _coordinate_record(data, filename, model, document, include_ligands=True, ch
                         **({"coordinate_partner_type": "protein_ligand"} if saw_protein and saw_nonpolymer else {})}]}]
 
 
-def archive_sources(data: bytes):
+def archive_sources(data: bytes, *, issues=None, filename="ZIP"):
     """Check archive-wide limits and preparation evidence before any filtering."""
 
     from mn_molecular_design_studio.preparation_history import (
@@ -774,8 +829,9 @@ def archive_sources(data: bytes):
                     history = json.loads(archive_file.read(manifests[0]))
                     validate_history(history, sha256(content))
                     history = {**history, "imported_from_bundle": True}
-            except (zipfile.BadZipFile, RuntimeError) as exc:
-                raise ValueError("A structure in the archive could not be read.") from exc
+            except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+                _reject(issues, filename, entry.filename, ValueError(f"Could not read archive member. {exc}"))
+                continue
             yield entry.filename, content, history
 
 
