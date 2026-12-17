@@ -470,7 +470,8 @@ for _key, _profile in QUALITY_TOOLS.items():
         _fields.append(field("skip_without_query", "Skip if no reference query is selected", False, kind="boolean"))
     if _key in {"rosetta_fastrelax", "docked_pose_assess"}:
         _fields.extend([field("relax_repeats", "Relax repeats", 1, minimum=1, maximum=5, section="basic"),
-                        field("pocket_radius", "Flexible side-chain radius (Å)", 6.0, minimum=0., maximum=12., section="basic")])
+                        field("pocket_radius", "Flexible side-chain radius (Å)",
+                              6.0 if _key == "docked_pose_assess" else 0.0, minimum=0., maximum=12., section="basic")])
     if _key == "docked_pose_assess":
         _fields.extend([
             field("run_plip", "Run PLIP", True, kind="boolean"),

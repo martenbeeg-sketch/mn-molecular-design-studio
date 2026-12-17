@@ -5,7 +5,6 @@ import copy
 import json
 import re
 from collections import Counter
-from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,26 +28,12 @@ SHARED_SCHEMA_NODE_KINDS = frozenset({
 })
 
 
-@lru_cache(maxsize=32)
 def node_form_defaults(kind):
-    """Read engine defaults from the same schema used by standalone tool pages."""
-    spec = NODE_CATALOG[kind]
-    result = {f["name"]: copy.deepcopy(f["default"]) for f in spec["fields"]}
+    """Use the same UI defaults as a new canvas step, including tile-specific presets."""
+    defaults = {field["name"]: copy.deepcopy(field["default"]) for field in NODE_CATALOG[kind]["fields"]}
     if kind == "boltz2":
-        result["prediction_config_version"] = 2
-    if not spec["workflow"] or kind == "af2":
-        return result
-    from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
-    native = {p["name"]: p.get("default") for p in workflow_schema(spec["workflow"])["parameters"]}
-    aliases = {"sequences": "num_seq_per_target" if kind in {"foundry_mpnn", "ligandmpnn"} else "num_mpnn_seqs",
-               "num_designs": "max_trajectories" if kind == "bindcraft2_generator" else "number_of_final_designs" if kind in {"bindcraft2", "turbocraft2"} else "num_designs"}
-    for field in spec["fields"]:
-        source = aliases.get(field["name"], field["name"])
-        if native.get(source) is not None:
-            result[field["name"]] = copy.deepcopy(native[source])
-    if kind == "rfd3":
-        result["binder_length"] = f"{native['length_min']}-{native['length_max']}"
-    return result
+        defaults["prediction_config_version"] = 2
+    return defaults
 
 
 def compatible_node_replacements(node, graph):
@@ -122,6 +107,10 @@ def replacement_node_data(node, new_kind):
     for name, value in old_values.items():
         before, after = old_fields.get(name), new_fields.get(name)
         if not before or not after or before["type"] != after["type"]:
+            continue
+        # A workflow's nested settings are scoped to that workflow. Identical
+        # container names do not make two different parameter schemas compatible.
+        if name == "workflow_parameters" and old_spec["workflow"] != new_spec["workflow"]:
             continue
         field_type = after["type"]
         if field_type == "select" and value not in after.get("options", []):
@@ -1697,8 +1686,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
     spec = NODE_CATALOG[kind]
     shared_prediction = prediction_form(kind, spec["fields"])
     prediction_defaults = {field["name"]: field["default"] for field in shared_prediction[1].values()} if shared_prediction else {}
-    values = {f["name"]:copy.deepcopy(node["data"]["params"].get(f["name"],f["default"])) for f in spec["fields"]}
-    values.update({k:copy.deepcopy(v) for k,v in node["data"]["params"].items() if k in {"selected_candidate_ids", "configuration_migration", "prediction_config_version"}})
+    values = node_form_defaults(kind)
+    values.update({k: copy.deepcopy(v) for k, v in node["data"]["params"].items()
+                   if k in values or k in {"selected_candidate_ids", "configuration_migration", "prediction_config_version"}})
     if (kind in RFD4_ORIGINAL_DESIGN_NODES or kind == "bindcraft2") and "distributed_campaign" in node["data"]["params"]:
         values["distributed_campaign"] = copy.deepcopy(node["data"]["params"]["distributed_campaign"])
     if kind == "boltz2":
