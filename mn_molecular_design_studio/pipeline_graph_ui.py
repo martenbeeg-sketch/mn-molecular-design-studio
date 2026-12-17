@@ -1045,7 +1045,40 @@ def _show_binder_branch(prefix, graph, project_id, submit_api):
     dialog()
 
 
-def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api):
+def _guided_saved_inputs(key, preset):
+    from mn_molecular_design_studio.pipeline_starters import STARTERS, start_pipeline, starter_choices
+
+    view = preset if preset is not None else {"nodes": list(NODE_CATALOG)}
+    choices = starter_choices(view)
+    if not choices:
+        st.info("This tool view has no complete starter. Choose another preset or start with an empty canvas.")
+        return
+    st.caption("Start with saved data. Studio will connect the steps and add Results for you.")
+    route = st.selectbox("What do you have?", list(choices), format_func=lambda k: STARTERS[k].label,
+                         index=None, placeholder="Choose your inputs", key=key + "-source")
+    if route not in choices:
+        return
+    methods = choices[route]
+    method = st.selectbox("Which tool should process it?", methods, format_func=lambda k: NODE_CATALOG[k]["label"],
+                          index=0 if len(methods) == 1 else None, placeholder="Choose a compatible tool",
+                          key=key + "-method-" + route)
+    if method not in methods:
+        return
+    try:
+        draft = start_pipeline(view, route, method)
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    with st.container(border=True):
+        count = len(STARTERS[route].sources)
+        labels = [node["data"]["label"] for node in draft["nodes"]]
+        st.text(" → ".join([" + ".join(labels[:count]), *labels[count:]]))
+        st.caption("Choose the records in each input step, then review the tool settings. Run opens a review before submission.")
+    if st.button("Create connected pipeline", type="primary", key=key + "-start"):
+        return draft
+
+
+def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset=None):
     open_key = prefix + "-guided-open"
     if st.session_state.get(open_key) != graph["id"] or graph["nodes"]:
         return
@@ -1058,21 +1091,24 @@ def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api):
         if st.button("Start with an empty canvas", key=open_key + "-blank"):
             st.session_state.pop(open_key, None)
             st.rerun()
-        categories = {value: name for name, value in MAIN_STARTERS.items()}
+        categories = {"saved": "Connect saved inputs", **{value: name for name, value in MAIN_STARTERS.items()}}
         categories["targeted_protein_binder"] = "Design a binder"
         categories["advanced"] = "Advanced workflows"
         key = prefix + "-guided-" + graph["id"]
-        task = st.selectbox("Workflow type", list(categories), format_func=categories.get, index=None, key=key + "-task")
+        task = "saved" if preset is not None else st.selectbox(
+            "Workflow type", list(categories), format_func=categories.get, index=None, key=key + "-task")
         if task is None:
             return
-        if task == "targeted_protein_binder":
+        if task == "saved":
+            created = _guided_saved_inputs(key, preset)
+        elif task == "targeted_protein_binder":
             from mn_molecular_design_studio.binder_pipeline import new_binder_pipeline
 
-            preset = _binder_picker(key + "-binder")
-            if preset is None:
+            binder_preset = _binder_picker(key + "-binder")
+            if binder_preset is None:
                 return
             try:
-                created = new_binder_pipeline(**preset)
+                created = new_binder_pipeline(**binder_preset)
             except ValueError as exc:
                 st.error(str(exc))
                 return
@@ -1092,6 +1128,8 @@ def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api):
                 st.error(str(exc))
                 return
         _activate_graph(prefix, created, revision)
+        if task == "saved":
+            _open_node_editor(prefix, created["nodes"][0]["id"])
         st.rerun()
 
     dialog()
@@ -1712,8 +1750,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         if create.button("New pipeline", type="primary", icon=":material/add:", width="stretch", key=prefix + "-new"):
             graph = blank_program()
             _activate_graph(prefix, graph)
-            if not preset:
-                st.session_state[prefix + "-guided-open"] = graph["id"]
+            st.session_state[prefix + "-guided-open"] = graph["id"]
             st.rerun()
         section = st.segmented_control(
             "Pipeline library view", ["Saved pipelines", "Templates", "Runs", "Row cleanup", "Capabilities", "Trash"],
@@ -2280,7 +2317,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          can_edit_templates=can_edit_templates,
                          tool_preset=preset,
                          binder_picker=not preset and not opened_template and not in_trash,
-                         guided_setup=not preset and not opened_template and not graph["nodes"],
+                         guided_setup=not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
                          execution=execution, step_batches=step_batches, readiness=readiness, step_facts=facts,
                          general_issues=[issue.message for issue in review.issues if not issue.node_id],
@@ -2436,7 +2473,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.caption(f"Last submission · {last_job.get('job_code') or reference}")
             if st.button("Open run results", key=prefix + "-open-latest-result"):
                 _navigate_to_job_details(reference, final_results=graph.get("template_id") == "unidock_active_learning")
-    _show_guided_pipeline_setup(prefix, graph, project_id, submit_api)
+    _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset)
     if not opened_template and not in_trash:
         _show_binder_branch(prefix, graph, project_id, submit_api)
     _show_pipeline_campaign(prefix, project_id, submit_api)
