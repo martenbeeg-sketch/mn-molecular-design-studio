@@ -24,7 +24,7 @@ from mn_molecular_design_studio.pipeline_graph import (
 )
 from mn_molecular_design_studio.api_client import StudioAPIConflictError
 from mn_molecular_design_studio.result_details_ui import render_result_details
-from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
+from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json, read_json_raw
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
 _COMPONENTS = {}
@@ -2598,6 +2598,9 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
             selected = inspectable.get(ref)
             if selected:
                 st.session_state[selected_key] = ref
+                # A local worker can change state before the searchable catalog catches up.
+                if observed := read_json_raw(Path(selected["run_dir"]) / "metadata.json").get("status"):
+                    selected["status"] = observed
                 status(selected)
                 open_results(selected, selected)
         if remote and not selected:

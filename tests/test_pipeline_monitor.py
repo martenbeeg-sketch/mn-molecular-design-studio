@@ -94,3 +94,34 @@ render_pipeline_steps("campaign/test", {}, graph, {"nodes": states}, [])
     assert "Files · one.pdb · two.cif" in [item.value for item in app.text]
     assert "Job ABC · 4 CPU cores · GPU 1" in [item.value for item in app.caption]
     assert "2 structures · 20 outputs" in app.dataframe[0].value.Progress.tolist()
+
+
+def test_monitor_picks_up_late_graph_and_status_transitions_with_stale_catalog(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui as ui
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
+
+    # Simulate the controller publishing between the page render and a fragment tick.
+    snapshots = []
+    transitions = iter(["snapshot", "running", "completed"])
+
+    def component():
+        event = next(transitions, None)
+        if event == "snapshot":
+            write_json(tmp_path / "graph_snapshot.json", {"nodes": [{"id": "test", "data": {"label": "Saved label"}}]})
+        elif event:
+            write_json(tmp_path / "metadata.json", {"status": event})
+            write_json(tmp_path / "graph_execution.json", {"nodes": {"test": {"status": event}}})
+        return lambda monitor, **kwargs: snapshots.append(monitor)
+
+    monkeypatch.setattr(ui, "_component", component)
+    app = AppTest.from_string(f'''
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_runs
+local = dict(task_group="campaign", run_id="submission", run_dir={str(tmp_path)!r}, status="queued")
+_render_pipeline_runs("test", "project", lambda **kwargs: {{"items": [local]}}, None)
+''').run()
+    assert not app.exception
+    assert len(snapshots) == 1
+    assert snapshots[0]["cards"][0]["label"] == "Saved label"
+    assert snapshots[0]["cards"][0]["status"] == "Completed"
+    assert any("Completed" in item.value for item in app.markdown)

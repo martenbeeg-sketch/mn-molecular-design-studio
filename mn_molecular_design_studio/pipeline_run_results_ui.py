@@ -522,8 +522,7 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
     directory = Path(row["run_dir"])
     reference = _job_details_reference(row)
     key = "run-monitor-" + reference
-    observed = read_json_raw(directory / "metadata.json").get("status") or row.get("status")
-    live = observed not in TERMINAL
+    live = row.get("status") not in TERMINAL
     linked = row.get("children") or []
 
     @st.dialog("Step details", width="large")
@@ -543,7 +542,10 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
     def progress():
         execution = read_json_raw(directory / "graph_execution.json")
         current = read_json_raw(directory / "metadata.json").get("status") or row.get("status")
-        if live and current in TERMINAL:
+        # The header and graph live outside this fragment. Refresh them on transitions,
+        # including a controller that only writes its graph after the monitor opens.
+        if current != row.get("status") or (not graph.get("nodes") and
+                                           read_json_raw(directory / "graph_snapshot.json").get("nodes")):
             st.rerun(scope="app")
         monitor = monitor_graph(reference, {**row, "status": current}, graph, execution, linked)
         if st.session_state.get("pipeline-recovery-notice") == row.get("run_id") and row.get("run_id"):
