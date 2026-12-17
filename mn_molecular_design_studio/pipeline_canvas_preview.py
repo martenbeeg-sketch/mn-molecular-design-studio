@@ -127,7 +127,8 @@ def canvas_facts(review, *, read_path, names=None):
         if summary:
             count, unit, name, sequence = summary
             card.update(name=name, sequence=sequence)
-            card["counts"].append(_quantity(count, unit))
+            card["selection"] = _quantity(count, unit)
+            card["counts"].append(card["selection"])
             outputs[node_id] = (count, unit)
             continue
         if kind in {"filter", "shared_filter"} and wired:
@@ -151,7 +152,8 @@ def canvas_facts(review, *, read_path, names=None):
             count = prod(record[0] for record in records)
             unit = "sequence–compound pair" if "compounds" in wired else "prediction input"
             outputs[node_id] = (count, unit)
-            card["counts"].append(_quantity(count, unit))
+            card["selection"] = _quantity(count, unit)
+            card["counts"].append(card["selection"])
             continue
         # A structure used as a template is context, not another batch item.
         primary = [outputs.get(input_id) for port, ids in wired.items()

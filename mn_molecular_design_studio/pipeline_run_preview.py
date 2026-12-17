@@ -89,6 +89,65 @@ def _input_routes(graph, nodes):
     return routes
 
 
+def _input_role(kind, params, handle, label, parent, wired):
+    """Explain how the receiving tool uses this wire, independently of its source name."""
+    from mn_molecular_design_studio.binder_pipeline import TEMPLATE_IDR_STEPS
+    from mn_molecular_design_studio.pipeline_graph import RFD4_FOLDING_NODES
+    from mn_molecular_design_studio.pipeline_molecule_inputs import STRUCTURE_SEQUENCE
+
+    category = NODE_CATALOG[kind]["category"]
+    if parent["kind"] == "cofold_input" and category == "Structure prediction":
+        return "Molecular inputs"
+    if parent["kind"] not in {"target", "binder_context", "active_target", "structure_set_input"}:
+        return label
+    if parent.get("params", {}).get("target_input") == "idr" or kind in TEMPLATE_IDR_STEPS:
+        return "Target sequence"
+    if kind == "cofold_input":
+        if target_sequence_source(params, wired) == STRUCTURE_SEQUENCE:
+            return "Sequence source"
+        return "Structural template"
+    if kind in RFD4_FOLDING_NODES:
+        return "Sequence source"
+    if category == "Docking" or handle == "receptor":
+        return "Docking receptor"
+    if category == "Structure prediction":
+        return "Structural template"
+    if category == "Sequence design":
+        return "Structure for sequence design"
+    if category.startswith("Design") or category == "Ligand generation":
+        return "Design target"
+    return label
+
+
+def connected_input_rows(graph, node, params, facts):
+    """One row per wire. Only report an output count for known input collections."""
+    from mn_molecular_design_studio.binder_pipeline import TEMPLATE_IDR_STEPS
+
+    nodes = {item["id"]: item["data"] for item in graph["nodes"]}
+    kind = node["data"]["kind"]
+    ports = _input_routes(graph, nodes)[node["id"]]
+    wired = {key for key, port in ports.items() if any(s["enabled"] for s in port["sources"])}
+    for handle, port in ports.items():
+        for source in port["sources"]:
+            parent = nodes[source["id"]]
+            role = _input_role(kind, params, handle, port["label"], parent, wired)
+            state = "Disabled" if not source["enabled"] else "Feedback" if source["feedback"] else "Connected"
+            detail = [source["label"]]
+            if len(NODE_CATALOG[parent["kind"]]["outputs"]) > 1:
+                detail.append(source["output"])
+            card = facts.get(source["id"], {})
+            if source["enabled"] and not source["feedback"]:
+                if kind in TEMPLATE_IDR_STEPS and parent.get("params", {}).get("target_input") != "idr":
+                    state = "Needs IDR"
+                if kind == "prediction_af3_cuda" and handle == "target" and not params.get("use_target_template"):
+                    state = "Template off"
+                if card.get("selection"):
+                    if card.get("name") and card["name"] != source["label"]:
+                        detail.append(card["name"])
+                    detail.append(card["selection"])
+            yield role, " · ".join(detail), state
+
+
 def review_pipeline(graph):
     """Describe the draft using the submission checks, without fetching results or starting work."""
     from mn_molecular_design_studio import candidate_execution

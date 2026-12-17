@@ -155,3 +155,16 @@ def test_owner_serves_exact_matching_output_and_rechecks_project_access(tmp_path
     assert execute({**command, "payload": {**payload, "outputs": [{**requested, "lineage": "b" * 64}]}}) == {"outputs": []}
     with pytest.raises(PermissionError, match="belongs to another project"):
         execute({**command, "project_id": "another-project"})
+
+
+def test_sequence_only_run_has_no_missing_molview_warning(monkeypatch):
+    source = {"kind": "cofold_input", "params": {}, "label": "Sequences"}
+    item = previews.ConnectedInput("edge", source, "molecule_task", "Molecules",
+                                   output={"molecule_task": {"target_protein_sequences": "ACDE"}})
+    calls = []
+    monkeypatch.setattr(previews, "_draw_connected_structures", lambda inputs, *a, **kw: calls.append(inputs))
+    previews.render_connected_structures([item], key="tool", owner_id="qa", project_id="")
+    assert not calls
+    item.output["molecule_task"]["target_pdb"] = "run/target.pdb"
+    previews.render_connected_structures([item], key="tool", owner_id="qa", project_id="")
+    assert calls == [[item]]

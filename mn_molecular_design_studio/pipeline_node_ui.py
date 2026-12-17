@@ -657,32 +657,28 @@ def _analysis_input_profile(graph, node_id):
     return label, has_design, has_cofold, has_saved_run
 
 
-def _render_connection_card(node, graph):
-    parents, inputs = _connected_inputs(graph, node["id"])
+def _render_connection_card(node, graph, values, facts):
+    from mn_molecular_design_studio.pipeline_run_preview import connected_input_rows
+
+    rows = list(connected_input_rows(graph, node, values, facts))
+    if not rows:
+        required = [port["label"] for port in NODE_CATALOG[node["data"]["kind"]]["inputs"]
+                    if not port.get("optional")]
+        if required:
+            st.caption("Connect on the canvas · " + " · ".join(required))
+        return
     with st.container(border=True):
         st.markdown("**Connected inputs**")
-        if not parents:
-            st.caption("Connect an upstream block to provide this step’s input.")
-        else:
-            st.write(" → ".join(p["data"]["label"] for p in parents) + " → " + node["data"]["label"])
-        if node.get("data", {}).get("kind") == "ipsae":
+        for role, detail, status in rows:
+            left, middle, right = st.columns([1.2, 2.8, .8], vertical_alignment="center")
+            left.markdown(f"**{role}**")
+            middle.markdown(re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", detail))
+            right.badge(status, color={"Connected": "green", "Feedback": "blue", "Disabled": "gray"}.get(status, "orange"))
+        if node["data"]["kind"] == "ipsae":
+            parents, _ = _connected_inputs(graph, node["id"])
             direct_categories = {NODE_CATALOG[p["data"]["kind"]]["category"] for p in parents}
-            if {"Structure prediction"} <= direct_categories and direct_categories & {"Design engine", "Design pipeline", "Sequence design"}:
+            if "Structure prediction" in direct_categories and direct_categories & {"Design engine", "Design pipeline", "Sequence design"}:
                 st.caption("Separate design and cofold outputs are paired by exact candidate or parent ID. Unmatched or ambiguous predictions still receive independent structure analysis, with design comparisons marked unavailable.")
-        for source in inputs:
-            params = source["data"]["params"]
-            if source["data"]["kind"] == "target":
-                path = params.get("target_pdb")
-                st.caption("TARGET STRUCTURE")
-                st.write(Path(path).name if path else "Choose a structure in the Target block")
-            elif source["data"]["kind"] == "binder_context":
-                empty_state = "No annotation" if params.get("clear_unselected") else "Inherited"
-                context_name = source["data"].get("label", "Interface Constraints").upper()
-                st.caption(context_name + " · " + f"{('Hotspots: ' + params['hotspots']) if params.get('hotspots') else 'Hotspots ' + empty_state} · {('Coldspots: ' + params['coldspots']) if params.get('coldspots') else 'Coldspots ' + empty_state}")
-            else:
-                st.caption(source['data']['label']+" · " + str(len(params.get("selected_candidate_ids") or [])) + " selected")
-        if inputs:
-            st.caption("Structures and sequences follow the connections. Click an input block to edit it.")
 
 
 def _render_field(field, values, key):
@@ -978,13 +974,6 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             st.markdown("**Prepared Amber system**")
             st.caption(f"Connected step · {amber_source}")
             st.caption("OpenMM uses the AmberTools topology and inherits the complex, ligand, bound residue, and preparation settings.")
-    elif sources:
-        with st.container(border=True):
-            st.markdown("**Supplied by connections**")
-            for name, label in sorted(sources.items()):
-                input_label = {"complex_pdb": "Prepared complex (PDB)", "ligand_sdf": "Matching ligand (SDF)",
-                               "source_pdb": "Structure to prepare", "structure_templates": "Protein template"}
-                st.caption(f"{input_label.get(name, name.replace('_', ' ').capitalize())} · {label}")
 
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
                    if parameter["name"] not in sources and parameter["name"] not in shared_parameters
@@ -1677,7 +1666,7 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 
 
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
-                     observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None):
+                     observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None, step_facts=None):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
     from mn_molecular_design_studio.pipeline_saved_inputs import choose, sequence_text, structure_names
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
@@ -1701,6 +1690,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                            eyebrow=display["category"], step=True)
         if display["tile_labels"]:
             st.caption("Tool tiles · " + " · ".join(display["tile_labels"]))
+        connections = st.container()
         replacements = compatible_node_replacements(node, graph)
         if tool_preset is not None:
             replacements = [k for k in replacements if k in tool_preset["nodes"]]
@@ -1768,7 +1758,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
             render_connected_structures(preview_inputs, graph, key=key, owner_id=owner_id,
                                         project_id=project_id, search_cluster_runs=search_cluster_runs)
-        if kind == "prediction_af3_cuda":
+        if kind in {"prediction_af3_cuda", "cofold_input"}:
             _render_target_preview(_target_connection(graph, node["id"], handle="target"), key=key, highlights=False)
         if kind in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES or kind in {
             "bindcraft2", "bindcraft2_generator", "turbocraft2", "boltzgen", "boltzgen_generator",
@@ -1786,7 +1776,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         if native_rfd4_form:
             from mn_molecular_design_studio.rfd4_proteina_ui import render_connected_design
 
-            _render_connection_card(node, graph)
             allowed = next(field["options"] for field in spec["fields"] if field["name"] == "task")
             values, annotations, ready = render_connected_design(
                 values, rfd4_target, node["data"].get("interface_overrides"), kind=kind, key=key + "-rfd4",
@@ -1795,7 +1784,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif connected_rfd4_folding:
             from mn_molecular_design_studio.rfd4_proteina_ui import render_connected_folding
 
-            _render_connection_card(node, graph)
             values = render_connected_folding(values, key=key + "-rfd4", cuda=kind == "rfd4_fold_cuda")
         elif kind in TILES:
             tile = TILES[kind]
@@ -1816,10 +1804,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                  if interface_viewer else ()),
             )
         elif kind == "active_results":
-            _render_connection_card(node, graph)
             st.caption("Review the retained compounds and import selected records from the Results page.")
         elif kind == "binder_context":
-            _render_connection_card(node, graph)
             values["clear_unselected"] = st.checkbox(
                 "Clear inherited annotations when overrides are empty",
                 value=bool(values.get("clear_unselected", False)),
@@ -1884,7 +1870,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values[name] = _render_field(field_spec, values, key)
         elif kind == "active_docking":
             st.info("Intermediate compounds and scores stay in external job files. Database import is disabled for every active-learning batch on every computer. Set the optional final shortlist in Final results.")
-            _render_connection_card(node, graph)
             engine_field = next(field for field in spec["fields"] if field["name"] == "engine")
             previous_engine = values.get("engine", "UniDock Pro")
             values["engine"] = _render_field(engine_field, values, key)
@@ -1997,7 +1982,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if kind == "docked_pose_assess":
                 from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
 
-                _render_connection_card(node, graph)
                 settings, error = render_assessment_settings(values, key=key)
                 values.update(settings)
                 if error:
@@ -2059,22 +2043,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 )
                 _render_target_preview({"target_pdb": paths[index]}, key=key, highlights=False)
         elif kind == "cofold_input":
-            from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection, target_sequence_source
+            from mn_molecular_design_studio.pipeline_molecule_inputs import target_sequence_source
 
             values["task_type"] = _render_field(next(f for f in spec["fields"] if f["name"] == "task_type"), values, key)
             task_type = values["task_type"]
             nodes = {item["id"]: item["data"] for item in graph["nodes"] if item["data"].get("enabled", True)}
             wired = {edge["targetHandle"]: nodes[edge["source"]] for edge in graph["edges"]
                      if edge["target"] == node["id"] and edge["source"] in nodes}
-            port_labels = {port["id"]: port["label"] for port in spec["inputs"]}
-            for port, source in wired.items():
-                detail = source["label"]
-                if port in {"sequences", "partners"}:
-                    try:
-                        detail += f" · {len(sequence_collection(source['params']['sequences']))} sequence records"
-                    except ValueError:
-                        detail += " · choose sequences in the source"
-                st.caption(f"{port_labels[port]} · {detail}")
             target = _target_connection(graph, node["id"], handle="target") if "target" in wired else None
             has_compound_selection = False
             if "sequences" not in wired:
@@ -2098,7 +2073,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 if values.get("target_pdb"):
                     field = next(field for field in spec["fields"] if field["name"] == "target_chain_id")
                     values["target_chain_id"] = _render_field(field, values, key)
-            _render_target_preview(target if "target" in wired else values, key=key, highlights=False)
+                _render_target_preview(values, key=key, highlights=False)
             if task_type in {"protein_protein", "protein_macrocyclic"} and "partners" not in wired:
                 partners = choose("protein", "Partner sequence", key=key+"-partner", project_id=project_id)
                 if partners:
@@ -2148,7 +2123,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind in {"esm_if1", "caliby", "boltzgen_inverse"}:
             from mn_molecular_design_studio.inverse_folding_ui import render_inputs
 
-            _render_connection_card(node, graph)
             structure, initial = _sequence_structure_input(node, graph, values, owner_id=owner_id)
             with st.container(key="inverse-node"):
                 updated, error = render_inputs(
@@ -2161,7 +2135,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if error:
                 st.caption(error)
         elif kind in {"ipsae", "rosetta_metrics"}:
-            _render_connection_card(node, graph)
             if kind == "ipsae":
                 profile, has_design, has_cofold, has_saved_run = _analysis_input_profile(graph, node["id"])
                 st.info(f"**Input profile:** {profile}")
@@ -2190,7 +2163,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "surface_analysis":
             from mn_molecular_design_studio.surface_ui import render_masif_chain, render_pesto_interface, render_scannet_options
 
-            _render_connection_card(node, graph)
             connected_target = _target_connection(graph, node["id"]) or {}
             ready = _render_surface_tile_input(
                 values, connected_target, connected=True, masif=False, owner_id=owner_id,
@@ -2212,13 +2184,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "sabr":
             from mn_molecular_design_studio.sabr_ui import render_numbering_settings
 
-            _render_connection_card(node, graph)
             with st.container(border=True):
                 st.markdown("**Numbering and loop settings**")
                 st.caption("Pipeline annotations use IMGT numbering on the connected antibody chains.")
                 values.update(render_numbering_settings(values, key=key + "-sabr"))
         elif kind in SHARED_SCHEMA_NODE_KINDS:
-            _render_connection_card(node, graph)
             with st.container(border=True):
                 st.markdown("**Workflow options**")
                 _render_registered_node_settings(spec, values, key)
@@ -2226,7 +2196,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio import af2_settings_ui
             from mn_molecular_design_studio.prediction_configuration import AF2_MODES, af2_input_settings
 
-            _render_connection_card(node, graph)
             upstream, _ = _connected_inputs(graph, node["id"])
             direct = any(parent["data"]["kind"] == "cofold_input" for parent in upstream)
             fields = {field["name"]: field for field in spec["fields"]}
@@ -2254,7 +2223,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 else:
                     values.update(use_binder_template=False, use_interface_template=False)
         elif kind == "esm_binder":
-            _render_connection_card(node, graph)
             st.caption("Uses the selected target chain’s sequence; no MSA is required. The output contains designed sequences and ESMFold2-predicted complexes for downstream ProteinMPNN or structure-prediction steps.")
             if interface_viewer and len(_target_chains(annotations)) != 1:
                 st.warning("ESMFold2 Binder Design requires exactly one target chain.")
@@ -2282,13 +2250,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     with columns[index % 2]:
                         values[field["name"]] = _render_field(field, values, key)
         elif kind == "filter":
-            _render_connection_card(node, graph)
             ready = _render_filter_options(values, spec, graph, node["id"], observed_candidates, key=key)
         elif kind == "md_analysis":
             from mn_molecular_design_studio.md_analysis_ui import render_md_analysis_options
             from mn_molecular_design_studio.md_pipeline import recorded_ligand_resname, resolve_source, source_selections
 
-            _render_connection_card(node, graph)
             parents, _ = _connected_inputs(graph, node["id"])
             source = next((parent["data"]["params"] for parent in parents if parent["data"]["kind"] == "md_source"), {})
             try:
@@ -2335,7 +2301,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                                                            pipeline_batch=md_batch)
             ready = analysis is not None
         elif kind == "shared_filter":
-            _render_connection_card(node, graph)
             st.caption("Accept or reject candidates using measurements from connected steps. BinderScope is a separate analysis.")
             columns = st.columns(2)
             for index, name in enumerate(("binder_format", "target_type", "policy_profile")):
@@ -2428,7 +2393,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind in {"abmpnn", "ligandmpnn", "foundry_mpnn"}:
             from mn_molecular_design_studio import mpnn_ui
 
-            _render_connection_card(node, graph)
             initial = dict(values)
             antibody = kind == "abmpnn"
             initial["num_seq_per_target"] = int(initial.pop("sequences")) * int(initial.pop("number_of_batches", 1))
@@ -2467,9 +2431,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 st.caption(error)
         elif kind in {'pxdesign','rfdiffusion','genie3','protpardelle'}:
             from mn_molecular_design_studio.generator_ui import render_inputs
-            parents, _ = _connected_inputs(graph, node["id"])
             connected = _target_connection(graph, node["id"])
-            if parents:_render_connection_card(node,graph)
             updated,_,error=render_inputs(kind,owner_id=owner_id,key_prefix='generator-node-'+key,
                                           initial=values,connected_target={**connected, **annotations}
                                           if interface_viewer else connected,include_jobs=False,
@@ -2486,7 +2448,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "complexa" and _target_connection(graph, node["id"]) is None:
             from mn_molecular_design_studio import complexa_ui
 
-            _render_connection_card(node, graph)
             fields = {field["name"]: field for field in spec["fields"]}
             with st.container(border=True):
                 st.markdown("**Design sampling**")
@@ -2501,9 +2462,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 ))
         elif kind in {"complexa", "complexa_generator"}:
             from mn_molecular_design_studio.complexa_ui import render_inputs
-            parents, _ = _connected_inputs(graph, node["id"])
             connected = _target_connection(graph, node["id"])
-            if parents:_render_connection_card(node,graph)
             updated,_,error=render_inputs(owner_id=owner_id,key_prefix=key+'-complexa',generation_only=kind == "complexa_generator",
                                           initial=values,connected_target={**connected, **annotations}
                                           if interface_viewer else connected,include_jobs=False,
@@ -2520,7 +2479,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
 
             connected_target = _target_connection(graph, node["id"]) or {}
-            _render_connection_card(node, graph)
             generator_only = kind == "bindcraft2_generator"
             initial_modality = values["modality"]
             with st.container(border=True):
@@ -2593,7 +2551,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "rfd3":
             from mn_molecular_design_studio import rfdiffusion3_settings_ui as settings_ui
 
-            _render_connection_card(node, graph)
             target = _target_connection(graph, node["id"]) or {}
             path = readable_input_path(target.get("target_pdb"))
             if path:
@@ -2631,7 +2588,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind in {"boltzgen", "boltzgen_generator"}:
             from mn_molecular_design_studio import boltzgen_settings_ui as settings_ui
 
-            _render_connection_card(node, graph)
             fields = {field["name"]: field for field in spec["fields"]}
             generator = kind == "boltzgen_generator"
             with st.container(border=True):
@@ -2694,7 +2650,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 if not interface_viewer and task != "redesign":
                     values["non_binding_residues"] = _render_field(fields["non_binding_residues"], values, key)
         else:
-            _render_connection_card(node, graph)
             native_fields = [field for field in spec["fields"] if field["name"] not in prediction_defaults]
             primary = [f for f in native_fields if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
@@ -2974,6 +2929,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         else:
                             values["distributed_campaign"] = campaign
                         ready = ready and campaign_ready
+        with connections:
+            _render_connection_card(node, graph, values, step_facts or {})
         if kind == "md_analysis" and md_batch:
             node_updates, execution_ready = {}, True
         elif (tool_preset or {}).get("level") == "Beginner" and spec["category"] in {

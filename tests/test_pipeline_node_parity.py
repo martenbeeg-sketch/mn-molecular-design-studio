@@ -38,3 +38,38 @@ def test_replace_keeps_compatible_fields_without_changing_later_defaults():
     assert replacement["params"]["workflow_parameters"] == {}
     replacement["params"]["workflow_parameters"]["seed"] = 10
     assert node_form_defaults("tile_docking_rosetta_ligand")["workflow_parameters"] == {}
+
+
+def test_wire_roles_follow_the_consuming_tool_and_sequence_source():
+    from mn_molecular_design_studio.pipeline_run_preview import connected_input_rows
+
+    source = {"id": "pdb", "data": {"kind": "target", "label": "Crambin", "params": {}}}
+    compounds = {"id": "compounds", "data": {"kind": "compound_set_input", "label": "Library"}}
+    sequences = {"id": "sequences", "data": {"kind": "sequence_set_input", "label": "Records"}}
+    step = {"id": "step", "data": {"kind": "cofold_input"}}
+    edges = [{"source": "pdb", "target": "step", "targetHandle": "target"},
+             {"source": "compounds", "target": "step", "targetHandle": "compounds"}]
+    graph = {"nodes": [source, sequences, compounds, step], "edges": edges}
+    facts = {"compounds": {"selection": "103 compounds"},
+             "pdb": {"name": "1CRN · Chains A", "selection": "1 structure"}}
+
+    def rows(kind, **params):
+        step["data"]["kind"] = kind
+        return list(connected_input_rows(graph, step, params, facts))
+
+    assert rows("cofold_input") == [
+        ("Sequence source", "Crambin · 1CRN · Chains A · 1 structure", "Connected"),
+        ("Compounds", "Library · 103 compounds", "Connected"),
+    ]
+    assert rows("tile_docking_rosetta_ligand")[0][0] == "Docking receptor"
+    assert rows("prediction_af3_cuda", use_target_template=False)[0][2] == "Template off"
+    assert rows("cofold_input", target_protein_sequences="ACDE")[0][0] == "Structural template"
+    edges.append({"source": "sequences", "target": "step", "targetHandle": "sequences"})
+    assert rows("cofold_input")[0][0] == "Structural template"
+    sequences["data"]["enabled"] = False
+    assert rows("cofold_input")[0][0] == "Sequence source"
+    assert rows("cofold_input")[1][2] == "Disabled"
+    edges[:] = [{"source": "pdb", "target": "step"}]
+    assert rows("rfd4_full")[0][0] == "Design target"
+    assert rows("esm_if1")[0][0] == "Structure for sequence design"
+    assert rows("peptide_trap")[0][2] == "Needs IDR"

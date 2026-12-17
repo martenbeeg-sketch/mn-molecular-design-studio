@@ -404,6 +404,13 @@ def _local_choices(connection, *, owner_id, project_id):
 
 
 def render_connected_structures(inputs, graph=None, *, key, owner_id, project_id, search_cluster_runs=None):
+    # A previous run can also be sequence-only. There is no structure to look
+    # up on a peer or report as missing in that case.
+    inputs = [item for item in inputs if item.artifact_type != "molecule_task"
+              or item.source["params"].get("target_pdb")
+              or ((item.output or {}).get("molecule_task") or {}).get("target_pdb")]
+    if not inputs:
+        return
     local = {item.edge_id: choices for item in inputs
              if (choices := _local_choices(item, owner_id=owner_id, project_id=project_id))}
 
@@ -441,8 +448,6 @@ def _draw_connected_structures(inputs, local, remote, *, key, state=None, pendin
             detail = f"{label} · Run {connection.run_code}" if connection.output is not None else f"{label} · Saved input"
             available[edge_id] = (detail, local[edge_id], False)
         elif not pending:
-            if source["kind"] == "cofold_input" and not source["params"].get("target_pdb") and connection.output is None:
-                continue  # Sequence-only molecular inputs do not supply a structure to preview.
             st.caption(f"MolView · {label} has no matching structure available on this workstation.")
     if pending:
         st.caption("Looking for connected structures on the owning workstation…")
@@ -450,6 +455,7 @@ def _draw_connected_structures(inputs, local, remote, *, key, state=None, pendin
         return
 
     with st.container(border=True):
+        st.markdown("**Structure preview**")
         edge_id = next(iter(available))
         if len(available) > 1:
             edge_id = st.selectbox("Connected structure input", list(available), key=key + "-preview-input",
