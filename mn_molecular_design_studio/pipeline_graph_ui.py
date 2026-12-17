@@ -2385,6 +2385,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          guided_setup=not preset and not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
                          execution=execution, step_batches=step_batches, readiness=readiness,
+                         general_issues=[issue.message for issue in review.issues if not issue.node_id],
                          locate_step=st.session_state.pop(prefix + "-locate-step", None),
                          settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
@@ -2531,24 +2532,6 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         return
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
     with launch_panel:
-        if screen_issues:
-            with st.expander("Screening graph checklist"):
-                for issue in screen_issues:
-                    st.write(issue)
-        if review.issues and graph["nodes"]:
-            labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
-            count = len(review.issues)
-            with st.expander(f"Before running · {count} {'issue' if count == 1 else 'issues'}"):
-                for index, issue in enumerate(review.issues):
-                    if not issue.node_id:
-                        st.write(issue.message)
-                        continue
-                    message, action = st.columns([3, 1], vertical_alignment="center")
-                    message.write(f"{labels[issue.node_id]} · {issue.message}")
-                    wire = issue.action == "connections"
-                    action.button("Show connections" if wire else "Configure step",
-                                  key=f"{prefix}-issue-{index}", on_click=_locate_connections if wire else _open_node_editor,
-                                  args=(prefix, issue.node_id))
         if last_job:
             reference = _job_details_reference(last_job)
             st.caption(f"Last submission · {last_job.get('job_code') or reference}")

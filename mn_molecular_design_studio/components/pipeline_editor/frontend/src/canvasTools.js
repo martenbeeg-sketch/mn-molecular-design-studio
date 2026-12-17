@@ -169,10 +169,35 @@ export function pasteOffset(selection, occupied) {
   return {x, y};
 }
 
+// Highlight one hop in each direction without changing the saved graph.
+export function stepContext(id, edges) {
+  const neighbors = new Set([id]), wires = new Set();
+  for (const edge of edges) {
+    if (edge.source !== id && edge.target !== id) continue;
+    neighbors.add(edge.source);
+    neighbors.add(edge.target);
+    wires.add(edge.id);
+  }
+  return {neighbors, wires};
+}
+
+export function pendingSteps(nodes, missing, readiness) {
+  const pending = new Map();
+  for (const {node, port} of missing) {
+    if (!pending.has(node.id)) pending.set(node.id, []);
+    pending.get(node.id).push('Connect ' + port.label);
+  }
+  for (const node of nodes) {
+    if (readiness[node.id]?.issues.length) pending.set(node.id, readiness[node.id].issues);
+  }
+  return pending;
+}
+
 export function matchesStep(node, query, catalog, pending) {
   const normalize = value => value.toLowerCase().replaceAll('_', ' ');
   const spec = catalog[node.data.kind];
   const text = normalize([node.data.label, spec?.label, node.data.kind, node.id,
+    ...(spec?.tile_labels || []), ...(spec?.capabilities?.inputs || []).map(port => port.label),
     ...(pending.get(node.id) || [])].join(' '));
   return normalize(query).trim().split(/\s+/).every(word => text.includes(word));
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {connectionProblem, arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
+import {pendingSteps, stepContext, connectionProblem, arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -172,4 +172,20 @@ test('wire feedback distinguishes type, duplicate, occupancy and cycle and uses 
   assert.match(problem([{...wire,source:'c'}]), /one wire/);
   assert.match(problem([{source:'b',target:'a'}]), /cycle/);
   assert.equal(problem([{source:'b',target:'a',loop_back:true}]), '');
+});
+
+test('inspecting a step traces only direct connections and keeps both sides of the branch', () => {
+  const edges = [{id:'ab',source:'a',target:'b'}, {id:'bc',source:'b',target:'c'},
+    {id:'bd',source:'b',target:'d'}, {id:'de',source:'d',target:'e'}];
+  const context = stepContext('b', edges);
+  assert.deepEqual([...context.wires], ['ab','bc','bd']);
+  assert.deepEqual(context.neighbors, new Set(['a','b','c','d']));
+});
+
+test('step search includes port labels and authoritative issues replace pending wire hints', () => {
+  const node=step('a');
+  const pending=pendingSteps([node], [{node,port:{label:'Input'}}], {a:{issues:['Choose a file']}});
+  assert.deepEqual(pending.get('a'),['Choose a file']);
+  assert.equal(matchesStep(node,'file',{},pending), true);
+  assert.equal(matchesStep(node,'ligand',{test:{capabilities:{inputs:[{label:'Ligand file'}]}}},pending), true);
 });
