@@ -1277,10 +1277,12 @@ def _render_evaluation_measurements(result, *, compact=False):
 
 
 @st.dialog("Create molecule group", width="small", on_dismiss=_dismiss_library_dialog)
-def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False, from_results=None, source_groups=None):
+def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False,
+                        from_results=None, source_groups=None, source_structures=()):
     database = database if database is not None else MolecularDatabase()
     if ids:
-        st.caption(f"{len(ids):,} selected molecules")
+        from mn_molecular_design_studio.database_actions_ui import selection_summary
+        st.caption(selection_summary(ids, source_structures))
     name = st.text_input("Selection name" if from_results else "Dataset name" if dataset_mode else "Group name",
                          key="molecular-group-name")
     project = _projects(projects, "molecular-group-project", default=default_project,
@@ -1290,7 +1292,8 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
             if dataset_mode or from_results:
                 from mn_molecular_design_studio.datasets import create_dataset
                 group_id = create_dataset(database, user, name, molecule_ids=ids,
-                    project_ids=[project] if project else [], from_results=from_results, source_groups=source_groups)["id"]
+                    project_ids=[project] if project else [], from_results=from_results, source_groups=source_groups,
+                    source_structures=source_structures)["id"]
             else:
                 group_id = database.create_group_with_members(user, name, ids, project_id=project, source_groups=source_groups)
         except (ValueError, PermissionError, OSError, sqlite3.Error) as exc:
@@ -1305,6 +1308,8 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
             st.session_state["saved-selection-open"] = group_id
         elif dataset_mode:
             from mn_molecular_design_studio.navigation import open_datasets
+            if source_structures:
+                st.session_state["datasets-folder-order"] = "Input type"
             open_datasets(st.session_state, group_id=group_id)
         if from_results or dataset_mode:
             st.session_state.pop("molecular-preselect-group", None)
@@ -1717,12 +1722,16 @@ def render_database(user, projects):
         render_column_dialog(user, group_id)
 
 
-def render_use_selection(database, user, projects, ids, project_id="", *, structures=None):
+def render_use_selection(database, user, projects, ids, project_id="", *, structures=None, selected_files=None):
     from mn_molecular_design_studio.database_selections import open_in_tool
     from mn_molecular_design_studio.bound_docking import is_bound_pose
     from mn_molecular_design_studio.quality_tools import WORKFLOWS
 
     records = database.molecules_by_ids(user, ids)
+    if selected_files is not None:
+        # Keep the action menu scoped to these files. The read-only browser
+        # must not rebuild score projections or substitute a different pose.
+        records = [{**row, "structures": selected_files.get(row["id"], [])} for row in records]
     compounds = all(len(row["components"]) == 1 and row["components"][0].get("smiles") for row in records)
     options = {}
     if compounds:
@@ -1733,7 +1742,8 @@ def render_use_selection(database, user, projects, ids, project_id="", *, struct
     if records and all(any(c["type"] == "small_molecule" and c.get("smiles") for c in row["components"])
                        for row in records):
         source = getattr(database, "database", database)
-        poses = source.list_molecules(user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
+        poses = records if selected_files is not None else source.list_molecules(
+            user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
         if len(poses) == len(ids) and all(
                 any(is_bound_pose(item) for item in row["structures"])
                 or (row["structures"] and any(c["type"] == "protein" for c in row["components"])) for row in poses):
@@ -1742,7 +1752,8 @@ def render_use_selection(database, user, projects, ids, project_id="", *, struct
     if records:
         options["Boltz-2"] = "boltz2"
     if len(records) == 1:
-        detail = database.list_molecules(user, molecule_ids=ids, collection="all")["items"][0]
+        detail = records[0] if selected_files is not None else database.list_molecules(
+            user, molecule_ids=ids, collection="all")["items"][0]
         if any(is_bound_pose(structure) for structure in detail["structures"]):
             options.update({"OpenMM · bound pose": "ligand.md.openmm",
                             "OpenMM (OMM CUDA) · bound pose": "ligand.md.openmm_omm_cuda",

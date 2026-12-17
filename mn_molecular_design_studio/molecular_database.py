@@ -557,7 +557,58 @@ class MolecularDatabase:
             return self._create_group(connection, user, name, project_id=project_id, import_method=import_method,
                                       origin=origin, group_id=group_id, schema=schema)
 
-    def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None):
+    def selection_structures(self, connection, user, structure_ids):
+        """Resolve only explicitly chosen files, including poses linked across result groups."""
+        if not structure_ids:
+            return {}
+        rows = connection.execute("""
+            SELECT s.*, g.owner_id, g.project_id, g.origin
+            FROM molecule_structures s JOIN molecule_groups g ON g.id=s.group_id
+            JOIN molecule_members mm ON mm.group_id=s.group_id AND mm.molecule_id=s.molecule_id
+            WHERE s.id IN (SELECT value FROM json_each(?))
+        """, (_json(list(structure_ids)),))
+        access, found = {}, {}
+        for row in rows:
+            group = row["group_id"]
+            if group not in access:
+                access[group] = self._can_read(row, user)
+            if access[group]:
+                found[row["id"]] = dict(row)
+        if set(found) != set(structure_ids):
+            raise PermissionError("Some selected structures are missing or inaccessible. Refresh the selection.")
+        return found
+
+    def _stage_selection(self, user, selected, source_structures):
+        # Fetch verified bytes before taking the write lock. Group membership,
+        # permissions and file references are checked again inside the transaction.
+        with self.connection() as connection:
+            rows = self.selection_structures(connection, user, [sid for _, _, sid in source_structures])
+        files = {}
+        for group, molecule, sid in source_structures:
+            row = rows[sid]
+            if molecule not in selected or (row["group_id"], row["molecule_id"]) != (group, molecule):
+                raise ValueError("A selected structure does not match its source collection and molecule.")
+            if sid in files:
+                continue
+            content, _ = self._read_authorized_structure(row, user)
+            path = self._store_file("selection." + row["format"], content)
+            source = json.loads(row["context"])
+            # Retain coordinate provenance, never replica pointers or result admission flags.
+            context = {key: source[key] for key in (
+                "input_version", "preparation_history", "source_filename", "pdb_id", "pdb_provenance",
+                "coordinate_partner_type", "source_model_number", "source_model_id", "source_sha256",
+                "source_archive", "archive_member", "source_pdb_id", "target_pdb_id", "source_run_id",
+            ) if key in source}
+            context.update(source_group_id=group, source_structure_id=sid, content_sha256=path.stem)
+            if source.get("run_id"):
+                context["source_run_id"] = source["run_id"]
+            if path.suffix in COORDINATE_SUFFIXES:
+                context.update(portable=True, portable_sha256=path.stem)
+            files[sid] = (str(path), _json(context))
+        return rows, files
+
+    def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None,
+                                  source_structures=()):
         """Create a collection from the selected memberships in a single database snapshot."""
         selected = list(dict.fromkeys(ids))
         if source_groups is not None and (set(source_groups) != set(selected) or
@@ -565,8 +616,12 @@ class MolecularDatabase:
             raise ValueError("Select a source collection for each molecule.")
         from mn_molecular_design_studio.molecule_schema import validate_record
 
+        if source_structures:
+            originals, files = self._stage_selection(user, set(selected), source_structures)
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if source_structures and self.selection_structures(connection, user, originals) != originals:
+                raise ValueError("The selected structures changed during save. Refresh the selection.")
             group_id = self._create_group(connection, user, name, project_id=project_id, origin=origin)
             if not selected:
                 return group_id
@@ -594,6 +649,12 @@ class MolecularDatabase:
                 found.add(identifier)
             if found != set(selected):
                 raise PermissionError("Some selected molecules are missing or inaccessible. Refresh the selection.")
+            if source_structures:
+                for sid, (path, context) in files.items():
+                    row = originals[sid]
+                    connection.execute("INSERT INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
+                        _id("structure-", _json([group_id, sid])), row["molecule_id"], group_id,
+                        path, row["label"], row["format"], context, stamp))
             return group_id
 
     def _create_group(self, connection, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
@@ -2047,6 +2108,10 @@ class MolecularDatabase:
         if not row:
             raise FileNotFoundError("Structure not found.")
         self.group(row["group_id"], user)
+        content, suffix = self._read_authorized_structure(row, user)
+        return self.materialize_structure_input(user, content, suffix)
+
+    def _read_authorized_structure(self, row, user):
         if str(row["path"]).startswith("cluster-library://"):
             from mn_molecular_design_studio.molecular_database_peer import fetch_structure
             path = fetch_structure(row, user)
@@ -2055,7 +2120,7 @@ class MolecularDatabase:
         if not path.is_file():
             raise FileNotFoundError("The source structure is unavailable on this workstation.")
         content = self._verified_structure_content(row, path)
-        return self.materialize_structure_input(user, content, path.suffix)
+        return content, path.suffix
 
     @staticmethod
     def materialize_structure_input(user, content, suffix):

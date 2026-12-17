@@ -13,7 +13,9 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 from mn_molecular_design_studio import dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
-from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions
+from mn_molecular_design_studio.database_actions_ui import (
+    ERRORS, member_selection, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions,
+)
 from mn_molecular_design_studio.folder_tree import render_tree
 from mn_molecular_design_studio.navigation import discard_import, open_dataset_results, request_dataset_import
 
@@ -501,9 +503,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
             ranked = sorted(records, key=lambda record: record["id"] not in surface_members)
             preferred = coordinate_entry.get("molecule_id")
             focus = selected_ids[-1] if selected_ids else preferred if preferred in page_ids else ranked[0]["id"]
-        chosen = [{"id": identifier, "result": {"group_id": selected, "molecule_id": identifier}}
-                  for identifier in selected_ids]
-        render_selection_actions(view, user, projects, chosen)
+        actions = st.container()
+        chosen_structure = None
+        record = None
         if st.button("Open connected results in Data browser", key="datasets-connected-results"):
             open_dataset_results(st.session_state, selected)
             st.rerun()
@@ -593,6 +595,17 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     st.rerun()
                 with st.expander("Input annotations & identifiers"):
                     render_result_details(st, record["metadata"])
+    with actions:
+        by_id = {row["id"]: row for row in records}
+        chosen = []
+        for identifier in selected_ids:
+            if identifier == focus and record:
+                if record["id"] != identifier:
+                    st.caption("Data actions will use the displayed input version · " + record["name"])
+                chosen.append(member_selection(record, selected, focused_structure=chosen_structure))
+            else:
+                chosen.append(member_selection(by_id[identifier], selected))
+        render_selection_actions(view, user, projects, chosen)
     request = st.session_state.get("datasets-prepare-request")
     if (request and request["group_id"] == selected and managed_dataset and not read_only and not group["read_only"]
             and not any(st.session_state.get(key) for key in ("molecular-import-open", "data-browser-management", "datasets-project-editor"))):

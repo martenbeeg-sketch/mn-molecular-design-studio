@@ -425,6 +425,7 @@ def _render_details(database, user, cache, index, entry):
                     st.dataframe([{"Method": tool_label(row["tool"]), "Run": row["run_id"],
                         "Relationship": row["structure_relation"]} for row in other_calculations],
                         hide_index=True, width="stretch")
+    return chosen
 
 
 def render_data_browser(user, projects, *, database=None, workflow_schema=None, submit=None):
@@ -774,7 +775,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                                       workflow_schema=workflow_schema, submit=submit)
         if not md_selected:
             project_id = (scope.get("entity") or {}).get("project_id", "")
-            render_selection_actions(database, user, projects, selected_entries, project_id=project_id)
+            actions = st.container()
         if selection.get("experiment"):
             jobs = source_jobs(index, inventory, selection)
             with result_controls.expander(f"Source jobs & provenance ({len(jobs):,})"):
@@ -791,6 +792,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 from mn_molecular_design_studio.md_browser_ui import render_md_structure
                 render_md_structure(database, user, focused, md_context)
             elif focused:
-                _render_details(database, user, cache, index, focused)
+                chosen = _render_details(database, user, cache, index, focused)
+                if chosen and not focused["structure_id"]:
+                    selected_entries = [{**entry, "structure_id": chosen} if entry["id"] == focused["id"] else entry
+                                        for entry in selected_entries]
             else:
                 st.caption("Select a saved result to open its structure, parameters and attached analyses.")
+    if not md_selected:
+        with actions:
+            render_selection_actions(database, user, projects, selected_entries, project_id=project_id)

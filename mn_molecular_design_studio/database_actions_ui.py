@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 
@@ -131,13 +132,66 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         if request["kind"] == "group":
             render_group_dialog(user, projects, request["ids"], request.get("project_id", ""),
                 database=MolecularDatabase(database.root), dataset_mode=dataset_mode,
-                from_results=request.get("from_results"), source_groups=request.get("source_groups"))
+                from_results=request.get("from_results"), source_groups=request.get("source_groups"),
+                source_structures=request.get("source_structures", ()))
         else:
             render_column_dialog(user, request["group_id"], database=MolecularDatabase(database.root))
 
 
 def _dismiss_selection():
     st.session_state.pop("data-browser-selection-dialog", None)
+
+
+def member_selection(row, group_id, *, focused_structure=None, results=False):
+    """Use the current viewer choice for the focused row, otherwise its own scoped files."""
+    return {"id": row["id"], "source_kind": "results" if results else "imported",
+            "structure_id": focused_structure,
+            "result": {"group_id": group_id, "molecule_id": row["id"],
+                       "structure_ids": [item["id"] for item in row["structures"]]}}
+
+
+def _chosen_files(database, user, entries):
+    options = {}
+    for entry in entries:
+        result = entry["result"]
+        ids = [entry["structure_id"]] if entry.get("structure_id") else result.get("structure_ids") or []
+        for sid in ids:
+            options.setdefault(sid, set()).add(result["molecule_id"])
+    if not options:
+        st.caption("No structures selected. Only the molecule records will be saved.")
+        return [], {}
+    library = getattr(database, "database", database)
+    with library.connection() as connection:
+        rows = library.selection_structures(connection, user, options)
+    files = []
+    for sid, molecules in options.items():
+        row = rows[sid]
+        if (molecules != {row["molecule_id"]} or
+                (getattr(database, "input_only", False) and row["group_id"] != database.group_id)):
+            raise ValueError("A structure no longer matches the selected member. Refresh the selection.")
+        files.append((row["group_id"], row["molecule_id"], sid))
+    if len(files) > 1:
+        key = hashlib.sha256(repr(files).encode()).hexdigest()[:16]
+        keep = st.multiselect("Structures to retain", list(options), default=list(options),
+            format_func=lambda sid: f"{rows[sid]['label']} · {sid[-8:]}",
+            key="data-browser-keep-structures-" + key)
+        files = [item for item in files if item[2] in keep]
+    else:
+        st.caption("Selected structure · " + rows[files[0][2]]["label"])
+    by_molecule = {}
+    for _, molecule, sid in files:
+        row = rows[sid]
+        by_molecule.setdefault(molecule, []).append({**row, "context": json.loads(row["context"])})
+    return files, by_molecule
+
+
+def selection_summary(ids, files):
+    count = len(ids)
+    summary = f"{count:,} molecule{'s' if count != 1 else ''} · {len(files):,} structure{'s' if len(files) != 1 else ''}"
+    missing = count - len({mid for _, mid, _ in files})
+    if missing:
+        summary += f" · {missing:,} without coordinates"
+    return summary
 
 
 @st.dialog("Selected data", width="large", on_dismiss=_dismiss_selection)
@@ -152,35 +206,38 @@ def _selection_dialog(database, user, projects, entries, project_id):
     ids = list(sources)
     from_results = (not getattr(database, "input_only", False)
                     or any(entry.get("source_kind") == "results" for entry in entries))
-    st.caption(f"{len(ids):,} selected molecules")
+    try:
+        files, by_molecule = _chosen_files(database, user, entries)
+    except ERRORS as exc:
+        st.error(str(exc))
+        return
+    st.caption(selection_summary(ids, files))
+    if from_results:
+        st.caption("Scores and analyses stay with their original results.")
     if len(ids) != len(entries):
         st.caption("Repeated molecules are saved once using the first selected row’s name and metadata.")
     read_only = read_only_workspace()
     if st.button("Save result selection" if from_results else "Save as reusable dataset",
                  disabled=read_only, key="data-browser-collect-selection"):
         st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
-                                                     "from_results": from_results, "source_groups": sources}
+                                                     "from_results": from_results, "source_groups": sources,
+                                                     "source_structures": files}
         _dismiss_selection()
         if from_results:
             st.session_state["page"] = "Data Browser"
             st.session_state["data-browser-show-saved-selections"] = True
         else:
-            from mn_molecular_design_studio.navigation import open_datasets
-
-            open_datasets(st.session_state)
+            st.session_state["page"] = "Datasets"
         st.rerun(scope="app")
     if not read_only:
         structures = {}
-        for entry in entries:
-            result = entry["result"]
-            options = result.get("structure_ids") or []
-            if structure_id := entry.get("structure_id") or (options[0] if len(options) == 1 else None):
-                molecule_id = result["molecule_id"]
-                if molecule_id in structures and structures[molecule_id] != structure_id:
-                    structures[molecule_id] = ""
-                else:
-                    structures[molecule_id] = structure_id
-        render_use_selection(database, user, projects, ids, project_id, structures=structures)
+        for _, molecule_id, structure_id in files:
+            if molecule_id in structures and structures[molecule_id] != structure_id:
+                structures[molecule_id] = ""
+            else:
+                structures[molecule_id] = structure_id
+        render_use_selection(database, user, projects, ids, project_id, structures=structures,
+                             selected_files=by_molecule)
     export_format = st.selectbox("Molecule export format", ["CSV", "FASTA", "SMILES", "SDF", "Structures ZIP"],
         key="data-browser-molecule-export-format")
     if st.button("Prepare molecule download", key="data-browser-molecule-export-prepare"):
@@ -203,7 +260,8 @@ def _selection_dialog(database, user, projects, entries, project_id):
 
 def render_selection_actions(database, user, projects, selected_entries, *, project_id=""):
     signature = (str(database.path.resolve()), user["id"], user.get("role"), tuple(
-        (entry.get("id"), entry.get("structure_id"), *(entry["result"].get(field) for field in
+        (entry.get("id"), entry.get("structure_id"), tuple(entry["result"].get("structure_ids") or []),
+         *(entry["result"].get(field) for field in
             ("group_id", "molecule_id", "evaluation_id", "observation_id"))) for entry in selected_entries))
     if st.session_state.get("data-browser-selection-dialog") != signature:
         _dismiss_selection()

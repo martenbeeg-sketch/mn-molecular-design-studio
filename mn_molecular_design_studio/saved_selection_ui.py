@@ -5,7 +5,7 @@ import hashlib
 import streamlit as st
 
 from mn_molecular_design_studio import datasets
-from mn_molecular_design_studio.database_actions_ui import render_selection_actions
+from mn_molecular_design_studio.database_actions_ui import member_selection, render_selection_actions
 from mn_molecular_design_studio.dataset_inventory import MEMBER_LABELS
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
@@ -56,15 +56,15 @@ def render_saved_selections(database, user, projects):
             key=f"saved-selection-table-{scope}-{page}-{snapshot}",
         )
         selected = [members[i] for i in table.selection.rows if 0 <= i < len(members)]
-        render_selection_actions(view, user, projects, [
-            {"id": row["id"], "source_kind": "results",
-             "result": {"group_id": group_id, "molecule_id": row["id"]}}
-            for row in selected
-        ], project_id=group["project_id"])
+        actions = st.container()
     with right:
         row = selected[-1] if selected else members[0]
         st.markdown("#### " + row["name"])
-        if row["structures"]:
-            _render_structure(view, user, row, "")
+        chosen = _render_structure(view, user, row, "") if row["structures"] else None
         with st.expander("Saved identifiers and measurements"):
             render_result_details(st, row["metadata"])
+    with actions:
+        render_selection_actions(view, user, projects, [
+            member_selection(member, group_id, results=True, focused_structure=chosen if member == row else None)
+            for member in selected
+        ], project_id=group["project_id"])

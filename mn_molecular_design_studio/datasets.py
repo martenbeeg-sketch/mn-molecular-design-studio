@@ -89,12 +89,14 @@ def source_revision(group):
     return hashlib.sha256(json.dumps([group["project_id"], group["owner_id"], group.get("origin")], sort_keys=True).encode()).hexdigest()
 
 
-def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None):
+def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None,
+                   source_structures=()):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
     origin = input_origin(user, project_ids, source_kind="results" if from_results else "imported")
-    group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups)
+    group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups,
+                                                  source_structures=source_structures)
     return writable.group(group_id, user)
 
 
