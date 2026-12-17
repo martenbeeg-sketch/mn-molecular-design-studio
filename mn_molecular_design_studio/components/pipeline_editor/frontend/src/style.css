@@ -463,3 +463,26 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
     background:var(--studio-surface); box-shadow:-5px 0 12px #21412d12;
   }
 }
+
+/* Keep output actions available even when the overview hides port labels. */
+.flow-card.overview-card .socket-branch {
+  visibility:visible; position:absolute; bottom:-28px; left:calc(50% + 13px);
+  width:36px; height:36px; border-radius:50%; font-size:26px; z-index:3;
+}
+.flow-card button.socket-branch { background:var(--studio-surface); color:var(--studio-accent); border-color:var(--studio-accent); }
+.flow-card button.socket-branch:is(:hover,:focus-visible) { background:var(--studio-accent); color:var(--studio-accent-ink); }
+.workspace .tool-palette { width:clamp(265px,28%,324px); max-width:90%; }
+.palette-branch-heading strong { font-size:12px; }
+.next-activities { display:grid; gap:6px; margin:14px 0; }
+.tool-palette .next-activities h3,.tool-palette .activity-title { font-size:14px; margin:2px 0 6px; color:var(--studio-ink); text-transform:none; letter-spacing:0; }
+.next-activities button,.guided-binder {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; text-align:left; align-items:center;
+  font-size:13px; font-weight:550; gap:4px; padding:10px; color:var(--studio-ink);
+  background:var(--studio-surface); border:1px solid var(--studio-border); border-radius:7px;
+}
+.next-activities button:is(:hover,:focus-visible),.guided-binder:hover { background:var(--studio-hover); border-color:var(--studio-accent); }
+.next-activities small { font-size:12px; font-weight:400; color:var(--studio-muted); }
+.next-activities .activity-fit { color:var(--studio-accent); grid-column:1/-1; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.next-activities .browse-compatible { color:var(--studio-accent); border:0; }
+.palette-existing summary { cursor:pointer; padding:10px 0; font-size:12px; font-weight:600; }
+.tool-palette .palette-empty { font-size:13px; line-height:1.55; }

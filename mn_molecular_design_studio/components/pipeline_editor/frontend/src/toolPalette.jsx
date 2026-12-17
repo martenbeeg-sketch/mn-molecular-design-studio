@@ -1,4 +1,5 @@
 import React, {useMemo, useState} from 'react';
+import {activities, activityFor, groupActivities} from './guidedSteps.js';
 import {libraryTools, searchMatches, toolRank} from './canvasTools.js';
 
 const artifactNames = {
@@ -74,6 +75,7 @@ function ToolCard({spec, inlets, upstream, onAdd}) {
 }
 
 export function ToolPalette({catalog, preset, startWithInput, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
+  const [activity,setActivity]=useState(null);
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({});
   const [inputsOnly, setInputsOnly] = useState(startWithInput);
@@ -95,10 +97,17 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
   const matches = (spec, except) => filterFields.every(([key, , get]) =>
     key === except || !filters[key] || get(spec).includes(filters[key]));
   const matching = searched.filter(spec => matches(spec));
-  const shown = matching.filter(spec => !usedStages.has(spec.key) && (branch || !inputsOnly ||
+  const eligible = matching.filter(spec => !usedStages.has(spec.key) && (branch || !inputsOnly ||
     (!portsFor(spec,'inputs').length && portsFor(spec,'outputs').length)));
+  const downstream = branch && !branch.upstream;
+  const actions = downstream ? groupActivities(eligible,branch.companions) : [];
+  const filtered = Object.values(filters).some(Boolean);
+  const choosing = downstream && !searching && !filtered && !advanced && !activity && actions.length>1;
+  const scope = !searching && !filtered && activity && activity!=='all' ? activity : null;
+  const shown = eligible.filter(spec=>!scope || activityFor(spec)===scope);
   const existing = (branch?.existing || []).filter(option => {
     const spec = catalog[option.kind];
+    if(scope && activityFor(spec)!==scope)return false;
     return matching.includes(spec) || (matches(spec)
       && searchMatches([option.label,spec.label,spec.key],query));
   });
@@ -110,7 +119,8 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
     if (!grouped.has(spec.category)) grouped.set(spec.category, []);
     grouped.get(spec.category).push(spec);
   }
-  const rank = spec => searching ? toolRank(spec, query) : 0;
+  const rank = spec => searching ? toolRank(spec, query) :
+    branch?.companions?.[spec.key]?.some(item=>item.choices.length===1) ? -1 : 0;
   for (const group of grouped.values()) group.sort((a,b)=>rank(a)-rank(b)||a.label.localeCompare(b.label));
   const groups = [...grouped.keys()].sort((a, b) => rank(grouped.get(a)[0])-rank(grouped.get(b)[0]) ||
     groupRank(a) - groupRank(b) || a.localeCompare(b));
@@ -119,7 +129,7 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
   return <aside className={'node-library tool-palette' + (compact ? ' is-compact' : '')} aria-label="Tool library">
     <div className="palette-controls">
       <div className="panel-heading">
-        <span title={preset?.name} style={{overflowWrap:'anywhere'}}>{preset ? [preset.name,preset.level].filter(Boolean).join(' · ') : 'Tool library'}</span><button onClick={onClose} title="Hide library" aria-label="Hide library">‹</button>
+        <span title={preset?.name} style={{overflowWrap:'anywhere'}}>{downstream ? 'Next step' : preset ? [preset.name,preset.level].filter(Boolean).join(' · ') : 'Tool library'}</span><button onClick={onClose} title="Hide library" aria-label="Hide library">‹</button>
       </div>
       {!branch && <div role="group" aria-label="Library view" className="palette-modes">
         <button type="button" aria-pressed={!inputsOnly} onClick={() => setInputsOnly(false)}>{preset ? 'Preset tools' : 'All tools'}</button>
@@ -127,12 +137,9 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
       </div>}
       {branch && <div className="palette-branch">
         <div className="palette-branch-heading"><strong>{branch.node.data.label}</strong>
-          <button type="button" onClick={() => {setFilters({});onClearBranch();}}>{preset ? 'Back to preset' : 'Show all tools'}</button></div>
-        {!branch.upstream && onDesignBinder && branch.node.data.kind === 'target' &&
-          <button type="button" className="palette-design-binder" onClick={() => onDesignBinder(branch.node.id)}>
-            Design a binder…
-          </button>}
-        {branch.upstream ? <small>Source for {branch.input.label}</small> : <label>Branch from output
+          <button type="button" title="Leave this connection to browse the library" onClick={() => {setFilters({});onClearBranch();}}>{preset ? 'Preset' : 'All tools'}</button></div>
+        {branch.upstream ? <small>Source for {branch.input.label}</small> : portsFor(catalog[branch.node.data.kind], 'outputs').length===1 ?
+          <small>From {portsFor(catalog[branch.node.data.kind],'outputs')[0].label}</small> : <label>Branch from output
           <select aria-label="Branch from output" value={branch.port} onChange={event => {setFilters({});onBranchPort(event.target.value);}}>
             {portsFor(catalog[branch.node.data.kind], 'outputs').map(port =>
               <option key={port.id} value={port.id}>{port.label}</option>)}
@@ -142,18 +149,19 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
       <input autoFocus aria-label="Search pipeline tools" placeholder={inputsOnly ? "Search inputs…" : "Search tools…"} value={query}
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event=>{
-          if(event.key==='Escape') query ? setQuery('') : onClose();
+          if(event.key==='Escape') query ? setQuery('') : activity ? setActivity(null) : onClose();
           if(event.key==='Enter' && shown.length===1 && !existing.length){
             const key=shown[0].key, ports=branch?.inlets[key];
             if(!ports || ports.length===1)onAdd(key,ports?.[0]?.id);
           }
         }}/>
       <div className="palette-filter-bar">
+        {downstream && activity && <button type="button" onClick={()=>{setActivity(null);setFilters({});setQuery('');setAdvanced(false);}}>← Activities</button>}
         <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
           Filters{filterCount ? ' (' + filterCount + ')' : ''}
         </button>
-        <button type="button" aria-pressed={!compact}
-          title="Toggle tool descriptions and sockets" onClick={() => setCompact(!compact)}>Details</button>
+        {!choosing && <button type="button" aria-pressed={!compact}
+          title="Toggle tool descriptions and sockets" onClick={() => setCompact(!compact)}>Details</button>}
         {(filterCount > 0 || searching) && <button type="button"
           onClick={() => {setQuery('');setFilters({});}}>Clear</button>}
         <span role="status">{shown.length} {shown.length === 1 ? 'tool' : 'tools'}
@@ -173,11 +181,18 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
         })}
       </div>}
     </div>
-    {existing.length > 0 && <section className="palette-existing">
-      <h3>Connect to an existing step</h3>
-      {existing.map(({wire, label, port}) => <button key={wire.target + '/' + wire.targetHandle}
-        onClick={() => onConnect(wire)}>Connect to {label} · {port}</button>)}
-    </section>}
+    {choosing ? <section className="next-activities">
+      <h3>Choose an activity</h3>
+      {actions.map(({id,label,tools,source})=>
+        <button key={id} aria-label={label} onClick={()=>setActivity(id)}>
+          <span>{label}</span><small>{tools.length} ›</small>
+          {source && <small className="activity-fit" title={source}>Can use {source}</small>}
+        </button>)}
+      <button className="browse-compatible" onClick={()=>setActivity('all')}>Browse all compatible tools</button>
+    </section> : <>
+    {scope && <h3 className="activity-title">{activities[scope]}</h3>}
+    {downstream && onDesignBinder && branch.node.data.kind==='target' && scope==='design' &&
+      <button className="guided-binder" onClick={()=>onDesignBinder(branch.node.id)}>Guided binder setup…</button>}
     {unavailable && <p className="palette-empty" role="status">{branch.blocked?.[unavailable.key] ||
       (branch.upstream
         ? unavailable.label+' has no compatible output for '+branch.input.label+'.'
@@ -200,5 +215,11 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
           <ToolCard key={spec.key} spec={spec} inlets={branch?.inlets[spec.key]} upstream={branch?.upstream} onAdd={onAdd}/>)}
       </section>;
     })}
+    </>}
+    {existing.length > 0 && <details open={searching || !shown.length} className="palette-existing">
+      <summary>Connect an existing step · {existing.length}</summary>
+      {existing.map(({wire, label, port}) => <button key={wire.target + '/' + wire.targetHandle}
+        onClick={() => onConnect(wire)}>Connect to {label} · {port}</button>)}
+    </details>}
   </aside>;
 }

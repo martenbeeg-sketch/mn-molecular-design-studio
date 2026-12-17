@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useStore, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
 import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, canAddTool, cardsOverlap, downwardWire, fitsCanvas, freePosition, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {companionInputs} from './guidedSteps.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
@@ -584,6 +585,7 @@ function Editor({args}){
   // Streamlit outside this iframe, so clicking a node first exits fullscreen.
   const canvasOnly=focus&&!fullscreen;
   const openBranch = (nodeId, port, upstream=false) => {
+    if(!previousView.current)previousView.current=rf.getViewport();
     setStartWithInput(false);
     setBranch({nodeId, port, upstream});
     setPalette(true);
@@ -614,7 +616,12 @@ function Editor({args}){
       const wire={source:source.id,sourceHandle:branch.port,target:target.id,targetHandle:port.id};
       return compatible(wire) ? [{wire,label:target.data.label,kind:target.data.kind,port:port.label}] : [];
     }));
-    branchData={...branch,node:source,inlets,existing,blocked};
+    const context={nodes,edges,catalog,matrix,emittedTypes};
+    const companions={};
+    for(const [kind,ports] of Object.entries(inlets)){
+      if(ports.length===1)companions[kind]=companionInputs(context,catalog[kind],ports[0]);
+    }
+    branchData={...branch,node:source,inlets,existing,blocked,companions};
   }
   const usedStages = new Set(nodes.filter(node=>catalog[node.data.kind].screening_stage).map(node=>node.data.kind));
   const inspected=panel==='connections' && !canvasOnly && nodes.find(node=>node.id===selection);
@@ -708,6 +715,22 @@ function Editor({args}){
       previousView.current='fit';
     }
   },[initialized,selection,panel]);
+  // A docked picker reduces the width of the canvas. Keep the whole overview
+  // visible, and keep a closer view centered on the output being extended.
+  useEffect(()=>{
+    if(!palette || !branch?.nodeId || !initialized)return;
+    const frame=requestAnimationFrame(()=>{
+      if(rf.getZoom()<.54){
+        rf.fitView({padding:fitPadding,maxZoom:1,duration:160});
+      }else{
+        const node=rf.getNode(branch.nodeId);
+        if(!node || node.hidden)return;
+        const {width,height}=nodeSize(node);
+        rf.setCenter(node.position.x+width/2,node.position.y+height/2,{zoom:rf.getZoom(),duration:160});
+      }
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[palette,branch?.nodeId,initialized,rf,fitPadding]);
   const lastLocation=useRef(null);
   useEffect(()=>{
     const request=args.locate_step;
@@ -894,7 +917,7 @@ function Editor({args}){
       </div>}
     </header>
     <div className="workspace">
-      {!readOnly && palette && !canvasOnly && <ToolPalette key={JSON.stringify([branchData?.nodeId,args.tool_preset?.id,args.tool_preset?.level,args.tool_preset?.nodes,Object.values(catalog).map(s=>s.category)])}
+      {!readOnly && palette && !canvasOnly && <ToolPalette key={JSON.stringify([branchData?.nodeId,branchData?.port,branchData?.upstream,args.tool_preset?.id,args.tool_preset?.level,args.tool_preset?.nodes,Object.values(catalog).map(s=>s.category)])}
         preset={args.tool_preset}
         catalog={catalog} startWithInput={startWithInput} branch={branchData} usedStages={usedStages}
         onConnect={wire=>{if(onConnect(wire)){showPanel('connections');locate(wire.target);}}}
