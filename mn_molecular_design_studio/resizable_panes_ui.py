@@ -9,7 +9,7 @@ import streamlit as st
 _SPLITTER_JS = (Path(__file__).parent / "components/resizable_panes/resize.js").read_text(encoding="utf-8")
 
 
-def resizable_columns(key, defaults, *, adjustable, toolbar=None):
+def resizable_columns(key, defaults, *, adjustable, toolbar=None, settings=None):
     """Allocate percentages to adjustable panes and let the remaining pane fill the row.
 
     Each entry in adjustable maps a pane index to its widget key suffix, label,
@@ -25,7 +25,8 @@ def resizable_columns(key, defaults, *, adjustable, toolbar=None):
     flexible = next(pane for pane in range(len(defaults)) if pane not in widgets)
     widths = list(defaults)
     controls = st if toolbar is None else toolbar
-    with controls.popover("Column widths", icon=":material/view_column:"):
+    panel = settings if settings is not None else controls.popover("Column widths", icon=":material/view_column:")
+    with panel:
         for pane, (widget_key, label, (low, high)) in widgets.items():
             widths[pane] = st.slider(label, low, high, format="%d%%", key=widget_key)
         widths[flexible] = 100 - sum(widths[pane] for pane in widgets)

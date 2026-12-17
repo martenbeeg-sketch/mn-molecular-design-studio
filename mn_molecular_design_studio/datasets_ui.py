@@ -228,14 +228,77 @@ def _render_bound_ligand_actions(database, user, group_id, molecule_id, structur
         open_database_complex(molecule_id, structure_id=structure_id, exact_model=True)
 
 
+def _import_menu(read_only):
+    with st.popover("Import", icon=":material/upload:", type="primary", key="datasets-import-menu",
+                    disabled=read_only):
+        for kind, label, icon in (
+            ("structure", "Structure files", "upload_file"),
+            ("protein", "Protein or PDB ID", "biotech"),
+            ("compound", "Compounds", "science"),
+            ("sequence", "Sequences", "format_list_bulleted"),
+            ("", "Other formats", "more_horiz"),
+        ):
+            st.button(label, icon=f":material/{icon}:", type="tertiary", width="stretch",
+                      key="datasets-import" + ("-" + kind if kind else ""), disabled=read_only,
+                      on_click=request_dataset_import, args=(st.session_state, kind),
+                      kwargs={"project_id": st.session_state.get("datasets-project", "")})
+
+
+def _dataset_details(database, user, projects, group, project_names, *, read_only, scoped):
+    from mn_molecular_design_studio.entity_properties_ui import render_folder_properties
+
+    selected = group["id"]
+    managed = datasets.is_dataset(group)
+    with st.popover("Details", icon=":material/info:", key="datasets-details"):
+        st.write(group["name"])
+        st.caption("Private to its owner" if not group["project_id"] else
+                   "Shared through " + project_names.get(group["project_id"], "its original project"))
+        labels = [project_names.get(pid, "Unavailable project") for pid in group["project_references"]]
+        st.caption("Project references · " + (", ".join(labels) or "None"))
+        if scoped:
+            st.button("Browse the full dataset", on_click=_show_whole_dataset, key="datasets-whole-group",
+                      help="Include other structures and members without coordinates.")
+        scope = {"id": "dataset:" + selected, "label": group["name"], "entity": {"kind": "dataset", "group_id": selected}}
+        render_folder_properties(database, user, {}, scope, projects, read_only=read_only or not managed,
+                                 key_prefix="datasets-folder")
+        if managed and st.button("Edit project references", key="datasets-project-references",
+                disabled=read_only or group["read_only"] or (user.get("role") != "admin" and group["owner_id"] != user["id"])):
+            snapshot = database.group(selected, user)
+            st.session_state["datasets-project-editor"] = {"group": snapshot, "revision": datasets.source_revision(snapshot)}
+        if st.button("View dataset results", key="datasets-connected-results"):
+            open_dataset_results(st.session_state, selected)
+            st.rerun()
+    request = st.session_state.get("datasets-project-editor")
+    if request and request["group"]["id"] == selected:
+        _reference_dialog(database, user, projects, request)
+
+
+def _dataset_history(database, user, group):
+    if group["category"] in {"Small-molecule libraries", "Empty datasets", "Mixed molecular datasets"}:
+        from mn_molecular_design_studio.compound_import_history_ui import render_import_history
+        render_import_history(database, user, group, prefix="datasets")
+
+
+def _results_link():
+    st.session_state["page"] = "Data Browser"
+    st.session_state["data-browser-view"] = "Results"
+    st.session_state.pop("data-browser-show-saved-selections", None)
+
+
 def render_datasets(user, projects, *, database=None, submit=None):
     if database is None:
         configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
         database = ReadOnlyLibrary(Path(configured) if configured else None)
     read_only = read_only_workspace()
-    heading, actions = st.columns([3, 2], vertical_alignment="center")
-    heading.title("Datasets")
-    from mn_molecular_design_studio.entity_properties_ui import render_folder_properties, render_notice, render_record_properties
+    from mn_molecular_design_studio.entity_properties_ui import render_notice, render_record_properties
+
+    st.html("""<style>
+        .st-key-datasets-header h1 { font-size: 2rem; padding: 0.4rem 0; }
+        .st-key-datasets-panes h3 { font-size: 1.14rem; padding: .35rem 0; overflow-wrap: anywhere; }
+        .st-key-datasets-panes [data-testid="stColumn"] > div { gap: .65rem; }
+        [data-testid="stPopoverBody"]:has(.st-key-datasets-import-structure) button { justify-content: flex-start; }
+    </style>""")
+    header = st.container(horizontal=True, vertical_alignment="center", key="datasets-header")
     render_notice()
     render_library_notice()
     if return_to := st.session_state.get("dataset-import-return"):
@@ -265,10 +328,24 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 st.session_state.pop("datasets-focus-molecule", None)
     if not st.session_state.get(view_key):
         st.session_state[view_key] = "Imported data"
-    view_mode = st.segmented_control(
-        "Dataset source", ["Imported data", "Data from results"], key=view_key,
-        selection_mode="single", label_visibility="collapsed",
-    )
+    with header:
+        st.title("Datasets", anchor=False, width="content")
+        view_mode = st.segmented_control(
+            "Dataset source", ["Imported data", "Data from results"], key=view_key,
+            format_func={"Imported data": "Library", "Data from results": "From results"}.get,
+            selection_mode="single", required=True, label_visibility="collapsed",
+        )
+        with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
+            if view_mode == "Imported data":
+                if st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new"):
+                    st.session_state["data-browser-management"] = {"kind": "group", "ids": [],
+                        "project_id": st.session_state.get("datasets-project", "")}
+                layout = render_library_actions(database, user, projects, dataset_mode=True,
+                    reference_project=st.session_state.get("datasets-project", ""))
+            else:
+                st.button("Browse results", key="datasets-browse-results", icon=":material/folder_open:",
+                          on_click=_results_link)
+            _import_menu(read_only)
     if view_mode == "Data from results":
         from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
 
@@ -278,20 +355,6 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.info("No result selections have been saved.")
         return
 
-    st.caption("Import and inspect reusable molecular inputs and their preparation history.")
-    columns = st.columns(5)
-    for column, label, kind, icon in zip(
-        columns, ("Import structures", "Import proteins", "Import compounds", "Import sequences", "Other formats"),
-        ("structure", "protein", "compound", "sequence", ""),
-        (":material/upload:", ":material/biotech:", ":material/science:", ":material/notes:", ":material/more_horiz:"),
-    ):
-        if column.button(label, icon=icon, disabled=read_only, width="stretch", key=f"datasets-import{('-' + kind) if kind else ''}"):
-            request_dataset_import(st.session_state, kind, project_id=st.session_state.get("datasets-project", ""))
-    with actions.container(horizontal=True, horizontal_alignment="right"):
-        if st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new"):
-            st.session_state["data-browser-management"] = {"kind": "group", "ids": [],
-                "project_id": st.session_state.get("datasets-project", "")}
-        render_library_actions(database, user, projects, dataset_mode=True, reference_project=st.session_state.get("datasets-project", ""))
     if not database.path.is_file():
         st.info("No datasets yet. Import a molecule library, sequence collection or structure, without creating a project first.")
         return
@@ -344,12 +407,12 @@ def render_datasets(user, projects, *, database=None, submit=None):
     groups = [{**group, "display_label": labels[group["id"]],
                "surface_count": sum(sum(representations.values()) for representations in surface.get(group["id"], {}).values())}
               for group in groups]
-    left, middle, right = resizable_columns("datasets", (24, 48, 28), adjustable={
+    left, middle, right = resizable_columns("datasets", (23, 42, 35), settings=layout, adjustable={
         0: ("folders", "Browse datasets", (12, 34)),
         2: ("details", "Member details", (16, 50)),
     })
     with left:
-        st.markdown("### Browse datasets")
+        st.subheader("Folders", anchor=False)
         type_options = {"All molecules": (), "Small molecules": ("small_molecule",),
                         "DNA and RNA": ("dna", "rna"), "My proteins": ("protein", "protein_protein"),
                         "My complexes": inventory.COMPLEX_KINDS}
@@ -423,30 +486,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
             if (matches := {identifier: count for identifier, count in counts.items() if identifier in by_structure})}
     managed_dataset = datasets.is_dataset(group)
     with middle:
-        st.markdown("### " + coordinate_entry.get("name", group["name"]))
-        access = "Private to its owner" if not group["project_id"] else "Shared through its original project: " + project_names.get(group["project_id"], "Project")
-        st.caption(access if scoped_entries else f"{group['molecule_count']:,} members · {access}")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.subheader(group["name"], anchor=False)
+            _dataset_details(database, user, projects, group, project_names, read_only=read_only, scoped=scoped_entries)
         if surface_count := sum(sum(counts.values()) for counts in surface_members.values()):
             st.caption(f"{surface_count} attached surface predictions")
-        if group.get("category") in {"Small-molecule libraries", "Empty datasets", "Mixed molecular datasets"}:
-            from mn_molecular_design_studio.compound_import_history_ui import render_import_history
-
-            render_import_history(database, user, group, prefix="datasets")
-        scope = {"id": "dataset:" + selected, "label": group["name"], "entity": {"kind": "dataset", "group_id": selected}}
-        render_folder_properties(database, user, {}, scope, projects, read_only=read_only or not managed_dataset,
-                                 key_prefix="datasets-folder")
-        labels = [project_names.get(project_id, "Unavailable project") for project_id in group["project_references"]]
-        st.caption("Used by projects · " + (", ".join(labels) or "None recorded"))
-        if managed_dataset and st.button("Edit project references", key="datasets-project-references", disabled=read_only or group["read_only"] or (
-                user.get("role") != "admin" and group["owner_id"] != user["id"])):
-            snapshot = database.group(selected, user)
-            st.session_state["datasets-project-editor"] = {"group": snapshot, "revision": datasets.source_revision(snapshot)}
-        request = st.session_state.get("datasets-project-editor")
-        if request and request["group"]["id"] == selected:
-            _reference_dialog(database, user, projects, request)
-        if scoped_entries:
-            st.button("Browse the full dataset", on_click=_show_whole_dataset, key="datasets-whole-group",
-                      help="Leave the PDB entry and include members without coordinates.")
         member_query = st.text_input("Find a member", placeholder="Compound ID, name, sequence or SMILES…",
                                      key="datasets-member-query").strip()
         scope_id = coordinate_entry.get("structure_id", "")
@@ -463,9 +507,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 st.button("Clear member search", on_click=_reset_member_selection, key="datasets-clear-member-search")
             else:
                 st.info("There are no members in this view.")
-            if st.button("Open connected results in Data browser", key="datasets-connected-results"):
-                open_dataset_results(st.session_state, selected)
-                st.rerun()
+            _dataset_history(database, user, group)
             return
         context = (selected, scope_id, member_query, page, molecule_type)
         retained = st.session_state.get("datasets-page-selection") or {}
@@ -506,9 +548,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         actions = st.container()
         chosen_structure = None
         record = None
-        if st.button("Open connected results in Data browser", key="datasets-connected-results"):
-            open_dataset_results(st.session_state, selected)
-            st.rerun()
+        _dataset_history(database, user, group)
     with right:
         if not focus:
             st.caption("Select an input member to inspect its sequence, chemistry and saved coordinates.")
@@ -528,13 +568,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     if reference["id"] == selected_structure:
                         reference_accession = reference_accession or coordinate_entry.get("accession", "")
                     title = inventory.structure_title(title, reference["label"], reference["context"], reference_accession)
-                st.markdown("### " + title)
+                st.subheader(title, anchor=False)
                 st.caption(inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]))
-                render_record_properties(database, user, record, read_only=read_only or not managed_dataset,
-                                         key_prefix="datasets-member", label="Molecule properties")
-                from mn_molecular_design_studio.compound_import_history_ui import render_member_reviews
-
-                render_member_reviews(record)
                 if record["structures"]:
                     from mn_molecular_design_studio.data_browser_ui import _render_structure
                     from mn_molecular_design_studio.dataset_preparation_ui import COORDINATE_FORMATS
@@ -560,7 +595,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     preferred = input_version or selected_structure or next(iter(representation_counts), "")
                     chosen_structure = _render_structure(
                         view, user, structure_record, preferred, render_overlay=surface_overlay,
-                        select_structure=not input_version, preparation_first=True,
+                        select_structure=not input_version,
                     )
                     render_surface_results_links(links)
                     selected_file = next((item for item in record["structures"] if item["id"] == chosen_structure), {})
@@ -587,13 +622,16 @@ def render_datasets(user, projects, *, database=None, submit=None):
                                                 disabled=read_only or group["read_only"] or not managed_dataset):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],
                                                                         "structure_id": chosen_structure}
-                else:
-                    st.caption("This dataset member has no saved coordinates.")
                 render_components(record)
-                if st.button("Open this member’s results in Data browser", key="datasets-member-results"):
-                    open_dataset_results(st.session_state, selected, record["id"])
-                    st.rerun()
-                with st.expander("Input annotations & identifiers"):
+                from mn_molecular_design_studio.compound_import_history_ui import render_member_reviews
+
+                render_member_reviews(record)
+                with st.expander("Molecule details"):
+                    render_record_properties(database, user, record, read_only=read_only or not managed_dataset,
+                                             key_prefix="datasets-member", label="Molecule properties")
+                    if st.button("View molecule results", key="datasets-member-results"):
+                        open_dataset_results(st.session_state, selected, record["id"])
+                        st.rerun()
                     render_result_details(st, record["metadata"])
     with actions:
         by_id = {row["id"]: row for row in records}

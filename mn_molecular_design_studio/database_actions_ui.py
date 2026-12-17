@@ -104,16 +104,20 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         from mn_molecular_design_studio.navigation import open_datasets
         open_datasets(st.session_state)
         st.rerun()
-    with st.popover("Library actions", icon=":material/settings:"):
+    layout = None
+    with st.popover("Manage" if dataset_mode else "Library actions", icon=":material/settings:"):
         if read_only:
             st.caption("Read-only preview: importing and collection changes are disabled.")
         if not browser_only and not dataset_mode and st.button("Import molecules", key="data-browser-import", disabled=read_only):
             st.session_state.update({"molecular-import-open": True, "molecular-import-step": 0})
         if not browser_only and not dataset_mode and st.button("New collection", key="data-browser-new-collection", disabled=read_only):
             st.session_state["data-browser-management"] = {"kind": "group", "ids": []}
-        if st.button("Manage collections", key="data-browser-manage-collections", disabled=not database.path.is_file()):
+        if st.button("Manage datasets" if dataset_mode else "Manage collections",
+                     key="data-browser-manage-collections", disabled=not database.path.is_file()):
             st.session_state["data-browser-management"] = {"kind": "collections"}
-        if not dataset_mode:
+        if dataset_mode:
+            layout = st.expander("Column widths", icon=":material/view_column:")
+        else:
             st.checkbox("Include historical indexed data", key="data-browser-indexed-history",
                 help="Advanced inspection of saved SQL history. This does not admit unreviewed designs or import run folders.")
     if st.session_state.get("molecular-import-open"):
@@ -124,7 +128,7 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         if not read_only:
             render_import_dialog(user, projects, database=MolecularDatabase(database.root), dataset_mode=dataset_mode,
                 default_reference_project=reference_project)
-        return
+        return layout
     request = st.session_state.get("data-browser-management") or {}
     if request.get("kind") == "collections":
         _collections_dialog(database, user, projects, dataset_mode=dataset_mode)
@@ -136,6 +140,7 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
                 source_structures=request.get("source_structures", ()))
         else:
             render_column_dialog(user, request["group_id"], database=MolecularDatabase(database.root))
+    return layout
 
 
 def _dismiss_selection():
