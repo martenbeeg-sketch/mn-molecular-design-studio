@@ -47,8 +47,8 @@ render_setup(workflow_schema("design.rfpeptides"), owner_id="pytest-rfpeptides",
 ''').run(timeout=20)
     assert not app.exception
     assert any(widget.label == "PDB File" for widget in app.button_group)
-    assert {widget.label for widget in app.text_input} >= {"Job Name", "Binder Length", "Search saved protein targets"}
-    assert any(button.label == "Import protein in Datasets" for button in app.button)
+    assert {widget.label for widget in app.text_input} >= {"Job Name", "Binder Length"}
+    assert any(block.proto.popover.label == "Choose from datasets" for block in app.get("popover"))
 
 
 @pytest.mark.parametrize("length", ["", "12-8", "2", "201", "12-x"])

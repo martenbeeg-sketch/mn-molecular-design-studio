@@ -192,7 +192,7 @@ def _result_table_cell(field, value):
     return value
 
 
-def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True, preparation_first=False):
+def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True, preparation_first=False, preview_key=None):
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -218,7 +218,8 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
     else:
         chosen = preferred if preferred in lookup else next(iter(lookup))
     history_container = st.container() if preparation_first else None
-    viewer_height = 720 if st.session_state.get("data-browser-layout") == "Structure" else 320
+    viewer_height = 720 if not preview_key and st.session_state.get("data-browser-layout") == "Structure" else 320
+    viewer_key = (preview_key or "data-browser-molstar-native-") + chosen
     structure = lookup[chosen]
     if selected_evaluation.get("representation_id") and chosen != selected_evaluation["representation_id"]:
         st.caption("Comparison model: the scores below remain attached to the selected evaluation’s own structure, not these comparison coordinates.")
@@ -245,13 +246,15 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
                         include_pocket_sidechains=False)
                 except (OSError, ValueError, PermissionError) as exc:
                     st.warning("Ligand coordinates only; the receptor frame could not be verified: " + str(exc))
-            molstar_custom_component(visualizations, key="data-browser-molstar-native-" + chosen, height=viewer_height,
+            molstar_custom_component(visualizations, key=viewer_key, height=viewer_height,
                 show_controls=False, show_structure_tools=False)
         else:
             representation = "ball-and-stick" if record["type"] == "small_molecule" else "cartoon"
             molstar_custom_component([StructureVisualization(pdb=_structure_text(path, context), color="chain-id",
-                representation_type=representation)], key="data-browser-molstar-native-" + chosen, height=viewer_height,
+                representation_type=representation)], key=viewer_key, height=viewer_height,
                 show_controls=False, show_structure_tools=False)
+        if preview_key:
+            return chosen
         filename = record["name"][:70] + path.suffix
         content = path.read_bytes()
         st.download_button("Download selected structure", content, file_name=filename,

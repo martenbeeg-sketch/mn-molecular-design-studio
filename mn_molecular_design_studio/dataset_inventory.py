@@ -151,6 +151,7 @@ def structure_name(name, accession):
     if not accession:
         return name
     title = re.sub(rf"(?<!\w){re.escape(accession)}(?![A-Za-z0-9])", "", name, flags=re.IGNORECASE)
+    title = re.sub(r"\(\s*\)|\[\s*\]", "", title)
     title = " · ".join(part.strip(" -·_:") for part in title.split("·") if part.strip(" -·_:"))
     return f"{accession} · {title}" if title else accession
 

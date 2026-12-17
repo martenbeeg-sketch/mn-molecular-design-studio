@@ -6,9 +6,7 @@ from dataclasses import dataclass
 from functools import wraps
 import hashlib
 import json
-import os
 from pathlib import Path
-import sqlite3
 
 import streamlit as st
 
@@ -104,7 +102,7 @@ def pipeline_project():
 
 
 def pipeline_dataset_picker(render):
-    """Use the same popup in shared tile forms without changing standalone navigation."""
+    """Scope shared tile inputs to the project of the pipeline being edited."""
     @wraps(render)
     def wrapped(*args, **kwargs):
         token = _pipeline_project.set(kwargs.get("project_id") or "")
@@ -117,82 +115,17 @@ def pipeline_dataset_picker(render):
 
 def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
                          initial_path=None, initial_paths=()):
-    if _pipeline_project.get() is not None:
-        from mn_molecular_design_studio.pipeline_saved_inputs import choose
+    from mn_molecular_design_studio.dataset_picker import choose
 
-        files = choose("structure", label, key=key, project_id=_pipeline_project.get(), formats=formats,
-                       multiple=multiple, help=help)
-        if multiple and not files and initial_paths:
-            if st.checkbox(f"Clear saved {label.lower()}", key=key+"-clear-saved"):
-                return []
-            files = [DatasetFile(path.name, path, "", "") for value in initial_paths
-                     if (path := readable_input_path(value)) is not None]
-            st.caption(f"Keeping {len(files)} saved structures.")
-        return files if multiple else next(iter(files), None)
-
-    from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
-    from mn_molecular_design_studio.database_actions_ui import read_only_workspace
-    from mn_molecular_design_studio.navigation import request_dataset_import
-
-    formats = tuple(formats)
-    ligand = formats == ("sdf",)
-    import_label = "Import ligand coordinates in Datasets" if ligand else "Import coordinates in Datasets"
-    if st.button(import_label, key=key + "-datasets", disabled=read_only_workspace()):
-        request_dataset_import(st.session_state, "structure", project_id=project_id or "",
-                               return_to=st.session_state.get("page", ""))
-        st.rerun(scope="app")
-    user = st.session_state.get("_molecular_database_user")
-    if not user:
-        return [] if multiple else None
-    search = st.text_input("Find a saved ligand" if ligand else "Find a saved structure",
-                           placeholder="PDB ID, name or dataset", key=key + "-find",
-                           persist_state="session")
-    try:
-        root = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
-        database = ReadOnlyLibrary(Path(root) if root else None)
-        available = {row["id"]: row for row in options(database, user, project_id=project_id, formats=formats, search=search)
-                     } if database.path.is_file() else {}
-        scope = (project_id or "", search, tuple(formats))
-        choice_key = key + "-selection-" + hashlib.sha256(repr(scope).encode()).hexdigest()[:10]
-        saved = {}
-        if multiple:
-            for value in initial_paths:
-                path = readable_input_path(value)
-                if path is None:
-                    continue
-                digest = hashlib.sha256(str(path).encode()).hexdigest()
-                identifier = "saved-file-" + digest
-                saved[identifier] = path
-                available[identifier] = {"id": identifier, "name": path.name, "label": f"{path.name} · Selected for this step"}
-            remembered = st.session_state.get(choice_key, list(saved))
-            visible = [identifier for identifier in remembered if identifier in available]
-            if choice_key not in st.session_state or visible != remembered:
-                st.session_state[choice_key] = visible
-            selected = st.multiselect(label, list(available), format_func=lambda value: available[value]["label"],
-                                      key=choice_key, help=help, persist_state="session")
-        else:
-            if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in available:
-                st.session_state.pop(choice_key, None)
-            initial = None
-            if initial_path and Path(initial_path).parent.name == "database_structures":
-                previous_path = Path(initial_path)
-                initial = next((index for index, row in enumerate(available.values())
-                                if row["content_sha256"] == previous_path.stem
-                                and Path(row["name"]).suffix.lower() == previous_path.suffix.lower()), None)
-            selected = st.selectbox(label, list(available), index=initial, format_func=lambda value: available[value]["label"],
-                                    key=choice_key, help=help, persist_state="session")
-            selected = [selected] if selected else []
-        files = []
-        for identifier in selected:
-            row = available[identifier]
-            path = saved.get(identifier) or database.structure_file(user, identifier)
-            files.append(DatasetFile(row["name"], path, row.get("molecule_id", ""), identifier))
-        if not available:
-            st.caption("No saved ligand SDF files match." if ligand else "No saved structures match.")
-        return files if multiple else next(iter(files), None)
-    except (OSError, ValueError, PermissionError, sqlite3.Error) as exc:
-        st.error(f"Could not read saved structures: {exc}")
-        return [] if multiple else None
+    scope = pipeline_project() if pipeline_project() is not None else (project_id or None)
+    files = choose("structure", label, key=key, project_id=scope, formats=formats, multiple=multiple, help=help)
+    if multiple and not files and initial_paths:
+        if st.checkbox(f"Clear saved {label.lower()}", key=key+"-clear-saved"):
+            return []
+        files = [DatasetFile(path.name, path, "", "") for value in initial_paths
+                 if (path := readable_input_path(value, formats)) is not None]
+        st.caption(f"Keeping {len(files)} saved structures.")
+    return files if multiple else next(iter(files), None)
 
 
 def register_example(path, owner_id):

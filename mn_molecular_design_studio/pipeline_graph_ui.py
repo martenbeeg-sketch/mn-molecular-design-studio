@@ -362,7 +362,7 @@ def _render_active_centroids(params, key, *, library_catalog_available=True):
 
 
 def _render_active_target(params, key, project_id=""):
-    from mn_molecular_design_studio.pipeline_saved_inputs import choose
+    from mn_molecular_design_studio.dataset_picker import choose
 
     files = choose("structure", "Receptor", key=key+"-target", project_id=project_id, include_metadata=True)
     previous_target = str(params.get("target_pdb") or "")
@@ -398,7 +398,7 @@ def _render_active_target(params, key, project_id=""):
 
 
 def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, graph=None, *, library_catalog_available=True):
-    from mn_molecular_design_studio.pipeline_saved_inputs import choose
+    from mn_molecular_design_studio.dataset_picker import choose
 
     if selected["data"]["kind"] == "ligand_sdf_input":
         from mn_molecular_design_studio.dataset_structure_input import readable_input_path
@@ -620,7 +620,7 @@ def _close_node_editor(prefix):
 
 def _clear_node_editor_state(key):
     for name in list(st.session_state):
-        if name.startswith(key + "-") and name.endswith(("-dataset-picked", "-dataset-event")):
+        if name.startswith(key + "-") and name.endswith(("-dataset-picked", "-dataset-draft", "-dataset-scope")):
             st.session_state.pop(name, None)
     for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode", "-remote-molview"):
         st.session_state.pop(key + suffix, None)

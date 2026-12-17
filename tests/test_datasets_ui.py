@@ -329,12 +329,14 @@ def test_structure_picker_uses_registered_inputs_and_keeps_the_original_bytes(da
     options = dataset_structure_input.options(database, USER)
     assert len(options) == 1
     assert options[0]["name"] == "public-example.pdb"
-    app.selectbox[0].set_value(options[0]["id"]).run()
+    from test_pipeline_saved_inputs import _open, _pick, _use
+    _open(app, "coordinates")
+    assert len(app.dataframe[0].value) == 1
+    assert "input_bytes" not in app.session_state
+    _pick(app, "coordinates")
+    _use(app, "coordinates")
     assert not app.exception and app.session_state["input_bytes"] == content
-
-    app.button(key="coordinates-datasets").click().run()
-    assert app.session_state["page"] == "Datasets"
-    assert app.session_state["molecular-import-kind"] == "structure"
+    assert "page" not in app.session_state
 
 
 def test_pdb_import_opens_preparation_for_the_selected_chain(database, monkeypatch):

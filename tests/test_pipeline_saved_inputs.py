@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from mn_molecular_design_studio import ligand_compounds, pipeline_saved_inputs as inputs
+from mn_molecular_design_studio import ligand_compounds, dataset_picker as inputs, pipeline_saved_inputs as pipeline
 from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection
 from test_database_browser import database
 from test_molecular_database import A, B
@@ -31,7 +31,7 @@ def test_membership_filtering_and_multichain_sequences(database):
     assert len(selected) == 1
     assert len(inputs.options(database, A, "another-project", "protein")) == 1
     assert len(inputs.options(database, A, "project-1", "protein", "shared", list(selected))) == 2
-    assert sequence_collection(inputs.sequence_text(selected.values())) == [
+    assert sequence_collection(pipeline.sequence_text(selected.values())) == [
         {"name": "Two chains", "protein_sequences": "ACDE:GQ"}]
 
 
@@ -47,10 +47,10 @@ def test_coordinate_sources_filter_formats_and_materialize_verified_files(databa
     ligand, = inputs.options(database, A, "project-1", "structure", formats=("sdf",)).values()
     assert ligand["filename"].endswith(".sdf")
     path = database.structure_file(A, next(iter(structures)))
-    monkeypatch.setattr(inputs, "library", lambda: database)
+    monkeypatch.setattr(pipeline, "library", lambda: database)
     monkeypatch.setattr(inputs.st, "session_state", {"_molecular_database_user": A})
-    assert inputs.structure_names([path], "project-1")[str(path)] == "Example"
-    assert inputs.structure_names([path], "another-project")[str(path)] == "Saved structure"
+    assert pipeline.structure_names([path], "project-1")[str(path)] == "Example"
+    assert pipeline.structure_names([path], "another-project")[str(path)] == "Saved structure"
 
 
 def test_compound_memberships_remain_distinct_and_permissions_are_rechecked(database):
@@ -74,6 +74,12 @@ def _open(app, key):
     app.session_state[key+"-datasets"] = True
     app.run()
     assert not app.exception
+
+
+def _pick(app, key, *rows):
+    from test_database_workspace import _select_rows
+    app.session_state[key+"-datasets"] = True
+    _select_rows(app, key+"-members-", list(rows or [0]))
 
 
 def _use(app, key):
@@ -104,13 +110,11 @@ if snapshot and st.button("Apply"):
 """).run()
     _open(app, "test-compounds")
     assert not app.exception
-    choice, = inputs.options(database, A, "project-1", "small_molecule")
-    app.multiselect[0].select(choice)
-    _open(app, "test-compounds")
+    _pick(app, "test-compounds")
     assert not app.exception
     _use(app, "test-compounds")
     assert "path" not in app.session_state
-    app.button[0].click().run()
+    next(button for button in app.button if button.label == "Apply").click().run()
     assert not app.exception
     assert ligand_compounds.load_compound_set(Path(app.session_state["path"]))["compounds"][0]["compound_id"] == "one"
 
@@ -148,17 +152,14 @@ def test_source_form_keeps_previous_records_until_replaced(database, monkeypatch
     database.import_records(A, [_protein("Saved", "ACDE")], name="Demo")
     app = _form(database, monkeypatch, "sequence_set_input", {"sequences": "AAAA"})
     assert app.session_state["params"]["sequences"] == "AAAA"
-    choice, = inputs.options(database, A, "project-1", "protein")
     assert not app.multiselect
     _open(app, "fixture-sequences")
-    app.multiselect[0].select(choice)
-    _open(app, "fixture-sequences")
+    _pick(app, "fixture-sequences")
     assert app.session_state["params"]["sequences"] == "AAAA"
     app.button(key="fixture-sequences-back").click().run()
     assert app.session_state["params"]["sequences"] == "AAAA"
     _open(app, "fixture-sequences")
-    app.multiselect[0].select(choice)
-    _open(app, "fixture-sequences")
+    _pick(app, "fixture-sequences")
     _use(app, "fixture-sequences")
     assert app.session_state["params"]["sequences"] == ">Saved\nACDE"
     assert not app.button(key="fixture-apply").disabled
@@ -170,14 +171,11 @@ def test_open_and_wired_assembly_inputs(database, monkeypatch):
     params = {"task_type": "protein_ligand"}
     app = _form(database, monkeypatch, "cofold_input", params)
     assert app.button(key="fixture-apply").disabled
-    choice, = inputs.options(database, A, "project-1", "protein")
     _open(app, "fixture-primary")
-    app.selectbox(key="fixture-primary-records").select(choice)
-    _open(app, "fixture-primary")
+    _pick(app, "fixture-primary")
     _use(app, "fixture-primary")
     _open(app, "molecule-compounds")
-    assert app.selectbox(key="molecule-compounds-group").value == group["group_id"]
-    app.checkbox(key="molecule-compounds-whole").check()
+    app.checkbox(key="molecule-compounds-whole-"+group["group_id"]).check()
     _open(app, "molecule-compounds")
     _use(app, "molecule-compounds")
     assert not app.exception and app.session_state["snapshot"]
@@ -201,11 +199,11 @@ def test_sequence_popup_preserves_order_across_datasets_and_rechecks_access(data
     app = _form(database, monkeypatch, "sequence_set_input", {})
     key = "fixture-sequences"
     _open(app, key)
-    for group in (second, first):
-        app.selectbox(key=key+"-group").select(group["group_id"])
+    for name in ("Second", "First"):
+        app.text_input(key=key+"-find-dataset").set_value(name)
         _open(app, key)
-        app.multiselect(key=key+"-records").select(group["group_id"]+"/"+group["molecule_ids"][0])
-        _open(app, key)
+        assert app.dataframe[0].value["Name"].tolist() == [name]
+        _pick(app, key)
     _use(app, key)
     assert app.session_state["params"]["sequences"] == ">Second\nASDF\n>First\nACDE"
     database.remove_from_group(A, first["group_id"], first["molecule_ids"])
@@ -221,9 +219,7 @@ def test_bioemu_chain_input_uses_dataset_members_including_all_chains(database, 
     app = _form(database, monkeypatch, "tile_bioemu2", {"workflow_parameters": {"mode": "predict-structure"}})
     key = "fixture-bioemu2-sequences"
     _open(app, key)
-    choice, = inputs.options(database, A, "project-1", "protein")
-    app.multiselect(key=key+"-records").select(choice)
-    _open(app, key)
+    _pick(app, key)
     _use(app, key)
     assert app.session_state["params"]["workflow_parameters"]["protein_sequences"] == ["ACDE", "GQ"]
 
@@ -234,12 +230,40 @@ def test_library_preparation_uses_only_dataset_compounds_and_keeps_source_identi
     group = database.import_records(A, [_compound("Ethanol, sample", "0001")], name="Demo")
     app = _form(database, monkeypatch, "tile_prepare_library", {"workflow_parameters": {}})
     _open(app, "molecule-compounds")
-    app.checkbox(key="molecule-compounds-whole").check()
+    app.checkbox(key="molecule-compounds-whole-"+group["group_id"]).check()
     _open(app, "molecule-compounds")
     _use(app, "molecule-compounds")
     assert app.session_state["snapshot"]
     params = app.session_state["params"]["workflow_parameters"]
     assert [params[k] for k in ("id_column", "name_column", "smiles_column")] == ["id", "name", "smiles"]
     snapshot = database.compound_group_snapshot(A, group["group_id"], project_id="project-1")
-    with Path(inputs.library_table(snapshot["path"])).open() as table:
+    with Path(pipeline.library_table(snapshot["path"])).open() as table:
         assert list(csv.DictReader(table)) == [{"id": "0001", "name": "Ethanol, sample", "smiles": "CCO"}]
+
+
+def test_picker_retains_page_selection_and_cancels_pending_edits(database, monkeypatch):
+    from mn_molecular_design_studio.dataset_inventory import structure_name
+
+    assert structure_name("Crambin (1CRN)", "1CRN") == "1CRN · Crambin"
+    for batch in range(2):
+        database.import_records(A, [
+            _protein(f"Row {i:03d}", "G" * (i+3)) for i in range(batch*60, batch*60+60)
+        ], name=f"Page {batch}")
+    app = _form(database, monkeypatch, "sequence_set_input", {})
+    key = "fixture-sequences"
+    _open(app, key)
+    assert len(app.dataframe[0].value) == 100
+    _pick(app, key, 1)
+    app.button(key=key+"-next").click()
+    _open(app, key)
+    assert len(app.dataframe[0].value) == 20
+    _pick(app, key, 0)
+    _use(app, key)
+    before = app.session_state["params"]["sequences"]
+    assert before.startswith(">Row 001\n") and ">Row 100\n" in before
+    _open(app, key)
+    app.button(key=key+"-clear").click()
+    _open(app, key)
+    assert app.button(key=key+"-use").disabled
+    app.button(key=key+"-back").click().run()
+    assert app.session_state["params"]["sequences"] == before

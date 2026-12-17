@@ -117,7 +117,7 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key, project_id="")
         else:
             for field in ("structure_paths", "source_run_dir", "candidates_jsonl", "lag_time_ns", "ligand_ccd_overrides"):
                 values.pop(field, None)
-            from mn_molecular_design_studio.pipeline_saved_inputs import choose
+            from mn_molecular_design_studio.dataset_picker import choose
 
             records = choose("protein", "Protein chain sequences", key=key+"-bioemu2-sequences",
                              project_id=project_id, multiple=True, help="The chains form one system.")

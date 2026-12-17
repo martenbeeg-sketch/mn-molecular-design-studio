@@ -16,7 +16,7 @@ from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.rfd4_settings_ui import (
     render_condition_spec, render_design_task, render_input_method, render_length_limits, render_pills as _pills,
 )
-from mn_molecular_design_studio.target_editor import render_saved_protein_source, render_target_editor, render_target_source
+from mn_molecular_design_studio.target_editor import render_target_editor
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
     StructureVisualization,
     molstar_custom_component,
@@ -165,14 +165,9 @@ def _source(owner_id, key="rfd4-target", label="Input Structure", multiple=False
                                        project_id=project_id, initial_paths=initial_paths)
         paths = [str(path) for path in inputs.store_structure_uploads(choices, owner_id)]
     else:
-        source = render_saved_protein_source(owner_id=owner_id, project_id=project_id or "", key_prefix=key, formats=formats)
-        if source.path:
-            paths = [str(source.path)]
-        else:
-            chosen = select_dataset_files("Saved complex, motif or other structure", formats=formats,
-                                          key=key + "-complex", project_id=project_id)
-            fetched = st.session_state.get(key + "-fetched-target")
-            paths = [str(chosen.path)] if chosen else [fetched] if fetched and Path(fetched).is_file() else []
+        chosen = select_dataset_files(label, formats=formats, key=key+"-target", project_id=project_id)
+        fetched = st.session_state.get(key + "-fetched-target")
+        paths = [str(chosen.path)] if chosen else [fetched] if fetched and Path(fetched).is_file() else []
     if not multiple and paths:
         a,b=st.columns([1,1])
         trim=a.checkbox('Trim '+extension.lower(),key=key+'-trim')

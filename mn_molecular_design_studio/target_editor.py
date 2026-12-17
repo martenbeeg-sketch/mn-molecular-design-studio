@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -429,111 +428,31 @@ def saved_protein_structure_options(database, user, *, project_id="", query="", 
     return _saved_protein_inputs(database, user, project_id=project_id, query=query, limit=limit)
 
 
-def _saved_target_options(owner_id, project_id, query, *, sequences=False):
-    user = st.session_state.get("_molecular_database_user")
-    if not isinstance(user, dict) or str(user.get("id") or "") != str(owner_id or ""):
-        return []
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    try:
-        database = MolecularDatabase()
-        if sequences:
-            return _saved_protein_inputs(database, user, project_id=project_id, query=query, sequences=True)
-        return saved_protein_structure_options(database, user, project_id=project_id, query=query)
-    except (OSError, ValueError, PermissionError, sqlite3.Error):
-        return []
-
-
 def render_saved_target_sequence(*, owner_id, project_id, key, destination_key=None):
-    caption = "Choose a sequence for this input." if destination_key else "View and copy sequences for sequence-based steps."
-    with st.expander("Saved target sequences"):
-        st.caption(caption)
-        query = st.text_input("Search saved target sequences", placeholder="Search by name, fragment or sequence",
-                              key=f"{key}-sequence-query").strip()
-        options = {row["molecule_id"]: row for row in _saved_target_options(owner_id, project_id, query, sequences=True)}
-        if not options:
-            st.caption("No saved target sequences match.")
-            return
-        selected = st.selectbox(
-            "Saved target sequence", ["", *options], key=f"{key}-sequence-option-{_hash(query)}",
-            format_func=lambda value: options[value]["label"] if value else "Choose a sequence",
-        )
-        if selected and destination_key:
-            st.button("Use this sequence", key=f"{key}-use-sequence",
-                      on_click=st.session_state.update, args=({destination_key: options[selected]["sequence"]},))
-        elif selected:
-            st.code(options[selected]["sequence"], language=None)
+    from mn_molecular_design_studio.dataset_picker import choose
 
-
-def render_import_protein_link(*, project_id, key):
-    from mn_molecular_design_studio.database_actions_ui import read_only_workspace
-    from mn_molecular_design_studio.navigation import request_dataset_import
-
-    if st.button("Import protein in Datasets", key=key, disabled=read_only_workspace()):
-        request_dataset_import(st.session_state, "protein", project_id=project_id or "",
-                               return_to=st.session_state.get("page", ""))
-        st.rerun(scope="app")
+    rows = choose("protein", "Saved target sequence", project_id=project_id, key=key+"-sequence")
+    if rows and destination_key:
+        st.button("Use this sequence", key=f"{key}-use-sequence",
+                  on_click=st.session_state.update, args=({destination_key: rows[0]["sequence"]},))
+    elif rows:
+        st.code(rows[0]["sequence"], language=None)
 
 
 def render_saved_protein_source(*, owner_id, project_id, key_prefix, formats=(),
                                 initial_molecule_id="", initial_structure_id=""):
     """Choose a registered input and materialize its verified coordinates."""
     from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, pipeline_project
+    from mn_molecular_design_studio.dataset_picker import choose
 
-    if pipeline_project() is not None:
-        from mn_molecular_design_studio.pipeline_saved_inputs import choose
-
-        files = choose("structure", "Saved protein structure", project_id=pipeline_project(), key=key_prefix+"-target",
-                       formats=formats or COORDINATE_FORMATS, initial_id=initial_structure_id)
-        if not files:
-            return TargetSource(owner_id=owner_id)
-        file = files[0]
-        return TargetSource(file.path, Path(file.name).stem, owner_id,
-                            molecule_id=file.molecule_id, structure_id=file.structure_id)
-    render_import_protein_link(project_id=project_id, key=f"{key_prefix}-import-protein")
-    query = st.text_input(
-        "Search saved protein targets",
-        placeholder="Search by target name or sequence",
-        key=f"{key_prefix}-saved-target-search",
-    ).strip()
-    saved_options = _saved_target_options(owner_id, project_id, query)
-    option_by_id = {item["structure_id"]: item for item in saved_options if not formats or item["format"] in formats}
-    choices = [""] + list(option_by_id)
-    query_key = hashlib.sha1(query.casefold().encode()).hexdigest()[:10]
-    choice_key = f"{key_prefix}-saved-target-choice-{query_key}"
-    if choice_key not in st.session_state or st.session_state[choice_key] not in choices:
-        preferred = str(initial_structure_id or "")
-        if not preferred:
-            preferred = next((item["structure_id"] for item in option_by_id.values()
-                              if item["molecule_id"] == str(initial_molecule_id or "")), "")
-        st.session_state[choice_key] = preferred if preferred in option_by_id else ""
-    selected_structure_id = st.selectbox(
-        "Saved protein structure", choices,
-        format_func=lambda value: "Choose a saved structure" if not value else option_by_id[value]["label"],
-        key=choice_key,
-    )
-    if not option_by_id:
-        st.caption("No saved protein inputs match.")
-    if selected_structure_id:
-        selected = option_by_id[selected_structure_id]
-        materialized_key = f"{key_prefix}-saved-target-materialized-{selected_structure_id}"
-        materialized_path = Path(str(st.session_state.get(materialized_key) or ""))
-        if not materialized_path.is_file():
-            user = st.session_state.get("_molecular_database_user")
-            try:
-                from mn_molecular_design_studio.molecular_database import MolecularDatabase
-                materialized_path = Path(MolecularDatabase().structure_file(
-                    user, selected_structure_id, materialize=True,
-                ))
-                st.session_state[materialized_key] = str(materialized_path)
-            except (OSError, ValueError, PermissionError, sqlite3.Error) as exc:
-                st.error(f"Could not open this saved target structure: {exc}")
-                return TargetSource(owner_id=owner_id)
-        return TargetSource(
-            materialized_path, selected["name"], owner_id,
-            molecule_id=selected["molecule_id"], structure_id=selected_structure_id,
-        )
-
-    return TargetSource(owner_id=owner_id)
+    scope = pipeline_project() if pipeline_project() is not None else project_id
+    files = choose("structure", "Saved protein structure", project_id=scope, key=key_prefix+"-target",
+                   formats=formats or COORDINATE_FORMATS, initial_id=initial_structure_id, include_metadata=True)
+    if not files:
+        return TargetSource(owner_id=owner_id)
+    file, record = files[0]
+    return TargetSource(file.path, record["name"], owner_id,
+                        molecule_id=file.molecule_id, structure_id=file.structure_id)
 
 
 def render_target_source(
@@ -557,21 +476,19 @@ def render_target_source(
     stored_name_key = fetched_name_key or f"{key_prefix}-fetched-target-name"
     fetched = st.session_state.get(stored_path_key)
     if allow_saved_targets and not allow_non_protein:
-        with st.expander("Select a saved target structure", expanded=not fetched):
-            selected = render_saved_protein_source(
-                owner_id=owner_id, project_id=project_id, key_prefix=key_prefix, formats=saved_formats,
-                initial_molecule_id=initial_molecule_id, initial_structure_id=initial_structure_id,
-            )
+        selected = render_saved_protein_source(
+            owner_id=owner_id, project_id=project_id, key_prefix=key_prefix, formats=saved_formats,
+            initial_molecule_id=initial_molecule_id, initial_structure_id=initial_structure_id,
+        )
         if selected.path:
             return selected
     else:
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
-        with st.expander(f"Select a saved {label.lower()} structure", expanded=not fetched):
-            selected = select_dataset_files(
-                f"{label} structure", key=f"{key_prefix}-dataset",
-                project_id=project_id, formats=upload_file_types or (("pdb", "ent", "cif", "mmcif") if allow_cif else ("pdb", "ent")),
-            )
+        selected = select_dataset_files(
+            f"{label} structure", key=f"{key_prefix}-dataset",
+            project_id=project_id, formats=upload_file_types or (("pdb", "ent", "cif", "mmcif") if allow_cif else ("pdb", "ent")),
+        )
         if selected:
             return TargetSource(selected.path, Path(selected.name).stem, owner_id,
                                 molecule_id=selected.molecule_id, structure_id=selected.structure_id)

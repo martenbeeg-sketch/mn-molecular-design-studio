@@ -221,7 +221,7 @@ def _render_design_interface(node, graph, *, key, owner_id, params=None):
 
 
 def _render_bindcraft2_second_target(initial, *, key, owner_id, project_id, disabled):
-    from mn_molecular_design_studio.pipeline_saved_inputs import choose
+    from mn_molecular_design_studio.dataset_picker import choose
     from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
 
     if not st.checkbox("Add a second target", value=bool(initial) and not disabled, disabled=disabled,
@@ -1307,7 +1307,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             managed.update(condition_fields - ({"target_chains", "hotspots"} if task == "cyclic_peptide_binder" else set()))
             managed.update(("json_config", "input_files"))
         elif task == "small_molecule":
-            from mn_molecular_design_studio.pipeline_saved_inputs import choose
+            from mn_molecular_design_studio.dataset_picker import choose
 
             ligand = choose("small_molecule", "Ligand", key=key+"-ligand", project_id=project_id)
             if ligand:
@@ -1703,7 +1703,8 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
                      observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None, step_facts=None):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
-    from mn_molecular_design_studio.pipeline_saved_inputs import choose, sequence_text, structure_names
+    from mn_molecular_design_studio.pipeline_saved_inputs import sequence_text, structure_names
+    from mn_molecular_design_studio.dataset_picker import choose
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
     kind = node["data"]["kind"]

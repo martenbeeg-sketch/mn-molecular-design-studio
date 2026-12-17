@@ -514,11 +514,11 @@ def test_first_database_receptor_selection_prefills_saved_ligand_centered_box(mo
         "align_longest_axis_to_x": True,
         "alignment_ligand_sdf": "/database/reference-ligand.sdf",
     }
-    from mn_molecular_design_studio import pipeline_saved_inputs
+    from mn_molecular_design_studio import dataset_picker
     from mn_molecular_design_studio.dataset_structure_input import DatasetFile
 
     receptor = DatasetFile("receptor.pdb", Path("/database/receptor.pdb"), "m", "s")
-    monkeypatch.setattr(pipeline_saved_inputs, "choose", lambda *_args, **_kwargs: [
+    monkeypatch.setattr(dataset_picker, "choose", lambda *_args, **_kwargs: [
         (receptor, {"name": "THRα 4LNW", "docking_box": box})])
     selected = pipeline_graph_ui._render_active_target({}, "test-target")
 

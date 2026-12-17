@@ -108,39 +108,6 @@ def dataset_tree(groups, *, by_project=False, projects=()):
     return sorted(buckets.values(), key=lambda node: node["label"].casefold()), choices
 
 
-def dataset_picker_folder(groups, *, initial, key):
-    """The Datasets folder browser in selection mode, without management actions."""
-    labels = datasets.display_labels(list(groups.values()), [])
-    folders = [{**group, "display_label": labels[group["id"]],
-                "category": "Data from results" if group["source_kind"] == "results" else group["category"]}
-               for group in groups.values()]
-    names = {"": "All datasets"}
-    for group in folders:
-        names[group["id"]] = f"{group['display_label']} · {group['category']} · {group['molecule_count']:,}"
-    selected = st.session_state.get(key+"-group", initial)
-    if selected not in names:
-        selected = ""
-    if len(groups) > 1:
-        with st.expander("Browse dataset folders"):
-            nodes, choices = dataset_tree(folders)
-            for node in nodes:
-                for folder in node["children"]:
-                    folder["countLabel"] = "members"
-            selected_id = next((i for i, g in choices.items() if g == selected), "")
-            with st.container(height=185, border=False):
-                event = render_tree(nodes, selected_id=selected_id, expanded_ids=[n["id"] for n in nodes],
-                                    label="Datasets", key=key+"-tree")
-            if event and event.get("token") != st.session_state.get(key+"-dataset-event"):
-                st.session_state[key+"-dataset-event"] = event.get("token")
-                if event.get("selectedId") in choices:
-                    selected = choices[event["selectedId"]]
-    else:
-        selected = next(iter(groups))
-    if st.session_state.get(key+"-group") != selected:
-        st.session_state[key+"-group"] = selected
-    return st.selectbox("Dataset", list(names), format_func=names.get, key=key+"-group")
-
-
 def coordinate_tree(groups, entries, surface):
     """List saved coordinate variants under their recorded PDB entry."""
     by_id = {group["id"]: group for group in groups}
@@ -177,6 +144,75 @@ def coordinate_tree(groups, entries, surface):
     other_nodes, other_choices = dataset_tree([group for group in groups if group["id"] not in represented])
     choices.update({identifier: {"group_id": group_id} for identifier, group_id in other_choices.items()})
     return [*buckets.values(), *other_nodes], choices
+
+
+def folder_choices(database, matching_type, query, folder_order, *, surface, member_kinds=(),
+                   only_surface=False, projects=()):
+    """Build the same searchable folder and PDB hierarchy for browsing and picking."""
+    visible = matching_type
+    if query:
+        with database.connection() as connection:
+            visible = [group for group in visible if inventory.matches_group_search(connection, group, query)]
+        visible.sort(key=lambda group: not group.get("surface_count"))
+    lookup = {group["id"]: group for group in visible}
+    if folder_order == "PDB ID":
+        entries = inventory.structure_entries(database, visible, member_kinds=member_kinds)
+        if only_surface:
+            entries = [entry for entry in entries if entry["structure_id"] in surface.get(entry["group_id"], {}).get(entry["molecule_id"], {})]
+        if query:
+            terms = query.casefold().split()
+            exact = [entry for entry in entries if all(term in f"{entry['name']} {entry['version']}".casefold() for term in terms)]
+            if exact:
+                entries = exact
+                matching_groups = {entry["group_id"] for entry in entries}
+                visible = [group for group in visible if group["id"] in matching_groups]
+                lookup = {group["id"]: group for group in visible}
+        nodes, choices = coordinate_tree(visible, entries, surface)
+    else:
+        nodes, group_choices = dataset_tree(visible, by_project=folder_order == "Project references", projects=projects)
+        choices = {identifier: {"group_id": group_id} for identifier, group_id in group_choices.items()}
+    return visible, lookup, nodes, choices
+
+
+def member_table(records, selected_ids, *, key, names=None, accessions=None, surface_members=None,
+                 multiple=True, max_height=530):
+    """Render a selectable Datasets page, optionally one row per coordinate version."""
+    show_accession = accessions and any(accessions.values())
+    show_id = any(item["metadata"].get("compound_id") for item in records)
+    rows = []
+    for record in records:
+        identifier = record["id"]
+        rows.append({
+            **({"PDB ID": accessions[identifier]} if show_accession else {}),
+            **({"Compound ID": record["metadata"].get("compound_id", "")} if show_id else {}),
+            "Name": names[identifier] if names else record["name"],
+            **record.get("details", {}),
+            "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
+            "Sequence / SMILES": " : ".join(component.get("sequence") or component.get("smiles")
+                                            or component.get("ccd", "") for component in record["components"]),
+            **({"Structures": len(record["structures"])} if "structures" in record else {}),
+            **({"Surface predictions": sum(surface_members.get(identifier, {}).values())} if surface_members else {}),
+        })
+    selected = set(selected_ids)
+    defaults = [pos for pos, record in enumerate(records) if record["id"] in selected]
+    table = st.dataframe(
+        rows, hide_index=True, width="stretch", height=min(max_height, 40 + 36 * len(rows)),
+        on_select="rerun", selection_mode="multi-row" if multiple else "single-row",
+        selection_default={"selection": {"rows": defaults}}, key=key,
+    )
+    return [records[pos]["id"] for pos in table.selection.rows if 0 <= pos < len(records)]
+
+
+def render_components(record):
+    with st.expander("Components & sequences", expanded=not record["structures"]):
+        for component in record["components"]:
+            st.caption(component["chain"] + " · " + component["type"].replace("small_molecule", "Small molecule"))
+            if component.get("smiles"):
+                from mn_molecular_design_studio.cofolding_input import _smiles_preview
+                preview = _smiles_preview(component["smiles"])
+                if preview:
+                    st.image(preview)
+            st.code(component.get("sequence") or component.get("smiles") or component.get("ccd", ""), wrap_lines=True)
 
 
 def _render_bound_ligand_actions(database, user, group_id, molecule_id, structure_id, *, read_only):
@@ -333,28 +369,10 @@ def render_datasets(user, projects, *, database=None, submit=None):
         matching_type = [group for group in project_groups
                          if (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
                          and (molecule_type != "With surface predictions" or group["surface_count"])]
-        visible = matching_type
-        if query:
-            with database.connection() as connection:
-                visible = [group for group in visible if inventory.matches_group_search(connection, group, query)]
-            visible.sort(key=lambda group: not group["surface_count"])
-        lookup = {group["id"]: group for group in visible}
-        if folder_order == "PDB ID":
-            entries = inventory.structure_entries(database, visible, member_kinds=member_kinds)
-            if molecule_type == "With surface predictions":
-                entries = [entry for entry in entries if entry["structure_id"] in surface.get(entry["group_id"], {}).get(entry["molecule_id"], {})]
-            if query:
-                terms = query.casefold().split()
-                exact = [entry for entry in entries if all(term in f"{entry['name']} {entry['version']}".casefold() for term in terms)]
-                if exact:
-                    entries = exact
-                    matching_groups = {entry["group_id"] for entry in entries}
-                    visible = [group for group in visible if group["id"] in matching_groups]
-                    lookup = {group["id"]: group for group in visible}
-            nodes, choices = coordinate_tree(visible, entries, surface)
-        else:
-            nodes, group_choices = dataset_tree(visible, by_project=folder_order == "Project references", projects=projects)
-            choices = {identifier: {"group_id": group_id} for identifier, group_id in group_choices.items()}
+        visible, lookup, nodes, choices = folder_choices(
+            database, matching_type, query, folder_order, surface=surface, member_kinds=member_kinds,
+            only_surface=molecule_type == "With surface predictions", projects=projects,
+        )
         selected = st.session_state.get("datasets-selected", "")
         selected_node = st.session_state.get("datasets-coordinate-entry", "")
         if choices.get(selected_node, {}).get("group_id") != selected:
@@ -461,8 +479,6 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 names[record["id"]] = record["name"]
                 accessions[record["id"]] = ", ".join(sorted({accession for item in record["structures"]
                     if (accession := inventory.structure_accession(item["context"], record["metadata"]))}))
-        show_accession = any(accessions.values())
-        show_id = any(item["metadata"].get("compound_id") for item in records)
         page_ids = [record["id"] for record in records]
         snapshot = hashlib.sha256(json.dumps(page_ids).encode()).hexdigest()[:16]
         select_revision = retained.get("revision", 0)
@@ -473,17 +489,10 @@ def render_datasets(user, projects, *, database=None, submit=None):
             if st.button("Clear selection", key="datasets-clear-selection"):
                 selected_ids = []
                 select_revision += 1
-        table = st.dataframe([{
-            **({"PDB ID": accessions[record["id"]]} if show_accession else {}),
-            **({"Compound ID": record["metadata"].get("compound_id", "")} if show_id else {}),
-            "Name": names[record["id"]], "Type": inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]),
-            "Sequence / SMILES": " : ".join(component.get("sequence") or component.get("smiles") or component.get("ccd", "") for component in record["components"]),
-            "Structures": len(record["structures"]),
-            **({"Surface predictions": sum(surface_members.get(record["id"], {}).values())} if surface_members else {}),
-            } for record in records], hide_index=True, width="stretch", height=min(530, 40 + 36 * len(records)),
-            on_select="rerun", selection_mode="multi-row", selection_default={"selection": {"rows": [position for position, record in enumerate(records) if record["id"] in selected_ids]}},
-            key=f"datasets-members-{signature}-{page}-{snapshot}-{select_revision}")
-        selected_ids = [records[position]["id"] for position in table.selection.rows if 0 <= position < len(records)]
+        selected_ids = member_table(
+            records, selected_ids, names=names, accessions=accessions, surface_members=surface_members,
+            key=f"datasets-members-{signature}-{page}-{snapshot}-{select_revision}",
+        )
         st.session_state["datasets-page-selection"] = {"context": context, "ids": selected_ids, "revision": select_revision}
         st.caption(f"{len(selected_ids):,} selected on this page")
         focus = st.session_state.pop("datasets-focus-molecule", "")
@@ -577,15 +586,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                                                                         "structure_id": chosen_structure}
                 else:
                     st.caption("This dataset member has no saved coordinates.")
-                with st.expander("Components & sequences", expanded=not record["structures"]):
-                    for component in record["components"]:
-                        st.caption(component["chain"] + " · " + component["type"].replace("small_molecule", "Small molecule"))
-                        if component.get("smiles"):
-                            from mn_molecular_design_studio.cofolding_input import _smiles_preview
-                            preview = _smiles_preview(component["smiles"])
-                            if preview:
-                                st.image(preview)
-                        st.code(component.get("sequence") or component.get("smiles") or component.get("ccd", ""), wrap_lines=True)
+                render_components(record)
                 if st.button("Open this member’s results in Data browser", key="datasets-member-results"):
                     open_dataset_results(st.session_state, selected, record["id"])
                     st.rerun()

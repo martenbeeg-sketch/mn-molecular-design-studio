@@ -331,7 +331,7 @@ def render_native_settings(initial, *, key, target_connected=False, pipeline_pro
                                value="\n".join(initial.get("native_run_dirs") or []), key=key + "-native-folders")
     values = {"native_run_dirs": [value.strip() for value in directories.splitlines() if value.strip()]}
     if pipeline_project is not None:
-        from mn_molecular_design_studio.pipeline_saved_inputs import choose
+        from mn_molecular_design_studio.dataset_picker import choose
 
         for field, label in (("target_pdb", "Original input target PDB / mmCIF"), ("reference_cif", "Full-reference structure")):
             if field == "target_pdb" and target_connected:

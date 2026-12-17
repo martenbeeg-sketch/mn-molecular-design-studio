@@ -60,17 +60,16 @@ values, snapshot = _compound_set_choice(node, {A!r}, "project-1", "test")
 if st.button("Apply"):
     st.session_state["path"] = snapshot() if snapshot else values["input"]["compound_set_file"]
 """).run()
-    app.button[0].click().run()
+    next(button for button in app.button if button.label == "Apply").click().run()
     assert app.session_state["path"] == "previous.json"
     from test_pipeline_saved_inputs import _open, _use
     _open(app, "test-compounds")
-    assert app.selectbox(key="test-compounds-group").value == group["group_id"]
-    app.checkbox(key="test-compounds-whole").check()
+    app.checkbox(key="test-compounds-whole-"+group["group_id"]).check()
     _open(app, "test-compounds")
     _use(app, "test-compounds")
     assert not app.exception
     assert not (user_input_root(A["id"]) / "database_selections").exists()
-    app.button[0].click().run()
+    next(button for button in app.button if button.label == "Apply").click().run()
     assert not app.exception
     frozen = ligand_compounds.load_compound_set(Path(app.session_state["path"]))
     assert (frozen["project_id"], frozen["name"]) == ("project-1", "Input records")

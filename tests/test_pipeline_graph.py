@@ -233,28 +233,18 @@ def test_target_picker_uses_input_memberships_and_separates_sequence_targets(tmp
 
 
 def test_target_source_materializes_selected_database_structure_without_reimport(tmp_path, monkeypatch):
-    from contextlib import nullcontext
-    from mn_molecular_design_studio import molecular_database, target_editor
+    from mn_molecular_design_studio import dataset_picker, target_editor
+    from mn_molecular_design_studio.dataset_structure_input import DatasetFile
 
     structure_path = tmp_path / "saved-target.pdb"
     structure_path.write_text("TARGET STRUCTURE")
-    option = {"molecule_id": "mol-pdl1", "structure_id": "structure-pdl1",
-              "name": "PD-L1 benchmark", "label": "PD-L1 benchmark · chain A · PDB",
-              "format": "pdb", "chains": ["A"]}
-    monkeypatch.setattr(target_editor.st, "session_state", {"_molecular_database_user": {"id": "user-1"}})
-    monkeypatch.setattr(target_editor.st, "expander", lambda *_args, **_kwargs: nullcontext())
-    monkeypatch.setattr(target_editor.st, "caption", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(target_editor.st, "text_input", lambda *_args, **_kwargs: "")
-    monkeypatch.setattr(target_editor.st, "selectbox", lambda _label, _choices, **_kwargs: "structure-pdl1")
-    monkeypatch.setattr(target_editor, "_saved_target_options", lambda *_args: [option])
+    option = DatasetFile("saved-target.pdb", structure_path, "mol-pdl1", "structure-pdl1")
 
-    def structure_file(self, user, structure_id, *, materialize=False):
-        assert user == {"id": "user-1"}
-        assert structure_id == "structure-pdl1"
-        assert materialize is True
-        return structure_path
+    def choose(kind, label, **kwargs):
+        assert kind == "structure" and kwargs["include_metadata"]
+        return [(option, {"name": "PD-L1 benchmark"})]
 
-    monkeypatch.setattr(molecular_database.MolecularDatabase, "structure_file", structure_file)
+    monkeypatch.setattr(dataset_picker, "choose", choose)
 
     source = target_editor.render_target_source(
         key_prefix="target-test", label="Target", owner_id="user-1", allow_cif=True,
