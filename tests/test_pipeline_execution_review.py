@@ -37,6 +37,8 @@ def test_mixed_review_distinguishes_inherited_estimate_from_direct_work(tmp_path
     assert (rows[dock].inputs, rows[dock].batch, rows[dock].work) == ("103 compounds", "50", "3 batches")
     assert (rows[evaluate].batch, rows[evaluate].work) == ("50 inherited", "≈ 3 batches")
     assert "one eligible candidate per compound" in rows[evaluate].note
+    assert rows[dock].resources.endswith(" · CPU only")
+    assert rows[evaluate].resources.endswith(" · CPU only")
     graph["nodes"][-2]["data"]["execution"] = {"mode": "sharded", "batch_size": 100}
     rows = _rows(graph)
     assert (rows[evaluate].batch, rows[evaluate].work) == ("100", "≈ 2 batches")
@@ -52,3 +54,49 @@ def test_screening_review_only_estimates_the_initial_round():
     row = _rows(graph)[dock["id"]]
     assert (row.inputs, row.batch, row.work) == ("10,103 compounds", "10,000", "2 batches · round 1")
     assert "Later rounds" in row.note
+
+
+def test_workstation_review_excludes_inaccessible_capacity_and_paused_devices():
+    from mn_molecular_design_studio.pipeline_run_review_ui import workstation_snapshot
+
+    snapshot = {"accept_jobs": True, "scheduler_online": True,
+                "resources": {"free_gpus": [{"gpu_id": 0}, {"gpu_id": 1}], "cpu_free": 12}}
+    report = {"name": "worker", "permitted": True, "access_current": True, "availability": "online",
+              "paused_gpu_ids": ["1"], "snapshot": snapshot}
+    summary, rows = workstation_snapshot([
+        report, {**report, "name": "secret", "permitted": False},
+        {**report, "name": "offline", "availability": "offline"},
+        {**report, "name": "paused", "snapshot": {**snapshot, "accept_jobs": False}},
+    ])
+    assert summary == "1 workstation accepting jobs · 1 free GPU"
+    assert [row["Workstation"] for row in rows] == ["worker", "offline", "paused"]
+    assert [row["Free CPU cores"] for row in rows] == [12, None, None]
+    assert [row["Status"] for row in rows] == ["Accepting jobs", "Offline", "New jobs paused"]
+    assert workstation_snapshot([{**report, "snapshot": {**snapshot, "resources": {}}}])[0] == (
+        "1 workstation accepting jobs")
+
+
+def test_review_pages_inputs_and_only_exposes_compact_tool_settings():
+    from streamlit.testing.v1 import AppTest
+
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = [f"/private/test{i}.pdb" for i in range(13)]
+    graph, design = add_block(graph, "esm_if1", source=structures)
+    graph, _ = add_block(graph, "results", source=design)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+_render_pipeline_run_setup("test", "project", st.session_state["graph"], None, True)
+""")
+    app.session_state["graph"] = graph
+    app.run()
+    assert not app.exception
+    assert len(app.number_input) == 1
+    assert any("1 GPU assigned automatically" in row.value for row in app.caption)
+    assert any("test11.pdb" in row.value for row in app.caption)
+    assert not any("test12.pdb" in row.value for row in app.caption)
+    app.number_input[0].set_value(2).run()
+    assert not app.exception
+    assert "test12.pdb" in [row.value for row in app.caption]
+    assert not any("/private/" in row.value for row in app.caption)
+    assert "Num sequences" in app.table[0].value["Setting"].tolist()

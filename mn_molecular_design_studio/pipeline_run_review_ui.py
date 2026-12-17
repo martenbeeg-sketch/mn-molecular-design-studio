@@ -1,10 +1,11 @@
 """Compact execution review with the same editable steps as the canvas."""
 import re
+import sqlite3
 
 import streamlit as st
 
 from mn_molecular_design_studio import dataset_structure_input
-from mn_molecular_design_studio.pipeline_execution_review import execution_rows, overview
+from mn_molecular_design_studio.pipeline_execution_review import execution_rows, overview, quantity, setting_values
 from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
 
 
@@ -70,6 +71,67 @@ _REVIEW_STYLE = """
 """
 
 
+def workstation_snapshot(reports):
+    from mn_molecular_design_studio.cluster.config import display_name
+    from mn_molecular_design_studio.cluster.ui import _gpu_counts, _resource_report, _workstation_issue
+    from mn_molecular_design_studio.cluster.workstation_access import usable
+
+    rows = []
+    for report in reports:
+        if not report.get("permitted"):
+            continue
+        _, resources = _resource_report(report)
+        ready = usable(report) and report.get("pool_enabled", True)
+        free = _gpu_counts(report)[1] if ready else None
+        rows.append({"Workstation": display_name(report["name"]),
+                     "Status": "Accepting jobs" if ready else _workstation_issue(report) or "No current report",
+                     "Free CPU cores": resources.get("cpu_free") if ready else None, "Free GPUs": free})
+    accepting = [row for row in rows if row["Status"] == "Accepting jobs"]
+    if not accepting:
+        return "No workstations accepting jobs" if rows else "No workstation reports available", rows
+    summary = quantity(len(accepting), "workstation") + " accepting jobs"
+    if all(row["Free GPUs"] is not None for row in accepting):
+        summary += " · " + quantity(sum(row["Free GPUs"] for row in accepting), "free GPU")
+    return summary, rows
+
+
+def show_workstations(prefix, owner_id):
+    from mn_molecular_design_studio.cluster import config
+    from mn_molecular_design_studio.cluster.store import Store
+
+    local = {}
+    try:
+        local = config.load()
+        rows = []
+        if local["mode"] == "disabled":
+            summary = ("Local scheduler · Automatic device assignment" if local["accept_jobs"]
+                       else "New jobs paused on this workstation")
+        elif local["mode"] == "worker":
+            summary = "The coordinator checks workstation availability."
+        else:
+            summary, rows = workstation_snapshot(Store().workstation_reports(owner_id))
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+        summary, rows = "Workstation status is currently unavailable.", []
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption(summary)
+        with st.popover("Workstations", icon=":material/computer:", on_change="rerun") as details:
+            if details.open and local.get("mode") == "disabled" and local.get("accept_jobs"):
+                # A local capacity probe can take several seconds. Only run it on demand.
+                from mn_molecular_design_studio.cluster.capabilities import resources
+
+                online, capacity = resources()
+                if online:
+                    st.caption(f"Local scheduler online · {capacity['cpu_free']:,} free CPU cores · "
+                               + quantity(len(capacity["free_gpus"]), "free GPU"))
+                else:
+                    st.caption("Local scheduler unreachable.")
+            if rows:
+                st.table(rows, hide_index=True, border="horizontal")
+            st.caption("Latest reports for your account. The scheduler checks tool and memory requirements "
+                       "and assigns devices when work starts. Jobs may wait for capacity.")
+            st.button("Refresh availability", key=prefix + "-refresh-workstations")
+
+
 def show_review(prefix, project_id, graph, review, open_editor):
     def plain(text):
         # File, step and item names are text, even when they contain Markdown syntax.
@@ -78,18 +140,23 @@ def show_review(prefix, project_id, graph, review, open_editor):
     def caption(text):
         st.caption(plain(text))
 
-    def show_selection(selection):
+    def show_selection(selection, key):
         caption(selection.summary)
         if selection.labels:
             limit = 12
-            names = " · ".join(selection.labels[:limit])
-            extra = len(selection.labels) - limit
-            caption(f"{names} · +{extra:,} more" if extra > 0 else names)
+            pages = (len(selection.labels) + limit - 1) // limit
+            start = 0
+            if pages > 1:
+                page_key = f"{prefix}-review-page-{graph['id']}-{key}-{pages}"
+                page = st.number_input(f"Input page of {pages:,}", 1, pages, key=page_key, width=165)
+                start = (page - 1) * limit
+            caption(" · ".join(selection.labels[start:start + limit]))
 
     rows = execution_rows(review, read_path=dataset_structure_input.readable_input_path, names=graph_structure_names(graph, project_id))
     if not rows:
         st.subheader("Review pipeline", anchor=False)
         return
+    by_id = {row.node_id: row for row in rows}
     main = [row for row in rows if row.main]
     with st.container(horizontal=True, vertical_alignment="center"):
         st.subheader("Review pipeline", anchor=False, width="content")
@@ -111,40 +178,61 @@ def show_review(prefix, project_id, graph, review, open_editor):
             values = [data["label"], row.inputs, row.batch, row.work]
             heading = " ".join(f"**{plain(' '.join(value.split()) or '—')}**" for value in values)
             with st.expander(heading):
-                st.text(data["label"])
-                caption(" · ".join([step["status"], *step["outputs"]]))
-                if row.note:
-                    caption(row.note)
-                if row.settings:
-                    caption(" · ".join(row.settings))
-                if node_id in screening and not step["issues"]:
-                    label, detail = screening[node_id]
-                    caption(f"{label} · {detail}")
-                    st.button("Configure", key=prefix + "-run-input-" + node_id,
-                              help=f"Configure {label}", on_click=open_editor, args=(prefix, node_id))
-                if selection:
-                    show_selection(selection)
-                    if selection.expected_samples is not None:
-                        caption(f"Requested prediction samples · {selection.expected_samples:,}")
-                for origin, source_selection in connections:
-                    st.text(origin)
-                    if source_selection:
-                        show_selection(source_selection)
-                    else:
-                        st.caption("Input details resolve when the source step runs.")
-                if node_id not in screening and not step["native"]:
-                    st.button("Edit step", key=f"{prefix}-run-edit-{node_id}", on_click=open_editor, args=(prefix, node_id))
-                if not data.get("enabled", True) or data.get("retained_run_dir"):
-                    continue
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    caption(" · ".join([step["status"], *step["outputs"]]))
+                    if row.note:
+                        caption(row.note)
+                left, right = st.columns(2, gap="large")
+                with left:
+                    st.markdown("**Inputs**")
+                    if selection:
+                        show_selection(selection, node_id)
+                    # Include the underlying datasets for assembled prediction inputs.
+                    sources = [by_id[src["id"]] for route in step["inputs"].values() for src in route["sources"]
+                               if src["enabled"] and not src["feedback"] and src["id"] in by_id]
+                    extra = [item for source in sources if source.data["kind"] == "cofold_input"
+                             for item in source.connections]
+                    for index, (origin, source_selection) in enumerate(connections + extra):
+                        st.text(origin)
+                        if source_selection:
+                            show_selection(source_selection, f"{node_id}-{index}")
+                        else:
+                            st.caption("Input details resolve when the source step runs.")
+                    if node_id in screening and not step["issues"]:
+                        label, detail = screening[node_id]
+                        caption(f"{label} · {detail}")
                 native, scheduler, editor = step["native"], step["scheduler"], step["editor"]
-                for label, value in native:
-                    st.caption(f"{label} · {value:,}" if value is not None else f"{label} · Tool default")
-                if native:
-                    st.button("Edit tool batching", key=f"{prefix}-run-tool-batch-{node_id}",
-                              on_click=open_editor, args=(prefix, node_id))
-                if scheduler:
-                    st.caption(scheduler)
-                if editor:
-                    st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
-                              on_click=st.session_state.update, args=({prefix + "-resources-open": True,
-                                  scheduler_key: node_id if editor == "step" else None},))
+                enabled = data.get("enabled", True) and not data.get("retained_run_dir")
+                with right:
+                    st.markdown("**Settings and resources**")
+                    if row.resources:
+                        caption(("Per job · " if row.main and enabled else "") + row.resources)
+                    if selection and selection.expected_samples is not None:
+                        caption(f"Requested prediction samples · {selection.expected_samples:,}")
+                    if row.settings:
+                        caption(" · ".join(row.settings))
+                    if enabled:
+                        for label, value in native:
+                            caption(f"{label} · {value:,}" if value is not None else f"{label} · Tool default")
+                        if scheduler:
+                            caption(scheduler)
+                    if values := list(setting_values(data)):
+                        with st.popover("View settings"):
+                            st.table(values, hide_index=True, height=300, border="horizontal")
+                            st.caption("Open the step to review all settings and inputs.")
+                    elif not (row.resources or row.settings or scheduler or native):
+                        st.caption("Uses the connected inputs and saved configuration.")
+                with st.container(horizontal=True):
+                    if node_id in screening and not step["issues"]:
+                        st.button("Configure", key=prefix + "-run-input-" + node_id,
+                                  on_click=open_editor, args=(prefix, node_id))
+                    elif native and enabled:
+                        st.button("Edit tool batching", key=f"{prefix}-run-tool-batch-{node_id}",
+                                  on_click=open_editor, args=(prefix, node_id))
+                    elif node_id not in screening:
+                        st.button("Edit step", key=f"{prefix}-run-edit-{node_id}",
+                                  on_click=open_editor, args=(prefix, node_id))
+                    if editor and enabled:
+                        st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
+                                  on_click=st.session_state.update, args=({prefix + "-resources-open": True,
+                                      scheduler_key: node_id if editor == "step" else None},))

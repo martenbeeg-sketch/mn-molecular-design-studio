@@ -1906,7 +1906,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
 
     view_key = prefix + "-view"
-    from mn_molecular_design_studio.pipeline_run_review_ui import show_review
+    from mn_molecular_design_studio.pipeline_run_review_ui import show_review, show_workstations
 
     with st.container(horizontal=True, vertical_alignment="center"):
         st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
@@ -1953,28 +1953,11 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 st.button("Configure", key=prefix + "-run-input-" + node_id,
                           help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
     with st.container(border=True):
+        if execution_available and owner_id:
+            show_workstations(prefix, owner_id)
         if screen:
             reuse = False
             st.write("Start a new screening campaign")
-            if execution_available:
-                from mn_molecular_design_studio.pipeline_node_ui import _available_docking_machines
-
-                docking = next((node["data"]["params"] for node in graph["nodes"]
-                                if node["data"]["kind"] == "active_docking"), {})
-                gpu_engine = docking.get("engine") in {"UniDock Pro", "GNINA", "AutoDock-GPU"}
-                try:
-                    machines = _available_docking_machines(gpu_engine, owner_id)
-                except (OSError, ValueError, KeyError, TypeError):
-                    st.caption("Workstation status is currently unavailable.")
-                else:
-                    if machines:
-                        with st.expander("Workstation snapshot"):
-                            st.dataframe([{"Workstation": machine["name"], "Free CPUs": machine["cpu_free"],
-                                           "Reported GPUs": len(machine["gpus"]),
-                                           "Heartbeat": "Stale" if machine["heartbeat_stale"] else "Online"}
-                                          for machine in machines], hide_index=True, width="stretch")
-                    else:
-                        st.caption("The latest snapshot shows no available workstation for this docking engine.")
         else:
             reuse = st.checkbox("Reuse unchanged completed steps", value=st.session_state.get(prefix + "-reuse", True),
                                 key=prefix + "-run-reuse-" + graph["id"],

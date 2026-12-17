@@ -19,6 +19,7 @@ class ReviewRow:
     selection: Selection | None
     connections: list
     settings: tuple
+    resources: str
     main: bool
     inputs: str
     batch: str
@@ -58,7 +59,7 @@ def _batch(step, data, settings, inherited):
         suffix = " inherited" if inherited else ""
         return f"{settings['batch_size']:,}{suffix}"
     if step["native"]:
-        label, value = step["native"][0]
+        _, value = step["native"][0]
         if value is not None:
             return f"{value:,}" if data["kind"] == "active_docking" else f"{value:,} · tool"
     return "Native" if NODE_CATALOG[data["kind"]]["workflow"] else "—"
@@ -124,6 +125,78 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
     return inputs, batch, "After upstream steps" if sources else "At run time", ""
 
 
+def resource_summary(data, step, policy):
+    """Describe the request per job. Availability and actual placement are decided later."""
+    from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+    from mn_molecular_design_studio.native_execution import prediction_engine
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+    from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows, uses_parallel_cpu
+
+    kind, params = data["kind"], data["params"]
+    if not data.get("enabled", True) or data.get("retained_run_dir"):
+        return "No new job"
+    if kind == "active_docking":
+        gpu = params.get("engine") in {"UniDock Pro", "GNINA", "AutoDock-GPU"}
+        return "GPU docking workers" if gpu else "CPU docking workers"
+    workflow = NODE_CATALOG[kind]["workflow"]
+    if not workflow:
+        return ""
+    params = params.get("workflow_parameters") or params
+    tile = TILES.get(kind)
+    sharded = step["editor"] and policy["mode"] == "sharded"
+    default_cores = policy["cpu_cores"] if uses_parallel_cpu(workflow) else 4
+    cores = policy["cpu_cores"] if sharded else params.get("cpu_cores") or default_cores
+    device = policy.get("gpu_device", "auto")
+    if tile and not sharded and params.get("gpu_device") not in {None, "all"}:
+        device = params["gpu_device"]
+    cpu = (workflow in {"ligand.md.analysis", "design.kejia_idr", "design.peptide_trap"}
+           or workflow.startswith("analysis.") and not quality_workflows.get(workflow, {}).get("gpu")
+           or workflow == "ligand.docking.redock_assess" and params.get("engine") == "rosetta_ligand"
+           or (tile and tile.cpu) or params.get("use_gpu") is False or device in {"cpu", "none"})
+    parts = [quantity(cores, "CPU core")]
+    if not cpu:
+        engine = prediction_engine(kind)
+        try:
+            count = workflow_gpu_count(workflow, {**params, "engine": engine} if engine else params)
+        except (ValueError, KeyError):
+            return "GPU requirements depend on the tool settings."
+        if device and str(device) not in {"auto", "any", "all"}:
+            parts.append(f"GPU selection · {device}")
+        else:
+            parts.append(quantity(count, "GPU") + " assigned automatically")
+        if policy["min_vram_gb"]:
+            parts.append(f"{policy['min_vram_gb']:g} GiB minimum free VRAM")
+    else:
+        parts.append("CPU only")
+    if sharded and policy.get("ram_gb"):
+        parts.append(f"{policy['ram_gb']:g} GiB RAM")
+    return " · ".join(parts)
+
+
+def setting_values(data):
+    """Include compact scalar controls only. Never dump files, free text or nested payloads."""
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES, parameter_descriptors
+
+    kind, params = data["kind"], data["params"]
+    if kind in TILES:
+        fields = parameter_descriptors(TILES[kind].workflow)
+        params = params.get("workflow_parameters") or {}
+    else:
+        fields = NODE_CATALOG[kind]["fields"]
+    for field in fields:
+        key = field["name"]
+        value = params.get(key, field.get("default"))
+        if isinstance(value, bool):
+            text = "Yes" if value else "No"
+        elif isinstance(value, (int, float)):
+            text = f"{value:,}"
+        elif isinstance(value, str) and value and (field.get("options") or field["type"].startswith("one of ")):
+            text = value.replace("_", " ")
+        else:
+            continue
+        yield {"Setting": field.get("label") or key.replace("_", " ").capitalize(), "Value": text}
+
+
 def execution_rows(review, *, read_path, names):
     if not review.plan:
         return []
@@ -147,5 +220,6 @@ def execution_rows(review, *, read_path, names):
         inherited = candidate_execution.evaluation_batch_source(graph, data)
         values = _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited)
         rows.append(ReviewRow(node_id, data, step, selection, connections,
-                              tuple(facts.get(node_id, {}).get("settings", ())), main, *values))
+                              tuple(facts.get(node_id, {}).get("settings", ())),
+                              resource_summary(data, step, policy), main, *values))
     return rows
