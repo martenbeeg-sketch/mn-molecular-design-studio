@@ -175,10 +175,6 @@ def _folders(database, groups, kind, key, draft):
     if not visible:
         st.caption("No datasets match this search.")
         return {}, {}
-    for node in nodes:
-        for folder in node.get("children", ()):
-            if "count" in folder:
-                folder["countLabel"] = "member" if folder["count"] == 1 else "members"
     if len(lookup) > 1:
         nodes.insert(0, {"id": "all", "label": "All datasets"})
         choices["all"] = {}
@@ -270,14 +266,19 @@ def _preview(database, user, groups, record, key):
     render_components({**record, "structures": record.get("structures", [])})
 
 
-def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache):
+def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only):
     st.html(_BROWSER_STYLE)
     title, use, cancel = st.columns([5, 2, 1], vertical_alignment="center")
     title.subheader("Datasets")
-    title.caption(label + (" · Select one or more rows" if multiple else " · Select one row"))
+    prompt = "Choose a folder and inspect its members" if group_only else (
+        "Select one or more rows" if multiple else "Select one row"
+    )
+    title.caption(f"{label} · {prompt}")
     cancel.button("Cancel", key=key+"-back", on_click=_finish, args=(key,), width="stretch")
     groups = _datasets(database, user, project_id, cache=cache) if database.path.is_file() else {}
-    if isinstance(kind, tuple):
+    if group_only:
+        groups = {k: g for k, g in groups.items() if g["category"] in group_only}
+    elif isinstance(kind, tuple):
         if "small_molecule" not in kind:
             groups = {k: g for k, g in groups.items() if set(g["member_kinds"]) != {"small_molecule"}}
     elif kind == "small_molecule":
@@ -317,7 +318,13 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
             whole = st.checkbox("Use whole dataset", value=current.get("group") == group["id"],
                                 key=key+"-whole-"+group["id"])
         focus = _members(database, user, project_id, kind, key, formats, multiple, lookup, entry, draft) if lookup else None
-        if whole:
+        if group_only:
+            selection = {"group": group["id"]} if group else {}
+            if group:
+                st.caption("Use this dataset for matching. Select individual targets in the step editor.")
+            else:
+                st.caption("Choose a dataset folder to continue.")
+        elif whole:
             count = group["molecule_count"]
             selection = {"group": group["id"]}
             if count > 100_000:
@@ -330,12 +337,13 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
             st.caption(f"{count:,} selected across all datasets")
     with right:
         _preview(database, user, lookup, focus, key)
-    use.button(f"Use selection ({count:,})" if multiple else "Use selection", type="primary",
+    action = "Use dataset" if group_only else (f"Use selection ({count:,})" if multiple else "Use selection")
+    use.button(action, type="primary",
                key=key+"-use", disabled=not selection, on_click=_finish, args=(key, selection), width="stretch")
 
 
 def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDINATE_FORMATS,
-                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False):
+                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False, group_only=()):
     """Return confirmed member records or an entire authorized compound dataset."""
     user = user or st.session_state.get("_molecular_database_user")
     formats = tuple(str(fmt).lower().lstrip(".") for fmt in formats)
@@ -352,14 +360,15 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
         st.session_state[key+"-dataset-scope"] = scope
         st.session_state.pop(key+"-dataset-picked", None)
         st.session_state.pop(key+"-dataset-draft", None)
-    current = st.session_state.get(key+"-dataset-picked", {"ids": [initial_id]} if initial_id else {})
+    initial = {"group": initial_id} if group_only else {"ids": [initial_id]}
+    current = st.session_state.get(key+"-dataset-picked", initial if initial_id else {})
     if not current and not popup.open:
         return [], None
     database = database or library()
     cache = st.session_state.setdefault("datasets-summary-cache", {})
     if popup.open:
         with popup:
-            _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache)
+            _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only)
             if st.session_state.get("page") == "Workflow setup":
                 from mn_molecular_design_studio.database_actions_ui import read_only_workspace
 
@@ -373,6 +382,10 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
         st.button("Remove selection", key=key+"-remove", on_click=_finish, args=(key, {}))
     if group_id := current.get("group"):
         group = _datasets(database, user, project_id, cache=cache).get(group_id)
+        if group and group["category"] in group_only:
+            noun = "member" if group["molecule_count"] == 1 else "members"
+            st.caption(f"{group['name']} · {group['molecule_count']:,} {noun}")
+            return [], group_id
         if allow_whole and group and group["category"] == "Small-molecule libraries":
             if not consume:
                 st.caption(f"{group['name']} · {group['molecule_count']:,} compounds")
@@ -445,7 +458,8 @@ def choose_compounds(*, key, project_id, current=None, state_key=None):
         st.caption("Choose a project to select compounds from Datasets.")
     selected = st.session_state.get(state_key, current)
     if selected and Path(selected["path"]).is_file():
-        st.caption(f"{selected['name']} · {selected['compound_count']:,} compounds")
+        noun = "compound" if selected["compound_count"] == 1 else "compounds"
+        st.caption(f"{selected['name']} · {selected['compound_count']:,} {noun}")
         st.button("Remove compounds", key=key+"-remove-compounds",
                   on_click=st.session_state.update, args=({state_key: None},))
         return selected

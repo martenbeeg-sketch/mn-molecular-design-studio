@@ -52,6 +52,26 @@ def graph_structure_names(graph, project_id):
     return structure_names(paths, project_id)
 
 
+def protein_choice(user, project_id, key):
+    """Use exactly the chosen memberships when the user confirms this draft."""
+    from mn_molecular_design_studio.database_selections import freeze_protein_selection
+    from mn_molecular_design_studio.dataset_picker import choose
+
+    if not user or not project_id:
+        st.info("Choose a project to select dataset members.")
+        return None
+    database = library()
+    rows = choose("protein", "Proteins and complexes", key=key+"-proteins", user=user,
+                  project_id=project_id, multiple=True, database=database)
+    if not rows:
+        return None
+    groups = {row["molecule_id"]: row["group_id"] for row in rows}
+    if len(groups) != len(rows):
+        st.warning("Choose each molecule from just one dataset for this selection.")
+        return None
+    return lambda: str(freeze_protein_selection(database, user, list(groups), project_id, memberships=groups))
+
+
 def compound_choice(node, user, project_id, key):
     """Materialize an immutable compound set only when saving the edited step."""
     current = node["data"]["params"].get("compound_set_file") or ""

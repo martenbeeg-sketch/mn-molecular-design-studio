@@ -250,22 +250,23 @@ def test_prediction_pose_checks_are_parallel_and_keep_the_original_prediction():
 
 def test_saved_database_selection_is_frozen_only_when_creating_the_draft(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
-    from mn_molecular_design_studio import database_selections, design_capabilities_ui, molecular_database
-
-    class Database:
-        def list_molecules(self, user, *, project_id, query, limit):
-            assert user == {"id": "owner"}
-            assert (project_id, query, limit) == ("project", "Example", 100)
-            return {"items": [{"id": "saved-entry", "name": "Example entry",
-                               "components": [{"type": "protein", "sequence": "GGGG"}]}]}
+    from mn_molecular_design_studio import database_selections, design_capabilities_ui, dataset_picker
 
     snapshots = []
 
-    def freeze(database, user, ids, project_id):
+    def freeze(database, user, ids, project_id, *, memberships):
         snapshots.append((user["id"], ids, project_id))
+        assert memberships == {"saved-entry": "dataset-1"}
         return tmp_path / "selection"
 
-    monkeypatch.setattr(molecular_database, "MolecularDatabase", Database)
+    def choose(kind, label, *, user, key, project_id, multiple, **kwargs):
+        import streamlit as st
+        assert kind == "protein" and user["id"] == "owner" and project_id == "project" and multiple
+        if st.checkbox("Choose from datasets", key=key):
+            return [{"molecule_id": "saved-entry", "group_id": "dataset-1"}]
+        return []
+
+    monkeypatch.setattr(dataset_picker, "choose", choose)
     monkeypatch.setattr(database_selections, "freeze_protein_selection", freeze)
     monkeypatch.setattr(design_capabilities_ui, "_matrix", lambda **_: {"choose": ["sequence_qc", None]})
     app = AppTest.from_string("""
@@ -282,8 +283,7 @@ if "cap-graph" not in st.session_state:
     key = "cap-operations-Analysis & validation-Sequence & protein properties-sequence_qc"
     app.selectbox(key=key + "-source").set_value("molecule_source").run()
     assert app.button(key=key + "-create-pipeline").disabled
-    app.text_input(key=key + "-database-query").set_value("Example").run()
-    app.multiselect(key=key + "-database-selection").set_value(["saved-entry"]).run()
+    app.checkbox(key=key + "-proteins").check().run()
     assert not snapshots
     app.button(key=key + "-create-pipeline").click().run()
     assert not app.exception

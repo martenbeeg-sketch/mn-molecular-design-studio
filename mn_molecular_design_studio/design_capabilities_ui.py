@@ -601,30 +601,15 @@ def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affi
 
 
 def _database_source(user, project_id, key):
-    from mn_molecular_design_studio.database_selections import freeze_protein_selection
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from mn_molecular_design_studio.pipeline_saved_inputs import protein_choice
 
-    query = st.text_input("Find saved entries by name", placeholder="Enter at least two characters",
-                          key=key + "-database-query").strip()
-    if len(query) < 2:
-        return None
-    database = MolecularDatabase()
-    page = database.list_molecules(user, project_id=project_id, query=query, limit=100)
-    choices = {row["id"]: row["name"] for row in page["items"]
-               if any(item["type"] == "protein" and item.get("sequence") for item in row["components"])}
-    if not choices:
-        st.info("No entries with protein sequences match this search.")
-        return None
-    if len(page["items"]) == 100:
-        st.caption("Showing the first 100 matches. Refine the search to find more specific entries.")
-    selected = st.multiselect("Saved entries", choices, format_func=choices.get, key=key + "-database-selection")
-    if not selected:
+    snapshot = protein_choice(user, project_id, key)
+    if not snapshot:
         return None
 
     def prepare(graph):
         source = next(node for node in graph["nodes"] if node["data"]["kind"] == "molecule_source")
-        snapshot = freeze_protein_selection(database, user, selected, project_id)
-        source["data"]["params"]["source_run_dir"] = str(snapshot)
+        source["data"]["params"]["source_run_dir"] = snapshot()
 
     return prepare
 

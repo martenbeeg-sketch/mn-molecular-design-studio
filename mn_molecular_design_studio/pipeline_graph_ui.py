@@ -722,6 +722,11 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             if working["data"]["kind"] in {"compound_set_input", "cofold_input", "tile_prepare_library"}:
                 contexts, snapshot = _compound_set_choice(working, database_user, project_id, key)
                 return contexts
+            if working["data"]["kind"] == "molecule_source":
+                from mn_molecular_design_studio.pipeline_saved_inputs import protein_choice
+
+                snapshot = protein_choice(database_user, project_id, key)
+                return {working["id"]: {}} if snapshot else {}
             if working["data"]["kind"] == "md_source":
                 from mn_molecular_design_studio.md_source_ui import md_source_summary
 
@@ -791,6 +796,8 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                     if working["data"]["kind"] == "tile_prepare_library":
                         from mn_molecular_design_studio.pipeline_saved_inputs import library_table
                         values["workflow_parameters"]["source_files"] = [library_table(snapshot())]
+                    elif working["data"]["kind"] == "molecule_source":
+                        values["source_run_dir"] = snapshot()
                     else:
                         values["compound_set_file"] = snapshot()
                 updated = copy.deepcopy(graph)

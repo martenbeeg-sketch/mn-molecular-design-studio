@@ -103,7 +103,8 @@ def dataset_tree(groups, *, by_project=False, projects=()):
             label = group.get("display_label", group["name"])
             if count := group.get("surface_count"):
                 label += f" · {count} surface prediction{'s' if count != 1 else ''}"
-            root["children"].append({"id": identifier, "label": label, "count": group["molecule_count"]})
+            root["children"].append({"id": identifier, "label": label, "count": group["molecule_count"],
+                                     "countLabel": "member" if group["molecule_count"] == 1 else "members"})
             choices[identifier] = group["id"]
     return sorted(buckets.values(), key=lambda node: node["label"].casefold()), choices
 

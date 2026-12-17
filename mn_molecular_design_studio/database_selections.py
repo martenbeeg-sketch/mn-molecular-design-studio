@@ -6,7 +6,7 @@ import uuid
 from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 
 
-def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection"):
+def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection", memberships=None):
     from pathlib import Path
     import shutil
     from mn_molecular_design_studio.auth import require_project_access
@@ -14,7 +14,25 @@ def freeze_protein_selection(database, user, ids, project_id, *, name="Database 
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import write_candidates
     from mn_molecular_design_studio.workspace import mark_studio_job
     require_project_access(user, project_id)
-    records = database.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
+    if memberships is None:
+        records = database.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
+    else:
+        from collections import defaultdict
+        from mn_molecular_design_studio import datasets
+
+        groups = {g["id"]: g for g in datasets.catalog(database, user)
+                  if project_id in g["project_references"] or (not g["project_id"] and g["owner_id"] == user["id"])}
+        members = defaultdict(list)
+        for identifier in ids:
+            group_id = memberships.get(identifier)
+            if group_id not in groups:
+                raise PermissionError("A selected dataset is no longer available.")
+            members[group_id].append(identifier)
+        scoped = {}
+        for group_id, identifiers in members.items():
+            view = datasets.DatasetView(database, group_id, saved_results=groups[group_id]["source_kind"] == "results")
+            scoped.update({row["id"]: row for row in view.molecules_by_ids(user, identifiers)})
+        records = [scoped[identifier] for identifier in ids]
     by_id = {row["id"]: row for row in records}
     if set(ids) != set(by_id):
         raise PermissionError("Some selected molecules are inaccessible.")

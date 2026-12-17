@@ -95,6 +95,9 @@ here too. A loose Data browser record is excluded.
 - **Compound set** accepts a whole dataset or individual compounds.
   **Save step** freezes the selection with its names, identifiers and
   properties. Select the dataset again to refresh the snapshot.
+- **Database selection** lets you select individual protein records. To
+  match targets and designs, choose both dataset folders, then review the
+  matches before saving.
 - **Molecular inputs** displays its connected sources. For open inputs,
   choose saved records or connect a collection on the canvas.
 

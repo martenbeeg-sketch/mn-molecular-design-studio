@@ -335,3 +335,26 @@ st.session_state["checked"] = values, settings["seed"], submitted
     assert seed == 147 and not submitted
     assert values["structure_templates"] == [{"name": "template.pdb", "text": content}]
     assert values["protein_sequences"] == "ACD"
+
+
+def test_analysis_selection_keeps_chosen_membership_and_rechecks_before_save(database, monkeypatch, tmp_path):
+    import json
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+    from mn_molecular_design_studio.database_selections import freeze_protein_selection
+    from mn_molecular_design_studio import workspace
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(jobs, "create_job", lambda *args: SimpleNamespace(run_dir=tmp_path))
+    monkeypatch.setattr(jobs, "finish_job", lambda *args: None)
+    monkeypatch.setattr(workspace, "mark_studio_job", lambda *args, **kwargs: None)
+    first, second = [database.import_records(A, [_protein(name, "ACDE")], name=name)
+                     for name in ("Original", "Selected")]
+    assert first["molecule_ids"] == second["molecule_ids"]
+    ids = second["molecule_ids"]
+    memberships = {ids[0]: second["group_id"]}
+    freeze_protein_selection(database, A, ids, "project-1", memberships=memberships)
+    snapshot = json.loads((tmp_path / "selection_snapshot.json").read_text())
+    assert snapshot["molecules"][0]["name"] == "Selected"
+    database.remove_from_group(A, second["group_id"], ids)
+    with pytest.raises(PermissionError):
+        freeze_protein_selection(database, A, ids, "project-1", memberships=memberships)

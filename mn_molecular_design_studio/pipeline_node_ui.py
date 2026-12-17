@@ -1954,10 +1954,18 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "molecule_source":
             from mn_molecular_design_studio.grouped_dataset_inputs_ui import render
 
-            if values.get("source_run_dir") and not values["grouped_inputs"] and not st.checkbox(
-                    "Replace the saved selection with grouped datasets", key=key+"-group-datasets"):
-                st.caption("Keeping the saved selection.")
-                ready = True
+            mode = st.radio("Selection", ["Dataset members", "Match targets and designs"],
+                            index=int(bool(values["grouped_inputs"])), horizontal=True, key=key+"-dataset-mode")
+            if mode == "Dataset members":
+                chosen = render_input() if render_input else {}
+                if node["id"] in chosen:
+                    values["grouped_inputs"] = {}
+                    st.caption("Save step captures the selected proteins and their saved coordinates.")
+                    ready = True
+                else:
+                    ready = bool(values.get("source_run_dir"))
+                    if ready:
+                        st.caption("Keeping the saved selection.")
             else:
                 st.caption("Connect a Target Structure step and this Database selection to the workflow. Each selected target uses its own structure and designs.")
                 values["grouped_inputs"] = render(key, owner_id, project_id, values["grouped_inputs"])
