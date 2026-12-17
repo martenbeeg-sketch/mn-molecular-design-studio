@@ -243,9 +243,11 @@ test('tool and placed step searches share aliases and rank public engine names a
     assert.ok(matchesStep({id:'s',data:{kind:'model',label:'Renamed'}},alias,{model:{label:name}},new Map()));
   }
   assert.ok(toolRank(spec,'AF3 JAX') < toolRank({key:'tile_af3_jax',label:'ColabFold'},'AF3 JAX'));
+  const exact={label:'BoltzGen Fold'},variant={label:'BoltzGen Fold · candidate refolding',tile_labels:[exact.label]};
+  assert.ok(toolRank(exact,exact.label)<toolRank(variant,exact.label));
   const model={label:'Model',molecule_tasks:['protein_ligand'],ligand_input_formats:['ccd']};
   assert.match(taskProblem({task_type:'protein'},model),/does not support/);
   const params={task_type:'protein_ligand',ligand_input_type:'ccd'};
   assert.equal(taskProblem(params,model),'');
-  assert.match(taskProblem(params,model,true),/SMILES/);
+  assert.match(taskProblem(params,model,[{targetHandle:'compounds'}]),/SMILES/);
 });

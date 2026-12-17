@@ -594,10 +594,10 @@ function Editor({args}){
     const inlets=compatibleInlets(catalog,matrix.wires,source.data.kind,branch.port,
       emittedTypes(source,branch.port,edges,nodes));
     const blocked={};
-    const compounds=edges.some(e=>e.target===source.id && e.targetHandle==='compounds');
+    const incoming=edges.filter(e=>e.target===source.id);
     for(const kind of Object.keys(inlets)){
       if(!acceptsTarget(source,kind,matrix))blocked[kind]=catalog[kind].label+' needs a structure, but the selected target is a sequence.';
-      else if(source.data.kind==='cofold_input')blocked[kind]=taskProblem(source.data.params,catalog[kind],compounds);
+      else if(source.data.kind==='cofold_input')blocked[kind]=taskProblem(source.data.params,catalog[kind],incoming);
       if(blocked[kind])delete inlets[kind];
     }
     const existing=nodes.flatMap(target => (inlets[target.data.kind] || []).flatMap(port => {

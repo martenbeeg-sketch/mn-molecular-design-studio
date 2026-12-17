@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {connectionProblem,taskProblem} from '../src/canvasTools.js';
 import {comparisonOptions,comparisonSteps} from '../src/comparisons.js';
 import assert from 'node:assert/strict';
 import {assemblyOptions,assemblyRoute,assemblySteps,activityFor,companionInputs,groupActivities,chosenWires,planAddition,suggestedInputs} from '../src/guidedSteps.js';
@@ -174,4 +175,25 @@ test('a crowded canvas leaves a clear footprint for all methods and Results',()=
   assert.notDeepEqual(after.at(-1).position,occupied);
   assert.equal(after.at(-1).position.x,(after[0].position.x+after[1].position.x)/2);
   assert.ok(after.at(-1).position.y>after[0].position.y);
+});
+
+test('existing and proposed assemblies both reject target collections for fixed-structure models',()=>{
+  const {ctx,branch}=predictionGraph();
+  const {catalog,matrix,emittedTypes}=ctx;
+  const model=catalog.model;
+  model.molecule_tasks=['protein_protein'];
+  model.requires_target_structure=true;
+  const params={task_type:'protein_protein'};
+  const source={id:'assembly',data:{kind:'cofold_input',params}};
+  const nodes=[source,{id:'fixed',data:{kind:'model'}}];
+  const wire={source:'assembly',sourceHandle:'out',target:'fixed',targetHandle:'in'};
+  const inputs=[{target:'assembly',targetHandle:'sequences'}];
+  assert.match(connectionProblem(wire,nodes,inputs,catalog,matrix,emittedTypes),/fixed target structure/);
+  assert.deepEqual(suggestedInputs({...ctx,nodes:[source],edges:inputs},model),[]);
+  assert.match(taskProblem({...params,sequence_file:'collection'},model),/fixed target structure/);
+  assert.equal(taskProblem(params,model,[{targetHandle:'target'},{targetHandle:'partners'}]),'');
+  const fromTarget=assemblyOptions(ctx,branch,'protein_protein');
+  assert.ok(assemblyRoute(ctx,fromTarget).models.model);
+  const fromCollection={...fromTarget,wire:{...fromTarget.wire,targetHandle:'sequences'}};
+  assert.match(assemblyRoute(ctx,fromCollection).blocked.model,/fixed target structure/);
 });

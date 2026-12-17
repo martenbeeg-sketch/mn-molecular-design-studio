@@ -30,8 +30,7 @@ export function sourcesForInput(context, spec, input) {
     const {kind, enabled, params} = node.data;
     const outputs = catalog[kind]?.capabilities?.outputs || [];
     if (enabled === false || !acceptsTarget(node, spec.key, matrix)) return [];
-    if (kind === 'cofold_input' && taskProblem(params,spec,
-      edges.some(edge => edge.target === node.id && edge.targetHandle === 'compounds'))) return [];
+    if (kind === 'cofold_input' && taskProblem(params,spec,edges.filter(edge=>edge.target===node.id))) return [];
     return outputs.filter(port => matrix.wires[kind]?.[port.id]?.[spec.key]?.[input.id] &&
       emittedTypes(node,port.id,edges,nodes).some(type => input.artifact_types.includes(type)) &&
       matrix.screening_feedback?.join('/') !== [kind,port.id,spec.key,input.id].join('/'))
@@ -168,7 +167,6 @@ export function assemblyRoute(context,options,choice) {
   const wires=[wire];
   const chosen=additional && selectedSource(additional,choice);
   if(chosen)wires.push({source:chosen.node.id,sourceHandle:chosen.port.id,targetHandle:chosen.handle});
-  const fixed=wires.some(link=>link.targetHandle==='target');
   const output=adapter.capabilities.outputs.find(port=>port.artifact_types.includes('molecule_task'));
   if(!output)return null;
   const models={},blocked={};
@@ -177,8 +175,7 @@ export function assemblyRoute(context,options,choice) {
     if(!canAddTool(spec,preset) || !spec.molecule_tasks?.length)continue;
     const inputs=spec.capabilities.inputs.filter(port=>ports[port.id] && port.artifact_types.includes('molecule_task'));
     if(inputs.length!==1)continue;
-    const problem=taskProblem({task_type:task},spec) || (spec.requires_target_structure && !fixed &&
-      spec.label+' needs a fixed target structure. Start from a structure or use the collection as partner sequences.');
+    const problem=taskProblem({task_type:task},spec,wires);
     if(problem)blocked[kind]=problem;
     else models[kind]=inputs;
   }

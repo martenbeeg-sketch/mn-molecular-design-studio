@@ -267,6 +267,9 @@ export function compatibleSources(catalog, wires, targetKind, input) {
 export function toolRank(spec, query) {
   const term = searchText(query);
   const names = [spec.label, ...(spec.tile_labels || [])].map(searchText);
+  // A standalone tile may be exposed by multiple nodes with different roles.
+  // An exact node name should also win when explaining why it is unavailable.
+  if (names[0] === term) return -1;
   if (names.includes(term)) return 0;
   if (names.some(name => name.startsWith(term))) return 1;
   if (names.some(name => name.includes(term)) || searchText(spec.key) === term) return 2;
@@ -283,13 +286,17 @@ export function acceptsTarget(source, kind, matrix) {
     || matrix.sequence_target_steps.includes(kind);
 }
 
-export function taskProblem(params, spec, hasCompounds=false) {
+export function taskProblem(params, spec, inputs=[]) {
   const task = params?.task_type;
   if (!task || !spec?.molecule_tasks?.length) return '';
   if (!spec.molecule_tasks.includes(task)) {
     return spec.label+' does not support '+task.replaceAll('_','–')+'. Choose another model or edit Molecular inputs.';
   }
-  const format = hasCompounds || params.compound_set_file ? 'smiles' : params.ligand_input_type || 'smiles';
+  const connected = handle => inputs.some(wire => wire.targetHandle === handle);
+  if (spec.requires_target_structure && (params.sequence_file || connected('sequences'))) {
+    return spec.label+' needs a fixed target structure. Start from a structure or use the collection as partner sequences.';
+  }
+  const format = connected('compounds') || params.compound_set_file ? 'smiles' : params.ligand_input_type || 'smiles';
   if (task==='protein_ligand' && spec.ligand_input_formats?.length && !spec.ligand_input_formats.includes(format)) {
     return spec.label+' does not accept '+format.toUpperCase()+' inputs. Choose another model.';
   }
@@ -303,7 +310,7 @@ export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTy
   const a = from.data.kind, b = to.data.kind;
   if (!acceptsTarget(from, b, matrix)) return to.data.label + ' needs a structure instead of a target sequence.';
   if (a === 'cofold_input') {
-    const reason = taskProblem(from.data.params, catalog[b], edges.some(e=>e.target===source && e.targetHandle==='compounds'));
+    const reason = taskProblem(from.data.params, catalog[b], edges.filter(e=>e.target===source));
     if (reason) return reason;
   }
   const input = catalog[b].capabilities.inputs.find(port => port.id === targetHandle);
