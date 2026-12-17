@@ -2,7 +2,7 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useStore, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, guidedHint, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {acceptsTarget, canCopySteps, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, guidedHint, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {companionInputs, planAddition} from './guidedSteps.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
@@ -457,6 +457,9 @@ function Editor({args}){
   const duplicateGroup=group=>{
     const members=new Set(group.members);
     const originals=nodes.filter(node=>members.has(node.id));
+    if(!canCopySteps(originals,args.tool_preset)){
+      setNotice('This group includes a tool outside your current menu.');return;
+    }
     const internal=edges.filter(edge=>members.has(edge.source)&&members.has(edge.target));
     if(groups.length>=50||!fitsCanvas(nodes,edges,originals.length,internal.length)){
       setNotice('This group would exceed the pipeline size limit.');return;
@@ -501,6 +504,9 @@ function Editor({args}){
   },[]);
   const paste=useCallback(content=>{
     if(readOnly||!content?.nodes.length)return;
+    if(!canCopySteps(content.nodes,args.tool_preset)){
+      setNotice('Select steps from your current tool menu to make a copy.');return;
+    }
     if(!fitsCanvas(state.current.nodes,state.current.edges,content.nodes.length,content.edges.length)){
       setNotice(limitNotice);
       return;
@@ -516,7 +522,7 @@ function Editor({args}){
     setSelection(clones[0].id);
     requestAnimationFrame(()=>rf.fitView({nodes:clones,padding:.32,maxZoom:1,duration:180}));
     setNotice(clones.length===1?'Copied one step.':`Copied ${clones.length} steps and ${content.edges.length} connections.`);
-  },[pushHistory,readOnly,rf]);
+  },[pushHistory,readOnly,rf,args.tool_preset]);
   const openCanvasDialog=useCallback(async action=>{
     if((document.fullscreenElement||document.webkitFullscreenElement)===shellRef.current){
       const exit=document.exitFullscreen||document.webkitExitFullscreen;

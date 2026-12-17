@@ -267,6 +267,10 @@ export function canAddTool(spec, preset) {
   return Boolean(spec && !spec.hidden && (!preset || preset.nodes.includes(spec.key)));
 }
 
+export function canCopySteps(nodes, preset) {
+  return !preset || nodes.every(node => preset.nodes.includes(node.data.kind));
+}
+
 export function compatibleSources(catalog, wires, targetKind, input) {
   const sources = {};
   for (const spec of Object.values(catalog)) {

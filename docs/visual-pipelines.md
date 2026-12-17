@@ -6,6 +6,19 @@ The **Inputs** tab limits the list to sources. **Details** shows descriptions
 and connection types. To see the current draft, choose **Steps** or press
 **Ctrl+F**. Steps with issues appear first.
 
+**Compact** guides connections and shows the main settings. **Full** adds
+manual wiring, scheduling controls and advanced settings. In either view,
+double-click an existing step to edit it.
+
+Administrators can open **Users & access → Student tools**, choose a student
+and turn on **Customize tools for this student**. Start from the Compact
+checklist, add or remove tiles and review **Other pipeline nodes** for inputs
+and results. **Save student presets** applies those choices in both views.
+Turn customization off and save to follow shared presets again. The menu
+affects new steps, including copies. Existing work and API permissions stay
+unchanged. Try the checklist without saving in **Settings → Tool presets →
+Try a student menu**.
+
 Click once to trace a step’s connections. Choose **Connect from…** for a step
 already on the canvas or **Add new source** to create and wire a compatible
 input. Use **Add next step** or the **+** beside an output to extend a branch.

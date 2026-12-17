@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
 import re
 import sqlite3
 import uuid
@@ -10,7 +11,7 @@ import streamlit as st
 
 from mn_molecular_design_studio import tool_levels as levels, tool_links
 from mn_molecular_design_studio.cluster import config, tool_presets as presets
-from mn_molecular_design_studio.preset_checklist import category_selection, checklist
+from mn_molecular_design_studio.preset_checklist import category_selection, checklist, student_selection
 
 # Match the published catalog taxonomy, including tags on grouped tiles. A
 # category can appear in more than one view. Unedited views follow new releases.
@@ -234,6 +235,11 @@ def settings(actor):
             st.rerun()
     if st.session_state.pop("preset-settings-notice", False):
         st.success("Saved. Other computers receive changes on their next connection. Open pages update on the next interaction.")
+    preview = st.expander("Try a student menu", on_change="rerun")
+    if preview.open:
+        with preview:
+            st.caption("Preview Compact with public presets. This preview does not save changes to any account.")
+            _student_tools(doc, None, None, "student-preview-" + presets.revision(doc))
     names = presets.choices(doc, include_hidden=True)
     visible = presets.choices(doc)
     tiles, nodes, defaults = _inventory()
@@ -464,6 +470,39 @@ def _student_checklist(options, private, selection, prefix):
     return (None if all_presets else assigned), assigned
 
 
+def _student_tools(doc, selected, saved, prefix):
+    """Resolve the same assigned presets as the student's menus, without touching an account."""
+    inventory = _inventory()
+    tiles, nodes, _ = inventory
+    actor = {"id": "preview", "role": "user"}
+    assignment = {"presets": selected, "start": None, "overrides": {}, "level": levels.BASIC}
+    preview = dict(doc, assignments={actor["id"]: assignment})
+    compact, full = [levels.view(preview, "all", level, actor, inventory) for level in levels.VIEWS]
+    initial = saved if saved is not None else compact
+    categories = tool_links.categories(tiles, nodes, doc.get("categories", {}))
+    linked = {op for k in full["tiles"] for op in tiles[k]["node_ids"]}
+    tile_options = {k: (tiles[k]["display_title"], categories["tile:" + k],
+                        " · ".join(nodes[op]["label"] for op in tiles[k]["node_ids"])) for k in full["tiles"]}
+    node_options = {k: (nodes[k]["label"], categories["node:" + k], "")
+                    for k in full["nodes"] if k not in linked}
+    scope = prefix + "-" + hashlib.sha256(repr(selected).encode()).hexdigest()[:12]
+    st.caption("Start with Compact. Tick tools to add or remove them in both views. "
+               "Each tile includes the pipeline nodes listed below it.")
+    first, second = st.tabs(["Tool tiles", "Other pipeline nodes"])
+    with first:
+        chosen_tiles = student_selection("Student tiles", tile_options, set(initial["tiles"]), scope+"-tiles")
+    with second:
+        chosen_nodes = student_selection("Student nodes", node_options, set(initial["nodes"]), scope+"-nodes")
+    choices = {"tiles": sorted(chosen_tiles | (set(initial["tiles"]) - tiles.keys())),
+               "nodes": sorted(chosen_nodes | (set(initial["nodes"]) - nodes.keys()))}
+    assignment["tools"] = choices
+    menu = levels.view(preview, "all", levels.BASIC, actor, inventory)
+    st.markdown(f"**{len(menu['tiles'])} tool tiles · {len(menu['nodes'])} pipeline nodes**")
+    if not menu["tiles"] and not menu["nodes"]:
+        st.warning("No tools will be shown. Existing work stays available.")
+    return choices
+
+
 def account_settings(actor, users):
     """Administrator-only assignment of menus, separate from project and compute access."""
     if actor.get("role") != "admin" or actor.get("disabled") or actor.get("mcp_session") or config.is_worker():
@@ -530,6 +569,10 @@ def account_settings(actor, users):
                                        key=prefix + "-override-" + key, horizontal=True, label_visibility="collapsed")
                 if chosen in levels.VIEWS:
                     overrides[key] = chosen
+    assignment = {"level": level, "overrides": overrides, "presets": selected, "start": start or None}
+    if st.toggle("Customize tools for this student", value="tools" in old, key=prefix+"-personal",
+                 help="Turn this off and save to return to the shared presets. Existing pipelines stay usable."):
+        assignment["tools"] = _student_tools(doc, selected, old.get("tools"), prefix)
     shown = [k for k in assigned if k in visible]
     if not shown:
         st.warning("This account will have no visible tool tiles or new nodes. Existing work stays available.")
@@ -538,8 +581,7 @@ def account_settings(actor, users):
                    "Save changes before choosing another student.")
     if st.button("Save student presets", type="primary", key=prefix + "-save"):
         try:
-            updated = presets.assign(actor, revision, uid, {"level": level, "overrides": overrides,
-                                     "presets": selected, "start": start or None})
+            updated = presets.assign(actor, revision, uid, assignment)
         except (ValueError, PermissionError) as exc:
             st.error(str(exc))
         except (OSError, sqlite3.Error):

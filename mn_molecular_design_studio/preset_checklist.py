@@ -69,6 +69,18 @@ def checklist(label, options, selected, key, *, decisions=False, links=None, req
     return chosen
 
 
+def student_selection(label, options, selected, key):
+    """One checkbox per tool. Keep unavailable peer tools on the stored menu."""
+    rows = [[k, title, category, 0 if k in selected else 1, detail]
+            for k, (title, category, detail) in options.items()]
+    rows.sort(key=lambda row: (row[3], row[2], row[1], row[0]))
+    matrix = _register(get_bidi_component_manager())
+    state = st.session_state.get(key, {})
+    data = {"scope": key, "label": label, "levels": ["Include"], "rows": rows, "edits": state.get("edits", {})}
+    result = matrix(key=key, data=data, default={"edits": {}}, on_edits_change=lambda: None)
+    return {row[0] for row in rows if result.edits.get(row[0], row[3]) == 0}
+
+
 def category_selection(rows, key):
     """Reuse the searchable tick list for moving whole linked groups."""
     matrix = _register(get_bidi_component_manager())

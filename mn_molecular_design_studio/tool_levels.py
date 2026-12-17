@@ -97,12 +97,19 @@ def view(doc, key, level, actor, inventory):
     if key not in names:
         raise ValueError("Choose a visible preset.")
     active = [k for k in names if k != "all"] if key == "all" else [key]
+    # A personal menu starts at Compact and can include individual Full tools.
+    # Changing the display view still changes controls, never the chosen menu.
+    personal = presets.assignment_for(doc, actor).get("tools")
+    tool_level = ADVANCED if personal is not None else level
     selected = {"tiles": set(), "nodes": set(), "decisions": set()}
     for k in active:
         levels = presets.minimums(entries[k])
-        selected["tiles"].update(included(levels["tiles"], level))
+        selected["tiles"].update(included(levels["tiles"], tool_level))
         selected["decisions"].update(included(levels["decisions"], level))
-        selected["nodes"].update(included(tool_links.independent(entries[k], nodes), level))
+        selected["nodes"].update(included(tool_links.independent(entries[k], nodes), tool_level))
+    if personal is not None:
+        selected["tiles"].intersection_update(personal["tiles"])
+        selected["nodes"].intersection_update(personal["nodes"])
     shown = [k for k in tiles if k in selected["tiles"]]
     # Also handle menus saved before linking and workstations with newer registries.
     for tile in shown:

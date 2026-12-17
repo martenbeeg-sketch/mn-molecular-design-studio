@@ -123,7 +123,7 @@ test('report splits preserve the upstream source and both outcome branches', () 
 });
 
 test('presets only narrow additions, retaining the catalog for placed nodes', async () => {
-  const {canAddTool, libraryTools} = await import('../src/canvasTools.js');
+  const {canAddTool, canCopySteps, libraryTools} = await import('../src/canvasTools.js');
   const catalog = Object.freeze({a:{key:'a'}, b:{key:'b'}, old:{key:'old',hidden:true}});
   const preset = {nodes:['b','old','missing']};
   const branch = {inlets:{a:[],old:[]}};
@@ -136,6 +136,10 @@ test('presets only narrow additions, retaining the catalog for placed nodes', as
   assert.equal(canAddTool(catalog.old,preset),false);
   assert.equal(canAddTool(undefined,preset),false);
   assert.equal(canAddTool(catalog.b,preset),true);
+  const copies = [{data:{kind:'b'}}, {data:{kind:'a'}}];
+  assert.equal(canCopySteps(copies,preset),false);
+  assert.equal(canCopySteps(copies.slice(0,1),preset),true);
+  assert.equal(canCopySteps(copies,null),true);
   assert.ok(catalog.a && !catalog.a.hidden);
 });
 
