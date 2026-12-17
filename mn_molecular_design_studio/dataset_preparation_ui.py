@@ -7,13 +7,13 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio import datasets, molecule_imports
+from mn_molecular_design_studio import dataset_trim_ui, datasets, molecule_imports
 from mn_molecular_design_studio.coordinate_coverage import expected_sequence_coverage
 from mn_molecular_design_studio.dataset_health_ui import health_report, render_health
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.molecular_preparation import (
-    coordinate_chain_ranges, parse_residue_ranges, prepare_coordinate_subset,
+    coordinate_chain_ranges, prepare_coordinate_subset,
 )
 from mn_molecular_design_studio.navigation import open_datasets, request_dataset_import
 from mn_molecular_design_studio.preparation_history import extend_history, report_steps, sha256
@@ -132,6 +132,12 @@ def render_coordinate_preview(data, *, key, height=430, report=None, pick_residu
         st.caption("  ·  ".join(label for kind, label in legend.items() if kind in kinds))
 
 
+@st.cache_data(scope="session", max_entries=4, show_spinner=False)
+def _subset(data, name, chosen, remove_waters, remove_nonpolymer):
+    return prepare_coordinate_subset(data, name, chosen, remove_waters=remove_waters,
+                                     remove_nonpolymer=remove_nonpolymer)
+
+
 def _dismiss_preparation():
     st.session_state.pop("datasets-prepare-request", None)
 
@@ -181,37 +187,35 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
         ranges = coordinate_chain_ranges(data, path.name)
         keep = st.multiselect("Keep chains", list(ranges), default=list(ranges), key=key + "-chains",
                               format_func=lambda chain: chain if ranges[chain] is not None else f"{chain} · non-polymer only")
-        chosen = {}
-        for chain in keep:
-            bounds = ranges[chain]
-            if bounds and bounds[0] < bounds[1]:
-                bounds = tuple(st.slider(f"Chain {chain} residue range", min_value=bounds[0], max_value=bounds[1],
-                                         value=bounds, key=key + "-" + chain))
-            chosen[chain] = bounds
-        if any(bounds is not None for bounds in chosen.values()):
-            with st.expander("Keep separate residue ranges"):
-                for chain, bounds in chosen.items():
-                    if bounds is None:
-                        continue
-                    selection = st.text_input(f"Chain {chain} ranges", placeholder="12-30, 45-60",
-                                              help="Leave blank to use the range slider.",
-                                              key=f"{key}-{chain}-ranges")
-                    if selection.strip():
-                        segments = parse_residue_ranges(selection)
-                        minimum, maximum = ranges[chain]
-                        if any(not minimum <= start <= end <= maximum for start, end in segments):
-                            raise ValueError(f"Chain {chain} ranges must be within {minimum} to {maximum}.")
-                        chosen[chain] = segments
+        chosen, trim_actions = dataset_trim_ui.select_ranges(keep, ranges, key)
         remove_waters = st.checkbox("Remove waters", value=True, key=key + "-waters")
         remove_nonpolymer = st.checkbox("Remove ligands and other non-polymer residues", key=key + "-ligands")
         has_polymer = any(bounds is not None for bounds in chosen.values())
-        changed = prepare_coordinate_subset(data, path.name, chosen, remove_waters=remove_waters,
-                                            remove_nonpolymer=remove_nonpolymer) if has_polymer else b""
+        # Keep a stable, complete polymer for the camera and native sequence.
+        # Only the independently serialized subset can be saved or submitted.
+        preview_data, preview_report, annotations = b"", None, None
         coordinate_report = {"segments": []}
-        annotations = None
+        if has_polymer:
+            full = {chain: ranges[chain] for chain in keep}
+            preview_data = _subset(data, path.name, full, remove_waters, remove_nonpolymer)
+            if len(preview_data) <= MAX_INLINE_COORDINATE_BYTES:
+                annotations = _annotation_source(view, user, selected, parent_history) or (data, path.name)
+                source = health_report(preview_data, path.name, annotations, _coverage_ranges(full, ranges, parent_history))
+                preview_report, kept, excluded = dataset_trim_ui.trim_preview(source, chosen)
+                with trim_actions:
+                    pick_actions = st.container()
+                    dataset_trim_ui.trim_summary(key, kept, excluded, ranges)
+                has_polymer = bool(kept)
+                if not kept:
+                    st.warning("No polymer coordinates in this range. Include an observed residue to save or run.")
+            else:
+                st.caption("Full structure exceeds 50 MB. Showing the selected subset only.")
+        changed = _subset(data, path.name, chosen, remove_waters, remove_nonpolymer) if has_polymer else b""
         if has_polymer and len(changed) <= MAX_INLINE_COORDINATE_BYTES:
-            annotations = _annotation_source(view, user, selected, parent_history) or (data, path.name)
-            coordinate_report = health_report(changed, path.name, annotations, _coverage_ranges(chosen, ranges, parent_history))
+            annotations = annotations or _annotation_source(view, user, selected, parent_history) or (data, path.name)
+            scope = _coverage_ranges(chosen, ranges, parent_history)
+            coordinate_report = health_report(changed, path.name, annotations, scope)
+            coordinate_report["ranges"] = scope
             render_health(coordinate_report, preparing=True)
             _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key)
         st.caption("Save a separate copy with these chains, ranges and component choices. "
@@ -274,11 +278,21 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                 tip, highlights = render_protein_tools(user, path, repair_input, history, key, projects,
                     preferred_projects, submit, viewer_key=viewer_key, coordinate_coverage=coordinate_report)
         with preview:
-            if has_polymer:
-                pick_residue = bool(viewer_key and tip)
-                st.caption(tip if pick_residue else "Selected chains and residue ranges")
-                render_coordinate_preview(changed, key=viewer_key if pick_residue else key + "-viewer", height=515,
-                    pick_residue=pick_residue, highlights=highlights, report=coordinate_report)
+            if preview_report or has_polymer:
+                if tip:
+                    trim_mode = st.toggle("Pick trim boundaries instead", key=key + "-trim-mode") if preview_report else False
+                    if not trim_mode:
+                        st.caption(tip)
+                    else:
+                        tip = None
+                if not tip and preview_report:
+                    viewer_key = f"{key}-trim-{sha256(preview_data)}"
+                    st.caption("Click the sequence or ribbon to set a boundary. Drag across letters to select a range.")
+                    with pick_actions:
+                        highlights = dataset_trim_ui.trim_actions(key, viewer_key, preview_report, ranges, chosen)
+                render_coordinate_preview(preview_data if preview_report else changed,
+                    key=viewer_key or key + "-viewer", height=510, pick_residue=bool(viewer_key),
+                    highlights=highlights, report=preview_report or coordinate_report)
             else:
                 st.info("Keep at least one polymer chain to preview and save a prepared variant.")
     except (*ERRORS, UnicodeError, StopIteration) as exc:

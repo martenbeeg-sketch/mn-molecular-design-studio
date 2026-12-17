@@ -39,6 +39,10 @@ def _gap_flanks(gap):
 
 
 def _available_gaps(path, chains, coordinate_coverage):
+    def retained(gap):
+        spans = coordinate_coverage.get("ranges", {}).get(gap["chain"])
+        return not spans or any(start <= gap["author_start"] and gap["author_end"] <= end for start, end in spans)
+
     hints = {(row["chain"], row["first"], row["last"]): row["sequence"]
              for row in coordinate_coverage.get("segments", [])
              if row["kind"] == "unobserved" and row.get("sequence")}
@@ -46,7 +50,7 @@ def _available_gaps(path, chains, coordinate_coverage):
             {**gap, "suggestion": hints.get((gap["chain"], str(gap["author_start"]), str(gap["author_end"])),
                                              gap["suggestion"])}
             for gap in _gaps(str(path)) if gap["numbering_gap_length"] <= MAX_MODELED_GAP
-            and all(label in chains.get(chain, {}) for chain, label in _gap_flanks(gap))}
+            and retained(gap) and all(label in chains.get(chain, {}) for chain, label in _gap_flanks(gap))}
 
 
 def _gap_options(by_gap, key):

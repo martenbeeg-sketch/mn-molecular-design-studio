@@ -61,3 +61,68 @@ def test_molstar_keeps_ligands_separate_from_modified_protein(monkeypatch):
     assert "\nTER   \nHETATM" in captured["structure"].pdb
     assert b"TER" not in data
     assert len(captured["preparation_marks"]) == 3
+
+
+def test_pick_is_exact_and_rejects_stale_coordinates():
+    from mn_molecular_design_studio.dataset_trim_ui import read_selection
+
+    site = {"chainId": "X", "residueNumber": 247, "insertionCode": "A", "residueName": "PRO"}
+    sites = {("X", 247, "A"): "PRO"}
+    assert read_selection({"residuePick": site}, sites) == (("X", 247, "A"),) * 2
+    for field, value in (("chainId", "Y"), ("insertionCode", ""), ("residueName", "T3")):
+        changed = {**site, field: value}
+        assert read_selection({"residuePick": changed}, sites) is None
+        assert read_selection({"residuePick": site, "rangeEnd": changed}, sites) is None
+
+
+def test_trim_counts_only_actual_residues_and_keeps_source_intact():
+    from mn_molecular_design_studio.dataset_trim_ui import trim_preview
+
+    sites = {("X", n, ""): "ALA" for n in range(202, 461) if not 252 <= n <= 263}
+    report = {"sites": sites, "marks": {("X", 251, ""): "gap"}}
+    preview, kept, omitted = trim_preview(report, {"X": (247, 460)})
+    assert kept == 202 and omitted["X"] == list(range(202, 247))
+    assert preview["marks"]["X", 246, ""] == "excluded"
+    assert preview["marks"]["X", 251, ""] == "gap"
+    assert report["marks"] == {("X", 251, ""): "gap"}
+    assert trim_preview(report, {"X": (252, 263)})[1] == 0
+
+
+def test_selection_does_not_trim_until_confirmed_and_can_be_reset():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.dataset_trim_ui import select_ranges, trim_actions, trim_preview, trim_summary
+ranges = {"X": (202, 460)}
+chosen, actions = select_ranges(["X"], ranges, "test")
+source = {"sites": {("X", n, ""): "ALA" for n in range(202, 461)}, "marks": {}}
+report, kept, excluded = trim_preview(source, chosen)
+with actions:
+    trim_actions("test", "viewer", report, ranges, chosen)
+    trim_summary("test", kept, excluded, ranges)
+st.session_state["result"] = chosen
+""").run()
+
+    def site(n):
+        return {"chainId": "X", "residueNumber": n, "insertionCode": "", "residueName": "ALA"}
+
+    app.session_state["viewer"] = {"residuePick": site(247)}
+    app.run()
+    assert app.slider[0].value == (202, 460)
+    app.button(key="test-start").click().run()
+    assert app.slider[0].value == (247, 460)
+    assert not any(b.label == "Set start" for b in app.button)
+    app.session_state["viewer"] = {"residuePick": site(460), "rangeEnd": site(264)}
+    app.run()
+    app.button(key="test-keep").click().run()
+    assert app.slider[0].value == (264, 460)
+    app.button(key="test-X-reset").click().run()
+    assert app.slider[0].value == (202, 460)
+    app.session_state["viewer"] = {"residuePick": site(247), "rangeEnd": site(264)}
+    app.run()
+    app.button(key="test-exclude").click().run()
+    assert not app.exception and not app.slider
+    assert app.session_state["result"] == {"X": ((202, 246), (265, 460))}
+    app.button(key="test-X-full").click().run()
+    assert not app.exception and app.slider[0].value == (202, 460)
