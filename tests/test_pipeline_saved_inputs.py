@@ -139,7 +139,8 @@ st.session_state["params"] = render_node_form(
 )[0]
 """).run()
     assert not app.exception
-    assert not app.text_area and not app.get("file_uploader")
+    assert all(kind == "tile_prepare_library" and field.label == "Worker nodes" for field in app.text_area)
+    assert not app.get("file_uploader")
     return app
 
 
@@ -211,3 +212,34 @@ def test_sequence_popup_preserves_order_across_datasets_and_rechecks_access(data
     app.run()
     assert app.button(key="fixture-apply").disabled
     assert any("no longer available" in w.value for w in app.warning)
+
+
+def test_bioemu_chain_input_uses_dataset_members_including_all_chains(database, monkeypatch):
+    record = _protein("Two chains", "ACDE")
+    record["components"].append({"chain": "B", "type": "protein", "sequence": "GQ"})
+    database.import_records(A, [record], name="Demo")
+    app = _form(database, monkeypatch, "tile_bioemu2", {"workflow_parameters": {"mode": "predict-structure"}})
+    key = "fixture-bioemu2-sequences"
+    _open(app, key)
+    choice, = inputs.options(database, A, "project-1", "protein")
+    app.multiselect(key=key+"-records").select(choice)
+    _open(app, key)
+    _use(app, key)
+    assert app.session_state["params"]["workflow_parameters"]["protein_sequences"] == ["ACDE", "GQ"]
+
+
+def test_library_preparation_uses_only_dataset_compounds_and_keeps_source_identity(database, monkeypatch):
+    import csv
+
+    group = database.import_records(A, [_compound("Ethanol, sample", "0001")], name="Demo")
+    app = _form(database, monkeypatch, "tile_prepare_library", {"workflow_parameters": {}})
+    _open(app, "molecule-compounds")
+    app.checkbox(key="molecule-compounds-whole").check()
+    _open(app, "molecule-compounds")
+    _use(app, "molecule-compounds")
+    assert app.session_state["snapshot"]
+    params = app.session_state["params"]["workflow_parameters"]
+    assert [params[k] for k in ("id_column", "name_column", "smiles_column")] == ["id", "name", "smiles"]
+    snapshot = database.compound_group_snapshot(A, group["group_id"], project_id="project-1")
+    with Path(inputs.library_table(snapshot["path"])).open() as table:
+        assert list(csv.DictReader(table)) == [{"id": "0001", "name": "Ethanol, sample", "smiles": "CCO"}]

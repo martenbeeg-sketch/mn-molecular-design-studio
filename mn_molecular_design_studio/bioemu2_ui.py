@@ -78,7 +78,7 @@ def _parse_sequences(text: str) -> list[str]:
     return sequences
 
 
-def render_pipeline_inputs(settings, *, connected, owner_id, key):
+def render_pipeline_inputs(settings, *, connected, owner_id, key, project_id=""):
     values = dict(settings)
     mode = settings.get("mode", "propagate")
     if connected:
@@ -117,10 +117,14 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
         else:
             for field in ("structure_paths", "source_run_dir", "candidates_jsonl", "lag_time_ns", "ligand_ccd_overrides"):
                 values.pop(field, None)
-            sequences = st.text_area("Protein chain sequences", value="\n".join(settings.get("protein_sequences") or []),
-                                     help="Use one sequence per line or paste FASTA records. The chains form one system.",
-                                     key=key + "-bioemu2-sequences")
-            values["protein_sequences"] = _parse_sequences(sequences)
+            from mn_molecular_design_studio.pipeline_saved_inputs import choose
+
+            records = choose("protein", "Protein chain sequences", key=key+"-bioemu2-sequences",
+                             project_id=project_id, multiple=True, help="The chains form one system.")
+            if records:
+                values["protein_sequences"] = [chain for row in records for chain in row["sequence"].split(":")]
+            elif values.get("protein_sequences"):
+                st.caption("Keeping the current protein chains.")
         has_structures = bool(connected or values.get("structure_paths")
                               or values.get("source_run_dir") and values.get("candidates_jsonl"))
         validate_mode_inputs(mode, has_structures=has_structures, protein_count=len(values.get("protein_sequences") or []))

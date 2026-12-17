@@ -290,3 +290,23 @@ def compound_choice(node, user, project_id, key):
     if current:
         st.caption("Keeping the current compound snapshot.")
     return ({node["id"]: {"compound_set_file": current}} if current else {}), None
+
+
+def library_table(snapshot):
+    """Adapt a verified, user-scoped compound snapshot to the library reader on Save step."""
+    import csv
+    import tempfile
+    from mn_molecular_design_studio.ligand_compounds import load_compound_set
+
+    source = Path(snapshot)
+    compounds = load_compound_set(source)["compounds"]
+    destination = source.with_suffix(".csv")
+    with tempfile.TemporaryDirectory(dir=source.parent) as folder:
+        temporary = Path(folder) / destination.name
+        with temporary.open("w", encoding="utf-8", newline="") as out:
+            writer = csv.writer(out)
+            writer.writerow(("id", "name", "smiles"))
+            for row in compounds:
+                writer.writerow((row["compound_id"], row["compound_name"], row["smiles"]))
+        temporary.replace(destination)
+    return str(destination)

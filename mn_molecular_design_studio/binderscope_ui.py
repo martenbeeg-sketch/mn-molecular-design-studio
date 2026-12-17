@@ -325,18 +325,30 @@ def render_setup(schema, *, user, project_selector, submit):
         _render_native_setup(schema, project_selector=project_selector, submit=submit)
 
 
-def render_native_settings(initial, *, key, target_connected=False):
+def render_native_settings(initial, *, key, target_connected=False, pipeline_project=None):
     """Render the saved campaign and reference controls in both editors."""
     directories = st.text_area("Native campaign folders · one absolute path per line",
                                value="\n".join(initial.get("native_run_dirs") or []), key=key + "-native-folders")
     values = {"native_run_dirs": [value.strip() for value in directories.splitlines() if value.strip()]}
-    if not target_connected:
+    if pipeline_project is not None:
+        from mn_molecular_design_studio.pipeline_saved_inputs import choose
+
+        for field, label in (("target_pdb", "Original input target PDB / mmCIF"), ("reference_cif", "Full-reference structure")):
+            if field == "target_pdb" and target_connected:
+                continue
+            files = choose("structure", label, project_id=pipeline_project, key=key+"-native-"+field)
+            values[field] = str(files[0].path) if files else initial.get(field)
+            if not files and values[field]:
+                st.caption(f"Keeping the saved {label.lower()}.")
+    elif not target_connected:
         target = st.text_input("Original input target PDB / mmCIF", value=initial.get("target_pdb") or "",
                                key=key + "-native-target")
         values["target_pdb"] = target.strip() or None
     for name, label in (("reference_cif", "Full-reference structure"), ("reference_chain", "Reference target chain"),
                         ("profile_path", "BinderScope profile JSON"), ("uniprot", "Target UniProt accession"),
                         ("reference_data_dir", "Offline BinderScope reference-data folder")):
+        if pipeline_project is not None and name == "reference_cif":
+            continue
         value = st.text_input(label, value=initial.get(name) or "", key=f"{key}-native-{name}")
         values[name] = value.strip() or None
     values["partner_chains"] = st.text_input("Reference partner chains (explicit comma-separated IDs, or none)",

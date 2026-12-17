@@ -982,7 +982,7 @@ def _render_rfantibody_mimosa_source(values, *, owner_id, project_id, key):
 
 
 def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id="", *, design_mode="", project_id="",
-                                   shared_parameters=(), preview_inputs=(), local_interface=()):
+                                   shared_parameters=(), preview_inputs=(), local_interface=(), render_input=None):
     from mn_molecular_design_studio import docking_settings_ui
     from mn_molecular_design_studio.pipeline_tile_workflows import (
         connected_parameter_names, ligand_mode_fields, parameter_descriptors,
@@ -1024,7 +1024,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         from mn_molecular_design_studio.library_preparation_ui import FINGERPRINT_OPTION_NAMES, render_fingerprint_options
         from mn_molecular_design_studio.runtime import app_home, reference_root
 
-        managed = {"create_centroids"} | FINGERPRINT_OPTION_NAMES
+        managed = {"create_centroids", "source_files"} | FINGERPRINT_OPTION_NAMES
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed]
         reference = reference_root()
         if reference.is_relative_to(app_home().resolve()):
@@ -1198,7 +1198,8 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
 
         with st.container(border=True):
             st.markdown("**Native campaign settings**")
-            shared.update(render_native_settings(values, key=key + "-binderscope", target_connected="target_pdb" in sources))
+            shared.update(render_native_settings(values, key=key + "-binderscope", target_connected="target_pdb" in sources,
+                                                 pipeline_project=project_id))
         target = connected_target if "target_pdb" in sources else {"target_pdb": shared.get("target_pdb")}
         _render_target_preview(target, key=key, highlights=False)
     elif tile.workflow == "design.rfpeptides":
@@ -1222,7 +1223,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         from mn_molecular_design_studio.bioemu2_ui import render_pipeline_inputs, render_sampling_settings
 
         values, ready = render_pipeline_inputs(settings, connected=bool(sources.keys() & {"candidates_jsonl", "structure_paths"}),
-                                               owner_id=owner_id, key=key)
+                                               owner_id=owner_id, key=key, project_id=project_id)
         shared.update(render_sampling_settings(values, mode=values["mode"], cuda=tile.workflow.endswith("_cuda"),
                                                key=key + "-bioemu2"))
         managed = {"mode", "structure_paths", "protein_sequences", "source_run_dir", "candidates_jsonl", "ligand_ccd_overrides"}
@@ -1610,12 +1611,6 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                                 value = str(save(owner_id, upload.name, upload.getvalue()))
                             elif value:
                                 st.caption(Path(value).name)
-                        elif preparing_library and name == "source_files":
-                            paths = st.text_area(
-                                "Source files *", value="\n".join(value or []), key=f"{key}-{name}",
-                                help="Enter one accessible CSV or SDF path per line.",
-                            )
-                            value = [line.strip() for line in paths.splitlines() if line.strip()]
                         else:
                             value = _render_workflow_parameter(parameter, value, key)
                     except (ValueError, OSError) as exc:
@@ -1637,8 +1632,15 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                                representation="cartoon+ball-and-stick" if complex_tasks else "cartoon")
     if preparing_library:
         paths = values.get("source_files", [])
+        selection = render_input() if render_input else {}
+        new_dataset = node["id"] in selection
+        if not new_dataset and paths:
+            st.caption("Keeping the current library source.")
+        if not new_dataset and not paths:
+            ready = False
         sdf_only = bool(paths) and all(Path(path).suffix.lower() == ".sdf" for path in paths)
-        options, options_ready = render_fingerprint_options(settings, key=key, sdf_only=sdf_only)
+        options, options_ready = render_fingerprint_options(settings, key=key, sdf_only=sdf_only,
+                                                             dataset=new_dataset)
         values.update(options)
         ready = ready and options_ready
     if creating_centroids:
@@ -1825,7 +1827,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             values["workflow_parameters"], ready = _render_tile_workflow_settings(
                 tile, values["workflow_parameters"], node, graph, key, owner_id,
                 design_mode=values.get("ligand_design_mode", ""), project_id=project_id,
-                shared_parameters=prediction_defaults, preview_inputs=preview_inputs,
+                shared_parameters=prediction_defaults, preview_inputs=preview_inputs, render_input=render_input,
                 local_interface=({"non_binding_residues" if name == "coldspots" else name for name in annotations}
                                  if interface_viewer else ()),
             )

@@ -719,7 +719,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         snapshot = None
         def render_input():
             nonlocal snapshot
-            if working["data"]["kind"] in {"compound_set_input", "cofold_input"}:
+            if working["data"]["kind"] in {"compound_set_input", "cofold_input", "tile_prepare_library"}:
                 contexts, snapshot = _compound_set_choice(working, database_user, project_id, key)
                 return contexts
             if working["data"]["kind"] == "md_source":
@@ -788,7 +788,11 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         if action == "apply":
             try:
                 if snapshot:
-                    values["compound_set_file"] = snapshot()
+                    if working["data"]["kind"] == "tile_prepare_library":
+                        from mn_molecular_design_studio.pipeline_saved_inputs import library_table
+                        values["workflow_parameters"]["source_files"] = [library_table(snapshot())]
+                    else:
+                        values["compound_set_file"] = snapshot()
                 updated = copy.deepcopy(graph)
                 node = next(n for n in updated["nodes"] if n["id"] == selected["id"])
                 node["data"].update(params=values, label=label)

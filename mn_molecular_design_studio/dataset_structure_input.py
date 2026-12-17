@@ -99,6 +99,10 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
 _pipeline_project = ContextVar("pipeline_dataset_project", default=None)
 
 
+def pipeline_project():
+    return _pipeline_project.get()
+
+
 def pipeline_dataset_picker(render):
     """Use the same popup in shared tile forms without changing standalone navigation."""
     @wraps(render)
@@ -118,6 +122,12 @@ def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=Fal
 
         files = choose("structure", label, key=key, project_id=_pipeline_project.get(), formats=formats,
                        multiple=multiple, help=help)
+        if multiple and not files and initial_paths:
+            if st.checkbox(f"Clear saved {label.lower()}", key=key+"-clear-saved"):
+                return []
+            files = [DatasetFile(path.name, path, "", "") for value in initial_paths
+                     if (path := readable_input_path(value)) is not None]
+            st.caption(f"Keeping {len(files)} saved structures.")
         return files if multiple else next(iter(files), None)
 
     from mn_molecular_design_studio.data_browser import ReadOnlyLibrary

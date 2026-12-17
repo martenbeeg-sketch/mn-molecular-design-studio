@@ -27,7 +27,7 @@ def _store_uploads(uploads, owner_id, formats=FORMATS):
     return paths
 
 
-def render_settings(settings, *, owner_id, key, connected=False, upload=True):
+def render_settings(settings, *, owner_id, key, connected=False, upload=True, pipeline=False):
     values = dict(settings)
     modes = list(MODE_LABELS)
     selected = values.get("mode", "fast_relax")
@@ -48,10 +48,12 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True):
     elif upload:
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
-        uploads = select_dataset_files("Saved molecular structures", formats=("pdb", "ent", "cif", "mmcif", "sdf"),
+        formats = ("pdb", "ent", "cif", "mmcif", "sdf")
+        uploads = select_dataset_files("Saved molecular structures", formats=(*formats, "mol2") if pipeline else formats,
                                        multiple=True, key=key + "-structures")
-        extra = st.file_uploader("Ligand MOL2 files", type=["mol2"], accept_multiple_files=True, key=key + "-mol2")
-        uploads.extend(extra or [])
+        if not pipeline:
+            extra = st.file_uploader("Ligand MOL2 files", type=["mol2"], accept_multiple_files=True, key=key + "-mol2")
+            uploads.extend(extra or [])
         if uploads:
             values["structure_paths"] = _store_uploads(uploads, owner_id)
             values.pop("source_run_dir", None)
@@ -74,7 +76,7 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True):
 def render_pipeline_inputs(settings, *, connected, owner_id, key):
     values = dict(settings)
     try:
-        values = render_settings(settings, connected=connected, owner_id=owner_id, key=key)
+        values = render_settings(settings, connected=connected, owner_id=owner_id, key=key, pipeline=True)
         validate_inputs(values, connected=connected)
     except (OSError, ValueError) as exc:
         st.info(str(exc))

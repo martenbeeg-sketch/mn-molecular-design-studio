@@ -477,6 +477,18 @@ def render_import_protein_link(*, project_id, key):
 def render_saved_protein_source(*, owner_id, project_id, key_prefix, formats=(),
                                 initial_molecule_id="", initial_structure_id=""):
     """Choose a registered input and materialize its verified coordinates."""
+    from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, pipeline_project
+
+    if pipeline_project() is not None:
+        from mn_molecular_design_studio.pipeline_saved_inputs import choose
+
+        files = choose("structure", "Saved protein structure", project_id=pipeline_project(), key=key_prefix+"-target",
+                       formats=formats or COORDINATE_FORMATS, initial_id=initial_structure_id)
+        if not files:
+            return TargetSource(owner_id=owner_id)
+        file = files[0]
+        return TargetSource(file.path, Path(file.name).stem, owner_id,
+                            molecule_id=file.molecule_id, structure_id=file.structure_id)
     render_import_protein_link(project_id=project_id, key=f"{key_prefix}-import-protein")
     query = st.text_input(
         "Search saved protein targets",

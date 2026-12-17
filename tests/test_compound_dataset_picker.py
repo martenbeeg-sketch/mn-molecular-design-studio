@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from mn_molecular_design_studio import ligand_compounds, molecular_database
+from mn_molecular_design_studio import ligand_compounds
 from mn_molecular_design_studio.auth import user_input_root
 from test_database_browser import database
 from test_molecular_database import A, B
@@ -51,7 +51,7 @@ def test_compound_choices_require_access_and_unmixed_members(database):
 
 def test_selecting_a_dataset_only_writes_a_snapshot_on_apply(database, monkeypatch):
     group = database.import_records(A, [_sample("First", "001", 0)], name="Input records")
-    monkeypatch.setattr(molecular_database, "MolecularDatabase", lambda: database)
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     app = AppTest.from_string(f"""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph_ui import _compound_set_choice
@@ -62,7 +62,12 @@ if st.button("Apply"):
 """).run()
     app.button[0].click().run()
     assert app.session_state["path"] == "previous.json"
-    app.selectbox[0].select(group["group_id"]).run()
+    from test_pipeline_saved_inputs import _open, _use
+    _open(app, "test-compounds")
+    assert app.selectbox(key="test-compounds-group").value == group["group_id"]
+    app.checkbox(key="test-compounds-whole").check()
+    _open(app, "test-compounds")
+    _use(app, "test-compounds")
     assert not app.exception
     assert not (user_input_root(A["id"]) / "database_selections").exists()
     app.button[0].click().run()
