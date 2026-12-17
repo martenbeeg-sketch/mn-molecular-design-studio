@@ -59,3 +59,38 @@ def test_monitor_distinguishes_skips_and_missing_steps_from_errors():
     assert step_reason(graph, execution, step) == "No compounds remained in the library."
     result = monitor_graph("campaign/demo", {"status": "failed"}, graph, execution)
     assert next(card for card in result["cards"] if card["id"] == "later")["status"] == "Not reached"
+
+
+def test_batch_details_keep_recorded_progress_and_last_assignment():
+    from mn_molecular_design_studio.pipeline_run_results import project_steps
+
+    batch = {"status": "failed", "batch_id": "job-b", "unit_count": 50, "completed_units": 15,
+             "candidate_count": 45, "attempts": [{"worker": "first"}, {
+                 "worker": "second", "allocation": {"gpu_device": "1", "cpu_cores": 4}, "error": "Stopped"}]}
+    execution = {"nodes": {"step": {"status": "failed", "batches": [batch]}}}
+    row, = project_steps("campaign/run", {}, {}, execution, step_id="step")["step"]["batches"]
+    assert row["input_count"] == 50 and row["completed_count"] == 15 and row["output_count"] == 45
+    assert row["attempt_count"] == 2 and row["workstation_id"] == "second" and row["detail"] == "Stopped"
+    assert row["cpu_cores"] == 4 and row["gpu_device"] == "1"
+
+
+def test_results_step_opens_summary_before_child_job_and_shows_allocation():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_run_results_ui import _select_step, render_pipeline_steps
+key = "pipeline-run-step-campaign/test"
+st.session_state["selection"] = {"row": 1}
+_select_step("selection", key, ["input", "score"])
+graph = {"nodes": [{"id": "input", "data": {"label": "Files"}}, {"id": "score"}],
+         "edges": [{"source": "input", "target": "score"}]}
+states = {"input": {"status": "completed", "output": {"structure_paths": ["/private/one.pdb", "/private/two.cif"]}},
+          "score": {"status": "completed", "candidate_count": 20, "job_code": "ABC",
+                    "native_execution": {"allocation_receipts": [{"cpu_cores": 4, "gpu_device": "1"}]}}}
+render_pipeline_steps("campaign/test", {}, graph, {"nodes": states}, [])
+""").run()
+    assert not app.exception
+    assert "Files · one.pdb · two.cif" in [item.value for item in app.text]
+    assert "Job ABC · 4 CPU cores · GPU 1" in [item.value for item in app.caption]
+    assert "2 structures · 20 outputs" in app.dataframe[0].value.Progress.tolist()

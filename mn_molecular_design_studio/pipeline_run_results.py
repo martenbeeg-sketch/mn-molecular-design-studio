@@ -91,10 +91,12 @@ def _batch_results(batches, parent_ref, run_dir, remote_node):
             batch.get("job_run_dir") or attempt.get("run_dir"), parent_ref, run_dir, remote_node,
         )
         trajectories = (batch.get("tile_run") or {}).get("trajectory_paths") or []
+        allocation = attempt.get("allocation") or {}
         rows.append({
             "number": index, "result_reference": reference if reference != parent_ref else None,
             "status": entry["status"], "output_count": len(trajectories) or batch.get("candidate_count"),
-            "input_count": batch.get("unit_count"),
+            "input_count": batch.get("unit_count"), "completed_count": batch.get("completed_units"),
+            "cpu_cores": allocation.get("cpu_cores"), "gpu_device": allocation.get("gpu_device"),
             "workstation_id": worker.get("node_id") or batch.get("worker") or attempt.get("worker"),
             "workstation_name": worker.get("node_name"),
             "attempt_count": len(attempts), "detail": batch.get("error") or attempt.get("error") or batch.get("wait_reason") or "",

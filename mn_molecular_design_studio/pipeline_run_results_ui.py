@@ -136,7 +136,8 @@ def _select_step(click_key, state_key, order):
     index = (st.session_state.get(click_key) or {}).get("row")
     if isinstance(index, int) and 0 <= index < len(order):
         st.session_state[state_key] = order[index]
-        st.session_state[state_key + "-open"] = order[index]
+        # Inspect in place first, even if a separate tool result exists.
+        st.session_state.pop(state_key + "-open", None)
 
 
 def open_step_job(reference, parent_ref, step_label):
@@ -152,12 +153,23 @@ def _open_batch(click_key, references, parent_ref, step_label):
         open_step_job(references[index], parent_ref, step_label)
 
 
+def _device(value):
+    if value is None or value == "":
+        return "—"
+    return "CPU only" if str(value) in {"none", "cpu"} else "GPU " + str(value)
+
+
 def _render_batches(batches, key, parent_ref, step_label, user_id):
+    counts = Counter(_status(row["status"]) for row in batches)
+    st.markdown("**Batches**")
+    st.caption(" · ".join(f"{n:,} {state.lower()}" for state, n in counts.items()))
     workstations = {node["id"]: node.get("name") or node["id"]
                     for node in st.session_state.get(f"cluster-nodes-snapshot:{user_id}", [])
                     if isinstance(node, dict) and node.get("id")}
     if len(batches) > 5:
         statuses = sorted({_status(row["status"]) for row in batches})
+        if set(st.session_state.get(key + "-status", [])) - set(statuses):
+            st.session_state[key + "-status"] = []
         selected = st.multiselect("Batch status", statuses, key=key + "-status", placeholder="All batches")
         if selected:
             batches = [row for row in batches if _status(row["status"]) in selected]
@@ -168,8 +180,10 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
         name = row["workstation_name"] or workstations.get(node) or node
         rows.append({
             "Batch": row["number"], "Results": "Open" if row["result_reference"] else "",
-            "Status": _status(row["status"]), "Outputs": row["output_count"], "Inputs": row["input_count"],
-            "Workstation": config.display_name(name) if name else "—",
+            "Status": _status(row["status"]), "Inputs": row["input_count"],
+            "Processed": row.get("completed_count"), "Outputs": row["output_count"],
+            "Workstation": config.display_name(name) if name else "—", "Device": _device(row.get("gpu_device")),
+            "CPU cores": row.get("cpu_cores"),
             "Attempts": row["attempt_count"], "Detail": row["detail"],
         })
     key += "-" + hashlib.sha256(repr(references).encode()).hexdigest()[:16]
@@ -180,6 +194,10 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
                  )})
     if not any(references):
         st.caption("No worker job is linked to the recorded batches.")
+    failures = [row for row in batches if row["status"] in _ISSUES and row["detail"]]
+    if failures:
+        first = failures[0]
+        st.error(f"Batch {first['number']} · {first['detail']}")
 
 
 def _render_saved_inputs(run_dir, execution, step_id, key):
@@ -272,7 +290,10 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     if not steps:
         st.info("No steps match these filters.")
         return
-    rows = [{"Step": step["label"], "Status": _status(step["status"]),
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+    cards = {card["id"]: card for card in monitor_graph(parent_ref, parent, graph, execution, linked)["cards"]}
+    rows = [{"Step": step["label"], "Status": cards[step["id"]]["status"],
+             "Progress": cards[step["id"]]["detail"],
              "Outputs": step["ensemble_count"] or step["candidate_count"],
              "Batches": " · ".join(f"{count} {status.replace('_', ' ')}"
                                    for status, count in step["worker_batch_statuses"].items())}
@@ -289,6 +310,11 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
                  )})
     with st.container(horizontal=True, vertical_alignment="center"):
         st.caption("Select a step to inspect its results and batches.")
+        final = [n["id"] for n in graph.get("nodes", []) if (n.get("data") or {}).get("kind") == "results"
+                 and n["id"] in ids]
+        if len(final) == 1 and run_dir is not None and not parent_ref.startswith("cluster:"):
+            st.button("View collected outputs", key=key + "-final", on_click=st.session_state.update,
+                      args=({key: final[0], key + "-" + final[0] + "-collected": True},))
         if len(inputs) == 1:
             st.button("View saved inputs", key=key + "-inputs", on_click=st.session_state.update, kwargs={key: inputs[0]})
         elif inputs:
@@ -311,17 +337,92 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     render_step_details(step, parent_ref, graph, execution, run_dir, user_id, key, inputs)
 
 
+def _job_assignments(state, parent_ref, run_dir, label, key):
+    """Show only recorded worker allocations, never reconstruct devices from settings."""
+    from mn_molecular_design_studio.pipeline_run_results import _job_reference
+
+    workers = state.get("worker_nodes") or []
+    if workers:
+        st.markdown("**Workers**")
+        for index, worker in enumerate(workers):
+            name = config.display_name(worker.get("name") or worker.get("node_id")) or "Worker"
+            counts = [name, _status(worker.get("status")), _device(worker.get("gpu_device"))]
+            if worker.get("scored_count") is not None:
+                counts.append(f"{worker['scored_count']:,} scored")
+            if worker.get("failed_count"):
+                counts.append(f"{worker['failed_count']:,} failed")
+            st.text(" · ".join(counts))
+            codes = worker.get("job_codes") or [worker.get("job_code")]
+            paths = worker.get("run_dirs") or [worker.get("run_dir")]
+            with st.container(horizontal=True):
+                for i, path in enumerate(paths[:10]):
+                    code = codes[i] if i < len(codes) else None
+                    node = worker.get("node_id")
+                    local = not node or node == config.identity()
+                    reference = (_job_reference(path, parent_ref, run_dir, node)
+                                 if local or parent_ref.startswith("cluster:") else None)
+                    if reference and st.button(f"Job {code or i + 1}", key=f"{key}-worker-{index}-{i}"):
+                        open_step_job(reference, parent_ref, label)
+                        st.rerun(scope="app")
+                    elif not reference and code:
+                        st.text(f"Job {code}")
+            if len(paths) > 10:
+                st.caption(f"Showing the first 10 of {len(paths):,} worker jobs.")
+    elif not state.get("batches"):
+        receipt = ((state.get("native_execution") or {}).get("allocation_receipts") or [{}])[-1]
+        parts = []
+        if state.get("job_code"):
+            parts.append(f"Job {state['job_code']}")
+        if receipt.get("cpu_cores"):
+            count = receipt["cpu_cores"]
+            parts.append(f"{count} CPU core" + ("" if count == 1 else "s"))
+        if receipt.get("gpu_device") is not None:
+            parts.append(_device(receipt["gpu_device"]))
+        if parts:
+            st.caption(" · ".join(parts))
+
+
+def _recorded_inputs(graph, execution, selected):
+    from pathlib import Path
+
+    names = {node["id"]: node.get("data", {}).get("label") for node in graph.get("nodes") or []}
+    states = execution.get("nodes") or {}
+    parents = [e["source"] for e in graph.get("edges") or [] if e.get("target") == selected and not e.get("loop_back")]
+    shown = False
+    for node in parents or [selected]:
+        output = (states.get(node) or {}).get("output") or {}
+        records = output.get("structure_paths") or output.get("sequence_set") or []
+        if records:
+            labels = [str(item.get("name") or "Sequence") if isinstance(item, dict) else Path(str(item)).name
+                      for item in records[:12]]
+            if len(records) > 12:
+                labels.append(f"+{len(records)-12:,} more")
+            st.text(" · ".join([names.get(node) or "Saved inputs", *labels]))
+            shown = True
+        elif node != selected and names.get(node):
+            st.text("From " + names[node])
+            if output.get("molecule_task"):
+                tasks = (((states.get(selected) or {}).get("execution_specification") or {}).get(
+                    "effective_parameters") or {}).get("tasks")
+                if isinstance(tasks, list) and tasks:
+                    st.caption(f"{len(tasks):,} recorded prediction inputs")
+    return shown
+
+
 def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, key, inputs):
-    from mn_molecular_design_studio.pipeline_monitor import step_reason
+    from mn_molecular_design_studio.pipeline_monitor import status_label, step_reason
 
     selected, label, direct = step["id"], step["label"], step["result_reference"]
     st.subheader(label)
-    caption = _status(step["status"])
+    state = (execution.get("nodes") or {}).get(selected) or {}
+    caption = status_label(step["status"])
     if ensemble_count := step["ensemble_count"]:
         caption += f" · {ensemble_count:,} {'ensemble' if ensemble_count == 1 else 'ensembles'}"
-    elif selected not in inputs and step["candidate_count"] is not None:
-        caption += f" · {step['candidate_count']:,} collected candidate outputs"
+    elif step["candidate_count"] or (state.get("output") or {}).get("candidates_jsonl"):
+        caption += f" · {step['candidate_count'] or 0:,} collected candidate outputs"
     st.caption(caption)
+    _job_assignments(state, parent_ref, run_dir, label, key + "-" + selected)
+    shown_inputs = _recorded_inputs(graph, execution, selected)
     if selection := step.get("refold_selection"):
         st.caption(f"{selection['selected_models']:,} of {selection['input_models']:,} models sent downstream.")
         if selection["unranked_inputs"]:
@@ -342,7 +443,8 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
         _render_candidate_preview(run_dir, execution, selected, key + "-" + selected)
     if selected in inputs:
         _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
-    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason):
+    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason
+              or shown_inputs or state.get("worker_nodes")):
         st.caption("This step has no separate tool result.")
     graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
     params = (graph_node.get("data") or {}).get("params")
