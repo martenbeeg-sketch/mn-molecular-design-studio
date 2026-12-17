@@ -119,3 +119,40 @@ def test_structure_sequence_selection_matches_editor_and_run_preview(monkeypatch
     assert molecular_task(entered, inputs, resolve_path=str)["target_protein_sequences"] == "QRST"
     assert target_sequence_source(entered, inputs) == "sequences entered in this step"
     assert target_sequence_source(entered, {"target", "sequences"}) == "connected sequence collection"
+
+
+def test_batching_uses_actual_artifacts_and_copied_node_editor_follows_parent():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import candidate_execution as ce, candidate_pipeline
+
+    draft, source = add_block(blank_program(), "cofold_input")
+    draft, predictor = add_block(draft, "boltz2", source=source)
+    draft, producer = add_block(draft, "esm_if1", source=predictor)
+    draft, evaluation = add_block(draft, "ipsae", source=producer)
+    draft, _ = add_block(draft, "results", source=evaluation)
+    draft["candidate_execution"] = {"mode": "sharded", "batch_size": 5}
+    nodes = {node["id"]: node["data"] for node in draft["nodes"]}
+    nodes[producer]["execution"] = {"mode": "sharded", "batch_size": 50}
+    nodes[evaluation]["execution"] = {"mode": "sharded", "batch_size": 7, "cpu_cores": 11, "inherit_batch": True}
+    plan = {row["node"]: row for row in candidate_pipeline.execution_plan(draft, dict.fromkeys(nodes, 103))}
+    assert plan[predictor]["execution"] == "ordinary native workflow"
+    assert plan[evaluation]["batch_count"] == 3
+    assert ce.node_policy(draft, nodes[evaluation])["cpu_cores"] == 11
+    app = AppTest.from_string("""
+import copy
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_step_execution
+graph = st.session_state["graph"]
+for node in graph["nodes"]:
+    if node["data"]["kind"] in {"boltz2", "ipsae"}:
+        _render_step_execution(copy.deepcopy(node), graph, node["id"])
+""")
+    app.session_state["graph"] = clean_graph(draft)
+    app.run()
+    assert not app.exception
+    assert any("native collection" in c.value for c in app.caption)
+    assert any("Inherited from" in c.value and "50 inputs" in c.value for c in app.caption)
+    nodes[producer]["execution"] = {"mode": "native"}
+    assert ce.node_policy(draft, nodes[evaluation])["mode"] == "native"
+    nodes[evaluation]["execution"].pop("inherit_batch")
+    assert ce.node_policy(draft, nodes[evaluation])["batch_size"] == 7

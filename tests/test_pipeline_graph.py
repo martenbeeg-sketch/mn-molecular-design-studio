@@ -1811,6 +1811,15 @@ _show_pipeline_resources("test", "owner", None, submit)
         "10,000 candidates per scheduler batch · Step override",
         "50 candidates per scheduler batch · Step override",
     }
+    app.button(key=f"test-run-scheduler-batch-{evaluation}").click().run()
+    app.number_input(key=f"{evaluate_key}-10000").set_value(7).run()
+    assert app.number_input(key=f"{batch_key}-{evaluation}-scheduler-size").value == 7
+    app.button(key=f"{batch_key}-{evaluation}-inherit").click().run()
+    assert app.number_input(key=f"{evaluate_key}-10000").value == 10_000
+    app.number_input(key=f"{batch_key}-{first}-scheduler-size").set_value(63).run()
+    app.button(key=batch_key + "-resources-apply").click().run()
+    assert not app.exception
+    assert any("63 candidates per scheduler batch · Inherited from" in item.value for item in app.caption)
 
 
 def test_run_setup_reads_native_batch_sizes_from_registered_tool_settings():

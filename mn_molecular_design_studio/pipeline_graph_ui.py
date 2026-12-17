@@ -1146,14 +1146,13 @@ def _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key):
 
     def update_scheduler_size(node_id, widget_key, policy):
         size = st.session_state[widget_key]
-        if size is None:
-            policy['mode'] = 'native'
-            for field in ('one_batch_per_workstation', 'workstation_pool', 'workstation_batches',
-                          'max_runtime_seconds', 'deadline_at'):
-                policy.pop(field, None)
-        else:
-            policy.update(mode='sharded', batch_size=size)
+        candidate_execution.apply_batch(policy, 'native' if size is None else 'sharded',
+                                        policy['batch_size'] if size is None else size)
         st.session_state[edits_key][node_id] = candidate_execution.policy(policy)
+
+    def follow_batch(node_id, widget_key, policy):
+        st.session_state.pop(widget_key, None)
+        st.session_state[edits_key][node_id] = {**policy, "inherit_batch": True}
 
     edits = st.session_state.setdefault(edits_key, {})
     for node in graph['nodes']:
@@ -1185,14 +1184,20 @@ def _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key):
         current = policy["batch_size"] if policy["mode"] == "sharded" else None
         items = unit.capitalize() + "s"
         widget_key = f"{resource_key}-{node_id}-scheduler-size"
-        if data.get('execution') is None and current is not None:
+        if not candidate_execution.batch_override(data) and current is not None:
             widget_key += f"-inherited-{current}"
         st.number_input(f"{data['label']} · {items} per scheduler batch", value=current,
                         min_value=1, max_value=10_000, step=1, placeholder="Tool default", key=widget_key,
                         on_change=update_scheduler_size, args=(node_id, widget_key, policy),
                         help="Enter a size to split this step into scheduler jobs. Clear it to select native batching for this step.")
-        if parent := candidate_execution.evaluation_batch_source(graph, data):
+        if candidate_execution.batch_override(data):
+            st.button("Use inherited batching", key=f"{resource_key}-{node_id}-inherit",
+                      help=f"Use the parent or pipeline batch size for {data['label']}. Keep the step’s resource settings.",
+                      on_click=follow_batch, args=(node_id, widget_key, policy))
+        elif parent := candidate_execution.evaluation_batch_source(graph, data):
             st.caption(f"Inherited from {parent['label']}")
+        else:
+            st.caption("Uses pipeline defaults")
     if not editable:
         st.caption("The connected steps use their tool defaults.")
 
@@ -1224,7 +1229,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         has_md_analysis = False
         for node in graph["nodes"]:
             data = node["data"]
-            if not data.get("enabled", True):
+            if not data.get("enabled", True) or data.get("retained_run_dir"):
                 continue
             kind = data["kind"]
             unit = candidate_execution.scheduler_batch_unit(kind, source_types[node["id"]])

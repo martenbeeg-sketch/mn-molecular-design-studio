@@ -396,12 +396,15 @@ def execution_plan(graph, candidate_counts=None):
     unknown. Preview counts never change saved scientific or scheduler settings.
     """
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES
-    from mn_molecular_design_studio.candidate_execution import node_policy, supports, dispatch_limits
+    from mn_molecular_design_studio.candidate_execution import (
+        batch_source_types, dispatch_limits, node_policy, scheduler_batch_unit, supports,
+    )
     from mn_molecular_design_studio.native_execution import prediction_contract, request_contract, prediction_engine
     from mn_molecular_design_studio.engine.workflow_engine.workflows.execution_planning import describe_native_invocation
     from mn_molecular_design_studio.batching import batch_plan
     from mn_molecular_design_studio.md_pipeline import source_selections
     counts, plan = candidate_counts or {}, []
+    source_types = batch_source_types(graph)
     sources = {node["id"]: node for node in graph["nodes"] if node["data"]["kind"] == "md_source"}
     md_inputs = {edge["target"]: sources[edge["source"]] for edge in graph.get("edges", []) if edge["source"] in sources}
     for node in graph["nodes"]:
@@ -424,7 +427,10 @@ def execution_plan(graph, candidate_counts=None):
                                  dispatch_limits=dispatch_limits(kind, settings),
                                  note="Each trajectory is analyzed independently with its matching topology."))
                 continue
-        sharded = settings["mode"] == "sharded" and supports(kind, {"candidates_jsonl": "plan"})
+        connected = source_types[node["id"]]
+        batchable = (scheduler_batch_unit(kind, connected) not in {None, "trajectory"} if connected
+                     else supports(kind, {"candidates_jsonl": "plan"}))
+        sharded = settings["mode"] == "sharded" and batchable
         count = counts.get(node["id"])
         if count is not None and (type(count) is not int or count < 0):
             raise ValueError("Preview candidate counts must be nonnegative integers.")

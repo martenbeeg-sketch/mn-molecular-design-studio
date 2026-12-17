@@ -436,16 +436,27 @@ def _render_step_execution(node, graph, key):
 
     batch_input = candidate_execution.batch_input_kind(kind)
     if batch_input and batch_input != "trajectory":
-        settings = candidate_execution.node_policy(graph, data)
+        # The form edits a copy. Resolve the saved step by id to follow its actual incoming wires.
+        current = next((item["data"] for item in graph.get("nodes", ()) if item["id"] == node["id"]), data)
+        sources = candidate_execution.batch_source_types(graph).get(node["id"], set())
+        if not candidate_execution.scheduler_batch_unit(kind, sources):
+            if sources:
+                st.caption("The tool processes this input as a native collection.")
+            else:
+                st.caption("Scheduler batching depends on the connected input.")
+            return updates, True
+        settings = candidate_execution.node_policy(graph, current)
+        parent = candidate_execution.evaluation_batch_source(graph, current)
+        source = "Step override" if candidate_execution.batch_override(current) else "Pipeline settings"
+        if parent:
+            source = f"Inherited from {parent['label']}"
         if settings["mode"] == "sharded":
-            parent = candidate_execution.evaluation_batch_source(graph, data)
-            source = f"Inherited from {parent['label']}" if parent else "Pipeline settings"
             st.caption(f"{source} · {settings['batch_size']} inputs per scheduler batch · "
                        f"{settings['max_in_flight']} batches in flight.")
             if settings.get("one_batch_per_workstation"):
                 st.caption("Runs one batch at a time per workstation.")
         else:
-            st.caption("Pipeline settings · This step uses its native workflow. Enable scheduler batches in Pipeline settings.")
+            st.caption(f"{source} · Native workflow. Edit scheduler batches in Pipeline settings.")
         return updates, True
 
     eligible = (
@@ -566,6 +577,8 @@ def render_step_scheduling(node, graph, key, *, batching_controlled=False):
             ) else "all"
         policy = candidate_execution.policy(policy)
         if not batching_controlled or policy != inherited:
+            if batching_controlled and not candidate_execution.batch_override(data):
+                policy["inherit_batch"] = True
             updates["execution"] = policy
         st.caption("Native sample counts and model microbatches stay in the engine controls. These settings apply to Studio scheduling.")
     return updates, execution_ready

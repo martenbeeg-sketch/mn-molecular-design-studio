@@ -171,7 +171,7 @@ def step_batching(graph, data, source_types):
         return native, detail, ""
 
     settings = candidate_execution.node_policy(graph, {"kind": kind} if unit == "trajectory" else data)
-    scope = "Step override" if unit != "trajectory" and data.get("execution") else "Pipeline settings"
+    scope = "Step override" if unit != "trajectory" and candidate_execution.batch_override(data) else "Pipeline settings"
     if source := candidate_execution.evaluation_batch_source(graph, data):
         scope = f"Inherited from {source['label']}"
     if settings["mode"] == "sharded":

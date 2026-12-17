@@ -42,7 +42,9 @@ def policy(value=None):
                     retries=1, failure_policy='all', min_vram_gb=8., ram_gb=0.,
                     cpu_cores=4, stall_timeout_seconds=1800, incremental_cpu=False)
     optional = {'gpu_device', 'max_runtime_seconds', 'deadline_at', 'workstation_batches', 'workstation_pool',
-                'one_batch_per_workstation'}
+                'one_batch_per_workstation', 'inherit_batch'}
+    if 'inherit_batch' in value and type(value['inherit_batch']) is not bool:
+        raise ValueError('inherit_batch must be true or false.')
     if set(value) - defaults.keys() - optional:
         raise ValueError('Unsupported candidate execution settings: ' + ', '.join(sorted(set(value) - defaults.keys() - optional)))
     result = defaults | value
@@ -105,15 +107,32 @@ def policy(value=None):
     return result
 
 
+def batch_override(data):
+    override = data.get('execution')
+    return override is not None and not override.get('inherit_batch')
+
+
+def apply_batch(settings, mode, size):
+    settings.update(mode=mode, batch_size=size)
+    if mode == 'native':
+        for name in ('one_batch_per_workstation', 'workstation_pool', 'workstation_batches',
+                     'max_runtime_seconds', 'deadline_at'):
+            settings.pop(name, None)
+
+
 def node_policy(graph, data):
-    """Resolve shared settings, keeping the generator's fixed quotas out of downstream stages."""
-    if data.get('execution') is not None:
+    """Resolve batch inheritance independently of step-specific machine and resource settings."""
+    if batch_override(data):
         return policy(data['execution'])
     shared = graph.get('candidate_execution') or {}
-    settings = policy(shared)
+    settings = policy(data.get('execution') or shared)
+    settings.pop('inherit_batch', None)
     if upstream := evaluation_batch_source(graph, data):
-        settings.update(mode='sharded', batch_size=upstream['execution']['batch_size'])
-    if settings['mode'] == 'native' and 'cpu_cores' not in shared:
+        batch = policy(upstream['execution'])
+    else:
+        batch = policy(shared)
+    apply_batch(settings, batch['mode'], batch['batch_size'])
+    if settings['mode'] == 'native' and 'cpu_cores' not in shared and not data.get('execution'):
         from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
         from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
 
@@ -206,7 +225,7 @@ def evaluation_batch_source(graph, data):
 
     def eligible(settings):
         workflow = NODE_CATALOG[settings['kind']].get('workflow') or ''
-        return (not settings.get('execution') and settings.get('enabled', True)
+        return (not batch_override(settings) and settings.get('enabled', True) and not settings.get('retained_run_dir')
                 and workflow.startswith('analysis.') and batch_input_kind(settings['kind']) == 'candidate')
 
     if not eligible(data):
@@ -230,7 +249,7 @@ def evaluation_batch_source(graph, data):
             break
         if not parent.get('enabled', True) or parent.get('retained_run_dir'):
             break
-        if (parent.get('execution') or {}).get('mode') == 'sharded' and scheduler_batch_unit(parent['kind'], source_types[node_id]):
+        if batch_override(parent) and scheduler_batch_unit(parent['kind'], source_types[node_id]):
             return parent
     return None
 
