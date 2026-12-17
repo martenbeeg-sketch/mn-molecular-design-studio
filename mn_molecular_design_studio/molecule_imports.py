@@ -9,6 +9,7 @@ import json
 import math
 import re
 import zipfile
+import zlib
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -112,16 +113,20 @@ def check_compound_import_size(count: int) -> None:
                          "Use Library preparation for larger files.")
 
 
-def parse_smiles(text: str) -> list[dict]:
+def parse_smiles(text: str, *, source_name="SMILES") -> list[dict]:
     rows = []
-    for line in str(text).splitlines():
+    for line_number, line in enumerate(str(text).splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         check_compound_import_size(len(rows) + 1)
         values = line.strip().split(maxsplit=1)
-        rows.append({"name": values[1] if len(values) > 1 else f"Compound {len(rows)+1}",
-                     "components": [canonical_component({"type": "small_molecule", "chain": "L", "smiles": values[0]})],
-                     "metadata": {}})
+        identifier = values[1] if len(values) > 1 else ""
+        try:
+            component = canonical_component({"type": "small_molecule", "chain": "L", "smiles": values[0]})
+        except ValueError as exc:
+            raise ValueError(f"{source_name} · line {line_number}: {exc}") from exc
+        rows.append({"name": identifier or f"Compound {len(rows)+1}", "components": [component], "metadata": {},
+                     "import_source": {"source_name": source_name, "source_id": identifier, "source_line": line_number}})
     if not rows:
         raise ValueError("Enter at least one SMILES string.")
     return rows
@@ -829,18 +834,21 @@ def archive_sources(data: bytes, *, issues=None, filename="ZIP"):
                     history = json.loads(archive_file.read(manifests[0]))
                     validate_history(history, sha256(content))
                     history = {**history, "imported_from_bundle": True}
-            except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+            except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, zlib.error) as exc:
                 _reject(issues, filename, entry.filename, ValueError(f"Could not read archive member. {exc}"))
                 continue
             yield entry.filename, content, history
 
 
-def parse_archive(data: bytes, *, include_ligands=True, model_numbers=None) -> list[dict]:
-    from mn_molecular_design_studio.dataset_imports import structure_records
+def parse_archive(data: bytes, *, include_ligands=True, model_numbers=None, filename="ZIP") -> list[dict]:
+    from mn_molecular_design_studio.dataset_imports import record_source, structure_records
 
-    return [record for name, content, history in archive_sources(data)
-            for record in structure_records(content, name, history=history, include_ligands=include_ligands,
-                                             model_number=(model_numbers or {}).get(name))]
+    records = []
+    for name, content, history in archive_sources(data, filename=filename):
+        rows = structure_records(content, name, history=history, include_ligands=include_ligands,
+                                 model_number=(model_numbers or {}).get(name))
+        records.extend(record_source(rows, filename, member=name))
+    return records
 
 
 def fetch_identifier(identifier: str, source: str, *, structure_format="cif") -> tuple[str, bytes]:

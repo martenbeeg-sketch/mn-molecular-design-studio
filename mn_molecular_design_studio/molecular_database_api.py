@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from mn_molecular_design_studio import molecule_imports as imports, dataset_imports
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
@@ -37,8 +37,8 @@ class ImportRequest(BaseModel):
     sheet_name: str = ""
     review_small_molecules: bool = False
     include_ligands: bool = True
-    model_number: int | None = Field(default=None, ge=1, description="One-based model position in the file")
-    archive_model_numbers: dict[str, int] = Field(default_factory=dict, description="ZIP member path to one-based model position")
+    model_number: StrictInt | None = Field(default=None, ge=1, description="One-based model position in the file")
+    archive_model_numbers: dict[str, StrictInt] = Field(default_factory=dict, description="ZIP member path to one-based model position")
     records: list[dict] = Field(default_factory=list)
     identifier_source: str = "PDB"
     reusable_dataset: bool = False
@@ -223,9 +223,11 @@ def install(app, current_user):
                 filename = descriptor["name"]
             audit = None
             if payload.method in {"fasta", "sequences"}:
-                records = imports.parse_sequences(payload.text or data.decode("utf-8-sig"), kind=payload.sequence_type)
+                records = imports.parse_sequences(payload.text or data.decode("utf-8-sig"), kind=payload.sequence_type,
+                                                  source_name="Pasted sequences" if payload.text else filename)
             elif payload.method == "smiles":
-                records = imports.parse_smiles(payload.text or data.decode("utf-8-sig"))
+                records = imports.parse_smiles(payload.text or data.decode("utf-8-sig"),
+                                               source_name="Pasted SMILES" if payload.text else filename)
             elif payload.method == "table":
                 if payload.review_small_molecules:
                     mapped = payload.chain_columns
@@ -247,10 +249,10 @@ def install(app, current_user):
                                                            model_number=payload.model_number)
             elif payload.method == "zip":
                 records = imports.parse_archive(data, include_ligands=payload.include_ligands,
-                                                model_numbers=payload.archive_model_numbers)
+                                                model_numbers=payload.archive_model_numbers, filename=filename)
             elif payload.method == "identifier":
                 filename, content = imports.fetch_identifier(payload.text, payload.identifier_source)
-                records = imports.parse_sequences(content.decode()) if payload.identifier_source == "UniProt" else (
+                records = imports.parse_sequences(content.decode(), source_name=filename) if payload.identifier_source == "UniProt" else (
                     dataset_imports.structure_records(content, filename, include_ligands=payload.include_ligands,
                                                      model_number=payload.model_number))
             elif payload.method == "records":

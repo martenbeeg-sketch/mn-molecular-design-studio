@@ -163,7 +163,8 @@ def _review_structure_chains(records, key, *, dataset_mode, ready=True):
             if len(sources) > 1:
                 selected = st.selectbox("Structure to preview", list(sources),
                                         format_func=lambda index: str(index + 1) + " · " + (
-                                            sources[index].get("archive_member") or sources[index]["name"]), key=key + "-record")
+                                            records[index].get("import_source", {}).get("archive_member")
+                                            or sources[index]["name"]), key=key + "-record")
             else:
                 selected = next(iter(sources))
                 st.caption(sources[selected]["name"])
@@ -721,13 +722,15 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
             method, issues=issues, recover_preparation=dataset_mode and user.get("role") == "admin",
         )
         if issues:
-            st.warning(f"{len(issues):,} could not be imported. {len(records):,} valid entries remain available.")
+            problems = "1 import issue" if len(issues) == 1 else f"{len(issues):,} import issues"
+            valid = "1 valid entry" if len(records) == 1 else f"{len(records):,} valid entries"
+            st.warning(f"{problems} · {valid}")
             st.dataframe(issues, hide_index=True, width="stretch")
             review_confirmed = False
             if records:
                 token = hashlib.sha256(json.dumps([issues, [(r.get("import_source"), r["components"]) for r in records]],
                                                   sort_keys=True).encode()).hexdigest()
-                review_confirmed = st.checkbox(f"Skip the listed issues and import only the {len(records):,} valid entries",
+                review_confirmed = st.checkbox(f"Skip the listed issues and import only {valid}",
                                               key=f"molecular-import-skip-{import_instance}-{token}")
         if method in {"Protein files", "Structure files", "PDB accession", "PDB coordinates", "Fetch by identifier"}:
             records, prepare_index, coordinate_preview = _review_structure_chains(records,

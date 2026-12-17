@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import zlib
 from pathlib import Path
 
 from mn_molecular_design_studio import molecule_imports as imports
@@ -14,8 +15,11 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
     """Model numbers are one-based file positions. Keep unmodified coordinates byte-for-byte."""
     name = Path(filename).name
     if name.lower().endswith(".gz"):
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
-            data = handle.read(imports.MAX_BYTES + 1)
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
+                data = handle.read(imports.MAX_BYTES + 1)
+        except (OSError, EOFError, zlib.error) as exc:
+            raise ValueError(f"Could not decompress {name}. Check the gzip file and try again.") from exc
         name = name[:-3]
     if len(data) > imports.MAX_BYTES:
         raise ValueError("The structure exceeds 100 MB.")
@@ -24,7 +28,9 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
             return imports.parse_sdf(data, name, issues=issues)
         if Path(name).suffix.lower() != ".mol2":
             raise ValueError("Choose a PDB, mmCIF, SDF, MOL or MOL2 structure.")
-        return imports.parse_structure(data, name)
+        record, = imports.parse_structure(data, name)
+        record["import_source"] = {"source_name": filename, "source_sha256": sha256(data)}
+        return [record]
     try:
         structure, document = imports.read_coordinate_file(data, name)
     except Exception as exc:
@@ -38,7 +44,7 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
         if len(models) > 1:
             raise ValueError(f"{name} has {len(models)} models. Choose a model number (1–{len(models)}).")
         model_number = 1
-    if not 1 <= model_number <= len(models):
+    if type(model_number) is not int or not 1 <= model_number <= len(models):
         raise ValueError(f"Model {model_number} is not available in {name}.")
     model = models[model_number - 1]
     record, = imports._coordinate_record(data, name, model, document)
@@ -55,6 +61,17 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
     record["import_source"] = {"source_name": filename, "source_sha256": sha256(data),
                                "source_model_number": model_number, "source_model_id": model.serial_num}
     return [record]
+
+
+def record_source(rows, filename, *, member=None):
+    """Keep the original archive and path in provenance, independent of file identity."""
+    for row in rows:
+        source = row.setdefault("import_source", {})
+        source["source_name"] = filename
+        if member:
+            source["archive_member"] = member
+    return rows
+
 
 def review_uploads(uploads, *, include_ligands, protein, choose_model, issues):
     """Review independent files and ZIP members without committing a partial batch."""
@@ -73,14 +90,7 @@ def review_uploads(uploads, *, include_ligands, protein, choose_model, issues):
                     if protein and any(not any(c["type"] == "protein" for c in row["components"]) for row in parsed):
                         raise ValueError("No protein chain. Use Import structures for other molecule types.")
                     issues.extend({**problem, "Source": label} for problem in failures)
-                    for row in parsed:
-                        source = row.setdefault("import_source", {})
-                        source["source_name"] = filename
-                        if archive:
-                            source["archive_member"] = name
-                            for file in row["files"]:
-                                file.update(archive_member=name, source_archive=filename)
-                    records.extend(parsed)
+                    records.extend(record_source(parsed, filename, member=name if archive else None))
                 except (ValueError, RuntimeError, OSError, EOFError) as exc:
                     imports._reject(issues, label, "File", exc)
         except (ValueError, OSError, EOFError) as exc:

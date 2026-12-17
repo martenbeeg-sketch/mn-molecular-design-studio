@@ -188,3 +188,15 @@ def test_append_and_cancel_show_duplicates_and_clear_staged_content(database, mo
     assert database.groups(USER)[0]["molecule_count"] == 1
     app.button(key="datasets-import-sequence").click().run()
     assert app.selectbox(key="molecular-import-group").value == ""
+
+
+def test_zip_and_file_are_two_sources_of_one_version(database):
+    from mn_molecular_design_studio import datasets
+
+    data = _pdb_acd_with_generic_ligand().encode()
+    records = dataset_imports.review_uploads([("archive.zip", _zip(**{"folder/input.pdb": data})), ("input.pdb", data)],
+        include_ligands=True, protein=False, choose_model=None, issues=[])
+    saved = database.import_records(USER, records, name="Same file", origin=datasets.input_origin(USER))
+    item, = datasets.DatasetView(database, saved["group_id"]).list_molecules(USER)["items"]
+    assert len(item["structures"]) == 1
+    assert {s["source_name"] for s in item["sources"]} == {"archive.zip", "input.pdb"}
