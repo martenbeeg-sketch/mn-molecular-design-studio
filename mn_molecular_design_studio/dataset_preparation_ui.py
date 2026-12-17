@@ -9,7 +9,7 @@ import streamlit as st
 
 from mn_molecular_design_studio import dataset_trim_ui, datasets, molecule_imports
 from mn_molecular_design_studio.coordinate_coverage import expected_sequence_coverage
-from mn_molecular_design_studio.dataset_health_ui import health_report, render_health
+from mn_molecular_design_studio.dataset_health_ui import compare_health, health_report, render_health
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.molecular_preparation import (
@@ -41,7 +41,8 @@ def _annotation_source(view, user, selected, history):
     for (structure_id,) in rows:
         try:
             original = view.structure_file(user, structure_id)
-            return original.read_bytes(), original.name
+            if original.stat().st_size <= MAX_INLINE_COORDINATE_BYTES:
+                return original.read_bytes(), original.name
         except ERRORS:
             continue
     return None
@@ -70,7 +71,12 @@ def _render_expected_sequence_check(data, filename, components, chosen, metadata
                                     key=f"{key}-{chain}-expected-sequence")
             if sequence.strip():
                 expected[chain] = "".join(sequence.upper().split())
-        for result in expected_sequence_coverage(data, filename, expected):
+        try:
+            comparison = expected_sequence_coverage(data, filename, expected)
+        except ValueError as exc:
+            st.warning(str(exc))
+            return False
+        for result in comparison:
             missing = result["expected"] - result["mapped"]
             message = (f"Chain {result['chain']} · {result['mapped']}/{result['expected']} sequence positions mapped"
                        f" · {missing} without coordinates")
@@ -81,6 +87,7 @@ def _render_expected_sequence_check(data, filename, components, chosen, metadata
                 st.warning(message)
             else:
                 st.caption(message)
+    return True
 
 
 def _viewer_coordinates(data, report):
@@ -184,6 +191,7 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
         data = path.read_bytes()
         source_context = structures[selected].get("context") or {}
         parent_history = source_context.get("preparation_history") or {}
+        deposited = source_context.get("deposited_sites")
         ranges = coordinate_chain_ranges(data, path.name)
         keep = st.multiselect("Keep chains", list(ranges), default=list(ranges), key=key + "-chains",
                               format_func=lambda chain: chain if ranges[chain] is not None else f"{chain} · non-polymer only")
@@ -200,7 +208,8 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             preview_data = _subset(data, path.name, full, remove_waters, remove_nonpolymer)
             if len(preview_data) <= MAX_INLINE_COORDINATE_BYTES:
                 annotations = _annotation_source(view, user, selected, parent_history) or (data, path.name)
-                source = health_report(preview_data, path.name, annotations, _coverage_ranges(full, ranges, parent_history))
+                source = health_report(preview_data, path.name, annotations, _coverage_ranges(full, ranges, parent_history),
+                                       deposited)
                 preview_report, kept, excluded = dataset_trim_ui.trim_preview(source, chosen)
                 with trim_actions:
                     pick_actions = st.container()
@@ -211,25 +220,29 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             else:
                 st.caption("Full structure exceeds 50 MB. Showing the selected subset only.")
         changed = _subset(data, path.name, chosen, remove_waters, remove_nonpolymer) if has_polymer else b""
+        can_save = has_polymer
         if has_polymer and len(changed) <= MAX_INLINE_COORDINATE_BYTES:
             annotations = annotations or _annotation_source(view, user, selected, parent_history) or (data, path.name)
             scope = _coverage_ranges(chosen, ranges, parent_history)
-            coordinate_report = health_report(changed, path.name, annotations, scope)
+            coordinate_report = health_report(changed, path.name, annotations, scope, deposited)
             coordinate_report["ranges"] = scope
             render_health(coordinate_report, preparing=True)
-            _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key)
+            if preview_report:
+                compare_health(source, coordinate_report, "Compare before and after trimming")
+            can_save = _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key) is not False
         st.caption("Save a separate copy with these chains, ranges and component choices. "
                    "The source stays unchanged. No repair or modelling runs on save.")
-        save = st.button("Save prepared variant", disabled=not has_polymer, key=key + "-save")
-        run_tools = submit and has_polymer and any(
+        save = st.button("Save prepared variant", disabled=not can_save, key=key + "-save")
+        run_tools = submit and can_save and any(
             component["type"] == "protein" and component["chain"] in chosen for component in record["components"])
         if save or run_tools:
             changed_sha = sha256(changed)
             settings = {"ranges": chosen, "remove_waters": remove_waters, "remove_nonpolymer": remove_nonpolymer}
             if annotations:
                 settings["original_deposition_sha256"] = sha256(annotations[0])
-            history = extend_history(parent_history,
-                sha256(data), changed_sha, [{"label": "Trim structure", "details": settings}])
+            summary = dataset_trim_ui.range_summary(chosen)
+            history = extend_history(parent_history, sha256(data), changed_sha,
+                [{"label": "Trim structure", "summary": summary, "details": settings}])
         if save:
             from mn_molecular_design_studio.dataset_inventory import structure_accession
 
@@ -237,6 +250,8 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             prepared, = molecule_imports.parse_structure(changed, filename)
             prepared["files"][0].update(label="Prepared structure", derived_from_structure_id=selected,
                                         preparation=settings, preparation_history=history)
+            if deposited:
+                prepared["files"][0]["deposited_sites"] = [row for row in deposited if row[0] in chosen]
             if accession := structure_accession(source_context, record["metadata"]):
                 prepared["files"][0]["pdb_id"] = accession
             source_version = source_context.get("input_version")
@@ -244,7 +259,7 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                 prepared["files"][0]["input_version"] = {
                     "family": source_version["family"], "label": "Prepared variant · " + changed_sha[:8],
                     "order": 90, "source_sha256": sha256(data),
-                    "summary": "Prepared from the selected input version.",
+                    "summary": summary,
                 }
             writable = MolecularDatabase(view.root)
             writable.group(view.group_id, user, write=True)

@@ -168,6 +168,20 @@ def structure_title(name, label, context, accession):
     return structure_name(name, accession)
 
 
+def version_label(context, label):
+    """Use one label across the library, selection dialogs and connected inputs."""
+    if version := (context.get("input_version") or {}).get("label"):
+        return version
+    if imported := imported_preparation_name(context):
+        return imported
+    history = context.get("preparation_history") or {}
+    if context.get("derived_from_structure_id") and history:
+        summary = (history.get("steps") or [{}])[-1].get("summary")
+        if summary:
+            return f"Prepared · {summary} · {history['structure_sha256'][:8]}"
+    return label
+
+
 def structure_entries(database, groups, *, member_kinds=(), include_ligands=False):
     """Read coordinate-backed entries from authorized input collections in one query."""
     if not groups:
@@ -191,7 +205,7 @@ def structure_entries(database, groups, *, member_kinds=(), include_ligands=Fals
     for row in rows:
         context = json.loads(row["context"])
         accession = structure_accession(context, json.loads(row["metadata"]))
-        label = (context.get("input_version") or {}).get("label") or row["label"]
+        label = version_label(context, row["label"])
         entries.append({"group_id": row["group_id"], "molecule_id": row["molecule_id"], "structure_id": row["id"],
             "accession": accession, "name": structure_title(row["name"], label, context, accession), "version": label,
             "digest": context.get("portable_sha256") or context.get("content_sha256") or context.get("sha256") or row["id"]})

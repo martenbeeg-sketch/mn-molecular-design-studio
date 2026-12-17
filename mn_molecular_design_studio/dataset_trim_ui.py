@@ -32,6 +32,13 @@ def _span(start, end):
     return f"{start}–{end}" if start != end else str(start)
 
 
+def range_summary(chosen):
+    parts = [chain + " " + ", ".join(_span(*span) for span in intervals(bounds))
+             for chain, bounds in chosen.items() if bounds]
+    label = " · ".join(parts)
+    return label if len(label) <= 64 else f"{len(parts)} chains · {sum(len(intervals(b)) for b in chosen.values())} ranges"
+
+
 def _removed_labels(numbers):
     spans = []
     for number in sorted(set(numbers)):

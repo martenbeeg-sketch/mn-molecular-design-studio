@@ -56,7 +56,7 @@ def structure_records(data, filename, *, include_ligands=True, model_number=None
     subset = len(keep) != len(record["components"])
     if subset or len(models) > 1:
         selected = cropped_record(record, keep, model=model, model_number=model_number if len(models) > 1 else None,
-                                  select_components=subset)
+                                  select_components=subset, document=document)
         record = {**selected, "name": record["name"]}
     record["import_source"] = {"source_name": filename, "source_sha256": sha256(data),
                                "source_model_number": model_number, "source_model_id": model.serial_num}

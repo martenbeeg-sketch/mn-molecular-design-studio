@@ -12,10 +12,11 @@ from mn_molecular_design_studio.coordinate_coverage import model_coverage
 from mn_molecular_design_studio.molecule_imports import read_coordinate_file
 
 
-def inspect_structure(data, filename, *, annotation_source=None, ranges=None):
+def inspect_structure(data, filename, *, annotation_source=None, ranges=None, deposited=None):
     """Keep author IDs, including insertion codes. Never infer a sequence from a numbering jump."""
     structure, metadata = read_coordinate_file(data, filename)
-    coverage = model_coverage(structure, metadata, filename, annotation_source=annotation_source, ranges=ranges)
+    coverage = model_coverage(structure, metadata, filename, annotation_source=annotation_source, ranges=ranges,
+                              deposited=deposited)
     model = next(structure.get_models())
     findings = defaultdict(list)
     sites, marks, components = {}, {}, set()

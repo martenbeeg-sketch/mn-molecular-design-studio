@@ -56,7 +56,7 @@ def readable_input_path(value, formats=COORDINATE_FORMATS):
 
 def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search=""):
     from mn_molecular_design_studio.dataset_inventory import (
-        ACCESSION_SEARCH, INPUT_COORDINATES, PROJECT_REPRESENTATION, structure_accession, structure_title,
+        ACCESSION_SEARCH, INPUT_COORDINATES, PROJECT_REPRESENTATION, structure_accession, structure_title, version_label,
     )
 
     groups = {group["id"]: group for group in datasets.catalog(database, user, source="imported")
@@ -86,7 +86,7 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
         name = Path(context.get("source_filename") or (row["name"] + "." + row["format"])).name
         if Path(name).suffix.lower().lstrip(".") != row["format"]:
             name = Path(name).stem + "." + row["format"]
-        version = (context.get("input_version") or {}).get("label") or row["label"]
+        version = version_label(context, row["label"])
         title = structure_title(row["name"], version, context, structure_accession(context, json.loads(row["metadata"])))
         answer.append({"id": row["id"], "molecule_id": row["molecule_id"], "name": name,
                        "content_sha256": context.get("content_sha256"),

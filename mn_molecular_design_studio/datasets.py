@@ -357,8 +357,7 @@ class DatasetView:
                     continue
                 seen_coordinates.add(coordinate)
                 representation = {**dict(structure), "context": context}
-                if prepared_name := inventory.imported_preparation_name(context):
-                    representation["label"] = prepared_name
+                representation["label"] = inventory.version_label(context, representation["label"])
                 records[structure["molecule_id"]]["structures"].append(representation)
             for source in connection.execute("SELECT * FROM molecule_sources WHERE group_id=? "
                     "AND molecule_id IN (SELECT value FROM json_each(?))", (self.group_id, selected)):
@@ -393,6 +392,44 @@ class DatasetView:
                 raise PermissionError("This structure is outside the selected input view.")
         return self.database.structure_file(user, structure_id)
 
+
+    def preparation_versions(self, user, structure_ids):
+        """Traverse only explicit, checksum-linked parent/child versions in this input view."""
+        from mn_molecular_design_studio import dataset_inventory as inventory
+
+        if self.saved_results or not structure_ids:
+            return []
+        group = self.database.group(self.group_id, user)
+        project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        scope, params = self._structure_scope(project_inputs, input_only=True)
+        with self.database.connection() as connection:
+            if not connection.execute("""
+                    SELECT 1 FROM molecule_structures WHERE group_id=? AND
+                        json_extract(context,'$.derived_from_structure_id') IS NOT NULL LIMIT 1
+                    """, (self.group_id,)).fetchone():
+                return []
+            rows = connection.execute(f"""
+                WITH RECURSIVE visible AS (
+                    SELECT s.id, s.molecule_id, s.label, s.context, s.created_at,
+                        json_extract(s.context, '$.derived_from_structure_id') AS parent,
+                        json_extract(s.context, '$.preparation_history.source_sha256') AS source_sha,
+                        coalesce(json_extract(s.context,'$.portable_sha256'), json_extract(s.context,'$.content_sha256'),
+                                 json_extract(s.context,'$.sha256')) AS digest
+                    FROM molecule_structures s WHERE s.group_id=? {scope}
+                ), links AS (
+                    SELECT child.id, parent.id AS parent FROM visible child JOIN visible parent
+                        ON child.parent=parent.id AND child.source_sha=parent.digest
+                ), related(id) AS (
+                    SELECT id FROM visible WHERE id IN (SELECT value FROM json_each(?))
+                    UNION SELECT l.id FROM related r JOIN links l ON l.parent=r.id
+                    UNION SELECT l.parent FROM related r JOIN links l ON l.id=r.id
+                )
+                SELECT v.id, v.molecule_id, v.label, v.context FROM visible v JOIN related r ON v.id=r.id
+                WHERE EXISTS (SELECT 1 FROM links WHERE id=r.id OR parent=r.id)
+                ORDER BY v.created_at, v.id
+            """, (self.group_id, *params, json.dumps(structure_ids))).fetchall()
+        return [{"id": row["id"], "molecule_id": row["molecule_id"],
+                 "label": inventory.version_label(json.loads(row["context"]), row["label"])} for row in rows]
 
     def input_versions(self, user, family):
         """Read the exact versions explicitly linked inside this Dataset."""

@@ -101,12 +101,13 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
             item.update(filename=name+"."+row["format"], structure_id=row["structure_id"])
             metadata = item["metadata"]
             item["accession"] = inventory.structure_accession(context, metadata)
-            item["details"] = {"Version": (context.get("input_version") or {}).get("label") or row["label"],
+            version = inventory.version_label(context, row["label"])
+            item["details"] = {"Version": version,
                                "Format": row["format"].upper()}
-            item["structures"] = [{"id": row["structure_id"], "label": row["label"], "context": context}]
+            item["structures"] = [{"id": row["structure_id"], "label": version, "context": context, "format": row["format"]}]
             item["docking_box"] = metadata.get("docking_box")
             detail = " · ".join(filter(None, [inventory.structure_accession(context, metadata),
-                                               row["label"], row["format"].upper()]))
+                                               version, row["format"].upper()]))
         elif isinstance(kind, tuple):
             detail = inventory.MEMBER_LABELS.get(row["member_kind"], row["member_kind"])
         elif kind == "small_molecule":
@@ -262,7 +263,9 @@ def _preview(database, user, groups, record, key):
         from mn_molecular_design_studio.data_browser_ui import _render_structure
 
         view = datasets.DatasetView(database, group["id"], saved_results=group["source_kind"] == "results")
-        _render_structure(view, user, record, record["structure_id"], select_structure=False, preview_key=key+"-preview-")
+        st.caption("Version · " + record["details"]["Version"])
+        _render_structure(view, user, record, record["structure_id"], select_structure=False,
+                          preview_key=key+"-preview-", inspect_dataset=True)
     render_components({**record, "structures": record.get("structures", [])})
 
 

@@ -192,7 +192,8 @@ def _result_table_cell(field, value):
     return value
 
 
-def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True, preparation_first=False, preview_key=None):
+def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True,
+                      preparation_first=False, preview_key=None, inspect_dataset=False):
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -234,8 +235,15 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
 
         if path.stat().st_size > 50_000_000:
             st.caption("This structure is too large for the inline viewer. Download it for inspection.")
+            if inspect_dataset:
+                st.caption("Structure health unavailable for files over 50 MB.")
         elif render_overlay and render_overlay(chosen, path, viewer_height):
             pass
+        elif (inspect_dataset and path.suffix.lower() in {".pdb", ".ent", ".cif", ".mmcif"}
+              and any(c["type"] in {"protein", "dna", "rna"} for c in record["components"])):
+            from mn_molecular_design_studio.dataset_health_ui import saved_structure_health
+
+            saved_structure_health(database, user, structure, path, viewer_key)
         elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "best_prediction"}:
             from mn_molecular_design_studio.docking_results import pose_visualizations
             visualizations = pose_visualizations(path.read_text(errors="replace"), path.name,

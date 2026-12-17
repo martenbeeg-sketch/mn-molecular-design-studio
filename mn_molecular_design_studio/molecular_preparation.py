@@ -25,7 +25,7 @@ def coordinate_chain_ranges(data, filename):
     return ranges
 
 
-def cropped_record(record, chains, *, model=None, model_number=None, select_components=True):
+def cropped_record(record, chains, *, model=None, model_number=None, select_components=True, document=None):
     """Create an exact single-model import and check its saved component identities."""
     from Bio.PDB import PDBIO, MMCIFIO, Select
     from mn_molecular_design_studio import molecule_imports
@@ -44,7 +44,7 @@ def cropped_record(record, chains, *, model=None, model_number=None, select_comp
     data = source.get("content") or Path(source["path"]).read_bytes()
     filename = source.get("name") or source["path"]
     if model is None:
-        structure = molecule_imports.read_coordinate_structure(data, filename)
+        structure, document = molecule_imports.read_coordinate_file(data, filename)
         models = list(structure.get_models())
         if len(models) != 1:
             raise ValueError("Select one coordinate model before choosing chains.")
@@ -80,6 +80,14 @@ def cropped_record(record, chains, *, model=None, model_number=None, select_comp
     file.update({key: source[key] for key in ("pdb_id", "source_filename", "source_model_number", "source_sha256",
                                                "archive_member", "source_model_id") if key in source})
     file.setdefault("source_sha256", sha256(data))
+    # Bio.PDB exports coordinates without the original missing-residue table.
+    # Retain only evidence for the selected polymer chains and file model.
+    from mn_molecular_design_studio.coordinate_coverage import deposition_sites
+
+    annotations = source.get("deposited_sites") or deposition_sites(document or {}, filename, model.serial_num or 1)
+    retained = [row for row in annotations if row[0] in polymers]
+    if retained:
+        file["deposited_sites"] = retained
     steps = []
     if model_number is not None:
         file.update(source_model_number=model_number, source_model_id=model.serial_num)

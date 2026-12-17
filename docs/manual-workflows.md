@@ -55,6 +55,39 @@ entries will be skipped. **Choose destination** opens the last step. Name a
 new dataset or add to a writable dataset for uploaded, pasted or fetched
 data. Results always create a new selection. **Cancel** discards the draft.
 
+## Inspect and prepare a structure
+
+**Structure health** appears at import and when you open a saved structure.
+Open **Findings and suggested actions** for author residue numbers, evidence
+and the limits of each check. A readable file can still have incomplete
+coordinates. A numbering jump by itself does not establish a missing sequence.
+
+In **Prepare structure**, the Mol* ribbon and the sequence above it use the
+same author sites. Orange marks the observed edges of a deposited gap.
+The intervening residues have no 3D positions. Purple marks modified or
+nonstandard amino acids. Pink marks incomplete backbone or zero occupancy.
+Protein sticks are off. Other components such as bound ligands remain visible
+unless removed.
+
+- Click a letter or the ribbon, then choose **Set start** or **Set end**.
+  Drag across letters to **Keep selected range** or **Trim selection**.
+- Gray residues are excluded. Check the counts and author ranges, or choose
+  **Compare before and after trimming**. A finding outside the retained
+  range can disappear simply because of the cut. Reset the chain to undo the cut.
+- **Keep separate residue ranges** replaces the slider for that chain.
+  Author-number boundaries include all insertions at that number.
+- **Save prepared variant** records the subset and its history separately.
+  Use **Structure version** to return to a linked source or variant. A
+  change in composition can also create a separate entry in the same dataset.
+
+**Run preparation** is a separate job. The operation panel explains the
+requested changes before submission. PDBFixer attempts to add missing atoms
+to existing residues. Optional mapping can change modified residues and
+OpenMM can relax rebuilt positions. The repair setting leaves missing
+segments unbuilt. MODELLER operations have separate inputs and produce
+predicted coordinates. Review the saved output and its preparation history
+before using it elsewhere.
+
 ## Review a compound import
 
 1. Open **Datasets → Import**. Use **Upload files** for a table or **Paste

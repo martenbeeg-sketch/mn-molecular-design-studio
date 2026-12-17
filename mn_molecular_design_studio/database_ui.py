@@ -161,11 +161,7 @@ def _review_structure_chains(records, key):
 
             file = focused["files"][0]
             if len(file["content"]) <= MAX_PREVIEW_BYTES:
-                source = sources[selected]
-                subset = file is not source
-                annotations = (source["content"], source["name"]) if subset else None
-                scope = {chain: None for chain in keep} if subset else None
-                report = health_report(file["content"], file["name"], annotations, scope)
+                report = health_report(file["content"], file["name"], deposited=file.get("deposited_sites"))
                 render_health(report)
             else:
                 st.caption("Structure health unavailable for files over 50 MB.")

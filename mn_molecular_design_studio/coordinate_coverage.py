@@ -41,6 +41,13 @@ def _pdb_annotations(metadata, model_number):
             yield row["chain"], (row["ssseq"], row["insertion"] or ""), "unobserved", _residue_code(row["res_name"])
 
 
+def deposition_sites(metadata, filename, model_number):
+    """Sparse deposited sites that a chain/model export would otherwise lose."""
+    if Path(filename).suffix.lower() in {".cif", ".mmcif"}:
+        return _cif_annotations(metadata, model_number)
+    return _pdb_annotations(metadata, model_number)
+
+
 def _position(first, last, bounds):
     if bounds is None:
         return "undetermined"
@@ -79,7 +86,7 @@ def inspect_coordinate_coverage(data: bytes, filename: str, *, annotation_source
     return model_coverage(structure, metadata, filename, annotation_source=annotation_source, ranges=ranges)
 
 
-def model_coverage(structure, metadata, filename, *, annotation_source=None, ranges=None):
+def model_coverage(structure, metadata, filename, *, annotation_source=None, ranges=None, deposited=None):
     """Reuse an already parsed model for the more detailed Datasets inspection."""
     from mn_molecular_design_studio.molecule_imports import read_coordinate_file
 
@@ -87,7 +94,7 @@ def model_coverage(structure, metadata, filename, *, annotation_source=None, ran
     if model is None:
         raise ValueError("No coordinate models were found.")
     number = model.serial_num or 1
-    cif = Path(filename).suffix.lower() in {".cif", ".mmcif"}
+    source_name = filename
     observed, records = defaultdict(set), defaultdict(dict)
     for chain in model:
         chain_id = chain.id.strip() or "_"
@@ -105,10 +112,11 @@ def model_coverage(structure, metadata, filename, *, annotation_source=None, ran
         source_data, source_name = annotation_source
         source_structure, metadata = read_coordinate_file(source_data, source_name)
         annotation_number = next(source_structure.get_models()).serial_num or 1
-        cif = Path(source_name).suffix.lower() in {".cif", ".mmcif"}
-    annotations = _cif_annotations(metadata, annotation_number) if cif else _pdb_annotations(metadata, annotation_number)
+    cif = Path(source_name).suffix.lower() in {".cif", ".mmcif"}
+    annotations = deposited or deposition_sites(metadata, source_name, annotation_number)
     source = "mmCIF deposition" if cif else "PDB REMARK 465"
-    for chain, site, kind, code in annotations:
+    for chain, position, kind, code in annotations:
+        site = tuple(position)
         if ranges is not None:
             if chain not in ranges:
                 continue

@@ -656,7 +656,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     ]}
                     preferred = input_version or selected_structure or next(iter(representation_counts), "")
                     chosen_structure = _render_structure(
-                        view, user, structure_record, preferred, render_overlay=surface_overlay,
+                        view, user, structure_record, preferred, render_overlay=surface_overlay, inspect_dataset=True,
                         select_structure=not input_version and len(record["structures"]) > 1,
                     )
                     render_surface_results_links(links)
@@ -680,10 +680,6 @@ def render_datasets(user, projects, *, database=None, submit=None):
                                     st.caption("Source run · " + run_id)
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
-                    if can_prepare and selected_file.get("format") in COORDINATE_FORMATS:
-                        from mn_molecular_design_studio.dataset_health_ui import saved_structure_health
-
-                        saved_structure_health(view, user, selected_file)
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],
                                                 disabled=read_only or group["read_only"] or not managed_dataset):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],

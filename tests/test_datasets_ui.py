@@ -352,6 +352,7 @@ def test_pdb_import_opens_preparation_for_the_selected_chain(database, monkeypat
     assert not app.exception and not app.error
     assert any(slider.label == "Chain A residue range" for slider in app.slider)
     assert not any(slider.label == "Chain B residue range" for slider in app.slider)
+    assert any("Unobserved" in item.value and "4" in item.value for item in app.markdown)
     request = app.session_state["datasets-prepare-request"]
     record, = datasets.DatasetView(database, request["group_id"]).list_molecules(USER)["items"]
     structure, = record["structures"]
@@ -725,3 +726,44 @@ def test_saved_selections_keep_same_names_distinct_and_clear_old_search(database
     app.selectbox(key="saved-selection-group").select(other["id"]).run()
     assert app.text_input(key="saved-selection-query").value == ""
     assert len(app.dataframe[0].value) == 1 and not app.exception
+
+
+def test_structure_version_switch_preserves_exact_source_and_labels_in_pickers(database, monkeypatch):
+    from mn_molecular_design_studio import dataset_picker
+    from mn_molecular_design_studio.molecular_preparation import prepare_coordinate_subset
+    from mn_molecular_design_studio.preparation_history import extend_history, sha256
+    from test_molecular_database_policy import _pdb_acd
+
+    data = _pdb_acd().encode()
+    original, = molecule_imports.parse_structure(data, "target.pdb")
+    imported = database.import_records(USER, datasets.input_records([original]), name="Versioned inputs",
+                                       origin=datasets.input_origin(USER))
+    group_id = imported["group_id"]
+    view = datasets.DatasetView(database, group_id)
+    original, = view.list_molecules(USER)["items"]
+    source = original["structures"][0]["id"]
+    subset = prepare_coordinate_subset(data, "target.pdb", {"A": (2, 3)})
+    trimmed, = molecule_imports.parse_structure(subset, "trim.pdb")
+    history = extend_history(None, sha256(data), sha256(subset),
+                             [{"label": "Trim structure", "summary": "A 2–3", "details": {"ranges": {"A": [2, 3]}}}])
+    trimmed["files"][0].update(label="Prepared structure", derived_from_structure_id=source, preparation_history=history)
+    database.import_records(USER, datasets.input_records([trimmed]), group_id=group_id)
+    versions = {row["id"]: row for row in view.preparation_versions(USER, [source])}
+    assert len(versions) == 2
+    child, = set(versions) - {source}
+    label = versions[child]["label"]
+    assert label.startswith("Prepared · A 2–3")
+    assert datasets.DatasetView(database, group_id, structure_ids=[source]).preparation_versions(USER, [source]) == []
+    assert dataset_picker.options(database, USER, "", "structure")[child]["details"]["Version"] == label
+    assert label in next(item["label"] for item in options(database, USER) if item["id"] == child)
+    app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": group_id,
+                                                         "datasets-focus-molecule": original["id"]})
+    assert not app.exception
+    selector = next(item for item in app.selectbox if item.label == "Structure version")
+    assert selector.value == source
+    selector.set_value(child).run()
+    assert not app.exception and any(item.proto.id.endswith(child) for item in app.get("download_button"))
+    assert any("Compare with source" in item.label for item in app.expander)
+    next(item for item in app.selectbox if item.label == "Structure version").set_value(source).run()
+    assert not app.exception and any(item.proto.id.endswith(source) for item in app.get("download_button"))
+    assert view.structure_file(USER, source).read_bytes() == data

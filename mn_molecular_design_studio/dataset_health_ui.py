@@ -8,8 +8,8 @@ from mn_molecular_design_studio.structure_health import inspect_structure
 
 
 @st.cache_data(scope="session", max_entries=8, show_spinner=False)
-def health_report(data, filename, annotation_source=None, ranges=None):
-    return inspect_structure(data, filename, annotation_source=annotation_source, ranges=ranges)
+def health_report(data, filename, annotation_source=None, ranges=None, deposited=None):
+    return inspect_structure(data, filename, annotation_source=annotation_source, ranges=ranges, deposited=deposited)
 
 
 KINDS = {"unobserved": "Unobserved", "zero_occupancy": "Zero occupancy", "numbering_jump": "Numbering jump"}
@@ -33,7 +33,7 @@ def _locations(labels):
     return " · ".join(labels[:4]) + (f" · +{len(labels)-4} more" if len(labels) > 4 else "")
 
 
-def render_health(report, *, preparing=False):
+def render_health(report, *, preparing=False, saved=False):
     findings, segments = report["findings"], report["segments"]
     attention = bool(segments or set(findings) - {"components", "alternate"} or report["models"] > 1)
     status = "Review recommended" if attention else "No warnings in these checks"
@@ -48,7 +48,7 @@ def render_health(report, *, preparing=False):
         if labels := findings.get(key):
             color = "violet" if key == "modified" else "orange"
             st.write(f":{color}[**{CHECKS[key][0]}**]  {_locations(labels)}")
-    if attention and not preparing:
+    if attention and not preparing and not saved:
         st.caption("Use Prepare structure to inspect the sequence and 3D view together. Saving an import runs no repair.")
     with st.expander("Findings and suggested actions"):
         st.caption(f"Model {report['model_number']} · {len(report['sites']):,} polymer residues with records · "
@@ -82,24 +82,58 @@ def render_health(report, *, preparing=False):
                     st.text("  ·  ".join(labels))
 
 
-def saved_structure_health(view, user, structure):
-    from mn_molecular_design_studio.dataset_preparation_ui import _annotation_source, _coverage_ranges
+def _finding_labels(report):
+    for row in report["segments"]:
+        yield f"{KINDS[row['kind']]} · {row['chain']} · {_span(row)}"
+    for kind, labels in report["findings"].items():
+        if kind != "components":
+            for label in labels:
+                yield f"{CHECKS[kind][0]} · {label}"
+
+
+def compare_health(before, current, title):
+    previous, now = set(_finding_labels(before)), set(_finding_labels(current))
+    removed = len(before["sites"].keys() - current["sites"].keys())
+    added = len(current["sites"].keys() - before["sites"].keys())
+    if not removed and not added and previous == now and current["components"] == before["components"]:
+        return
+    with st.expander(title):
+        st.caption(f"Polymer sites · {len(before['sites'])} → {len(current['sites'])} · "
+                   f"{removed} removed · {added} added")
+        if current["components"] != before["components"]:
+            for name, report in (("Source", before), ("Now", current)):
+                st.caption(f"{name} · Other components · " + (", ".join(report["components"]) or "None"))
+        if previous or now:
+            st.caption("A finding can disappear because a site was trimmed or renumbered. "
+                       "Only the preparation history records which operations ran.")
+            rows = [{"Finding": item, "Compared with source": status} for status, items in (
+                ("Still flagged", now & previous), ("No longer listed", previous - now), ("New", now - previous))
+                    for item in sorted(items)]
+            st.dataframe(rows, hide_index=True, width="stretch")
+
+
+def saved_structure_health(view, user, structure, path, viewer_key):
+    from mn_molecular_design_studio.dataset_preparation_ui import (
+        _annotation_source, _coverage_ranges, render_coordinate_preview,
+    )
     from mn_molecular_design_studio.molecular_preparation import coordinate_chain_ranges
 
+    data = path.read_bytes()
     try:
-        path = view.structure_file(user, structure["id"])
-        if path.stat().st_size > MAX_PREVIEW_BYTES:
-            st.caption("Structure health unavailable for files over 50 MB.")
-            return
-        data = path.read_bytes()
-        history = (structure.get("context") or {}).get("preparation_history") or {}
+        context = structure.get("context") or {}
+        history = context.get("preparation_history") or {}
         annotations = _annotation_source(view, user, structure["id"], history)
         scope = None
         if history:
             bounds = coordinate_chain_ranges(data, path.name)
             scope = _coverage_ranges(bounds, bounds, history)
-        report = health_report(data, path.name, annotations, scope)
+        report = health_report(data, path.name, annotations, scope, context.get("deposited_sites"))
     except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration) as exc:
         st.warning(f"Structure inspection unavailable. {exc}")
+        render_coordinate_preview(data, key=viewer_key)
         return
-    render_health(report)
+    render_coordinate_preview(data, key=viewer_key, report=report)
+    render_health(report, saved=True)
+    if annotations:
+        compare_health(health_report(*annotations, deposited=context.get("deposited_sites")), report,
+                       "Compare with source coordinates")
