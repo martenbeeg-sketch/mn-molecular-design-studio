@@ -2531,13 +2531,10 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         return
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
     with launch_panel:
-        if screen_issues is not None:
-            if screen_issues:
-                with st.expander("Screening graph checklist"):
-                    for issue in screen_issues:
-                        st.write(issue)
-            else:
-                st.caption("Screening graph complete · includes next-round feedback")
+        if screen_issues:
+            with st.expander("Screening graph checklist"):
+                for issue in screen_issues:
+                    st.write(issue)
         if review.issues and graph["nodes"]:
             labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
             count = len(review.issues)
@@ -2552,8 +2549,6 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                     action.button("Show connections" if wire else "Configure step",
                                   key=f"{prefix}-issue-{index}", on_click=_locate_connections if wire else _open_node_editor,
                                   args=(prefix, issue.node_id))
-        elif project_id and review.ready:
-            st.caption(f"{len(review.steps)} steps configured")
         if last_job:
             reference = _job_details_reference(last_job)
             st.caption(f"Last submission · {last_job.get('job_code') or reference}")

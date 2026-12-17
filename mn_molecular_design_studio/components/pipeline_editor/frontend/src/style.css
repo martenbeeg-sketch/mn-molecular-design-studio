@@ -232,20 +232,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .palette-group:hover, button.palette-card-content:hover, button.palette-card-content:focus-visible,
 .palette-card-ports b { background: var(--studio-hover); }
 
-.pipeline-settings-panel { max-width: calc(100% - 24px); }
-.pipeline-settings-node {
-  --node-color: var(--studio-accent);
-  display: grid;
-  gap: 3px;
-  width: max-content;
-  max-width: 100%;
-  padding: 10px 12px;
-  text-align: left;
-  cursor: pointer;
-}
-.pipeline-settings-node .node-title { font-size: 13px; margin: 0 0 1px; }
-.pipeline-settings-node .node-summary { min-height: 0; }
-
 .connection-list { display: grid; gap: 7px; }
 .connection-list input, .connection-list button, .connection-link button, .connection-panel .all-steps {
   min-width: 0;
@@ -277,11 +263,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .toolbar-actions .port-count { margin-left: 4px; }
 .node-socket-row[data-missing="true"] { box-shadow: inset 3px 0 #dc850b; }
 
-/* The toolbar retains a settings button when the equivalent card would cover a node. */
-.flow-region { container-type: inline-size; }
-@container (max-width: 760px) {
-  .pipeline-settings-panel { display: none; }
-}
 @media (max-width: 760px) {
   .canvas-actions button[title^=Undo], .canvas-actions button[title^=Redo] { display: inline-flex; }
   .canvas-actions { gap: 5px; }
@@ -357,3 +338,50 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .recovery-dialog button { cursor:pointer; padding:8px 12px; margin:6px 6px 0 0; border-radius:7px; color:inherit; border:1px solid var(--studio-border); background:var(--studio-field); }
 .recovery-dialog button:first-of-type { background:var(--studio-accent); color:var(--studio-accent-ink); }
 @media (max-width:560px) { .editor-heading .toolbar-title { flex-wrap:wrap; } }
+
+/* Pipeline commands share a single row at desktop widths. */
+.builder-toolbar { position:relative; z-index:40; min-height:0; }
+.builder-toolbar .editor-heading { gap:12px; padding:10px 12px; border-bottom:0; }
+.builder-toolbar .editor-heading .toolbar-title { flex:1 1 245px; gap:7px; }
+.builder-toolbar .editor-heading .pipeline-name-input {
+  flex:1 1 auto; width:0; padding:7px 8px; text-overflow:ellipsis;
+  border-color:transparent; background:transparent;
+}
+.builder-toolbar .editor-heading .pipeline-name-input:is(:hover,:focus) {
+  border-color:var(--studio-border); background:var(--studio-field);
+}
+.builder-toolbar .toolbar-title .library-back, .builder-toolbar .primary-actions button {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:7px 10px;
+  min-height:34px; font-size:13px; font-weight:550; border-radius:var(--studio-radius);
+}
+.builder-toolbar .toolbar-title .library-back { padding-inline:5px 10px; border:0; color:var(--studio-muted); background:none; }
+.builder-toolbar .toolbar-title .library-back:hover { background:var(--studio-hover); }
+.builder-toolbar .editor-heading .toolbar-title .draft-chip { align-items:center; gap:3px; border:0; background:none; padding:0 4px; }
+.builder-toolbar .draft-chip svg { color:var(--studio-accent); }
+.builder-toolbar .primary-actions { gap:6px; justify-content:flex-end; }
+.history-buttons { display:flex; border-right:1px solid var(--studio-border); padding-right:7px; margin-right:4px; }
+.builder-toolbar .history-buttons button, .builder-toolbar .more-actions>button { border:0; padding-inline:8px; }
+.builder-toolbar .primary-actions .run-button { padding-inline:15px; }
+.builder-toolbar .add-step { color:var(--studio-accent); }
+.more-actions { position:relative; }
+.more-popup {
+  position:absolute; right:0; top:calc(100% + 6px); width:226px; max-width:90vw; max-height:610px;
+  background:var(--studio-surface); padding:6px; border:1px solid var(--studio-border);
+  border-radius:10px; box-shadow:0 6px 26px #102f231f; overflow-y:auto;
+}
+.more-popup section { padding-bottom:5px; margin-bottom:5px; border-bottom:1px solid var(--studio-border); }
+.more-popup strong { display:block; font-size:11px; color:var(--studio-muted); padding:5px 9px; }
+.builder-toolbar .more-popup button { display:flex; width:100%; min-height:29px; justify-content:space-between; border:0; padding:5px 9px; font-weight:400; }
+.more-popup kbd { color:var(--studio-muted); font:inherit; font-size:11px; }
+@media (max-width:940px) {
+  .builder-toolbar .toolbar-title .library-back span, .builder-toolbar .settings-title { display:none; }
+  .builder-toolbar .editor-heading .toolbar-title { flex-basis:190px; }
+}
+@media (max-width:670px) {
+  .builder-toolbar .editor-heading { gap:6px; padding:7px; }
+  .builder-toolbar .editor-heading .toolbar-title { flex-basis:100%; }
+  .builder-toolbar .editor-heading .primary-actions { flex-grow:1; justify-content:flex-end; gap:4px; }
+  .builder-toolbar .primary-actions button { padding:5px 7px; }
+  .builder-toolbar .history-buttons { margin-right:auto; padding:0; border:0; }
+  .builder-toolbar .more-popup { max-height:540px; }
+}

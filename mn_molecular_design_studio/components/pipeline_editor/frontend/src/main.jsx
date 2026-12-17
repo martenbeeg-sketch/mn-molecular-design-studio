@@ -1,11 +1,12 @@
 import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Panel, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
+import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
 import {acceptsTarget, connectionProblem, arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
+import {Icon, MoreActions} from './editorToolbar.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
 import {ToolPalette, artifactLabel, compatibleInlets, portsFor} from './toolPalette.jsx';
 import {CollapsedGroup, Frame, RoundOutline} from './workspaceBlocks.jsx';
@@ -159,21 +160,6 @@ function RecoveryDialog({draft, choose}) {
   </dialog>;
 }
 
-function PipelineSettingsNode({settings, onOpen}) {
-  const destination = 'Automatic placement';
-  const batching = settings.mode === 'sharded' ?
-    `${settings.batch_size.toLocaleString()} per batch · ${settings.one_batch_per_workstation ? 'one at a time per workstation' : `${settings.max_in_flight} in flight`}` :
-    'Tool-native execution';
-
-  return <Panel position="top-right" className="pipeline-settings-panel">
-    <button className="studio-node pipeline-settings-node nodrag nopan" type="button"
-      aria-label="Open pipeline settings" aria-haspopup="dialog" onClick={onOpen}>
-      <span className="node-title">Pipeline settings</span>
-      <span className="node-summary">{batching}</span>
-      <span className="node-summary">{destination} · {settings.cpu_cores} CPU {settings.cpu_cores === 1 ? 'core' : 'cores'} per job</span>
-    </button>
-  </Panel>;
-}
 const matrixEmpty={wires:{},handoffs:{}};
 
 function Editor({args}){
@@ -194,7 +180,7 @@ function Editor({args}){
   const [panel,setPanel]=useState('');
   const [pipelineName,setPipelineName]=useState(initial.name||'Untitled pipeline');
   const [notice,setNotice]=useState(''),[selection,setSelection]=useState(null),[branch,setBranch]=useState(null);
-  const [palette,setPalette]=useState(()=>window.innerWidth>=570||!initial.nodes.length),[focus,setFocus]=useState(false),[historyTick,setHistoryTick]=useState(0),[helpOpen,setHelpOpen]=useState(false),[showMap,setShowMap]=useState(false);
+  const [palette,setPalette]=useState(()=>!initial.nodes.length && window.innerWidth>=570),[focus,setFocus]=useState(false),[historyTick,setHistoryTick]=useState(0),[helpOpen,setHelpOpen]=useState(false),[showMap,setShowMap]=useState(false);
   const [fullscreen,setFullscreen]=useState(false),shellRef=useRef(null);
   const base=useRef(initial),viewport=useRef(initial.viewport||{x:0,y:0,zoom:1}),reset=useRef(args.reset_token),lastSent=useRef(null),pipelineNameRef=useRef(pipelineName);
   pipelineNameRef.current=pipelineName;
@@ -341,7 +327,7 @@ function Editor({args}){
       fitPending.current = false;
     });
     return () => cancelAnimationFrame(id);
-  },[initialized,nodes,rf,args.reset_token,fitPadding]);
+  },[initialized,nodes,rf,args.reset_token,fitPadding,focus]);
   useEffect(()=>{
     // A saved desktop viewport can put the entire pipeline off a smaller screen.
     // Refit on a real window resize, never on a pan, drag or inspector toggle.
@@ -539,6 +525,7 @@ function Editor({args}){
         e.preventDefault();
         setSelection(null);
         setPanel('connections');
+        setPalette(false);
         setFocus(false);
         setBranch(null);
         setHelpOpen(false);
@@ -710,6 +697,18 @@ function Editor({args}){
     if(canvasOnly)setFocus(false);
     setPanel('connections');
   };
+  const showPanel=next=>{
+    setPanel(next);
+    setFocus(false);
+    setPalette(false);
+    setBranch(null);
+    setHelpOpen(false);
+  };
+  const showTools=()=>{
+    const close=palette&&!branch&&!canvasOnly;
+    showPanel('');
+    setPalette(!close);
+  };
   const saveLabel=args.shared_template?'Shared template':args.save_warning?'Unsaved changes':
     !args.autosave?'Unsaved pipeline':saveState || (args.draft_saved?'Saved':'Not saved yet');
   const decisionKinds=visibleDecisions(args.tool_preset);
@@ -720,10 +719,12 @@ function Editor({args}){
       back={()=>{setDecisions(false);fitPending.current=true;}}/>
   </ReactFlowProvider>;
   return <div ref={shellRef} className={`editor-shell ${focus?'focus-mode':''} ${fullscreen?'fullscreen-mode':''}`}>
-    <header className="editor-toolbar">
+    <header className="editor-toolbar builder-toolbar">
       <div className="editor-heading">
         <div className="toolbar-title">
-          <button className="library-back" onClick={()=>emit('library')}>← Pipeline library</button>
+          <button className="library-back" aria-label="Pipeline library" title="Back to pipeline library" onClick={()=>emit('library')}>
+            <Icon name="back"/><span>Pipelines</span>
+          </button>
           <input className="pipeline-name-input" aria-label={args.shared_template?'Template name':'Pipeline name'} value={pipelineName} readOnly={readOnly}
             onChange={event=>{
               if(!editingName.current)pushHistory();
@@ -732,25 +733,67 @@ function Editor({args}){
             }}
             onBlur={()=>{editingName.current=false;setPipelineName(name=>name.trim()||'Untitled pipeline');}} title={args.shared_template?'Template name':'Pipeline name'}/>
           <span role="status" className={'draft-chip'+(args.save_warning||saveState==='Save unconfirmed'?' save-warning':'')}>
-            {saveLabel}
+            {saveLabel==='Saved' && <Icon name="check"/>}{saveLabel}
           </span>
         </div>
         <div className="toolbar-actions primary-actions">
-          <button type="button" aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>
+          {!readOnly && <>
+            <div className="history-buttons">
+              <button aria-label="Undo canvas edit" title="Undo canvas edit (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}><Icon name="undo"/></button>
+              <button aria-label="Redo canvas edit" title="Redo canvas edit (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}><Icon name="redo"/></button>
+            </div>
+            <button className="add-step" aria-pressed={palette&&!canvasOnly&&!branch} onClick={showTools}>
+              <Icon name="plus"/>Add step
+            </button>
+          </>}
+          <button aria-pressed={panel==='connections'&&!canvasOnly} onClick={()=>{
+            showPanel(panel==='connections'&&!selection&&!canvasOnly?'':'connections');
+            setSelection(null);
+          }} title="Find steps and inspect connections (Ctrl+F)">
+            <Icon name="steps"/>Steps{missing.length>0&&<span className="port-count">{missing.length} open</span>}
+          </button>
+          {!args.shared_template && !readOnly && <>
+            <button aria-label="Pipeline settings" title="Pipeline settings · batching and resources"
+              onClick={()=>openCanvasDialog('resources')}><Icon name="settings"/><span className="settings-title">Settings</span></button>
+            {(args.save_warning || saveState==='Save unconfirmed') && <button onClick={()=>openCanvasDialog('save')}>Retry save</button>}
+          </>}
+          <MoreActions>
+            {!args.shared_template && <section>
+              <strong>Pipeline</strong>
+              <button onClick={()=>openCanvasDialog('save')}>Save <kbd>Ctrl S</kbd></button>
+              <button onClick={()=>openCanvasDialog('save_as')}>Save as…</button>
+              {args.can_edit_templates && <button disabled={!nodes.length} onClick={()=>openCanvasDialog('save_template')}>Save as shared template</button>}
+              <button onClick={()=>openCanvasDialog('versions')}>Versions</button>
+              <button onClick={()=>openCanvasDialog('runs')}>Runs</button>
+            </section>}
+            <section>
+              <strong>Canvas</strong>
+              {!readOnly && <>
+                <button onClick={layout} disabled={!nodes.length}>Arrange steps</button>
+                <button disabled={selectionMembers.length<2} onClick={groupSelection} title="Shift-select at least two steps">Group selected steps</button>
+              </>}
+              <button onClick={()=>rf.fitView({padding:fitPadding,maxZoom:1,duration:200})}>Fit to screen <kbd>F</kbd></button>
+              <button aria-pressed={showMap} onClick={()=>setShowMap(!showMap)}>{showMap?'Hide map':'Show map'}</button>
+              <button onClick={()=>{setFocus(!focus);fitPending.current=true;}}>{focus?'Exit focus':'Focus canvas'}</button>
+              <button onClick={toggleFullscreen}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
+            </section>
+            <section>
+              <strong>Advanced</strong>
+              {!args.shared_template && !readOnly && <button onClick={()=>openCanvasDialog('campaign')}>Campaign</button>}
+              {args.round_outline?.screen && <button onClick={()=>showPanel('round')}>Screening round</button>}
+              {!args.shared_template && showDecisions && <button disabled={!nodes.length || args.save_warning} onClick={()=>setDecisions(true)}>
+                Decisions{args.routing.flow.nodes.length ? ' · '+args.routing.flow.nodes.length : ''}
+              </button>}
+              <button aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>
+              <button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph</button>
+            </section>
+            <button onClick={()=>{showPanel('');setHelpOpen(true);setSelection(null);}}>Help and shortcuts</button>
+          </MoreActions>
           {args.shared_template ? <>
             <button className={readOnly?'run-button':undefined} disabled={!nodes.length} onClick={()=>openCanvasDialog('use_template')}>Use template</button>
             {!readOnly&&<button className="run-button" disabled={!nodes.length} onClick={()=>emit('save')}>Save template</button>}
-            </> : <>
-              {showDecisions && <button title="Review recorded step outcomes and reports"
-                disabled={!nodes.length || args.save_warning} onClick={()=>setDecisions(true)}>
-                Decisions{args.routing.flow.nodes.length ? ' · '+args.routing.flow.nodes.length : ''}
-              </button>}
-              <button onClick={()=>openCanvasDialog('versions')}>Versions</button>
-              <button onClick={()=>openCanvasDialog('runs')}>Runs</button>
-              <button disabled={readOnly} title="Save pipeline (Ctrl+S)" onClick={()=>openCanvasDialog('save')}>Save</button>
-              <button className="run-button" disabled={readOnly||!nodes.length} title={!nodes.length?'Add a step before running':'Review inputs and run the pipeline'}
-                onClick={()=>openCanvasDialog('run')}>Run</button>
-            </>}
+          </> : <button className="run-button" disabled={readOnly||!nodes.length} title={!nodes.length?'Add a step before running':'Review inputs and run the pipeline'}
+              onClick={()=>openCanvasDialog('run')}><Icon name="play"/>Run</button>}
         </div>
       </div>
       {startingPoint && <div className="template-starting-points">
@@ -766,30 +809,6 @@ function Editor({args}){
           </select>
         </label>}
       </div>}
-      <div className="toolbar-actions canvas-actions">
-        {!readOnly && <>
-        <button aria-label="Undo canvas edit" title="Undo canvas edit (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}>↶</button>
-        <button aria-label="Redo canvas edit" title="Redo canvas edit (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}>↷</button>
-        <span className="toolbar-divider"/>
-        <button onClick={layout} disabled={!nodes.length} title="Arrange steps from top to bottom">Arrange</button>
-        <button disabled={selectionMembers.length<2} onClick={groupSelection} title="Group selected steps">Group</button>
-        </>}
-        <button aria-pressed={panel==='connections'} onClick={()=>{setPanel(panel==='connections'?'':'connections');setHelpOpen(false);setFocus(false);}}
-          title="Inspect connections or find a step (Ctrl+F)">Connections{missing.length>0&&<span className="port-count">{missing.length} open</span>}</button>
-        {args.round_outline?.screen&&<button aria-pressed={panel==='round'}
-          onClick={()=>{setPanel(panel==='round'?'':'round');setHelpOpen(false);}}>Screening round</button>}
-        <button title="Toggle canvas overview" onClick={()=>setShowMap(!showMap)}>Map</button>
-        <span className="canvas-spacer"/>
-        <button onClick={()=>{setFocus(!focus);setTimeout(()=>rf.fitView({padding:fitPadding,duration:200}),80);}}>{focus?'Exit focus':'Focus canvas'}</button>
-        <button onClick={toggleFullscreen} title={fullscreen?'Exit fullscreen':'Enter fullscreen'}>{fullscreen?'Exit fullscreen':'⛶ Fullscreen'}</button>
-        {!args.shared_template && !readOnly && <>
-          <button title="Configure campaign objective and stopping limits" onClick={()=>openCanvasDialog('campaign')}>Campaign</button>
-          <button title="Configure GPU and batching defaults" onClick={()=>openCanvasDialog('resources')}>Pipeline settings</button>
-          <button onClick={()=>openCanvasDialog('save_as')}>Save as…</button>
-          {args.can_edit_templates && <button disabled={!nodes.length} onClick={()=>openCanvasDialog('save_template')}>Save as shared template</button>}
-        </>}
-        <button title="Canvas shortcuts and help" onClick={()=>{setHelpOpen(!helpOpen);setSelection(null);setPanel('');}}>?</button>
-      </div>
     </header>
     <div className="workspace">
       {!readOnly && palette && !canvasOnly && <ToolPalette key={JSON.stringify([branchData?.nodeId,args.tool_preset?.id,args.tool_preset?.level,args.tool_preset?.nodes,Object.values(catalog).map(s=>s.category)])}
@@ -803,7 +822,6 @@ function Editor({args}){
         }}/>}
       <main className="flow-region" onDragOver={readOnly?undefined:e=>{e.preventDefault();e.dataTransfer.dropEffect='move';}}
         onDrop={readOnly?undefined:e=>{e.preventDefault();const kind=e.dataTransfer.getData('application/studio-node');if(catalog[kind])addNode(kind,rf.screenToFlowPosition({x:e.clientX,y:e.clientY}));}}>
-        {!readOnly&&!palette&&!canvasOnly&&<button className="show-library" onClick={()=>setPalette(true)}>+ Tools</button>}
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
           edges={projection.edges.map(edge => ({...edge, data: {boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
           nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={!readOnly}
@@ -828,8 +846,6 @@ function Editor({args}){
           onMoveEnd={(_,v)=>{viewport.current=v;}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28}
           connectionLineType={ConnectionLineType.Step}
           defaultEdgeOptions={{type:'wire',style:{stroke:'#8ca99b',strokeWidth:2.2},interactionWidth:22}}>
-          {!args.shared_template && !readOnly && !canvasOnly && initial.candidate_execution &&
-            <PipelineSettingsNode settings={initial.candidate_execution} onOpen={()=>openCanvasDialog('resources')}/>}
           <Background gap={24} size={1.2} color="var(--studio-border)"/><Controls showInteractive={false} fitViewOptions={{padding:fitPadding,maxZoom:1}}/>{showMap&&<MiniMap style={{pointerEvents:'none'}} nodeColor={n=>catalog[n.data.kind]?.color||'#799687'} maskColor="color-mix(in srgb, var(--studio-surface) 72%, transparent)"/>}
         </ReactFlow>
         {!nodes.length&&<div className="canvas-empty"><h2>Your pipeline starts here</h2>
@@ -872,8 +888,8 @@ function Editor({args}){
         <div className="panel-heading"><span>Template canvas</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div>
         <p>Select a step to view its settings and connections. Pan by dragging the background and zoom by scrolling.</p>
       </aside>}
-      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Click a step to open its settings. Open Connections to inspect its inputs and outputs.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
-    </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph ↗</button></footer>
+      {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Click a step to open its settings. Open Steps to inspect its inputs and outputs.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
+    </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span>{focus&&<button onClick={()=>setFocus(false)}>Exit focus</button>}</footer>
     {recovery && <RecoveryDialog draft={recovery} choose={chooseRecovery}/>}
     {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
       apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}
