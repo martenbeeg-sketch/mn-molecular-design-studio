@@ -2484,7 +2484,7 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
     values, settings, submitted = render_molecule_editor(
         f"{family}-cofold-{model}", ("dna_sequences", "rna_sequences", "ligand_ccd_codes", "ligand_smiles") if is_jax else (),
         supports_examples=True, supports_affinity=bool(profile.get("supports_affinity")),
-        supports_templates=is_jax,
+        supports_templates=is_jax, project_id=project_id,
         modes=tuple(profile["modes"]), can_submit=bool(project_id),
         prediction_settings=family_prediction_settings(profile, msa_max_depth=msa_max_depth),
     )
@@ -2539,7 +2539,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
                 supports_modifications=True, supports_restraints=True, supports_msa_upload=True,
                 supports_affinity=bool(profile.get("supports_affinity")),
                 supports_affinity_control=bool(profile.get("supports_affinity")),
-                boltz_settings=task_count == 1, supports_templates=task_count > 1,
+                boltz_settings=task_count == 1, supports_templates=task_count > 1, project_id=project_id,
                 modes=tuple(profile["modes"]), can_submit=bool(project_id),
             )
             tasks.append(values)
@@ -2702,7 +2702,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
                 supports_restraints=bool(profile.get("supports_restraints")),
                 supports_msa_upload=bool(profile.get("supports_msa_upload")),
                 supports_templates=bool(profile.get("supports_templates") and profile["input_kind"] != "boltzgen"),
-                localfold=engine_id == "localfold",
+                localfold=engine_id == "localfold", project_id=project_id,
                 supports_examples=profile["input_kind"] != "boltzgen",
                 supports_affinity=bool(profile.get("supports_affinity")),
                 modes=tuple(profile["modes"]), can_submit=bool(project_id),

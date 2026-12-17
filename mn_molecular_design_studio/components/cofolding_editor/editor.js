@@ -124,7 +124,7 @@
       ["output_format",setting('Output Format','File format used for predicted structures.',select('settings.output_format',s.output_format,[['pdb','PDB'],['mmcif','mmCIF']]))],
       ["boltz_version",setting('Boltz Version','Model version installed in the selected Docker image.',select('settings.boltz_version',s.boltz_version,[['2.2.1','2.2.1']]))],
       ["method",setting('Method','Experimental method bias for the prediction (optional).',select('settings.method',s.method,['','md','x-ray diffraction','electron microscopy','solution nmr','solid-state nmr','neutron diffraction','theoretical model','afdb','boltz-1','other'].map(value=>[value,value||'None'])))],
-      ["templates",!cap.settings_only?setting('Templates','Upload template CIF or PDB files to guide the structure prediction.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates)):''],
+      ["templates",!cap.settings_only?templateControls():''],
       ["template_distance_threshold",!cap.settings_only?setting('Template Distance Threshold','Maximum deviation from a template in Å. A value enables template restraints with potentials; leave blank for an unforced template.',control('settings.template_distance_threshold',s.template_distance_threshold,'number','min="0.1" step="0.5"')):''],
       ["use_potentials",setting('Use Potentials','Apply inference time potentials to improve the physical quality of predicted poses.',toggle('use_potentials'),true)],
       ["use_msa",setting('Use Multiple Sequence Alignment',esc(config?.fields.find(field=>field.key==='use_msa')?.help||'Uses uploaded A3Ms first, then matching A3Ms in the shared reference files; remaining protein chains use the ColabFold server.'),toggle('use_msa'),true)],
@@ -212,7 +212,7 @@
       const depthControls=cap.pipeline_settings?primary.filter(field=>['max_msa_seqs','max_extra_msa_seqs'].includes(field.key)).map(compactField).join(''):msaControl;
       const bioemuSamples=isBioemu&&!cap.pipeline_settings?`<label class="localfold-control" data-setting="samples"><span>Samples</span><select aria-label="BioEmu2 samples" data-path="settings.samples">${[1,2,3,5,8,10,25,50,100].map(value=>`<option value="${value}" ${Number(s.samples||1)===value?'selected':''}>${value}</option>`).join('')}</select></label>`:'';
       const msaFiles=cap.msa&&globalMsa&&!cap.settings_only?setting('Custom A3M files','Upload an alignment and assign it to a protein chain. This skips MSA search for that chain.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):'';
-      const propagationUpload=isBioemu&&!cap.pipeline_settings?setting('Initial structure for propagation (optional)','Upload an mmCIF of this input to propagate it in equilibrium mode.',upload('bioemu_structure','an initial mmCIF','.cif,.mmcif',false)+(s.bioemu2_structure_text?`<div class="file-row"><span>${esc(state.bioemu_structure_name||'Initial mmCIF')}</span><button data-action="remove-bioemu-structure">×</button></div>`:'')):'';
+      const propagationUpload=isBioemu&&!cap.pipeline_settings?setting('Initial structure for propagation (optional)',cap.dataset_inputs?'Choose an initial mmCIF from Datasets above.':'Upload an mmCIF of this input to propagate it in equilibrium mode.',(cap.dataset_inputs?'':upload('bioemu_structure','an initial mmCIF','.cif,.mmcif',false))+(s.bioemu2_structure_text?`<div class="file-row"><span>${esc(state.bioemu_structure_name||'Initial mmCIF')}</span><button data-action="remove-bioemu-structure">×</button></div>`:'')):'';
       const advancedOptions=advanced.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!advanced.some(field=>field.key==='use_msa')?templates:'');
       const outputSamples=(cap.pipeline_settings||(!isAf2&&!isBioemu))?setting(esc(config.sample_label||'Output samples'),'Number of structures to generate for this model and seed.',control('settings.samples',s.samples,'number',`min="${min}" max="${max}"`)):'';
       const requiredOptions=config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('');
@@ -221,7 +221,9 @@
     const options=fields.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!fields.some(field=>field.key==='use_msa')?templates:'');
     return `${sampleControl(min,max,config.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>${config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('')}`;
   }
-  function templateControls(){return setting('Templates','Upload PDB or mmCIF structures. Protein chains are aligned by sequence; select a chain to restrict the template.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates));}
+  function templateControls(){
+    if(cap.dataset_inputs) return state.templates.length ? setting('Templates','Choose templates from Datasets above.',files('templates',state.templates)) : '';
+    return setting('Templates','Upload PDB or mmCIF structures. Protein chains are aligned by sequence; select a chain to restrict the template.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates));}
   function error(){
     if(cap.prediction){
       const s=state.settings,min=minimumSamples();
@@ -257,7 +259,7 @@
     if(state.settings.use_yaml&&cap.boltz)html+=`<div class="yaml-notice">YAML input is enabled. ${state.yaml_text?`Using ${esc(state.yaml_name||'uploaded Boltz YAML')}.`:'Upload your file under Optional settings.'}</div>`+(hasLigand()?compoundIdentity():'');
     else if(!cap.settings_only){
       if(cap.localfold)html+=`<div class="localfold-entity-header"><strong>Entities</strong><button class="outline" data-action="add" ${state.cards.length>=52?'disabled':''}>＋ Add entity</button></div>`;
-      html+=state.cards.map(molecule).join('')+`<div class="actions">${cap.localfold?'':`<button class="outline" data-action="add" ${state.cards.length>=16?'disabled':''}>＋ &nbsp;Add chain</button>`}<button class="outline" data-action="fasta">${icon('file')} Import FASTA</button><button class="clear" data-action="clear">Clear all</button><input class="hidden" type="file" data-file="fasta" accept=".fa,.fasta,.fna,.txt"></div>`;
+      html+=state.cards.map(molecule).join('')+`<div class="actions">${cap.localfold?'':`<button class="outline" data-action="add" ${state.cards.length>=16?'disabled':''}>＋ &nbsp;Add chain</button>`}${cap.dataset_inputs?'':`<button class="outline" data-action="fasta">${icon('file')} Import FASTA</button>`}<button class="clear" data-action="clear">Clear all</button><input class="hidden" type="file" data-file="fasta" accept=".fa,.fasta,.fna,.txt"></div>`;
       if(hasLigand())html+=compoundIdentity();
       if(cap.restraints)html+=(state.restraints.length?'<div class="caption">RESTRAINTS</div>':'')+state.restraints.map(restraint).join('')+`<div class="restraint-help"><button class="outline" data-action="add-restraint">＋ &nbsp;Add restraint</button><span>Restraints constrain how different chains are arranged in your complex, and can incorporate prior knowledge of structural contacts.</span></div>`;
       const ligands=catalog().filter(row=>['ccd','smiles'].includes(row.kind));

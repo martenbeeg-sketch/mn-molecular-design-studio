@@ -362,7 +362,7 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
         from mn_molecular_design_studio.database_selections import editor_model
         from mn_molecular_design_studio.cofolding_input import model_to_payload
         allowed = {"protein", *[kind for kind, field in (("dna", "dna_sequences"), ("rna", "rna_sequences"), ("small_molecule", "ligand_smiles")) if field in profile.get("molecule_inputs", ())]}
-        selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True)
+        selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True, project_id=project_id)
         if selected:
             st.session_state[prefix + "-molecules"] = selected
         records = st.session_state.get(prefix + "-molecules") or []
@@ -388,7 +388,7 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
     values, settings, submitted = render_molecule_editor(
         prefix + "-settings", tuple(field for field in profile.get("molecule_inputs", ()) if field not in {"ligand_smiles", "ligand_ccd_codes"}),
         prediction_settings=config, settings_only=kind != "Compound collection",
-        supports_templates=bool(profile.get("supports_templates")),
+        supports_templates=bool(profile.get("supports_templates")), project_id=project_id,
         modes=tuple(profile["modes"]), can_submit=bool(count and count <= batching.MAX_PREDICTION_ITEMS),
     )
     if not submitted:

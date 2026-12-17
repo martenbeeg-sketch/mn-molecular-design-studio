@@ -305,3 +305,33 @@ st.session_state["selected"] = choose_compounds(key="demo", project_id="project-
     assert app.session_state["selected"]["compound_count"] == 1
     app.button(key="demo-remove-compounds").click().run()
     assert app.session_state["selected"] is None
+
+
+def test_prediction_inputs_keep_settings_and_exact_template_on_chain_changes(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from test_molecular_database_policy import _pdb_acd
+
+    content = _pdb_acd()
+    database.import_records(A, datasets.input_records(molecule_imports.parse_structure(
+        content.encode(), "template.pdb")), name="Templates", origin=datasets.input_origin(A))
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.cofolding_input import render_molecule_editor, default_model
+st.session_state["_molecular_database_user"] = {A!r}
+initial = default_model()
+initial["settings"]["seed"] = 147
+st.session_state.setdefault("test-editor-model", initial)
+values, settings, submitted = render_molecule_editor("test", (), project_id="project-1", supports_templates=True)
+st.session_state["checked"] = values, settings["seed"], submitted
+""").run()
+    assert not app.exception
+    for key in ("test-templates", "test-library"):
+        _open(app, key)
+        _pick(app, key)
+        _use(app, key)
+    app.run()
+    values, seed, submitted = app.session_state["checked"]
+    assert seed == 147 and not submitted
+    assert values["structure_templates"] == [{"name": "template.pdb", "text": content}]
+    assert values["protein_sequences"] == "ACD"

@@ -238,13 +238,65 @@ def model_to_payload(model: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+def _dataset_inputs(initial, user, key, project_id, supported_inputs, *, templates, localfold):
+    from mn_molecular_design_studio.database_selections import editor_model, set_editor_model
+    from mn_molecular_design_studio.database_ui import render_molecule_picker
+    from mn_molecular_design_studio.dataset_picker import choose
+    from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS
+
+    allowed = {"protein", *[kind for kind, field in (("dna", "dna_sequences"), ("rna", "rna_sequences"))
+                            if field in supported_inputs]}
+    if {"ligand_ccd_codes", "ligand_smiles"}.intersection(supported_inputs):
+        allowed.add("small_molecule")
+    propagation = localfold and st.session_state.get("localfold-model") == "bioemu2"
+    columns = st.columns(2) if templates or propagation else [st.container()]
+    with columns[0]:
+        rows = render_molecule_picker(user, key=key, allowed_types=allowed, multiple=True, project_id=project_id)
+    if rows:
+        components = [component for row in rows for component in row["components"]]
+        limit = 52 if localfold else 16
+        if len(components) > limit:
+            st.error(f"Choose at most {limit} chains for one complex.")
+        else:
+            identity = next((row for row in rows if row["type"] == "small_molecule"), rows[0])
+            updated = editor_model({**identity, "components": components})
+            updated["settings"] = {**initial["settings"], "use_yaml": False}
+            updated["templates"] = initial.get("templates", [])
+            initial = updated
+            set_editor_model(key, initial)
+    if templates or propagation:
+        with columns[1]:
+            files = choose("structure", "Initial structure (optional)" if propagation else "Templates (optional)",
+                           key=key+"-templates", user=user, project_id=project_id, multiple=not propagation,
+                           formats=("cif", "mmcif") if propagation else COORDINATE_FORMATS, consume=True)
+            if files:
+                try:
+                    if any(file.path.stat().st_size > 20*1024*1024 for file in files):
+                        raise ValueError("Each template must be at most 20 MB.")
+                    items = [{"name": file.name, "text": file.getvalue().decode("utf-8-sig")} for file in files]
+                except (OSError, ValueError) as exc:
+                    st.error(f"Could not load the selected coordinates. {exc}")
+                else:
+                    if propagation:
+                        initial = {**initial, "bioemu_structure_name": items[0]["name"], "settings": {
+                            **initial["settings"], "bioemu2_structure_text": items[0]["text"],
+                            "bioemu2_mode": "equilibrium",
+                        }}
+                    else:
+                        initial = {**initial, "templates": items, "optional_open": True}
+                    set_editor_model(key, initial)
+            if not propagation and initial.get("templates"):
+                st.caption(" · ".join(item["name"] for item in initial["templates"]))
+    return initial
+
+
 def render_molecule_editor(
     key_prefix: str, supported_inputs: tuple[str, ...], *, supports_cyclic: bool = False,
     supports_modifications: bool = False, supports_restraints: bool = False,
     supports_msa_upload: bool = False, boltz_settings: bool = False,
     supports_examples: bool = True, supports_affinity: bool = False,
     supports_affinity_control: bool = False,
-    supports_templates: bool = False,
+    supports_templates: bool = False, project_id: str | None = None,
     localfold: bool = False,
     modes: tuple[str, ...] = ("off", "fast", "big"), can_submit: bool = False,
     prediction_settings: dict[str, Any] | None = None, settings_only: bool = False,
@@ -261,15 +313,6 @@ def render_molecule_editor(
         official_terms_accepted = has_terms_acceptance(str(database_user["id"]), "alphafold3")
         if official_terms_accepted and has_official_terms_field:
             prediction_settings = _with_official_terms_accepted(prediction_settings)
-    if database_user and not settings_only:
-        from mn_molecular_design_studio.database_ui import render_molecule_picker
-        from mn_molecular_design_studio.database_selections import set_editor_selection
-        allowed = {"protein", *[kind for kind, field in (("dna", "dna_sequences"), ("rna", "rna_sequences")) if field in supported_inputs]}
-        if {"ligand_ccd_codes", "ligand_smiles"}.intersection(supported_inputs):
-            allowed.add("small_molecule")
-        selected = render_molecule_picker(database_user, key=key_prefix, allowed_types=allowed, lazy=localfold)
-        if selected:
-            set_editor_selection(key_prefix, selected)
     if localfold:
         # Remember which LocalFold form owns the selected model so the next
         # rerun can build that model's matching controls before rendering it.
@@ -292,6 +335,9 @@ def render_molecule_editor(
             initial.setdefault("settings", {}).setdefault(field["key"], field["default"])
             if initial["settings"][field["key"]] == "" and field.get("type", "int") in {"int", "float"}:
                 initial["settings"][field["key"]] = field["default"]
+    if database_user and not settings_only:
+        initial = _dataset_inputs(initial, database_user, key_prefix, project_id or None, supported_inputs,
+                                  templates=supports_templates or boltz_settings, localfold=localfold)
     yaml_chains = []
     yaml_error = ""
     if initial.get("settings", {}).get("use_yaml") and initial.get("yaml_text"):
@@ -323,7 +369,7 @@ def render_molecule_editor(
         "affinity_control": supports_affinity_control and not settings_only and "ligand_smiles" in supported_inputs,
         "cyclic": supports_cyclic, "modifications": supports_modifications,
         "restraints": supports_restraints, "msa": supports_msa_upload,
-        "templates": supports_templates,
+        "templates": supports_templates, "dataset_inputs": bool(database_user),
         "boltz": boltz_settings, "modes": modes, "can_submit": can_submit,
         "prediction": prediction_settings, "settings_only": settings_only,
     }

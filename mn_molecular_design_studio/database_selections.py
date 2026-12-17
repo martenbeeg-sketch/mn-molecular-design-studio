@@ -174,11 +174,16 @@ def editor_model(record):
 
 
 def set_editor_selection(prefix, record):
+    set_editor_model(prefix, editor_model(record))
+
+
+def set_editor_model(prefix, model):
+    """Refresh the editor component after an explicit selection from outside the iframe."""
     import streamlit as st
     for key in list(st.session_state):
         if key == prefix + "-editor" or key.startswith(prefix + "-editor-library-"):
             st.session_state.pop(key, None)
-    st.session_state[prefix + "-editor-model"] = editor_model(record)
+    st.session_state[prefix + "-editor-model"] = model
     st.session_state[prefix + "-library-epoch"] = st.session_state.get(prefix + "-library-epoch", 0) + 1
 
 
