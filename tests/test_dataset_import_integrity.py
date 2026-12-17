@@ -141,3 +141,50 @@ def test_partial_sequence_import_is_opt_in_and_resets_after_edit(database, monke
     assert not app.exception and not app.error
     row, = database.list_molecules(USER)["items"]
     assert row["name"] == "good"
+
+
+def test_database_retry_and_changed_destination_are_atomic(database, monkeypatch):
+    from mn_molecular_design_studio import datasets
+
+    inputs = dataset_imports.structure_records(_pdb_acd_with_generic_ligand().encode(), "ref.pdb")
+    params = dict(name="Check retry", origin=datasets.input_origin(USER), request_id="one-dialog", expected_matches=set())
+    with monkeypatch.context() as context:
+        def fail(*args):
+            raise OSError("Simulated unavailable file storage")
+
+        context.setattr(database, "_store_file", fail)
+        with pytest.raises(OSError):
+            database.import_records(USER, inputs, **params)
+    assert not database.groups(USER)
+    saved = database.import_records(USER, inputs, **params)
+    with pytest.raises(ValueError, match="already saved"):
+        database.import_records(USER, inputs, **params)
+    assert len(database.groups(USER)) == 1
+    append = {"request_id": "append", "group_id": saved["group_id"]}
+    with pytest.raises(ValueError, match="destination changed"):
+        database.import_records(USER, inputs, expected_matches=set(), **append)
+    result = database.import_records(USER, inputs, expected_matches=saved["molecule_ids"], **append)
+    assert result["molecule_ids"] == saved["molecule_ids"]
+    assert len(database.list_molecules(USER)["items"][0]["structures"]) == 1
+
+
+def test_append_and_cancel_show_duplicates_and_clear_staged_content(database, monkeypatch):
+    from mn_molecular_design_studio import datasets
+
+    saved = database.import_records(USER, molecule_imports.parse_sequences(">Original\nAA"), name="Stock",
+                                    origin=datasets.input_origin(USER))
+    app = _app(database, monkeypatch, inputs=True)
+    app.button(key="datasets-import-sequence").click().run()
+    app.selectbox(key="molecular-import-group").select(saved["group_id"]).run()
+    app.button(key="molecular-import-next").click().run()
+    app.radio(key="molecular-import-method").set_value("Paste sequences").run()
+    app.text_area(key="molecular-import-sequences").set_value(">Old\nAA\n>New\nCC\n>Repeat\nCC").run()
+    preview = next(frame.value for frame in app.dataframe if "Status" in frame.value)
+    assert list(preview.Status) == ["Already saved · Original", "New", "Same molecule as entry 2"]
+    app.button(key="molecular-import-cancel-1").click().run()
+    assert not app.exception
+    assert "molecular-import-destination" not in app.session_state
+    assert "molecular-import-sequences" not in app.session_state
+    assert database.groups(USER)[0]["molecule_count"] == 1
+    app.button(key="datasets-import-sequence").click().run()
+    assert app.selectbox(key="molecular-import-group").value == ""

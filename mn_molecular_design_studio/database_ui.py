@@ -11,6 +11,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.navigation import discard_import
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
 from mn_molecular_design_studio import molecule_imports as imports, dataset_imports
 from mn_molecular_design_studio.database_browser_labels import analysis_status, tool_label
@@ -96,8 +97,7 @@ def _database_view_selector(current):
 
 
 def _reset_import():
-    st.session_state["molecular-import-open"] = False
-    st.session_state["molecular-import-step"] = 0
+    discard_import(st.session_state)
     st.rerun()
 
 
@@ -106,7 +106,7 @@ def _dismiss_library_dialog():
 
 
 def _dismiss_import_dialog():
-    st.session_state["molecular-import-open"] = False
+    discard_import(st.session_state)
 
 
 def _guess(columns, names):
@@ -605,6 +605,37 @@ def _report_csv(rows):
     return output.getvalue().encode("utf-8-sig")
 
 
+def _preview_members(records, database, user, group_id, *, coordinate_preview):
+    """Show identity matches without conflating different representations of a molecule."""
+    identities = [imports.canonical_components(row["components"])[1:] for row in records]
+    unique = {fingerprint for fingerprint, _ in identities}
+    existing = database.group_identity_map(user, group_id, fingerprints=unique) if group_id else {}
+    first = {}
+    preview = []
+    for index, (row, (fingerprint, kind)) in enumerate(zip(records, identities), 1):
+        previous = first.setdefault(fingerprint, index)
+        status = (f"Same molecule as entry {previous}" if previous != index else
+                  "Already saved · " + existing[fingerprint]["name"] if fingerprint in existing else "New")
+        source = row.get("import_source", {})
+        location = source.get("archive_member") or source.get("source_name", "")
+        if line := source.get("source_line"):
+            location += f" · line {line}"
+        elif number := source.get("source_row"):
+            location += f" · record {number}"
+        preview.append({"Entry": index, "Name": row["name"], "Status": status,
+                        "Source": location, "Type": TYPE_LABELS[kind],
+                        "Chains": ", ".join(component["chain"] for component in row["components"])})
+    duplicates = len(records) - len(unique)
+    st.markdown(f"**{len(unique) - len(existing):,} new** · {len(existing):,} already saved · "
+                f"{duplicates:,} repeated in this import")
+    if existing or duplicates:
+        st.caption("Each molecule appears once. Existing names and filled properties are kept. "
+                   "Distinct coordinate files remain available as separate versions.")
+    if not coordinate_preview or len(records) > 1 or existing:
+        st.dataframe(preview, hide_index=True, width="stretch", height=min(325, len(records)*36 + 40))
+    return {match["id"] for match in existing.values()}
+
+
 @st.dialog("Import molecules", width="large", on_dismiss=_dismiss_import_dialog)
 def render_import_dialog(user, projects, *, database=None, dataset_mode=False, default_reference_project=""):
     database = database if database is not None else MolecularDatabase()
@@ -622,7 +653,7 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
         if st.button("Open Library preparation for larger files", key="molecular-import-large-library"):
             from mn_molecular_design_studio.navigation import open_workflow_tool
 
-            st.session_state.pop("molecular-import-open", None)
+            discard_import(st.session_state)
             open_workflow_tool(st.session_state, "library.prepare")
             st.rerun(scope="app")
     if step == 0 and dataset_mode:
@@ -646,6 +677,9 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
         project = _projects(projects, "molecular-import-project", default=default_reference_project,
             label="Project reference (optional)" if dataset_mode else "Project",
             empty_label="No project — reusable library" if dataset_mode else "None") if not group_id else next(row["project_id"] for row in groups if row["id"] == group_id)
+        if not group_id and name.strip() and any(row["name"].casefold() == name.strip().casefold() for row in groups):
+            st.warning("This name is already in use. Choose the existing destination above to append, "
+                       "or continue to create a separate dataset.")
         left, right = st.columns([1, 1])
         if left.button("Cancel", key="molecular-import-cancel-0"):
             _reset_import()
@@ -670,7 +704,8 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
         return
     destination = st.session_state["molecular-import-destination"]
     import_instance = st.session_state.setdefault("molecular-import-instance", uuid.uuid4().hex)
-    st.markdown(f"**{html.escape(destination['name'])}**")
+    action = "Add to" if destination.get("group_id") else "Create"
+    st.markdown(f"{action} **{html.escape(destination['name'])}**")
     method = st.radio("Source", methods, horizontal=True, key="molecular-import-method")
     records = []
     audit = None
@@ -680,6 +715,7 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
     prepare_index = None
     coordinate_preview = False
     issues = []
+    matched_ids = set()
     try:
         records, audit, source_content = _import_content(
             method, issues=issues, recover_preparation=dataset_mode and user.get("role") == "admin",
@@ -715,6 +751,7 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
                     row["existing_molecule_id"] = matches.get(row["canonical_smiles"], "")
                     row["matched_existing"] = bool(row["existing_molecule_id"])
             summary = audit["summary"]
+            matched_ids = set(matches.values())
             summary["existing_structure_matches"] = len(matches)
             summary["reviewable_unique_structures"] = len(records)
             mapping = audit.get("mapping") or {}
@@ -726,6 +763,8 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
             totals[1].metric("Unique structures", f"{summary['unique_structures']:,}")
             totals[2].metric("Duplicates", f"{summary['duplicate_rows']:,}")
             totals[3].metric("Invalid or blank", f"{summary['invalid_rows'] + summary['empty_rows']:,}")
+            st.caption(f"{len(records) - len(matches):,} new · {len(matches):,} already saved · "
+                       f"{summary['duplicate_rows']:,} repeated in this import")
             if summary["invalid_rows"] or summary["empty_rows"]:
                 st.caption(f"{summary['invalid_rows']:,} invalid and {summary['empty_rows']:,} blank rows will stay in the report only.")
             if summary.get("numeric_columns"):
@@ -762,13 +801,11 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
                 key="molecular-import-block-duplicates-" + import_instance + source_key + audit["batch_id"],
             )
         if records and not audit:
-            fingerprints = {imports.canonical_components(row["components"])[1] for row in records}
-            st.caption(f"{len(records):,} rows · {len(fingerprints):,} unique molecules. Existing molecules retain their saved scores.")
-            if not coordinate_preview or len(records) > 1:
-                st.dataframe([{"Name": row["name"], "Chains": ", ".join(component["chain"] for component in row["components"]), "Type": TYPE_LABELS[imports.canonical_components(row["components"])[2]]} for row in records[:10]], hide_index=True, width="stretch")
+            matched_ids = _preview_members(records, database, user, destination.get("group_id"),
+                                           coordinate_preview=coordinate_preview)
         elif audit and not records:
             st.warning("No valid structures are available to import. Correct the source or its column mapping and review the report again.")
-    except (ValueError, OSError, EOFError) as exc:
+    except (ValueError, OSError, EOFError, sqlite3.Error) as exc:
         st.error(str(exc))
         records = []
         audit = None
@@ -785,12 +822,18 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
     save_import = commit.button(commit_label, type="secondary" if coordinate_preview and dataset_mode else "primary",
                                 disabled=not can_commit, key="molecular-import-commit")
     prepare = can_commit and prepare_index is not None
+    previous = st.session_state.get("molecular-import-matches")
+    st.session_state["molecular-import-matches"] = matched_ids
     if save_import or prepare:
+        if previous is not None and previous != matched_ids:
+            st.warning("The destination matches have changed. Check the updated counts and confirm again.")
+            return
         try:
             if dataset_mode:
                 from mn_molecular_design_studio.datasets import input_records
                 records = input_records(records)
-            result = database.import_records(user, records, **destination, import_audit=audit, source_content=source_content)
+            result = database.import_records(user, records, **destination, import_audit=audit, source_content=source_content,
+                                             request_id=import_instance, expected_matches=matched_ids)
             st.session_state["molecular-preselect-group"] = result["group_id"]
             st.session_state["molecular-preselect-collection"] = "library"
             if audit:
@@ -819,7 +862,7 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
                 st.session_state.pop("molecular-preselect-group", None)
                 st.session_state.pop("molecular-preselect-collection", None)
             _reset_import()
-        except (ValueError, PermissionError, OSError) as exc:
+        except (ValueError, OSError, sqlite3.Error) as exc:
             st.error(str(exc))
 
 

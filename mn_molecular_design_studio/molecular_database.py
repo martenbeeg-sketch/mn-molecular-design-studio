@@ -1025,7 +1025,8 @@ class MolecularDatabase:
     def import_source_file(self, user, batch_id):
         return self.verified_import_source(user, batch_id)[0]
 
-    def import_records(self, user: dict, records: list[dict], *, name="Imported molecules", project_id="", group_id=None, import_method="user_uploads", origin=None, import_audit=None, source_content=None) -> dict:
+    def import_records(self, user: dict, records: list[dict], *, name="Imported molecules", project_id="", group_id=None, import_method="user_uploads", origin=None, import_audit=None, source_content=None,
+                       request_id=None, expected_matches=None) -> dict:
         from mn_molecular_design_studio.molecule_schema import validate_record
         if (not records and not import_audit) or len(records) > imports.MAX_ROWS:
             raise ValueError("Import between 1 and 100,000 molecules, or save a validation report.")
@@ -1035,18 +1036,42 @@ class MolecularDatabase:
                                                    for component in record["components"])
                 for record in records
             ))
-        for record in records:
-            imports.canonical_components(record["components"])
+        fingerprints = {imports.canonical_components(row["components"])[1] for row in records}
         audit_batch_id = uuid.uuid4().hex if import_audit else None
-        # The group, members and validation report must commit together.
+        # The local receipt commits with this dialog's writes. A failed attempt can be retried.
         with self.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if request_id:
+                connection.execute("""CREATE TABLE IF NOT EXISTS dataset_import_receipts (
+                    user_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                    group_id TEXT NOT NULL REFERENCES molecule_groups(id) ON DELETE CASCADE,
+                    PRIMARY KEY(user_id,request_id))""")
+                if connection.execute("SELECT 1 FROM dataset_import_receipts WHERE user_id=? AND request_id=?",
+                                      (user["id"], request_id)).fetchone():
+                    raise ValueError("This import was already saved. Reopen Datasets to see it.")
             if not group_id:
                 group_id = self._create_group(connection, user, name, project_id=project_id,
                                               import_method=import_method, origin=origin)
             group = self._group(connection, group_id, user, write=True)
+            if expected_matches is not None:
+                actual = {row[0] for row in connection.execute(
+                    "SELECT mm.molecule_id FROM json_each(?) incoming JOIN molecules m ON m.fingerprint=incoming.value "
+                    "JOIN molecule_members mm ON mm.molecule_id=m.id WHERE mm.group_id=?",
+                    (_json(list(fingerprints)), group_id))}
+                if actual != set(expected_matches):
+                    raise ValueError("The destination changed during review. Refresh the preview and check the matches.")
+            if request_id:
+                connection.execute("INSERT INTO dataset_import_receipts VALUES (?,?,?)", (user["id"], request_id, group_id))
+            from mn_molecular_design_studio.datasets import is_input_dataset
+            preserve = bool(import_audit or is_input_dataset(group) or expected_matches is not None)
             for record in records:
                 validate_record(record, group["schema"])
             origin = dict(origin or {"type": "user", "user_id": user["id"]})
+            # A registration revision belongs to the dataset, not the file identity.
+            # Uploading the same file after editing references must not create another version.
+            if is_input_dataset(group) and origin.get("type") == "user":
+                origin.pop("dataset_registration", None)
+                origin.pop("collection_kind", None)
             if self._collection_kind(group) == "curated" and origin.get("run_id") and origin.get("task_group"):
                 # Explicit imports into a curated collection are saved selections,
                 # even when their provenance retains the source run identity.
@@ -1059,7 +1084,7 @@ class MolecularDatabase:
                 if audit_batch_id and record.get("source_row_number"):
                     source_key = f"import-row:{audit_batch_id}:{int(record['source_row_number'])}"
                 ids.append(self._put(connection, group_id, record, source_key=source_key, origin=origin,
-                                     preserve_existing=bool(import_audit), portable_upload=True))
+                                     preserve_existing=preserve, portable_upload=True))
             self._save_import_audit(connection, user, group_id, import_audit, records, ids,
                                     source_content=source_content, batch_id=audit_batch_id)
         return {"group_id": group_id, "molecule_ids": list(dict.fromkeys(ids)), "imported_count": len(records), "unique_count": len(set(ids)),

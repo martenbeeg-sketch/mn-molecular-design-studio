@@ -15,7 +15,7 @@ from mn_molecular_design_studio import dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions
 from mn_molecular_design_studio.folder_tree import render_tree
-from mn_molecular_design_studio.navigation import open_dataset_results, request_dataset_import
+from mn_molecular_design_studio.navigation import discard_import, open_dataset_results, request_dataset_import
 
 
 def _dismiss_references():
@@ -240,7 +240,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if st.button("Return to setup", key="datasets-return-to-setup"):
             st.session_state["page"] = return_to
             st.session_state.pop("dataset-import-return", None)
-            st.session_state.pop("molecular-import-open", None)
+            discard_import(st.session_state)
             st.rerun()
 
     view_key = "datasets-view"
