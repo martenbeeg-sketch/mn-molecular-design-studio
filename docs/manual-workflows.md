@@ -87,7 +87,9 @@ resets the checklist. The original stays in Datasets.
 
 - **Missing atoms** uses PDBFixer to check the protein. Only missing heavy
   atoms at checked sites are added to the complex. OpenMM refinement of
-  rebuilt positions is optional.
+  rebuilt positions is optional. **Select all sites** selects all incomplete
+  residues in this group, including those with missing side-chain atoms.
+  It leaves modification, gap and ligand choices alone.
 - **Modified residues** lists the proposed replacement for each site.
   MODELLER changes the selected residues. Check the original modification
   records before accepting a change of identity.
@@ -105,9 +107,18 @@ resets the checklist. The original stays in Datasets.
 Choose a project or **New project**, then **Run preparation** to submit one
 job. Unresolved protein findings or failed geometry checks prevent receptor
 publication. A complex marked **for review only** can be saved back to
-Datasets for further work. PDBFixer also validates the full protein during
-cleaning and may stop early if a chain break remains. **Manual edits** provides whole-protein cleaning, sequence
-substitutions, terminal extension and loop modelling as separate operations.
+Datasets for further work. PDBFixer cleans disconnected fragments separately
+when a numbering gap also has separated flanks. Author chain IDs are restored
+before the final geometry check.
+
+**Run order** shows the selected operations. Trimming happens first. MODELLER
+applies requested replacements and inserts confirmed gaps. PDBFixer then
+checks missing atoms, followed by optional OpenMM refinement. With multiple
+ligands, OpenMM can use one ligand as context. Check the repair report for
+the site used. HiQBind ligand checks run separately after geometry validation.
+
+**Manual edits** provides whole-protein cleaning, sequence substitutions,
+terminal extension and loop modelling as separate operations.
 
 ## Review a compound import
 

@@ -59,9 +59,6 @@ def _site(identity):
 
 
 def _rows(available, report):
-    for site, missing in available["atoms"].items():
-        label, point = _site(site)
-        yield "atoms", site, f"{label} · add {', '.join(missing)}", [point], True
     for site, target in available["modified"].items():
         label, point = _site(site)
         yield "modified", site, f"{label} → {target or 'review only'}", [point], bool(target)
@@ -74,6 +71,9 @@ def _rows(available, report):
         label = f"{chain} · {span} · rebuild {gap['numbering_gap_length']} aa"
         yield "gaps", gap, label, [(chain, first - 1, ""), (chain, last + 1, "")], True
 
+    for site, missing in available["atoms"].items():
+        label, point = _site(site)
+        yield "atoms", site, f"{label} · add {', '.join(missing)}", [point], True
     for site in available.get("ligands", {}):
         label, point = _site(site)
         yield "ligands", site, f"{label} · check bond orders", [point], True
@@ -92,6 +92,27 @@ def _confirm_gap(gap, report, widget):
     confirmed = st.checkbox("I confirm the missing sequence and both flanking residues",
                             key=widget + "-confirm-" + sha256(sequence.encode()), disabled=not sequence.strip())
     return {"chain": chain, "left_resseq": left, "right_resseq": right, "sequence": sequence, "confirmed": confirmed}
+
+
+def _set_atom_choices(keys, value):
+    for widget in keys:
+        st.session_state[widget] = value
+
+
+def _plan(selected, gaps, refine):
+    steps = ["Apply trim"]
+    if selected.get("modified"):
+        steps.append("MODELLER replacements")
+    if gaps:
+        steps.append("MODELLER gaps")
+    if selected.get("atoms"):
+        steps.append("PDBFixer")
+        if refine:
+            steps.append("OpenMM")
+    steps.append("Check geometry")
+    if selected.get("ligands"):
+        steps.append("HiQBind")
+    return " → ".join(steps)
 
 
 def render_repairs(content, report, key):
@@ -121,7 +142,15 @@ def render_repairs(content, report, key):
             token = f"{kind}-{item}" if kind != "gaps" else f"gaps-{item['chain']}-{item['left_resseq']}-{item['right_resseq']}"
             widget = scope + "-" + token
             if previous != kind:
-                st.markdown(f"**{titles[kind]}**")
+                if kind == "atoms" and 1 < len(available["atoms"]) <= 500:
+                    widgets = [f"{scope}-atoms-{site}" for site in available["atoms"]]
+                    all_checked = all(st.session_state.get(widget) for widget in widgets)
+                    with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+                        st.markdown(f"**Missing atoms** · {len(widgets)} sites")
+                        st.button("Clear sites" if all_checked else "Select all sites", key=scope + "-atom-group",
+                                  type="tertiary", on_click=_set_atom_choices, args=(widgets, not all_checked))
+                else:
+                    st.markdown(f"**{titles[kind]}**")
                 previous = kind
             active = (picked[0] == picked[1] and picked[0] in points) if picked else focus == (scope, token)
             if active:
@@ -152,16 +181,20 @@ def render_repairs(content, report, key):
     if open_sites or len(gaps) < len(available["gaps"]):
         st.caption("Unresolved protein findings leave the complex for review only. No receptor is published.")
         if selected.get("atoms") and len(gaps) < len(available["gaps"]):
-            st.caption("PDBFixer checks the whole protein. A remaining chain break can stop cleaning.")
+            st.caption("Disconnected fragments are cleaned separately. Unchecked gaps stay open.")
     refine = False
+    if selected.get("modified"):
+        st.caption("MODELLER replaces only the checked residues. This changes their identity and can remove extra atoms.")
+    if gaps:
+        st.caption("MODELLER predicts coordinates between the confirmed edges.")
     if selected.get("atoms"):
         st.caption("PDBFixer checks the protein. Only missing heavy atoms at the checked sites are added to the complex.")
         refine = st.checkbox("Refine rebuilt atoms with OpenMM", value=True, key=scope + "-openmm",
                              help="Relax the new positions while keeping the observed protein backbone fixed.")
-    if selected.get("modified"):
-        st.caption("MODELLER replaces only the checked residues. This changes their identity and can remove extra atoms.")
-    if gaps:
-        st.caption("MODELLER predicts coordinates between the confirmed edges. These positions are modelled.")
+        if refine and len(available.get("ligands", {})) > 1:
+            st.caption("OpenMM uses the first ligand with available coordinates and chemistry. "
+                       "The complex retains the other poses. The repair report names the ligand used.")
+    st.markdown(f"**Run order**  \n{_plan(selected, gaps, refine)}")
     if selected.get("ligands"):
         st.caption("MN-Ligand checks the ligand against its reference and writes separate SDF files. "
                    "The bound pose is retained. An uncertain match is labelled for review.")

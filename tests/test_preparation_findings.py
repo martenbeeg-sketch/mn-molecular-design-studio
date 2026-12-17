@@ -253,3 +253,29 @@ def test_open_gap_uses_temporary_chains_only_for_disconnected_flanks(monkeypatch
     # Numbering alone and abnormal geometry alone are both insufficient.
     assert not _cleaning_fragments(data.replace("4.000", "2.300"))[1]
     assert not _cleaning_fragments(data.replace("416 ", "414 "))[1]
+
+
+def test_group_control_and_run_order_follow_the_checked_plan():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.dataset_repairs_ui import _plan
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_repairs_ui import render_repairs
+from mn_molecular_design_studio.structure_health import inspect_structure
+data = {PDB.encode()!r}
+st.session_state["plan"] = render_repairs(data, inspect_structure(data, "x.pdb"), "test")
+""", default_timeout=20).run()
+    assert not app.exception
+    next(box for box in app.checkbox if "CAS 434" in box.label).check().run()
+    next(b for b in app.button if b.label == "Select all sites").click().run()
+    settings, ready, _ = app.session_state["plan"]
+    assert ready and settings["modelling_options"]["findings"] == {
+        "atoms": ["HIS|X|413|_", HIS], "modified": [CAS]}
+    assert any("MODELLER replacements → PDBFixer → OpenMM → Check geometry" in md.value for md in app.markdown)
+    next(box for box in app.checkbox if "OpenMM" in box.label).uncheck().run()
+    assert any("PDBFixer → Check geometry" in md.value for md in app.markdown)
+    next(b for b in app.button if b.label == "Clear sites").click().run()
+    assert app.session_state["plan"][0]["modelling_options"]["findings"] == {"modified": [CAS]}
+    assert _plan({"modified": [CAS], "atoms": [HIS], "ligands": ["T3|X|500|_"]}, [{}], True) == (
+        "Apply trim → MODELLER replacements → MODELLER gaps → PDBFixer → OpenMM → Check geometry → HiQBind")
