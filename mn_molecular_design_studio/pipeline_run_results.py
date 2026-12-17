@@ -177,7 +177,7 @@ def saved_input_rows(run_dir, execution, step_id):
     return rows
 
 
-def candidate_preview(run_dir, execution, step_id):
+def candidate_preview(run_dir, execution, step_id, *, include_sources=False):
     """Read the first collected candidates, with no structure or artifact loading."""
     path = _candidate_path(run_dir, (execution.get("nodes") or {}).get(step_id) or {})
     if path is None:
@@ -206,6 +206,10 @@ def candidate_preview(run_dir, execution, step_id):
                                 (not isinstance(value, float) or math.isfinite(value))] if isinstance(metrics, dict) else []
                 rows.append({"candidate_id": candidate.get("candidate_id"), "source_tool": candidate.get("source_tool"),
                              "metrics": dict(measurements[:12])})
+                if include_sources:
+                    metadata = candidate.get("raw_metadata")
+                    source = metadata.get("pipeline_source_node") if isinstance(metadata, dict) else None
+                    rows[-1]["source_node"] = source if isinstance(source, str) else None
     except (OSError, ValueError):
         return {"rows": [], "truncated": False, "error": "The collected candidate file could not be read."}
     return {"rows": rows, "truncated": truncated}

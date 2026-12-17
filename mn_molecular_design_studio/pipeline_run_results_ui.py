@@ -216,20 +216,43 @@ def _render_saved_inputs(run_dir, execution, step_id, key):
                        mime="text/csv", key=key + "-inputs-csv", on_click="ignore")
 
 
-def _render_candidate_preview(run_dir, execution, step_id, key):
+def _branch_rows(records, graph, key):
+    """Use only the recorded source in the submitted graph. Tools may repeat."""
+    labels = {n["id"]: n["data"].get("label") or n["id"] for n in graph.get("nodes", [])}
+    sources = [r["source_node"] if r["source_node"] in labels else "" for r in records]
+    counts = Counter(sources)
+    if not any(counts):
+        return [("", r) for r in records]
+    names = {source: labels.get(source, "Unrecorded source") for source in counts}
+    duplicates = Counter(names.values())
+    names = {source: f"{name} · {i}" if duplicates[name] > 1 else name
+             for i, (source, name) in enumerate(names.items(), 1)}
+    chosen = []
+    if len(counts) > 1:
+        chosen = st.pills("Compare branches", list(counts), selection_mode="multi", key=key+"-branches",
+                          format_func=lambda source: f"{names[source]} ({counts[source]:,})")
+        st.caption("Counts cover this preview. Clear the selection to see all branches.")
+    visible = [(names[source], r) for source, r in zip(sources, records) if not chosen or source in chosen]
+    st.caption(f"{len(visible):,} of {len(records):,} preview rows")
+    return visible
+
+
+def _render_candidate_preview(run_dir, execution, step_id, key, graph):
     panel = st.expander("Collected candidate preview", key=key + "-collected", on_change="rerun")
     if not panel.open:
         return
     with panel:
-        preview = pipeline_run_results.candidate_preview(run_dir, execution, step_id)
+        preview = pipeline_run_results.candidate_preview(run_dir, execution, step_id, include_sources=True)
         if preview is None:
             st.caption("The collected candidate file is unavailable.")
         elif preview.get("error"):
             st.caption(preview["error"])
         elif preview["rows"]:
-            rows = [{"Candidate": row["candidate_id"], "Method": row["source_tool"],
-                     **{result_field_label(name): value for name, value in row["metrics"].items()}}
-                    for row in preview["rows"]]
+            rows = [{**({"Branch": branch} if branch else {}), "Candidate": row["candidate_id"],
+                     "Method": row["source_tool"],
+                     **{result_field_label(name): value for name, value in row["metrics"].items()
+                        if result_field_label(name) not in {"Branch", "Candidate", "Method"}}}
+                    for branch, row in _branch_rows(preview["rows"], graph, key)]
             st.dataframe(rows, hide_index=True, width="stretch")
             st.download_button("Download preview CSV", table_csv(rows), file_name="candidate-preview.csv",
                                mime="text/csv", key=key + "-preview-csv", on_click="ignore")
@@ -440,7 +463,7 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     if step["batches"]:
         _render_batches(step["batches"], key + "-batch-" + selected, parent_ref, label, user_id)
     if step["candidate_preview_available"]:
-        _render_candidate_preview(run_dir, execution, selected, key + "-" + selected)
+        _render_candidate_preview(run_dir, execution, selected, key + "-" + selected, graph)
     if selected in inputs:
         _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
     elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason

@@ -311,7 +311,10 @@ Use **Inspect first issue** to jump to a problem. Skipped and blocked steps show
 a reason when the controller recorded one or the upstream connection explains it.
 
 Choose **Open results** to inspect saved outputs. **View collected outputs**
-opens a preview with a CSV download. **Back to pipeline runs** returns to the
+opens a preview with a CSV download. Use **Compare branches** to show outputs
+from one or several recorded steps. The counts and download refer to the
+preview. Clear all filters to show every preview row.
+**Back to pipeline runs** returns to the
 selected submission. **Open saved pipeline** opens the current saved draft in a
 separate tab. The draft can differ from the submitted graph.
 
