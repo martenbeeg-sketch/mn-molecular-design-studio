@@ -12,8 +12,8 @@ def parse_preparation_options(parameters):
     if not isinstance(value, dict) or "findings" not in value:
         return parse_options(value)
     selected = value["findings"]
-    if (set(value) - {"findings", "gaps"} or not isinstance(selected, dict)
-            or set(selected) - {"atoms", "modified"}):
+    if (set(value) - {"findings", "gaps", "ligand_references"} or not isinstance(selected, dict)
+            or set(selected) - {"atoms", "modified", "ligands"}):
         raise ValueError("Choose only supported findings for this preparation.")
     for sites in selected.values():
         if (not isinstance(sites, list) or len(sites) > 500 or
@@ -21,6 +21,13 @@ def parse_preparation_options(parameters):
                         for site in sites) or len(set(sites)) != len(sites)):
             raise ValueError("Choose at most 500 distinct sites per finding type.")
     options = parse_options({"gaps": value["gaps"]}) if "gaps" in value else {}
+    refs = value.get("ligand_references", {})
+    if not isinstance(refs, dict) or set(refs) - set(selected.get("ligands", [])):
+        raise ValueError("Provide ligand references only for selected sites.")
+    if any(not isinstance(ref, str) or not re.fullmatch(r"[!-~]{1,4096}", ref) for ref in refs.values()):
+        raise ValueError("Enter one reference SMILES per selected ligand.")
+    if refs:
+        options["ligand_references"] = refs
     if not options and not any(selected.values()):
         raise ValueError("Select at least one repair.")
     if (parameters.get("repair") is not bool(selected.get("atoms"))
@@ -38,9 +45,10 @@ def site_key(line):
 
 def catalogue(source):
     """Run inside the bundled ligand runtime only. No repair, job creation or network calls."""
+    from Bio.PDB.Polypeptide import is_aa, is_nucleic
     from mn_ligand.workflows.bound_ligand_md import MODIFIED_RESIDUE_MAPPINGS
     from mn_ligand.workflows.protein_preparation import (
-        CANONICAL_AMINO_ACIDS, coordinate_gap_candidates, detect_noncanonical_residues,
+        CANONICAL_AMINO_ACIDS, coordinate_gap_candidates, detect_noncanonical_residues, structure_ligands,
     )
 
     observed = {}
@@ -56,7 +64,9 @@ def catalogue(source):
             target = MODIFIED_RESIDUE_MAPPINGS.get(site["resname"], {}).get("target", "")
         modified[site["key"]] = target
     gaps = [row for row in coordinate_gap_candidates(source) if row["numbering_gap_length"] <= MAX_MODELED_GAP]
-    return {"atoms": atoms, "modified": modified, "gaps": gaps}
+    ligands = {row["key"]: {"ccd": row["ccd_id"]} for row in structure_ligands(source, "pdb")
+               if not is_aa(row["resname"]) and not is_nucleic(row["resname"])}
+    return {"atoms": atoms, "modified": modified, "gaps": gaps, "ligands": ligands}
 
 
 def validate_selection(options, available):
@@ -65,6 +75,9 @@ def validate_selection(options, available):
         for key in keys:
             if not available[kind].get(key):
                 raise ValueError(f"{key} is not a supported {kind} finding in this trim.")
+    for key in selected.get("ligands", []):
+        if not available["ligands"][key]["ccd"] and not options.get("ligand_references", {}).get(key):
+            raise ValueError(f"Enter a reference SMILES for {key.split('|')[0]} or leave this ligand unchecked.")
     remaining = set(available["modified"]) - set(selected.get("modified", []))
     if options.get("gaps") and remaining:
         raise ValueError("MN-Ligand needs all modified sites resolved before rebuilding gaps. "

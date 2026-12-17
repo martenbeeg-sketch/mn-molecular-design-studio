@@ -327,10 +327,25 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
 
 
 def render_prepared_outputs(artifact_paths, run_id, project_id, *, user=None):
-    names = {"prepared_target.pdb": "Prepared protein", "prepared_complex.pdb": "Prepared complex"}
+    names = {"prepared_target.pdb": "Prepared protein", "prepared_complex.pdb": "Prepared complex",
+             "review_complex.pdb": "Complex for review only"}
     prepared = {path.name: path for _, path in artifact_paths if path.name in names}
     if not prepared or read_only_workspace():
         return
+    reports = {item.parent: item for _, item in artifact_paths if item.name == "repair_report.json"}
+    for report in reports.values():
+        try:
+            payload = json.loads(report.read_bytes())
+            checks = payload.get("hiqbind_ligands", [])
+            if reason := payload.get("review_only"):
+                st.warning(f"No receptor published. {reason}")
+        except (OSError, ValueError):
+            continue
+        for check in checks:
+            if warning := check.get("warning"):
+                st.warning(f"HiQBind · {check['site']} · {warning}")
+            else:
+                st.caption(f"HiQBind · {check['site']} · Ligand SDF checked against {check['reference']}.")
     selected = st.selectbox("Prepared output", list(prepared), format_func=names.get, key=f"prepared-output-{run_id}")
     if st.button("Save output in Datasets", key=f"prepared-output-save-{run_id}"):
         path = prepared[selected]
@@ -339,8 +354,7 @@ def render_prepared_outputs(artifact_paths, run_id, project_id, *, user=None):
                 content = handle.read(molecule_imports.MAX_BYTES + 1)
             if len(content) > molecule_imports.MAX_BYTES:
                 raise ValueError("The prepared structure exceeds the 100 MB import limit.")
-            report = next((item for _, item in artifact_paths
-                           if item.name == "repair_report.json" and item.parent == path.parent), None)
+            report = reports.get(path.parent)
             history = None
             if report is not None:
                 raw = report.read_bytes()

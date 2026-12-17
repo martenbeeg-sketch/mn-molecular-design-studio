@@ -114,6 +114,12 @@ def report_steps(report):
     trim = report.get("trimming") or {}
     if trim.get("enabled"):
         add("Chain trimming", {"ranges": json.loads(parameters.get("trim_ranges_json") or "{}")})
+    for check in report.get("hiqbind_ligands", []):
+        status = "review required" if check.get("warning") else "checked"
+        add(f"MN-Ligand HiQBind · {status}", {key: check[key] for key in
+                                              ("site", "reference", "identity", "warning", "files") if key in check})
+    if reason := report.get("review_only"):
+        add("Complex for review only", {"reason": reason})
     if not result:
         add("Complex preparation")
     return result

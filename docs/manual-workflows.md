@@ -80,13 +80,34 @@ unless removed.
   Use **Structure version** to return to a linked source or variant. A
   change in composition can also create a separate entry in the same dataset.
 
-**Run preparation** is a separate job. The operation panel explains the
-requested changes before submission. PDBFixer attempts to add missing atoms
-to existing residues. Optional mapping can change modified residues and
-OpenMM can relax rebuilt positions. The repair setting leaves missing
-segments unbuilt. MODELLER operations have separate inputs and produce
-predicted coordinates. Review the saved output and its preparation history
-before using it elsewhere.
+Under **Repair findings**, use **Show** to locate a site on the sequence
+and ribbon without choosing a repair. Clicking a residue in Mol* also
+identifies its row. Check only the changes you want. Changing the trim
+resets the checklist. The original stays in Datasets.
+
+- **Missing atoms** uses PDBFixer to check the protein. Only missing heavy
+  atoms at checked sites are added to the complex. OpenMM refinement of
+  rebuilt positions is optional.
+- **Modified residues** lists the proposed replacement for each site.
+  MODELLER changes the selected residues. Check the original modification
+  records before accepting a change of identity.
+- **Missing segments** highlights the observed edges. A numbering jump
+  alone is insufficient evidence. Confirm both edges and the sequence.
+  MN-Ligand requires resolution of modified sites before reconstructing
+  internal gaps. New coordinates are predictions.
+- **Bound ligands** optionally runs MN-Ligand’s HiQBind-style bond order
+  and identity checks. Supply a reference SMILES or use the local CCD.
+  Without either, Run requests the selected component code from RCSB
+  when available. Generic ligands need a supplied reference. The original
+  pose stays in the complex. Uncertain matches carry a warning and any
+  candidate SDF is labelled for review.
+
+Choose a project or **New project**, then **Run preparation** to submit one
+job. Unresolved protein findings or failed geometry checks prevent receptor
+publication. A complex marked **for review only** can be saved back to
+Datasets for further work. PDBFixer also validates the full protein during
+cleaning and may stop early if a chain break remains. **Manual edits** provides whole-protein cleaning, sequence
+substitutions, terminal extension and loop modelling as separate operations.
 
 ## Review a compound import
 

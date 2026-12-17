@@ -4,7 +4,9 @@ from __future__ import annotations
 import streamlit as st
 
 from mn_molecular_design_studio import dataset_trim_ui
-from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import inspect_preparation_findings
+from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import (
+    inspect_preparation_findings, inspect_preparation_ligand,
+)
 from mn_molecular_design_studio.preparation_findings import parse_preparation_options, validate_selection
 from mn_molecular_design_studio.preparation_history import sha256
 from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP
@@ -13,6 +15,36 @@ from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP
 @st.cache_data(scope="session", max_entries=8, show_spinner=False)
 def _inspect(content):
     return inspect_preparation_findings(content)
+
+
+@st.cache_data(scope="session", max_entries=16, show_spinner=False)
+def _check_ligand(content, key, reference):
+    return inspect_preparation_ligand(content, key, reference)
+
+
+def _ligand_reference(content, site, code, widget):
+    from mn_molecular_design_studio.selected_pose_interactions_ui import _reference_ccd_smiles
+
+    try:
+        local = _reference_ccd_smiles(code) if code else ""
+    except (OSError, RuntimeError, ValueError):
+        local = ""
+    if local:
+        st.caption(f"Reference · {code} from the local PDB Chemical Component Dictionary (CCD).")
+    with st.expander("Reference SMILES", expanded=not code):
+        supplied = st.text_input("Use a known reference SMILES", key=widget + "-smiles", max_chars=4096,
+                                 placeholder="Paste a SMILES string").strip()
+    reference = supplied or local
+    if reference and reference.isascii() and not any(ch.isspace() for ch in reference):
+        result = _check_ligand(content, site, reference)
+        if warning := result.get("warning"):
+            st.warning(warning)
+        else:
+            st.caption("Local check passed. Run preparation to save the ligand files.")
+    elif not reference and code:
+        st.caption(f"On Run, MN-Ligand requests the {code} reference from RCSB CCD. Only the code is sent. "
+                   "Supply a reference above to check locally instead.")
+    return reference
 
 
 def _focus(key, scope, token):
@@ -42,6 +74,10 @@ def _rows(available, report):
         label = f"{chain} · {span} · rebuild {gap['numbering_gap_length']} aa"
         yield "gaps", gap, label, [(chain, first - 1, ""), (chain, last + 1, "")], True
 
+    for site in available.get("ligands", {}):
+        label, point = _site(site)
+        yield "ligands", site, f"{label} · check bond orders", [point], True
+
 
 def _confirm_gap(gap, report, widget):
     chain, left, right = gap["chain"], gap["left_resseq"], gap["right_resseq"]
@@ -66,14 +102,18 @@ def render_repairs(content, report, key):
         st.info("No supported repairs for this trim. Review the structure checks or use Manual edits.")
         return {}, False, []
     st.caption("Check a repair to include it. Show highlights the site in Mol*. Changing the trim resets the plan.")
-    selected, gaps, highlights = {}, [], []
+    selected, gaps, highlights, references = {}, [], [], {}
     focus = st.session_state.get(key + "-focus")
     viewer = st.session_state.get(key + "-trim-viewer")
     value = st.session_state.get(viewer) if viewer else None
     picked = None
     if value and st.session_state.get(key + "-dismissed") != (viewer, value):
-        picked = dataset_trim_ui.read_selection(value, report.get("sites", {}))
-    titles = {"atoms": "Missing atoms", "modified": "Modified residues", "gaps": "Missing segments"}
+        sites = dict(report.get("sites", {}))
+        for site in available.get("ligands", {}):
+            sites[_site(site)[1]] = site.split("|")[0]
+        picked = dataset_trim_ui.read_selection(value, sites)
+    titles = {"atoms": "Missing atoms", "modified": "Modified residues", "gaps": "Missing segments",
+              "ligands": "Bound ligands · HiQBind"}
     previous = None
     shown = None
     with st.container(height=400 if len(rows) > 10 else "content", border=False, gap="xxsmall"):
@@ -98,12 +138,21 @@ def render_repairs(content, report, key):
                     gaps.append(_confirm_gap(item, report, widget))
                 else:
                     selected.setdefault(kind, []).append(item)
+                    if kind == "ligands":
+                        reference = _ligand_reference(content, item, available[kind][item]["ccd"], widget)
+                        if reference:
+                            references[item] = reference
     if shown:
         st.caption(f":green-background[In Mol*]  {shown}")
     count = sum(map(len, selected.values())) + len(gaps)
     st.markdown(f"**{count} selected** · {len(rows) - count} left unchanged")
     if not count:
         return {}, False, highlights
+    open_sites = any(len(selected.get(kind, [])) < len(available[kind]) for kind in ("atoms", "modified"))
+    if open_sites or len(gaps) < len(available["gaps"]):
+        st.caption("Unresolved protein findings leave the complex for review only. No receptor is published.")
+        if selected.get("atoms") and len(gaps) < len(available["gaps"]):
+            st.caption("PDBFixer checks the whole protein. A remaining chain break can stop cleaning.")
     refine = False
     if selected.get("atoms"):
         st.caption("PDBFixer checks the protein. Only missing heavy atoms at the checked sites are added to the complex.")
@@ -113,7 +162,12 @@ def render_repairs(content, report, key):
         st.caption("MODELLER replaces only the checked residues. This changes their identity and can remove extra atoms.")
     if gaps:
         st.caption("MODELLER predicts coordinates between the confirmed edges. These positions are modelled.")
+    if selected.get("ligands"):
+        st.caption("MN-Ligand checks the ligand against its reference and writes separate SDF files. "
+                   "The bound pose is retained. An uncertain match is labelled for review.")
     options = {"findings": selected}
+    if references:
+        options["ligand_references"] = references
     parameters = {"repair": bool(selected.get("atoms")), "map_modified_residues": False, "max_internal_gap": 0,
                   "preserve_original_backbone": True, "refine_rebuilt_positions": refine, "modelling_options": options}
     if gaps:

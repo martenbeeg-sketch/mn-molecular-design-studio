@@ -1142,16 +1142,37 @@ def run_ligand_complex_prepare(
         complex_path = prepared_dir / "prepared_complex.pdb"
         target_path = prepared_dir / "prepared_target.pdb"
         report_path = prepared_dir / "repair_report.json"
-        success = process.returncode == 0 and complex_path.is_file() and target_path.is_file() and report_path.is_file()
         report = read_json(report_path) if report_path.is_file() else {}
-        artifact_outputs = [
-            {"name": "prepared_complex", "type": "protein_ligand_complex/pdb/v1", "path": "artifacts/prepared/prepared_complex.pdb"},
-            {"name": "prepared_target", "type": "protein_structure/pdb/v1", "path": "artifacts/prepared/prepared_target.pdb"},
-            {"name": "repair_report", "type": "complex_preparation_report/v1", "path": "artifacts/prepared/repair_report.json"},
-        ] if success else []
+        review_only = bool(report.get("review_only"))
+        required = (prepared_dir / "review_complex.pdb",) if review_only else (complex_path, target_path)
+        success = process.returncode == 0 and report_path.is_file() and all(path.is_file() for path in required)
+        artifact_outputs = []
+        if success:
+            if review_only:
+                artifact_outputs.append({"name": "review_complex", "type": "complex_review/pdb/v1",
+                                         "path": "artifacts/prepared/review_complex.pdb"})
+            else:
+                artifact_outputs.extend([
+                    {"name": "prepared_complex", "type": "protein_ligand_complex/pdb/v1",
+                     "path": "artifacts/prepared/prepared_complex.pdb"},
+                    {"name": "prepared_target", "type": "protein_structure/pdb/v1",
+                     "path": "artifacts/prepared/prepared_target.pdb"},
+                ])
+            artifact_outputs.append({"name": "repair_report", "type": "complex_preparation_report/v1",
+                                     "path": "artifacts/prepared/repair_report.json"})
+        checks = report.get("hiqbind_ligands", []) if success else []
+        formats = {"reference": "ligand_reference/smiles/v1", "raw": "ligand_raw/sdf/v1",
+                   "refined": "ligand_coordinates/sdf/v1", "review": "ligand_review/sdf/v1"}
+        for index, check in enumerate(checks, 1):
+            for role, filename in check["files"].items():
+                artifact_outputs.append({"name": f"ligand_{index}_{role}", "type": formats[role],
+                                         "path": f"artifacts/prepared/{Path(filename).name}"})
         finish_job(job.run_dir, success, {
             "outputs": {"artifacts": artifact_outputs},
             "metrics": {
+                "protein_review_required": review_only,
+                "ligands_checked": len(checks),
+                "ligands_needing_review": sum(bool(item.get("warning")) for item in checks),
                 "repair_enabled": bool(repair),
                 "openmm_refinement_requested": bool(repair and refine_rebuilt_positions),
                 "terminal_extension_enabled": bool(str(extension_sequence).strip()),
@@ -1162,7 +1183,7 @@ def run_ligand_complex_prepare(
                 "prepared_complex": "artifacts/prepared/prepared_complex.pdb",
                 "prepared_target": "artifacts/prepared/prepared_target.pdb",
                 "repair_report": "artifacts/prepared/repair_report.json",
-            } if success else {},
+            } if success and not review_only else {},
             "error": "\n".join((process.stderr or process.stdout or "Complex preparation failed").splitlines()[-40:]) if not success else "",
             "source_import": report.get("source_import", {}),
         })
@@ -1182,10 +1203,19 @@ def _ligand_runtime_pythonpath() -> str:
 
 def inspect_preparation_findings(content: bytes) -> dict:
     """Use the same bundled MN-Ligand catalog as the worker, without writing a temporary dataset."""
+    return _inspect_preparation("--findings", content)
+
+
+def inspect_preparation_ligand(content: bytes, key: str, reference: str) -> dict:
+    request = {"source": content.decode(), "key": key, "reference": reference}
+    return _inspect_preparation("--check-ligand", json.dumps(request).encode())
+
+
+def _inspect_preparation(mode: str, content: bytes) -> dict:
     helper = Path(__file__).with_name("ligand_complex_prepare_runner.py")
     try:
         process = subprocess.run(
-            [sys.executable, str(helper), "--findings"], input=content, capture_output=True, check=False,
+            [sys.executable, str(helper), mode], input=content, capture_output=True, check=False,
             env={**os.environ, "PYTHONPATH": _ligand_runtime_pythonpath()}, timeout=20,
         )
     except subprocess.TimeoutExpired as exc:

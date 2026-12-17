@@ -66,7 +66,8 @@ def test_worker_uses_only_requested_native_replacements(tmp_path, monkeypatch):
 
     def replace(data, replacements, **kwargs):
         assert replacements == [{"key": CAS, "target": "CYS"}]
-        return data.replace("HETATM    3  CA  CAS", "ATOM      3  CA  CYS"), {"replacements": replacements}
+        return data.replace("HETATM    3  CA  CAS", "ATOM      3  CA  CYS"), {
+            "replacements": [{**replacements[0], "resname": "CAS", "chain": "X", "resseq": "434", "icode": ""}]}
 
     monkeypatch.setattr(protein_preparation, "repair_noncanonical_residues_with_modeller", replace)
     monkeypatch.setattr(protein_preparation, "run_protein_cleaning_job", lambda *a, **k: pytest.fail("unselected"))
@@ -74,11 +75,13 @@ def test_worker_uses_only_requested_native_replacements(tmp_path, monkeypatch):
     source.write_text(PDB)
     settings.write_text(json.dumps(params(modified=[CAS])))
     runner.run(source, tmp_path / "out", settings)
-    output = (tmp_path / "out/prepared_complex.pdb").read_text()
+    assert not (tmp_path / "out/prepared_target.pdb").exists()
+    output = (tmp_path / "out/review_complex.pdb").read_text()
     assert "CYS X 434" in output and "CAS X 435" in output and " T3 X 500" in output
     assert source.read_text() == PDB
     report = json.loads((tmp_path / "out/repair_report.json").read_text())
-    assert report_steps(report) == [{"label": "MODELLER residue repair",
+    assert report_steps(report)[-1]["label"] == "Complex for review only"
+    assert report_steps(report)[:1] == [{"label": "MODELLER residue repair",
                                      "details": {"replacements": [{"key": CAS, "target": "CYS"}]}}]
 
 
@@ -119,3 +122,85 @@ def test_a_deliberate_cut_is_not_a_repair():
     assert not list(_rows(available, {"ranges": {"X": [(202, 251), (264, 460)]}}))
     row, = _rows(available, {"ranges": {"X": [(247, 460)]}})
     assert row[3] == [("X", 251, ""), ("X", 264, "")]
+
+
+def test_bound_ligand_is_not_a_modified_protein_site():
+    catalog = ligand_tools.inspect_preparation_findings(PDB.encode())
+    assert catalog["ligands"] == {"T3|X|500|_": {"ccd": "T3"}}
+    with pytest.raises(ValueError, match="supported ligands"):
+        validate_selection(parse_preparation_options(params(ligands=[CAS])), catalog)
+    with pytest.raises(ValueError, match="only for selected"):
+        parse_preparation_options({"modelling_options": {"findings": {}, "ligand_references": {"unknown": "CO"}}})
+    with pytest.raises(ValueError, match="reference SMILES"):
+        generic = PDB.replace(" T3 X", "LIG X")
+        validate_selection(parse_preparation_options(params(ligands=["LIG|X|500|_"])),
+                           ligand_tools.inspect_preparation_findings(generic.encode()))
+
+
+def test_hiqbind_uncertain_identity_is_review_only(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ligand_tools._studio_ligand_runtime_root()))
+    from mn_ligand.workflows import bound_ligand_md
+
+    def uncertain(**kwargs):
+        assert kwargs["reference_smiles"] == "CO"
+        assert "CAS" not in kwargs["ligand_pdb"] and " T3 X 500" in kwargs["ligand_pdb"]
+        (tmp_path / "site_1_ligand_refined.sdf").write_text("candidate")
+        return {"ligand_fix_identity_status": 2, "reference_smiles_found": True, "ligand_refined_sdf": "candidate"}
+
+    monkeypatch.setattr(bound_ligand_md, "_build_ligand_sdf_artifacts", uncertain)
+    record = runner.prepare_ligand(PDB, "T3|X|500|_", "CO", tmp_path, 1)
+    assert record["files"] == {"review": "site_1_ligand_review.sdf"}
+    assert not (tmp_path / "site_1_ligand_refined.sdf").exists()
+    assert "graphs differ" in record["warning"]
+    assert "review required" in report_steps({"hiqbind_ligands": [record]})[0]["label"]
+
+
+def test_native_ligand_check_and_typed_outputs_offline(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+
+    pytest.importorskip("rdkit")
+    monkeypatch.setattr(jobs, "runs_root", lambda: tmp_path / "runs")
+    source = tmp_path / "source.pdb"
+    source.write_text(PDB.replace(" T3 X", "LIG X").replace("END\n",
+        "HETATM    6  O1  LIG X 500      15.425   2.000   3.000  1.00 20.00           O\nEND\n"))
+    key = "LIG|X|500|_"
+    preview = ligand_tools.inspect_preparation_ligand(source.read_bytes(), key, "CO")
+    assert preview["identity"] == 0 and "warning" not in preview
+    settings = params(ligands=[key])
+    settings["modelling_options"]["ligand_references"] = {key: "CO"}
+    run_dir = ligand_tools.run_ligand_complex_prepare(source, **settings)
+    result = json.loads((run_dir / "result.json").read_text())
+    assert result["success"], result.get("error")
+    artifacts = {row["name"]: row for row in result["outputs"]["artifacts"]}
+    assert artifacts["ligand_1_refined"]["type"] == "ligand_coordinates/sdf/v1"
+    assert (run_dir / artifacts["review_complex"]["path"]).read_bytes() == source.read_bytes()
+    assert not result["downstream_artifacts"] and "prepared_target" not in artifacts
+    for name in ("ligand_1_refined", "ligand_1_reference", "ligand_1_raw"):
+        assert (run_dir / artifacts[name]["path"]).is_file()
+
+
+def test_combined_job_passes_explicit_sites_and_confirmed_gap_to_native_cleaning(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ligand_tools._studio_ligand_runtime_root()))
+    monkeypatch.setenv("MN_LIGAND_RUN_DIR", str(tmp_path / "runs"))
+    from mn_ligand.workflows import protein_preparation
+
+    class Captured(Exception):
+        pass
+
+    def capture(import_id, **kwargs):
+        assert not kwargs["map_modified_residues"] and kwargs["confirmed_gaps_only"]
+        assert kwargs["noncanonical_replacements"] == [
+            {"key": CAS, "target": "CYS"}, {"key": "CAS|X|435|_", "target": "CYS"}]
+        gap, = kwargs["internal_gap_definitions"]
+        assert gap["sequence"] == "G" and gap["confirmed"]
+        raise Captured
+
+    monkeypatch.setattr(protein_preparation, "run_protein_cleaning_job", capture)
+    source, settings = tmp_path / "source.pdb", tmp_path / "settings.json"
+    source.write_text(PDB.replace("414A", "415 "))
+    plan = params(atoms=["HIS|X|413|_"], modified=[CAS, "CAS|X|435|_"])
+    plan["modelling_options"]["gaps"] = [{"chain": "X", "left_resseq": 413, "right_resseq": 415,
+                                          "sequence": "G", "confirmed": True}]
+    settings.write_text(json.dumps(plan))
+    with pytest.raises(Captured):
+        runner.run(source, tmp_path / "out", settings)
