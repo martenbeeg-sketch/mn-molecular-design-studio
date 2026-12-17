@@ -112,6 +112,8 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
             st.session_state.update({"molecular-import-open": True, "molecular-import-step": 0})
         if not browser_only and not dataset_mode and st.button("New collection", key="data-browser-new-collection", disabled=read_only):
             st.session_state["data-browser-management"] = {"kind": "group", "ids": []}
+        if dataset_mode and st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new"):
+            st.session_state["data-browser-management"] = {"kind": "group", "ids": [], "project_id": reference_project}
         if st.button("Manage datasets" if dataset_mode else "Manage collections",
                      key="data-browser-manage-collections", disabled=not database.path.is_file()):
             st.session_state["data-browser-management"] = {"kind": "collections"}

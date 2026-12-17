@@ -143,9 +143,7 @@ def _remember(preference, widget):
         st.session_state["level-save-failed"] = True
 
 
-def selector(*, level_column=None):
-    """Use the authenticated account's menu, with a personal level per preset."""
-    actor = st.session_state.get("_molecular_database_user") or {}
+def _preset_context(actor):
     try:
         doc = presets.read()
     except (OSError, ValueError, RecursionError):
@@ -160,10 +158,10 @@ def selector(*, level_column=None):
         start = assignment["start"] or doc["default"]
         st.session_state[_KEY] = start if start in names else "all"
         st.session_state["tools-scope"] = scope
-    key = st.selectbox("Tool preset", list(names), format_func=names.get, key=_KEY, persist_state="session",
-                       help="All tools combines your available presets. Changing views keeps every existing step.")
-    if key not in names:
-        key = "all"
+    return doc, assignment, names
+
+
+def _select_level(actor, key, assignment, *, level_column=None, inline=False):
     preference = levels.preference_key(actor, key, assignment)
     widget = "studio-tool-level-" + preference
     if st.session_state.get(widget) not in levels.VIEWS:
@@ -172,11 +170,31 @@ def selector(*, level_column=None):
     level = (level_column if level_column is not None else st).selectbox(
         "View", levels.VIEWS, format_func=levels.view_name, key=widget, persist_state="session",
         on_change=_remember, args=(preference, widget),
+        label_visibility="collapsed" if inline else "visible", width=132 if inline else "stretch",
         help="Compact guides you through the main choices. Full shows more tools and controls within your assigned presets.",
     )
     if st.session_state.pop("level-save-failed", False):
         st.warning("Your view changed in this session. Studio could not save it for your next visit.")
     st.session_state["studio-current-level"] = level
+    return level, preference
+
+
+def workspace_view(actor):
+    """Use the same account and preset preference even when opening Datasets first."""
+    _, assignment, _ = _preset_context(actor)
+    level, _ = _select_level(actor, st.session_state[_KEY], assignment, inline=True)
+    return level
+
+
+def selector(*, level_column=None):
+    """Use the authenticated account's menu, with a personal level per preset."""
+    actor = st.session_state.get("_molecular_database_user") or {}
+    doc, assignment, names = _preset_context(actor)
+    key = st.selectbox("Tool preset", list(names), format_func=names.get, key=_KEY, persist_state="session",
+                       help="All tools combines your available presets. Changing views keeps every existing step.")
+    if key not in names:
+        key = "all"
+    level, preference = _select_level(actor, key, assignment, level_column=level_column)
     marker = (preference, level, doc.get("categories"),
               presets.revision(doc) if key == "all" else doc["overrides"].get(key))
     if st.session_state.get("tools-active-view") != marker:

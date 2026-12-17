@@ -121,12 +121,12 @@ def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_
     table = next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id)
     assert table.value["PDB ID"].tolist() == ["1MEL"]
     assert table.value["Structures"].tolist() == [1]
-    saved = next(box for box in app.selectbox if box.label == "Saved structure")
-    assert saved.options == ["Prepared receptor"]
+    assert not any(box.label == "Saved structure" for box in app.selectbox)
+    assert any("Prepared receptor" in item.value for item in app.caption)
     group_view = datasets.DatasetView(database, recovered["group_id"])
     expected, = [item for record in group_view.list_molecules(USER)["items"] for item in record["structures"]
                 if item["context"].get("pdb_id") == "1MEL"]
-    assert saved.value == expected["id"]
+    assert any(button.proto.id.endswith(expected["id"]) for button in app.get("download_button"))
     assert all(row["label"].startswith("1MEL ·") for row in options(database, USER, search="1mel"))
     assert len(options(database, USER, search="1mel")) == 2
     assert imported["group_id"] != recovered["group_id"]
@@ -196,7 +196,8 @@ def test_saved_reference_structure_is_rendered_as_cartoon_without_result_scores(
     monkeypatch.setattr(molstar_viewer, "molstar_custom_component", lambda visualizations, **kwargs: rendered.extend(visualizations))
     app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": imported["group_id"]})
     assert not app.exception
-    assert any(item.label == "Saved structure" and item.value == structure for item in app.selectbox)
+    assert not any(item.label == "Saved structure" for item in app.selectbox)
+    assert any(button.proto.id.endswith(structure) for button in app.get("download_button"))
     assert len(rendered) == 1 and rendered[0].representation_type == "cartoon"
     assert app.get("download_button")
     assert not any("Original result scores" in item.value for item in app.markdown)
@@ -253,8 +254,8 @@ def test_input_ligand_preview_excludes_docked_poses(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True, state={"datasets-focus-molecule": imported["molecule_ids"][0]})
     assert not app.exception
     assert len(rendered) == 1 and rendered[0].representation_type == "ball-and-stick"
-    structure = next(item for item in app.selectbox if item.label == "Saved structure")
-    assert structure.value == reference and structure.options == ["Imported ligand"]
+    assert any("Imported ligand" in item.value for item in app.caption)
+    assert any(button.proto.id.endswith(reference) for button in app.get("download_button"))
 
 
 def test_pose_analysis_accepts_saved_result_dataset_members(database, monkeypatch):

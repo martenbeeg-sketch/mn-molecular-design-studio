@@ -135,3 +135,50 @@ def test_structure_exports_use_only_the_chosen_versions(database, monkeypatch):
         expected.add(_pdb_acd().encode())
     with pytest.raises(ValueError, match="unavailable"):
         export_molecules(view, USER, [molecule], "Structures ZIP", structure_ids=["missing"])
+
+
+def _view(app):
+    return next(box for box in app.selectbox if box.label == "View")
+
+
+def test_workspace_uses_the_studio_view_without_losing_the_selection(database, monkeypatch, tmp_path):
+    from mn_molecular_design_studio import tool_levels as levels
+    from mn_molecular_design_studio.cluster import tool_presets
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    imported = _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    assert _view(app).options == ["Compact", "Full"]
+    assert _view(app).value == levels.BASIC
+    assert "Sequence / SMILES" not in _table(app)
+    assert any(box.key == "datasets-folder-order" for box in _menu(app, "Filters").get("selectbox"))
+    assert app.image and app.code
+    assert any(label.value == "SMILES" for label in app.caption)
+    assert not any(item.label == "Components & sequences" for item in app.expander)
+    app.button(key="datasets-select-page").click().run()
+    _view(app).set_value(levels.ADVANCED).run()
+    assert set(_table(app)["Sequence / SMILES"]) == {"CCO", "CO"}
+    assert any(item.label == "Components & sequences" for item in app.expander)
+    assert app.session_state["studio-current-level"] == levels.ADVANCED
+    assert set(app.session_state["datasets-page-selection"]["ids"]) == set(imported["molecule_ids"])
+    assert not any(box.key == "datasets-folder-order" for box in _menu(app, "Filters").get("selectbox"))
+    doc = tool_presets.initial()
+    preference = levels.preference_key(USER, doc["default"], tool_presets.assignment_for(doc, USER))
+    assert levels.load_level(preference, levels.BASIC) == levels.ADVANCED
+    assert _view(_app(database, monkeypatch, inputs=True)).value == levels.ADVANCED
+
+
+def test_saved_selections_share_member_previews_and_actions(database, monkeypatch):
+    from mn_molecular_design_studio import datasets
+
+    imported = _library(database)
+    datasets.create_dataset(database, USER, "Saved pair", molecule_ids=imported["molecule_ids"])
+    app = _app(database, monkeypatch, inputs=True)
+    app.segmented_control(key="datasets-view").set_value("Data from results").run()
+    assert app.image and any(code.value in {"CCO", "CO"} for code in app.code)
+    app.button(key="datasets-select-page").click().run()
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (2)"
+    app.text_input(key="saved-selection-query").set_value("CCO").run()
+    assert not app.exception
+    assert not app.session_state["datasets-page-selection"]["ids"]
+    assert not any(button.key == "data-browser-selection-actions" for button in app.button)

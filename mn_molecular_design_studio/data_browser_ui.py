@@ -218,7 +218,9 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
     else:
         chosen = preferred if preferred in lookup else next(iter(lookup))
     history_container = st.container() if preparation_first else None
-    viewer_height = 720 if not preview_key and st.session_state.get("data-browser-layout") == "Structure" else 320
+    large_viewer = (not preview_key and not getattr(database, "input_only", False)
+                    and st.session_state.get("data-browser-layout") == "Structure")
+    viewer_height = 720 if large_viewer else 320
     viewer_key = (preview_key or "data-browser-molstar-native-") + chosen
     structure = lookup[chosen]
     if selected_evaluation.get("representation_id") and chosen != selected_evaluation["representation_id"]:

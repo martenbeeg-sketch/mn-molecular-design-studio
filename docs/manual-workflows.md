@@ -5,9 +5,33 @@ Choose **Datasets** to work on reusable inputs, **Pipelines** to build a draft,
 measurements saved in the database. A dataset can have several project
 references. Those references leave ownership and access unchanged.
 
+## Browse datasets
+
+Open **Datasets → Library**. The first member appears in the preview.
+Search across folders by dataset name, molecule name, PDB ID, compound ID,
+sequence or SMILES. A matching dataset name shows its full contents within
+the current filters. A member match shows only matching rows. Use **Filters**
+to narrow the results by molecule type or project. **Reset filters** keeps
+your search text.
+
+**Compact** shows the main columns and keeps folder grouping under **Filters**.
+**Full** adds sequences and SMILES to the table and puts grouping next to
+the search field. The view is shared with Studio for your current tool preset.
+Folders start grouped by input type. A search in PDB ID mode temporarily
+includes other input types so that members without coordinates can be found.
+
+Select one or more rows and choose **Use selection** to save, open in a
+compatible tool or export. Check the displayed version and the list of
+structures to retain before downloading a ZIP. **Select page** selects
+only the current page. Save the selection before changing folders or pages.
+
+Use **Details** beside the dataset name for project references and linked
+results. **Manage** contains **New dataset**, **Manage datasets** and
+**Column widths**. Use **From results** to reopen a saved selection.
+
 ## Review a compound import
 
-1. Open **Datasets → Import compounds**. Choose a destination and continue.
+1. Open **Datasets → Import → Compounds**. Choose a destination and continue.
 2. Upload a table or paste SMILES. For a workbook, choose the worksheet. Check
    the ID, display name and SMILES mappings. Use a text column in the source
    spreadsheet if leading zeros carry meaning.
@@ -170,7 +194,7 @@ Studio cannot save the latest report for offline use.
 
 Select the rows in **Data browser**, then choose **Data actions → Save
 result selection**. Name the selection and choose **Save selection**.
-Look for it under **Datasets → Data from results** or **Data browser →
+Look for it under **Datasets → From results** or **Data browser →
 Saved selections**. If the same molecule appears several times, Studio
 keeps one membership with the first selected row’s name and metadata. For
 the individual measurements, keep a separate results table export.

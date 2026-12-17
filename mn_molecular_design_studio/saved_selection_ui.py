@@ -6,14 +6,13 @@ import streamlit as st
 
 from mn_molecular_design_studio import datasets
 from mn_molecular_design_studio.database_actions_ui import member_selection, render_selection_actions
-from mn_molecular_design_studio.dataset_inventory import MEMBER_LABELS
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
 
-def render_saved_selections(database, user, projects):
+def render_saved_selections(database, user, projects, *, compact=True):
     from mn_molecular_design_studio.data_browser_ui import _render_structure
     from mn_molecular_design_studio.database_actions_ui import ERRORS
-    from mn_molecular_design_studio.datasets_ui import _member_page
+    from mn_molecular_design_studio.datasets_ui import _member_page, member_heading, render_components, selectable_page
 
     try:
         groups = datasets.catalog(database, user, source="results",
@@ -46,21 +45,21 @@ def render_saved_selections(database, user, projects):
             st.error(f"Could not load selection members. {exc}")
             return
         if not members:
+            st.session_state.pop("datasets-page-selection", None)
             st.caption("No molecules match your search." if query else "This selection is empty.")
             return
-        snapshot = hashlib.sha256(repr([row["id"] for row in members]).encode()).hexdigest()[:16]
-        table = st.dataframe(
-            [{"Name": row["name"], "Type": MEMBER_LABELS.get(row["member_kind"], row["member_kind"]),
-              "Structures": len(row["structures"])} for row in members],
-            hide_index=True, width="stretch", on_select="rerun", selection_mode="multi-row",
-            key=f"saved-selection-table-{scope}-{page}-{snapshot}",
+        selected_ids, actions = selectable_page(
+            members, ("saved", scope, page), compact=compact, key=f"saved-selection-table-{scope}-{page}",
         )
-        selected = [members[i] for i in table.selection.rows if 0 <= i < len(members)]
-        actions = st.container()
+        by_id = {row["id"]: row for row in members}
+        selected = [by_id[identifier] for identifier in selected_ids]
     with right:
         row = selected[-1] if selected else members[0]
-        st.markdown("#### " + row["name"])
-        chosen = _render_structure(view, user, row, "") if row["structures"] else None
+        member_heading(row, row["name"])
+        chosen = None
+        if row["structures"]:
+            chosen = _render_structure(view, user, row, "", select_structure=len(row["structures"]) > 1)
+        render_components(row, compact=compact)
         with st.expander("Saved identifiers and measurements"):
             render_result_details(st, row["metadata"])
     with actions:
