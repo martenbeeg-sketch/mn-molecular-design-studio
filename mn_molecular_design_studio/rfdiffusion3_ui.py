@@ -104,7 +104,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, header, project_select
     length_ready = True
     with st.container(key="rfd3-input-card", border=True):
         if task == "json":
-            st.caption("Provide named RFdiffusion3 dialect-2 specifications. Input filenames must match the uploaded structures. Each specification receives the number of designs below.")
+            st.caption("Provide named RFdiffusion3 dialect-2 specifications. Input filenames must match the selected structures. Each specification receives the number of designs below.")
             config_file = st.file_uploader("JSON configuration", type=["json"], key=prefix+"-json-upload")
             text = st.text_area("Configuration JSON", value='{"unconditional": {"length": "100-150", "is_non_loopy": true}}', height=220, key=prefix+"-json")
             uploaded = select_dataset_files('Referenced structures (optional)', formats=['pdb', 'ent', 'cif', 'mmcif'], multiple=True, key=prefix + '-files')

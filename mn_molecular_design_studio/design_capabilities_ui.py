@@ -505,9 +505,9 @@ def _operation_setup(kind, key, open_pipeline, *, prediction=False, predict_affi
     prepare = False
     sources = source_choices(kind, database_available=bool(database_user and project_id)) if not mode else {}
     if kind in BIOEMU2_NODES and bioemu2_mode == "propagate":
-        sources = {"": "Upload structures", **SAVED_SOURCES}
+        sources = {"": "Choose structures from Datasets", **SAVED_SOURCES}
     if kind == "tile_tmol":
-        sources = {"": "Upload structures", **sources}
+        sources = {"": "Choose structures from Datasets", **sources}
     if len(sources) > 1:
         source = st.selectbox("Start from", list(sources), format_func=sources.get, key=key + "-source")
     elif sources:

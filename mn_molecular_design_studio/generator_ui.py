@@ -242,7 +242,7 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
             p['chain_lengths']=st.text_input('Total lengths for scaffold chains',p['chain_lengths'],key=prefix+'-chain-lengths',help='One length or range per chain, separated by semicolons, e.g. 128;100-120.')
         if engine=='rfdiffusion' and task=='fold':
             choices=['library','custom','tim_barrel']
-            p['scaffold_preset']=st.pills('Binder fold',choices,format_func={'library':'Scaffold library','custom':'Upload / fetch binder','tim_barrel':'TIM barrel'}.get,selection_mode='single',
+            p['scaffold_preset']=st.pills('Binder fold',choices,format_func={'library':'Scaffold library','custom':'Choose binder from Datasets','tim_barrel':'TIM barrel'}.get,selection_mode='single',
                 default=p['scaffold_preset'],key=prefix+'-scaffold-preset') or 'library'
             if p['scaffold_preset']=='custom':
                 scaffold=render_target_source(key_prefix=prefix+'-scaffold',label='Binder',owner_id=owner_id,allow_cif=True,)

@@ -23,7 +23,7 @@ from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_vi
 )
 
 
-EXAMPLE_SPEC = """# Protein binder condition spec. Upload target.cif below.
+EXAMPLE_SPEC = """# Protein binder condition spec. Select target.cif from Datasets.
 pd_l1_binder:
   input: target.cif
   contig: \"60-120, /0, A17-131\"
@@ -224,7 +224,7 @@ def _chain_choices(path):
 def _residues(title, path, chains, key, *, initial="", rerun_scope=None, viewer_heading=False):
     st.markdown(f'**{title}**')
     if not path or not chains:
-        st.caption('Please upload a structure and select chains to enable residue selection')
+        st.caption('Choose a structure from Datasets and select chains to enable residue selection.')
         return ''
     from mn_molecular_design_studio.target_editor import TargetDesignInput,_render_residue_viewer,_increment_session_counter,_rerun
     from mn_molecular_design_studio.design_validation import read_structure,protein_chains
@@ -410,7 +410,7 @@ def _structure_task_settings(task, options, params, path, chains, *, key="rfd4",
         options["nanobody_framework"] = _pills(
             "Nanobody Framework", inputs.FRAMEWORKS, options.get("nanobody_framework", "Vobarilizumab"), key=f"{key}-framework",
         )
-        st.caption("Upload one structure containing your nanobody and its target."
+        st.caption("Choose one structure containing your nanobody and its target."
                    if options["nanobody_framework"] == "Your own nanobody"
                    else "A built-in framework. Provide the target alone.")
     if task == "score_structures":

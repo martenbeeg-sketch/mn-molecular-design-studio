@@ -850,7 +850,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                     allow_saved_targets=True, saved_formats=("pdb", "ent"),
                 )
             else:
-                st.caption("CIF/mmCIF structures are provided by upload; accession fetch is available in PDB mode.")
+                st.caption("Choose a saved CIF or mmCIF structure from Datasets.")
                 target_source = render_target_source(
                     key_prefix="bindcraft2-cif",
                     label="Target",
@@ -1129,11 +1129,11 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
 
         ready = target_is_ready and bool(job_name) and bool(project_id) and not settings_error
         if target_type == "structure" and not target_path:
-            st.info("Fetch or upload a PDB/mmCIF target structure to continue.")
+            st.info("Choose a PDB or mmCIF target from Datasets to continue.")
             if target_type == "structure" and target_path and not target_chains:
                 st.info("Select at least one target chain to continue.")
         if target_type == "sequence" and not target_sequence and not target_error:
-            st.info("Upload a named FASTA file to continue.")
+            st.info("Choose a target sequence from Datasets to continue.")
         if not job_name:
             st.caption("Add a job name before submitting.")
         if not project_id:
@@ -1577,7 +1577,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                 except (OSError, ValueError, KeyError) as exc:
                     st.error(f"Could not inspect the source interaction complex: {exc}")
             else:
-                st.info("Upload a source interaction complex to choose its interacting amino acids.")
+                st.info("Choose a source interaction complex from Datasets to choose its interacting amino acids.")
             design_loop_col, guide_col2, guide_col3 = st.columns(3)
             with design_loop_col:
                 design_loop_options = ["CDR1", "CDR2", "CDR3", "all_cdrs"]
@@ -1749,7 +1749,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             })
     if not settings_error and mimosa_only and mimosa_condition != "unconstrained":
         if not mimosa_complex_path:
-            settings_error = "Upload a cognate nanobody–target complex for the selected MIMOSA condition."
+            settings_error = "Choose a cognate nanobody–target complex for the selected MIMOSA condition."
         elif not mimosa_binder_chain or not mimosa_complex_target_chain or not mimosa_target_chain:
             settings_error = "Enter the source nanobody, source target, and design target chain IDs."
         elif mimosa_target_chain not in target_input.chains:
@@ -1784,7 +1784,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if selected_task == "small_molecule" and not ligand_value:
         st.info("Enter a CCD code or SMILES string to continue.")
     elif selected_task != "small_molecule" and target_source.path is None:
-        st.info("Fetch or upload a target structure to continue.")
+        st.info("Choose a target structure from Datasets to continue.")
     elif selected_task != "small_molecule" and not target_input.chains:
         st.info("Select at least one target chain to continue.")
     if selected_task == "redesign" and not target_input.hotspots:
@@ -2155,7 +2155,7 @@ def _render_af2_pdb_chain_selector(
     sequences = _af2_pdb_chain_sequences(source)
     if not sequences:
         if source.path:
-            st.error(f"No protein chains could be read from {label}. Upload a PDB containing protein ATOM records.")
+            st.error(f"No protein chains could be read from {label}. Choose a PDB containing protein ATOM records.")
         return [], {}
     digest = hashlib.sha1(str(source.path).encode()).hexdigest()[:10]
     selected = st.multiselect(
@@ -2684,7 +2684,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
         with task_tab:
             target_values = {}
             if profile["input_kind"] == "boltzgen":
-                st.caption("Upload the target structure and enter one binder protein chain below. MSAs are reused from reference files or fetched from ColabFold; a target A3M upload is optional.")
+                st.caption("Choose the target structure from Datasets and enter one binder protein chain below. A target A3M alignment is optional.")
                 target_file = select_dataset_files("Target PDB structure", formats=("pdb", "ent"),
                     project_id=project_id, key=f"optimized-target-pdb-{engine_id}-{index}")
                 target_chain_id = st.text_input("Target chain ID", value="A", max_chars=1,

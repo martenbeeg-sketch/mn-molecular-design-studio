@@ -455,7 +455,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
     if framework == "custom":
         with st.container(key="rfab-framework-card"):
             st.markdown("**Custom framework**")
-            st.caption("Upload a Chothia-numbered framework PDB. RFantibody converts selected chains into its H/L/T format.")
+            st.caption("Choose a Chothia-numbered framework PDB from Datasets. RFantibody converts selected chains into its H/L/T format.")
             try:
                 custom_framework = render_custom_framework_file(owner_id, key="rfab-framework-upload", project_id=project or "")
             except OSError as exc:
@@ -625,7 +625,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
                 except (OSError, ValueError, KeyError) as exc:
                     st.error(f"Could not inspect the source interaction complex: {exc}")
             else:
-                st.info("Upload a source interaction complex to select the partner residues that form the motif.")
+                st.info("Choose a source interaction complex from Datasets to select the partner residues that form the motif.")
             loop_col = st.container()
             with loop_col:
                 default_loop = "H3" if task == "nanobody" or "H3" in regions else (regions[0] if regions else "H3")

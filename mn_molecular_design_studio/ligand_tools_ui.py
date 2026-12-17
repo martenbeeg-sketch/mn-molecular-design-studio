@@ -157,7 +157,7 @@ def _render_vina_setup(
 def _save_reference_ligand_upload(owner_id: str, name: str, content: bytes) -> Path:
     suffix = Path(name).suffix.lower()
     if suffix != ".sdf":
-        raise ValueError("Upload the reference ligand as an SDF file.")
+        raise ValueError("Choose an SDF reference ligand from Datasets.")
     digest = hashlib.sha256(content).hexdigest()[:20]
     ligand = user_input_root(owner_id) / "ligand_tools" / "reference_ligands" / f"reference-{digest}.sdf"
     ligand.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

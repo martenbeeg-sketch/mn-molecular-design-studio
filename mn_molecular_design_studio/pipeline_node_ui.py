@@ -1354,7 +1354,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             elif values.get("mimosa_complex"):
                 st.caption(f"Source complex · {Path(values['mimosa_complex']).name}")
             elif ready:
-                st.caption("Upload the source interaction complex to configure motif guidance.")
+                st.caption("Choose the source interaction complex from Datasets to configure motif guidance.")
             for parameter in descriptors:
                 if parameter["name"] in {"mimosa_binder_chain", "mimosa_complex_target_chain"}:
                     parameter["required"] = True
@@ -2730,7 +2730,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 primary = [field for field in primary if field["name"] not in shared_fields]
             if kind in RFD4_ORIGINAL_DESIGN_NODES and values["task"] == "cyclic_peptide_binder":
                 optional = [field for field in optional if field["name"] not in {"target_structure", "condition_spec", "input_files"}]
-                st.caption("Upload the annotated cyclic complex in the Target step. "
+                st.caption("Choose the annotated cyclic complex in the Target step. "
                            "The receptor, ring and design conditions come from that file.")
             if kind in {"peptide_trap", "kejia_idr"} and connected_target.get("target_input") == "idr":
                 primary = [field for field in primary if field["name"] != "target_sequence"]
@@ -2876,7 +2876,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
                             template = resolve_stored_path(values["template_structure"], must_exist=True)
                             if not template:
-                                raise ValueError("Upload the template structure again.")
+                                raise ValueError("Choose the template structure again.")
                             chains = template_chains(template)
                             st.caption(template.name)
                             columns = st.columns(2)
