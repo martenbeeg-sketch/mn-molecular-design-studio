@@ -253,7 +253,7 @@ export function ToolPalette({context, onSteps, onToolDrag, catalog, preset, star
   return <aside className={'node-library tool-palette' + (compact ? ' is-compact' : '')} aria-label="Tool library">
     <div className="palette-controls">
       <div className="panel-heading">
-        <span title={preset?.name} style={{overflowWrap:'anywhere'}}>{downstream ? 'Next step' : preset ? [preset.name,preset.level].filter(Boolean).join(' · ') : 'Tool library'}</span><button onClick={onClose} title="Hide library" aria-label="Hide library">‹</button>
+        <span title={preset?.name} style={{overflowWrap:'anywhere'}}>{downstream ? 'Next step' : preset ? [preset.name,preset.level==='Beginner'?'Compact':'Full'].filter(Boolean).join(' · ') : 'Tool library'}</span><button onClick={onClose} title="Hide library" aria-label="Hide library">‹</button>
       </div>
       {!branch && <div role="group" aria-label="Library view" className="palette-modes">
         <button type="button" aria-pressed={!inputsOnly} onClick={() => setInputsOnly(false)}>{preset ? 'Preset tools' : 'All tools'}</button>
@@ -328,7 +328,7 @@ export function ToolPalette({context, onSteps, onToolDrag, catalog, preset, star
           ? 'Accepted inputs include '+artifactsFor(unavailable,'inputs').slice(0,4).map(artifactLabel).join(', ')+'.'
           : 'This is a source step.'))}</p>}
     {!unavailable && !groups.length && !existing.length && <p className="palette-empty">{preset && !available.length
-      ? 'No matching nodes in this view. Try a different preset or experience level above the editor.'
+      ? 'No matching nodes in this view. Try a different preset or view above the editor.'
       : branch && !available.length ? 'No available tools can connect here.' : 'No tools match these filters.'}
       {inputsOnly && <button onClick={()=>setInputsOnly(false)}>Search all tools</button>}</p>}
     {groups.map(group => {

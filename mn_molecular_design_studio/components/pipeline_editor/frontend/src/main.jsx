@@ -180,9 +180,8 @@ function Editor({args}){
   catalog=args.catalog;
   const initial=args.graph;
   const readOnly=Boolean(args.template_read_only);
-  const beginner=Boolean(args.beginner);
-  const advanced=args.advanced!==false;
-  const manualWiring=!readOnly && !beginner;
+  const compact=Boolean(args.compact_view);
+  const manualWiring=!readOnly && !compact;
   const startingPoints=args.starting_points||[];
   const startingPoint=startingPoints.find(point=>point.routes.some(route=>route.id===args.template_id));
   const matrix=args.connections || matrixEmpty;
@@ -195,9 +194,8 @@ function Editor({args}){
   const [decisions,setDecisions]=useState(false);
   const [schemaOpen,setSchemaOpen]=useState(false);
   useEffect(()=>{
-    if(!advanced)setSchemaOpen(false);
-    if(beginner)setDecisions(false);
-  },[advanced, beginner]);
+    if(compact){setSchemaOpen(false);setDecisions(false);}
+  },[compact]);
   const [schemaRequest,setSchemaRequest]=useState(null);
   const [schemaError,setSchemaError]=useState('');
   const [panel,setPanel]=useState('');
@@ -684,7 +682,7 @@ function Editor({args}){
   const pending=pendingSteps(nodes,missing,args.readiness||{});
   const generalIssues=nodes.length ? args.general_issues || [] : [];
   const issueCount=generalIssues.length + Array.from(pending.values()).reduce((sum,list)=>sum+list.length,0);
-  const guide=beginner && !readOnly && !args.shared_template &&
+  const guide=compact && !readOnly && !args.shared_template &&
     guidedHint(nodes,missing,pending,generalIssues,args.review_ready);
   const previousView=useRef(null);
   const locating=useRef(null);
@@ -838,7 +836,7 @@ function Editor({args}){
   const saveLabel=args.shared_template?'Shared template':args.save_warning?'Unsaved changes':
     !args.autosave?'Unsaved pipeline':saveState || (args.draft_saved?'Saved':'Not saved yet');
   const decisionKinds=visibleDecisions(args.tool_preset);
-  const showDecisions=!beginner && args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
+  const showDecisions=!compact && args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
   if(decisions && showDecisions)return <ReactFlowProvider>
     <OutcomeCanvas key={args.graph.id} args={args} steps={nodes} selected={selection}
       send={decision=>post('streamlit:setComponentValue',{value:{decision}})}
@@ -879,8 +877,8 @@ function Editor({args}){
             <Icon name="steps"/>Steps{issueCount>0&&<span className="port-count">{issueCount} {issueCount===1?'issue':'issues'}</span>}
           </button>
           {!args.shared_template && !readOnly && <>
-            <button aria-label={beginner?'View run settings':'Pipeline settings'} title={beginner?'View run settings':advanced?'Pipeline settings · batching and resources':'Batch size by step'}
-              onClick={()=>openCanvasDialog('resources')}><Icon name="settings"/><span className="settings-title">{beginner?'Run settings':advanced?'Settings':'Batches'}</span></button>
+            <button aria-label={compact?'View run settings':'Pipeline settings'} title={compact?'View run settings':'Pipeline settings · batching and resources'}
+              onClick={()=>openCanvasDialog('resources')}><Icon name="settings"/><span className="settings-title">{compact?'Run settings':'Settings'}</span></button>
             {(args.save_warning || saveState==='Save unconfirmed') && <button onClick={()=>openCanvasDialog('save')}>Retry save</button>}
           </>}
           <MoreActions>
@@ -903,14 +901,14 @@ function Editor({args}){
               <button onClick={()=>{setFocus(!focus);fitPending.current=true;}}>{focus?'Exit focus':'Focus canvas'}</button>
               <button onClick={toggleFullscreen}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
             </section>
-            {!beginner && <section>
-              <strong>{advanced?'Advanced':'Tools'}</strong>
-              {advanced && !args.shared_template && !readOnly && <button onClick={()=>openCanvasDialog('campaign')}>Campaign</button>}
+            {!compact && <section>
+              <strong>Advanced</strong>
+              {!args.shared_template && !readOnly && <button onClick={()=>openCanvasDialog('campaign')}>Campaign</button>}
               {args.round_outline?.screen && <button onClick={()=>showPanel('round')}>Screening round</button>}
               {!args.shared_template && showDecisions && <button disabled={!nodes.length || args.save_warning} onClick={()=>setDecisions(true)}>
                 Decisions{args.routing.flow.nodes.length ? ' · '+args.routing.flow.nodes.length : ''}
               </button>}
-              {advanced && <button aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>}
+              <button aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>
               <button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph</button>
             </section>}
             <button onClick={()=>{showPanel('');setHelpOpen(true);setSelection(null);}}>Help and shortcuts</button>
@@ -1010,7 +1008,7 @@ function Editor({args}){
       </main>
       {!canvasOnly&&panel==='connections'&&<ConnectionPanel key={focusedNode?.id||'empty'}
         node={focusedNode} nodes={nodes} edges={edges} pending={pending} generalIssues={generalIssues} locate={locate}
-        editBatches={beginner||readOnly||args.shared_template?undefined:()=>openCanvasDialog('resources')} readiness={args.readiness || {}}
+        editBatches={compact||readOnly||args.shared_template?undefined:()=>openCanvasDialog('resources')} readiness={args.readiness || {}}
         connect={readOnly?undefined:onConnect} compatible={compatible}
         disconnect={readOnly?undefined:disconnect} catalog={catalog} matrix={matrix} preset={args.tool_preset}
         decisions={showDecisions && !args.save_warning ? {
@@ -1052,8 +1050,8 @@ function Editor({args}){
           <p>Use an output’s <strong>+</strong> to choose an activity. Choose <strong>Compare</strong> where available
             to connect several methods to shared inputs and one Results step.</p>
           <p>Double-click or use the pencil to configure a step. Open <strong>Steps</strong> to find missing inputs.</p>
-          {beginner && <p>Use <strong>Next</strong> to find the next missing input. Switch to Intermediate for manual wiring and batch editing.</p>}
-          {!args.shared_template && <p>{!beginner && <>Open <strong>{advanced?'Settings':'Batches'}</strong> to edit batching. </>}<strong>Run</strong> opens
+          {compact && <p>Use <strong>Next</strong> to find the next missing input. Switch to Full for manual wiring and batch editing.</p>}
+          {!args.shared_template && <p>{!compact && <>Open <strong>Settings</strong> to edit batching. </>}<strong>Run</strong> opens
             a review before submission. The number of results can differ from the requested count.</p>}
           <dl>
             <dt>Pan</dt><dd>Drag the background</dd>
@@ -1083,7 +1081,7 @@ function Editor({args}){
       {focus&&<button onClick={()=>setFocus(false)}>Exit focus</button>}
     </footer>
     {recovery && <RecoveryDialog draft={recovery} choose={chooseRecovery}/>}
-    {advanced && schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
+    {!compact && schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
       apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}
   </div>;
 }

@@ -265,7 +265,7 @@ test('monitor keeps parallel tools above the merge without modifying the saved d
   assert.ok(nodes.every(n=>n.position.y===0));
 });
 
-test('beginner guidance uses the next actionable problem before offering review', () => {
+test('compact guidance uses the next actionable problem before offering review', () => {
   const node = {id:'item',data:{label:'Source'}};
   const problems = new Map([['item', ['Select data.']]]);
   assert.equal(guidedHint([],[],problems,[],false),null);

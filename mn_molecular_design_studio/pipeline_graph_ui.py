@@ -939,7 +939,7 @@ def _apply_canvas_schema(prefix, event, graph, *, project_id, submit_api, read_o
     response = {"id": event["id"]}
     try:
         if pipeline_level(preset) != ADVANCED:
-            raise ValueError("Switch to Advanced to edit the schema.")
+            raise ValueError("Switch to Full to edit the schema.")
         if read_only or event.get("pipeline_id") != graph["id"]:
             raise ValueError("Open an editable pipeline before applying JSON.")
         updated = _edit_pipeline_schema(event.get("text"), graph, preset=preset)
@@ -1411,18 +1411,12 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=
                     st.caption(step["scheduler"])
             if not displayed:
                 st.caption("Add a tool to see its resource requests.")
-            st.caption("Switch to Intermediate to edit batches or Advanced to change resources.")
+            st.caption("Switch to Full to edit batches and resources.")
             if st.button("Done", key=resource_key + "-resources-close"):
                 close_settings()
                 st.rerun()
             return
-        if level == ADVANCED:
-            resources_ready = _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
-        else:
-            st.caption("Adjust a step here. Compatible evaluations follow their parent step unless you set a different size.")
-            _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key)
-            st.caption("Saved resource settings are unchanged. Switch to Advanced to edit them.")
-            resources_ready = True
+        resources_ready = _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
 
         apply_col, cancel_col = st.columns(2)
         if cancel_col.button("Cancel", key=resource_key + "-resources-cancel", width="stretch"):
@@ -2364,7 +2358,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          template_id=opened_template["id"] if opened_template else None,
                          starting_points=starting_points,
                          can_edit_templates=can_edit_templates,
-                         tool_preset=preset, beginner=level == BASIC, advanced=level == ADVANCED, review_ready=review.ready,
+                         tool_preset=preset, compact_view=level == BASIC, review_ready=review.ready,
                          binder_picker=not preset and not opened_template and not in_trash,
                          guided_setup=not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),

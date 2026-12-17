@@ -355,7 +355,7 @@ def _render_tool_catalog() -> None:
     heading.title("Tools" if preset else "All tools")
     if preset and preset["level"] == "Beginner":
         st.caption("Choose a tile to see its setup. To build a draft from several steps, open Pipelines. "
-                   "Change the experience level to see more choices.")
+                   "Switch to Full for more options in your tool view.")
     if not preset:
         with st.expander("Design capabilities"):
             if st.toggle("Show capability matrix", key="show-design-capability-matrix"):

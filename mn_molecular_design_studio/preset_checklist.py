@@ -9,7 +9,22 @@ from streamlit.components.v2.get_bidi_component_manager import get_bidi_componen
 
 from mn_molecular_design_studio.cluster.tool_presets import HIDDEN, LEVELS
 
+from mn_molecular_design_studio.tool_levels import VIEWS, view_name
+
 _ORDER = (*LEVELS, HIDDEN)
+
+
+def _column(level):
+    return 2 if level == HIDDEN else 0 if level == VIEWS[0] else 1
+
+
+def _storage_edits(edits):
+    # Map the two visible checkbox columns back onto shared preset identifiers.
+    indices = [_ORDER.index(level) for level in (*VIEWS, HIDDEN)]
+    if not isinstance(edits, dict):
+        return {}
+    return {k: indices[i] for k, i in edits.items() if type(i) is int and 0 <= i < len(indices)}
+
 
 
 def _apply_ticks(options, selected, edits, decisions=False):
@@ -32,22 +47,26 @@ def checklist(label, options, selected, key, *, decisions=False, links=None, req
     keys = list(options)
     required = required or {}
     if not decisions:
-        keys.sort(key=lambda k: (min(_ORDER.index(selected.get(k, HIDDEN)), _ORDER.index(required.get(k, HIDDEN))),
+        keys.sort(key=lambda k: (min(_column(selected.get(k, HIDDEN)), _column(required.get(k, HIDDEN))),
                                  *reversed(options[k]), k))
     rows = []
     for k in keys:
         title, category = options[k]
         rows.append([k, title if counts[title] == 1 else f"{title} ({k})", category,
-                     _ORDER.index(selected.get(k, HIDDEN)), (links or {}).get(k, "")])
+                     _column(selected.get(k, HIDDEN)), (links or {}).get(k, "")])
     state = st.session_state.get(key, {})
     matrix = _register(get_bidi_component_manager())
-    data = {"scope": key, "label": label, "rows": rows, "levels": LEVELS,
+    data = {"scope": key, "label": label, "rows": rows, "levels": [view_name(level) for level in VIEWS],
             "decisions": decisions, "edits": state.get("edits", {}),
-            "required": {k: _ORDER.index(v) for k, v in required.items()}}
+            "required": {k: _column(v) for k, v in required.items()}}
     result = matrix(key=key, data=data, default={"edits": {}}, on_edits_change=lambda: None)
     if missing := selected.keys() - options.keys():
         st.caption(f"{len(missing)} unavailable here, kept for other computers.")
-    return _apply_ticks(options, selected, result.edits, decisions)
+    chosen = _apply_ticks(options, selected, _storage_edits(result.edits), decisions)
+    if decisions and result.edits:
+        # Keep dependent controls at or after Report, even for an old middle tier.
+        return {key: (*VIEWS, HIDDEN)[_column(level)] for key, level in chosen.items()}
+    return chosen
 
 
 def category_selection(rows, key):

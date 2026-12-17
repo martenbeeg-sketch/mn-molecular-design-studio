@@ -458,10 +458,10 @@ def _render_step_execution(node, graph, key, *, summary=st, values=None, level=A
     if eligible or batch_input or NODE_CATALOG[kind]["workflow"] or kind == "active_docking":
         summary.markdown("### Execution")
         if not updates.get("enabled", data.get("enabled", True)):
-            summary.caption("This branch is disabled. Switch to Intermediate to enable it." if level == BASIC
+            summary.caption("This branch is disabled. Switch to Full to enable it." if level == BASIC
                             else "This branch is disabled. Enable it in Advanced step settings.")
         elif updates.get("retained_run_dir", data.get("retained_run_dir")):
-            summary.caption("This step reuses a saved run. Switch to Intermediate to change it." if level == BASIC
+            summary.caption("This step reuses a saved run. Switch to Full to change it." if level == BASIC
                             else "This step reuses a saved run. Change it in Advanced step settings.")
         else:
             params = values if values is not None else data.get("params", {})
@@ -2929,7 +2929,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     st.info("Campaign limits are configured in the connected Campaign Stop node. Keep this workflow's native stages and parameters here.")
                 elif level != ADVANCED:
                     if values.get("distributed_campaign") or node["id"] in shared_campaign.get("generator_nodes", []):
-                        st.caption("This step uses a saved campaign objective. Switch to Advanced to review or edit the objective.")
+                        st.caption("This step uses a saved campaign objective. Switch to Full to review or edit the objective.")
                 elif shared_campaign.get("enabled") and node["id"] in shared_campaign.get("generator_nodes", []):
                     st.info("This branch uses the graph’s shared campaign objective and distributed budgets. Configure them in the Shared campaign panel. Scientific filtering is optional; passing-count goals use explicitly configured criteria.")
                 else:
@@ -2949,7 +2949,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         if shared_prediction:
             settings = values.get("workflow_parameters", values)
             if level == BASIC:
-                st.caption("Saved options stay in effect. Switch to Intermediate to edit the full set of prediction settings.")
+                st.caption("Saved options stay in effect. Switch to Full to edit all prediction settings.")
             updates, applied = render_prediction_form(shared_prediction, settings, key=key, ready=ready, basic=level == BASIC)
             settings.update({name: value for name, value in updates.items()
                              if name in settings or value != prediction_defaults[name]})

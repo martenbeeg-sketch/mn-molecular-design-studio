@@ -13,9 +13,22 @@ BASIC, INTERMEDIATE, ADVANCED = LEVELS
 DECISION_LABELS = {"report": "Report", "if": "If / Else", "while": "While"}
 
 
+# Keep the original three identifiers on disk and on the peer protocol. An old
+# Intermediate preference opens Compact, while its extra tools are in Full.
+VIEWS = (BASIC, ADVANCED)
+
+
+def view_name(level):
+    return "Compact" if level == BASIC else "Full"
+
+
+def starting_view(level):
+    return ADVANCED if level == ADVANCED else BASIC
+
+
 def pipeline_level(preset):
-    """The unrestricted canvas has no preset. Levels affect presentation only."""
-    return (preset or {}).get("level", ADVANCED)
+    """The unrestricted canvas has no preset. Views affect presentation only."""
+    return starting_view((preset or {}).get("level", ADVANCED))
 
 
 def _form_size(tile):

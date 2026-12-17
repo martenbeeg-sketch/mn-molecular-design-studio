@@ -31,7 +31,7 @@ def test_starters_respect_fixed_target_and_docking_roles():
     assert [e["targetHandle"] for e in graph["edges"]] == ["target", "compounds", "in"]
 
 
-def test_beginner_can_start_a_connected_draft_and_open_the_first_input():
+def test_compact_can_start_a_connected_draft_and_open_the_first_input():
     app = AppTest.from_string("""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_blocks import blank_program
@@ -54,7 +54,8 @@ _show_guided_pipeline_setup("test", st.session_state["test-graph"], None, None, 
     assert app.session_state["test-editor"]["node_id"] == draft["nodes"][0]["id"]
 
 
-def test_intermediate_batch_edit_keeps_resource_values_and_beginner_only_reviews():
+def test_full_batch_edit_keeps_resource_values_and_compact_only_reviews(tmp_path, monkeypatch):
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     from mn_molecular_design_studio import candidate_execution as ce
     from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
     from mn_molecular_design_studio.pipeline_graph import clean_graph
@@ -77,10 +78,10 @@ _show_pipeline_resources("test", "owner", None, None, level=st.session_state["le
     key = "test-" + draft["id"]
     app.session_state["test-graph"] = draft
     app.session_state["test-resources-open"] = True
-    app.session_state["level"] = "Intermediate"
+    app.session_state["level"] = "Advanced"
     app.run()
-    assert not app.exception and not app.text_input
-    assert not any("CPU cores" in field.label for field in app.number_input)
+    assert not app.exception and app.text_input
+    assert any("CPU cores" in field.label for field in app.number_input)
     app.number_input(key=f"{key}-{first}-scheduler-size").set_value(10000).run()
     app.number_input(key=f"{key}-{second}-scheduler-size").set_value(50).run()
     app.button(key=key + "-resources-apply").click().run()
@@ -104,7 +105,7 @@ _show_pipeline_resources("test", "owner", None, None, level=st.session_state["le
     assert any("native collection" in c.value for c in app.caption)
 
 
-def test_beginner_prediction_keeps_saved_values_and_required_terms(monkeypatch):
+def test_compact_prediction_keeps_saved_values_and_required_terms(monkeypatch):
     from mn_molecular_design_studio import pipeline_prediction_ui as ui
 
     form = ({"fields": [{"key": "accept_terms", "required": True}, {"key": "step_scale"}]},
@@ -129,4 +130,4 @@ def test_lower_levels_ignore_a_stale_schema_dialog():
         response = _apply_canvas_schema("demo", {"id": "request", "pipeline_id": "id", "text": "{}"},
                                         {"id": "id"}, project_id=None, submit_api=None, read_only=False,
                                         preset={"level": level})
-        assert "Switch to Advanced" in response["error"]
+        assert "Switch to Full" in response["error"]
