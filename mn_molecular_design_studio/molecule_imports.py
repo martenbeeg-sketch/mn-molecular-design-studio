@@ -637,17 +637,6 @@ def read_coordinate_file(data: bytes, filename: str):
 
 def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True, chains: list[str] | None = None,
                     model_id: str | int | None = None, require_model_selection: bool = False) -> list[dict]:
-    try:
-        from Bio.Data.PDBData import protein_letters_3to1_extended
-    except ImportError:
-        # Biopython <1.80 exposed the canonical table from IUPACData instead.
-        # Normalize its title-case keys because the parser compares residue
-        # names in uppercase. MSE is common in crystallographic structures and
-        # is represented as methionine in the polymer sequence.
-        from Bio.Data.IUPACData import protein_letters_3to1_extended as _protein_letters
-
-        protein_letters_3to1_extended = {key.upper(): value for key, value in _protein_letters.items()}
-        protein_letters_3to1_extended.setdefault("MSE", "M")
     if filename.lower().endswith(".gz"):
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
             data = handle.read(MAX_BYTES + 1)
@@ -691,6 +680,22 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
             model = models[0]
     except Exception as exc:
         raise ValueError(f"Could not read {filename}: {exc}") from exc
+    return _coordinate_record(data, filename, model, document, include_ligands, chains)
+
+
+def _coordinate_record(data, filename, model, document, include_ligands=True, chains=None):
+    suffix = Path(filename).suffix.lower()
+    try:
+        from Bio.Data.PDBData import protein_letters_3to1_extended
+    except ImportError:
+        # Biopython <1.80 exposed the canonical table from IUPACData instead.
+        # Normalize its title-case keys because the parser compares residue
+        # names in uppercase. MSE is common in crystallographic structures and
+        # is represented as methionine in the polymer sequence.
+        from Bio.Data.IUPACData import protein_letters_3to1_extended as _protein_letters
+
+        protein_letters_3to1_extended = {key.upper(): value for key, value in _protein_letters.items()}
+        protein_letters_3to1_extended.setdefault("MSE", "M")
     for atom in model.get_atoms():
         if not all(math.isfinite(float(value)) for value in atom.coord):
             raise ValueError("The selected coordinate model contains nonfinite atom coordinates.")
@@ -735,12 +740,14 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
                         **({"coordinate_partner_type": "protein_ligand"} if saw_protein and saw_nonpolymer else {})}]}]
 
 
-def parse_archive(data: bytes) -> list[dict]:
+def archive_sources(data: bytes):
+    """Check archive-wide limits and preparation evidence before any filtering."""
+
     from mn_molecular_design_studio.preparation_history import (
         COORDINATE_SUFFIXES, MANIFEST, MAX_MANIFEST_BYTES, sha256, validate_history,
     )
 
-    result, total = [], 0
+    total = 0
     try:
         archive_file = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -757,20 +764,27 @@ def parse_archive(data: bytes) -> list[dict]:
             total += entry.file_size
             if total > MAX_BYTES:
                 raise ValueError("The uncompressed archive exceeds 100 MB.")
+        for entry in entries:
             try:
-                result.extend(parse_structure(archive.read(entry), Path(entry.filename).name))
+                content = archive_file.read(entry)
+                history = None
+                if manifests:
+                    if Path(entry.filename).suffix.lower() not in COORDINATE_SUFFIXES:
+                        raise ValueError("A preparation bundle requires PDB or mmCIF coordinates.")
+                    history = json.loads(archive_file.read(manifests[0]))
+                    validate_history(history, sha256(content))
+                    history = {**history, "imported_from_bundle": True}
             except (zipfile.BadZipFile, RuntimeError) as exc:
                 raise ValueError("A structure in the archive could not be read.") from exc
-        if manifests:
-            if len(result) != 1 or len(result[0].get("files", [])) != 1:
-                raise ValueError("A preparation bundle must describe one saved structure.")
-            structure = result[0]["files"][0]
-            if Path(structure["name"]).suffix.lower() not in COORDINATE_SUFFIXES:
-                raise ValueError("A preparation bundle requires PDB or mmCIF coordinates.")
-            history = json.loads(archive.read(manifests[0]))
-            validate_history(history, sha256(structure["content"]))
-            structure["preparation_history"] = {**history, "imported_from_bundle": True}
-    return result
+            yield entry.filename, content, history
+
+
+def parse_archive(data: bytes, *, include_ligands=True, model_numbers=None) -> list[dict]:
+    from mn_molecular_design_studio.dataset_imports import structure_records
+
+    return [record for name, content, history in archive_sources(data)
+            for record in structure_records(content, name, history=history, include_ligands=include_ligands,
+                                             model_number=(model_numbers or {}).get(name))]
 
 
 def fetch_identifier(identifier: str, source: str, *, structure_format="cif") -> tuple[str, bytes]:

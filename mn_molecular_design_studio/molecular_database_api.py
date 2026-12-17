@@ -8,7 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from mn_molecular_design_studio import molecule_imports as imports
+from mn_molecular_design_studio import molecule_imports as imports, dataset_imports
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.molecular_database_ingest import sync_workspace_async
 
@@ -37,6 +37,8 @@ class ImportRequest(BaseModel):
     sheet_name: str = ""
     review_small_molecules: bool = False
     include_ligands: bool = True
+    model_number: int | None = Field(default=None, ge=1, description="One-based model position in the file")
+    archive_model_numbers: dict[str, int] = Field(default_factory=dict, description="ZIP member path to one-based model position")
     records: list[dict] = Field(default_factory=list)
     identifier_source: str = "PDB"
     reusable_dataset: bool = False
@@ -241,12 +243,16 @@ def install(app, current_user):
                     records = imports.parse_table(data, filename, chain_columns=payload.chain_columns,
                         name_column=payload.name_column, id_column=payload.id_column, sheet_name=payload.sheet_name)
             elif payload.method in {"sdf", "structure"}:
-                records = imports.parse_structure(data, filename, include_ligands=payload.include_ligands)
+                records = dataset_imports.structure_records(data, filename, include_ligands=payload.include_ligands,
+                                                           model_number=payload.model_number)
             elif payload.method == "zip":
-                records = imports.parse_archive(data)
+                records = imports.parse_archive(data, include_ligands=payload.include_ligands,
+                                                model_numbers=payload.archive_model_numbers)
             elif payload.method == "identifier":
                 filename, content = imports.fetch_identifier(payload.text, payload.identifier_source)
-                records = imports.parse_sequences(content.decode()) if payload.identifier_source == "UniProt" else imports.parse_structure(content, filename)
+                records = imports.parse_sequences(content.decode()) if payload.identifier_source == "UniProt" else (
+                    dataset_imports.structure_records(content, filename, include_ligands=payload.include_ligands,
+                                                     model_number=payload.model_number))
             elif payload.method == "records":
                 records = [{"name": row.get("name"), "components": row["components"], "metadata": row.get("metadata") or {}} for row in payload.records]
             else:

@@ -130,7 +130,7 @@ def _show_coordinate_import_coverage(source, kept_chains):
         return
     st.markdown("**Coordinate coverage**")
     if not report["segments"]:
-        st.caption("No annotated missing spans or numbering jumps in the selected chains.")
+        st.caption("No annotated missing spans or numbering jumps in the selected chains. Coverage does not check atom completeness.")
         return
     sources = sorted({row["source"] for row in report["segments"]})
     st.caption("Author residue numbers · " + " · ".join(sources))
@@ -244,6 +244,20 @@ def _reviewed_preview(content, source_name, batch_id, reviews, manual, pasted, _
     return apply_reviews(content, _original, reviews, manual=manual, pasted=pasted)
 
 
+def _structure_input(content, filename, include_ligands=True, *, prefix="", history=None):
+    from mn_molecular_design_studio.dataset_imports import structure_records
+
+    def choose_model(name, digest, serials):
+        token = hashlib.sha256(repr((prefix, name, digest)).encode()).hexdigest()[:20]
+        return st.selectbox(f"Model for {name}", list(range(1, len(serials) + 1)), index=None,
+                            placeholder="Choose one model to import",
+                            format_func=lambda i: f"Model {i} · file ID {serials[i - 1]}",
+                            key=f"molecular-import-model-{token}")
+
+    return structure_records(content, filename, include_ligands=include_ligands, choose_model=choose_model,
+                             history=history)
+
+
 def _import_content(method, *, recover_preparation=False):
     records = []
     audit = None
@@ -252,12 +266,10 @@ def _import_content(method, *, recover_preparation=False):
         source = st.session_state.get("molecular-import-prepared")
         if not source:
             raise ValueError("Open the completed preparation result to choose an output.")
-        records = imports.parse_structure(source["content"], source["name"])
+        records = _structure_input(source["content"], source["name"], history=source.get("preparation_history"))
         for record in records:
             record["metadata"]["preparation_run_id"] = source["run_id"]
             record["files"][0].update(label="Prepared structure", preparation_run_id=source["run_id"])
-            if history := source.get("preparation_history"):
-                record["files"][0]["preparation_history"] = history
     elif method in {"Table", "Compound table"}:
         compounds = method == "Compound table"
         if not compounds:
@@ -347,10 +359,13 @@ def _import_content(method, *, recover_preparation=False):
             formats.extend(["sdf", "mol", "mol2"])
         uploads = st.file_uploader("PDB, mmCIF, or preparation ZIP" if protein else "PDB, mmCIF, SDF, MOL, MOL2, or ZIP",
             type=formats, accept_multiple_files=True, key="molecular-import-structures-" + method)
-        include_ligands = st.checkbox("Include bound ligands", value=not protein, key="molecular-import-include-ligands-" + method)
-        for upload in uploads:
-            parsed = imports.parse_archive(upload.getvalue()) if upload.name.lower().endswith(".zip") else imports.parse_structure(
-                upload.getvalue(), upload.name, include_ligands=include_ligands)
+        include_ligands = st.checkbox("Include bound ligands", value=True, key="molecular-import-include-ligands-" + method)
+        for index, upload in enumerate(uploads):
+            content = upload.getvalue()
+            sources = (imports.archive_sources(content) if upload.name.lower().endswith(".zip")
+                       else [(upload.name, content, None)])
+            parsed = [row for member, (name, data, history) in enumerate(sources)
+                      for row in _structure_input(data, name, include_ligands, prefix=(index, member), history=history)]
             if protein and any(not any(component["type"] == "protein" for component in row["components"]) for row in parsed):
                 raise ValueError(f"{upload.name} has no protein chain.")
             records.extend(parsed)
@@ -414,8 +429,8 @@ def _import_content(method, *, recover_preparation=False):
         fetched = st.session_state.get("molecular-import-fetched")
         if fetched and fetched["key"] == fetch_key:
             if source == "PDB":
-                include_ligands = st.checkbox("Include bound ligands", value=method != "PDB accession", key="molecular-import-pdb-ligands")
-                records = imports.parse_structure(fetched["content"], fetched["filename"], include_ligands=include_ligands)
+                include_ligands = st.checkbox("Include bound ligands", value=True, key="molecular-import-pdb-ligands")
+                records = _structure_input(fetched["content"], fetched["filename"], include_ligands=include_ligands)
                 if method == "PDB accession" and any(not any(c["type"] == "protein" for c in row["components"]) for row in records):
                     raise ValueError("This PDB entry has no protein chain.")
             else:
@@ -745,7 +760,7 @@ def render_import_dialog(user, projects, *, database=None, dataset_mode=False, d
                 st.dataframe([{"Name": row["name"], "Chains": ", ".join(component["chain"] for component in row["components"]), "Type": TYPE_LABELS[imports.canonical_components(row["components"])[2]]} for row in records[:10]], hide_index=True, width="stretch")
         elif audit and not records:
             st.warning("No valid structures are available to import. Correct the source or its column mapping and review the report again.")
-    except (ValueError, OSError, UnicodeError) as exc:
+    except (ValueError, OSError, EOFError) as exc:
         st.error(str(exc))
         records = []
         audit = None
