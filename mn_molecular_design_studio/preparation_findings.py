@@ -1,0 +1,126 @@
+"""Contract between Datasets and the bundled MN-Ligand preparation adapter."""
+from __future__ import annotations
+
+import re
+
+from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, parse_options
+
+
+def parse_preparation_options(parameters):
+    """Legacy jobs retain their settings. A checklist must never imply global repair."""
+    value = parameters.get("modelling_options")
+    if not isinstance(value, dict) or "findings" not in value:
+        return parse_options(value)
+    selected = value["findings"]
+    if (set(value) - {"findings", "gaps"} or not isinstance(selected, dict)
+            or set(selected) - {"atoms", "modified"}):
+        raise ValueError("Choose only supported findings for this preparation.")
+    for sites in selected.values():
+        if (not isinstance(sites, list) or len(sites) > 500 or
+                not all(isinstance(site, str) and re.fullmatch(r"[A-Z0-9]{1,3}\|[A-Za-z0-9_]\|-?\d{1,4}\|[A-Za-z0-9_]", site)
+                        for site in sites) or len(set(sites)) != len(sites)):
+            raise ValueError("Choose at most 500 distinct sites per finding type.")
+    options = parse_options({"gaps": value["gaps"]}) if "gaps" in value else {}
+    if not options and not any(selected.values()):
+        raise ValueError("Select at least one repair.")
+    if (parameters.get("repair") is not bool(selected.get("atoms"))
+            or parameters.get("map_modified_residues") is not False
+            or parameters.get("max_internal_gap") != 0
+            or parameters.get("preserve_original_backbone") is not True
+            or parameters.get("extension_sequence") or parameters.get("trim_ranges_json")):
+        raise ValueError("Selected findings cannot be combined with automatic repairs or other edits.")
+    return {**options, "findings": selected}
+
+
+def site_key(line):
+    return "|".join((line[17:20].strip(), line[21].strip() or "_", line[22:26].strip(), line[26].strip() or "_"))
+
+
+def catalogue(source):
+    """Run inside the bundled ligand runtime only. No repair, job creation or network calls."""
+    from mn_ligand.workflows.bound_ligand_md import MODIFIED_RESIDUE_MAPPINGS
+    from mn_ligand.workflows.protein_preparation import (
+        CANONICAL_AMINO_ACIDS, coordinate_gap_candidates, detect_noncanonical_residues,
+    )
+
+    observed = {}
+    for line in source.splitlines():
+        if line.startswith("ATOM  ") and len(line) >= 27 and line[17:20].strip() in CANONICAL_AMINO_ACIDS:
+            observed.setdefault(site_key(line), set()).add(line[12:16].strip())
+    backbone = {"N", "CA", "C", "O"}
+    atoms = {key: sorted(backbone - names) for key, names in observed.items() if not backbone <= names}
+    modified = {}
+    for site in detect_noncanonical_residues(source):
+        target = site["suggested_target"]
+        if not target and site["evidence"] == "unresolved":
+            target = MODIFIED_RESIDUE_MAPPINGS.get(site["resname"], {}).get("target", "")
+        modified[site["key"]] = target
+    gaps = [row for row in coordinate_gap_candidates(source) if row["numbering_gap_length"] <= MAX_MODELED_GAP]
+    return {"atoms": atoms, "modified": modified, "gaps": gaps}
+
+
+def validate_selection(options, available):
+    selected = options["findings"]
+    for kind, keys in selected.items():
+        for key in keys:
+            if not available[kind].get(key):
+                raise ValueError(f"{key} is not a supported {kind} finding in this trim.")
+    remaining = set(available["modified"]) - set(selected.get("modified", []))
+    if options.get("gaps") and remaining:
+        raise ValueError("MN-Ligand needs all modified sites resolved before rebuilding gaps. "
+                         "Select their replacements or leave the gap unchecked.")
+    candidates = {(row["chain"], row["left_resseq"], row["right_resseq"]) for row in available["gaps"]}
+    for gap in options.get("gaps", []):
+        pair = gap["chain"], gap["left_resseq"], gap["right_resseq"]
+        if pair not in candidates:
+            raise ValueError("Choose a gap between distinct observed flanks in the retained structure.")
+        candidates.remove(pair)
+
+
+def selected_atom_output(source, repaired, selected, available):
+    """PDBFixer operates on the protein. Only publish additions at explicitly chosen sites."""
+    wanted = {key: set(available["atoms"][key]) for key in selected}
+    additions = {key: {} for key in selected}
+    for line in repaired.splitlines():
+        if not line.startswith("ATOM  "):
+            continue
+        key = site_key(line)
+        if key in wanted and line[12:16].strip() != "OXT" and line[76:78].strip() not in {"H", "D"}:
+            additions[key][line[12:16].strip()] = line
+    lines = source.splitlines()
+    existing, last = {key: set() for key in selected}, {}
+    for i, line in enumerate(lines):
+        if line.startswith("ATOM  ") and (key := site_key(line)) in wanted:
+            existing[key].add(line[12:16].strip())
+            last[key] = i
+    insert = {}
+    for key in selected:
+        if key not in last or not wanted[key] <= additions[key].keys():
+            raise ValueError(f"PDBFixer did not return the missing backbone atoms at {key}.")
+        insert[last[key]] = [line for name, line in additions[key].items() if name not in existing[key]]
+    result, serial = [], 0
+    for i, line in enumerate(lines):
+        for record in (line, *insert.get(i, [])):
+            if record.startswith(("ATOM  ", "HETATM", "TER   ")):
+                serial += 1
+                if serial > 99999:
+                    raise ValueError("Prepared complex exceeds the PDB 99,999-atom serial limit.")
+                record = f"{record[:6]}{serial:5d}{record[11:]}"
+            if not record.startswith("CONECT"):
+                result.append(record)
+    return "\n".join(result) + "\n"
+
+
+def retain_modres(content, deposition):
+    """PDBIO drops MODRES. Carry only exact, retained author-site matches into the job."""
+    if b"MODRES" not in deposition:
+        return content
+    sites = {site_key(line) for line in content.decode().splitlines()
+             if line.startswith(("ATOM  ", "HETATM")) and len(line) >= 27}
+    records = []
+    for line in deposition.decode("utf-8", errors="replace").splitlines():
+        if line.startswith("MODRES") and len(line) >= 27:
+            key = "|".join((line[12:15].strip(), line[16].strip() or "_", line[18:22].strip(), line[22].strip() or "_"))
+            if key in sites:
+                records.append(line + "\n")
+    return "".join(records).encode() + content

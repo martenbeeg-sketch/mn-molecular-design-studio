@@ -999,9 +999,10 @@ def _pdb_polymer_chain_ranges(pdb_data: str) -> dict[str, dict[str, Any]]:
 
 def _validate_complex_preparation_request(parameters: dict[str, Any], *, require_files: bool) -> None:
     from mn_molecular_design_studio.preparation_history import parse_history_text, sha256, validate_history
-    from mn_molecular_design_studio.protein_modelling import loop_residues, observed_chains, parse_options, substitution_sites
+    from mn_molecular_design_studio.preparation_findings import parse_preparation_options, validate_selection
+    from mn_molecular_design_studio.protein_modelling import loop_residues, observed_chains, substitution_sites
 
-    options = parse_options(parameters.get("modelling_options"))
+    options = parse_preparation_options(parameters)
     max_gap = parameters.get("max_internal_gap", 15)
     if type(max_gap) is not int or not 0 <= max_gap <= 100:
         raise ValueError("Maximum internal gap must be an integer from 0 to 100 residues.")
@@ -1031,7 +1032,9 @@ def _validate_complex_preparation_request(parameters: dict[str, Any], *, require
             validate_history(history, sha256(source_bytes))
         pdb_data = source_bytes.decode("utf-8", errors="replace")
         chains = _pdb_polymer_chain_ranges(pdb_data)
-        if options:
+        if "findings" in options:
+            validate_selection(options, inspect_preparation_findings(source_bytes))
+        elif options:
             observed = observed_chains(pdb_data)
             if options.get("substitutions"):
                 substitution_sites(observed, options["substitutions"])
@@ -1175,6 +1178,21 @@ def _ligand_runtime_pythonpath() -> str:
     if existing := os.environ.get("PYTHONPATH"):
         paths.append(existing)
     return os.pathsep.join(paths)
+
+
+def inspect_preparation_findings(content: bytes) -> dict:
+    """Use the same bundled MN-Ligand catalog as the worker, without writing a temporary dataset."""
+    helper = Path(__file__).with_name("ligand_complex_prepare_runner.py")
+    try:
+        process = subprocess.run(
+            [sys.executable, str(helper), "--findings"], input=content, capture_output=True, check=False,
+            env={**os.environ, "PYTHONPATH": _ligand_runtime_pythonpath()}, timeout=20,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Inspecting the selected structure took too long.") from exc
+    if process.returncode:
+        raise ValueError("MN-Ligand could not inspect the selected structure for repairs.")
+    return json.loads(process.stdout)
 
 
 def inspect_complex_gaps(source: Path) -> list[dict]:

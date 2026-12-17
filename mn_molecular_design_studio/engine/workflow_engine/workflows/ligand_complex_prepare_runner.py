@@ -190,15 +190,22 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     from mn_ligand.workflows.terminal_repair import create_terminal_repair_job
 
     from mn_molecular_design_studio.preparation_history import parse_history_text
-    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, observed_chains, parse_options, substitution_sites
+    from mn_molecular_design_studio.preparation_findings import (
+        catalogue, parse_preparation_options, selected_atom_output, validate_selection,
+    )
+    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, observed_chains, substitution_sites
 
     params = json.loads(params_path.read_text(encoding="utf-8"))
-    modelling = parse_options(params.get("modelling_options"))
+    modelling = parse_preparation_options(params)
+    selected = modelling.get("findings")
     source_bytes = input_path.read_bytes()
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     history_text = params.pop("input_preparation_history_text", "")
     input_history = parse_history_text(history_text, source_sha256) if history_text else None
     source_data = source_bytes.decode("utf-8", errors="replace")
+    if selected is not None:
+        available = catalogue(source_data)
+        validate_selection(modelling, available)
     import_job = create_protein_import_job(
         source_data,
         filename=input_path.name,
@@ -213,7 +220,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
         replacements = None
         map_modified = bool(params.get("map_modified_residues", True))
         max_internal_gap = int(params.get("max_internal_gap", 15))
-        if confirmed_gaps:
+        if confirmed_gaps and selected is None:
             gap_definitions = _confirmed_gap_definitions(source_data, confirmed_gaps)
             max_internal_gap = max(max_internal_gap, MAX_MODELED_GAP)
             if map_modified:
@@ -235,7 +242,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             preserve_nonwater_heterogens=False,
             noncanonical_replacements=replacements,
             internal_gap_definitions=gap_definitions,
-            confirmed_gaps_only=bool(gap_definitions),
+            confirmed_gaps_only=selected is not None or bool(gap_definitions),
         )
         if repair_job.status != "completed" or not native_payload.get("success"):
             raise RuntimeError(
@@ -247,13 +254,12 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             raise FileNotFoundError(repaired_ref.path)
         complex_path = repair_job.run_dir / "artifacts" / "prepared" / "studio_prepared_complex.pdb"
         complex_path.parent.mkdir(parents=True, exist_ok=True)
-        complex_path.write_text(
-            _merge_repaired_protein_with_source_heterogens(
-                repaired_path.read_text(encoding="utf-8", errors="replace"),
-                source_data,
-            ),
-            encoding="utf-8",
-        )
+        repaired = repaired_path.read_text(encoding="utf-8", errors="replace")
+        if selected is not None:
+            complex_data = selected_atom_output(source_data, repaired, selected["atoms"], available)
+        else:
+            complex_data = _merge_repaired_protein_with_source_heterogens(repaired, source_data)
+        complex_path.write_text(complex_data, encoding="utf-8")
         complex_ref = ArtifactRef.from_path(
             repair_job.run_dir,
             complex_path,
@@ -331,7 +337,21 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
         extension_report = dict(extension_job.result)
 
     gap_report = {"enabled": False}
-    if confirmed_gaps and repair_job is None:
+    site_report = {"enabled": False}
+    if selected and selected.get("modified"):
+        from mn_ligand.workflows.protein_preparation import repair_noncanonical_residues_with_modeller
+
+        replacements = [{"key": key, "target": available["modified"][key]} for key in selected["modified"]]
+        complex_data, site_report = repair_noncanonical_residues_with_modeller(
+            complex_data, replacements, work_dir=output_dir / "selected_replacements",
+        )
+        observed = observed_chains(complex_data)
+        for replacement in replacements:
+            _, chain, number, insertion = replacement["key"].split("|")
+            residue = observed.get(chain, {}).get(number + insertion.strip("_"))
+            if residue is None or residue.resname != replacement["target"]:
+                raise ValueError(f"MODELLER did not return the selected replacement at {replacement['key']}.")
+    if confirmed_gaps and (selected is not None or repair_job is None):
         complex_data, gap_report = rebuild_confirmed_gaps(
             complex_data, confirmed_gaps, output_dir / "confirmed_gaps",
         )
@@ -374,6 +394,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             "receptor": import_job.metadata.get("receptor") or {},
         },
         "protein_repair": repair_report,
+        "selected_replacements": site_report,
         "terminal_extension": extension_report,
         "confirmed_gap_repair": gap_report,
         "loop_remodelling": loop_report,
@@ -389,6 +410,11 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--findings"]:
+        from mn_molecular_design_studio.preparation_findings import catalogue
+
+        print(json.dumps(catalogue(sys.stdin.read())))
+        return 0
     if len(args) == 2 and args[0] == "--inspect":
         print(json.dumps(describe_gaps(Path(args[1]).read_text(encoding="utf-8"))))
         return 0

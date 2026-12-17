@@ -81,14 +81,21 @@ def report_steps(report):
         if gaps := (repair.get("modeller_internal_gap_repair") or {}).get("modeled_gaps"):
             add("MODELLER gap reconstruction", _gap_details(gaps))
         fixer = repair.get("pdbfixer") or {}
-        add("PDBFixer cleaning", {f"{key}_count": len(fixer[key]) for key in (
-            "missing_residue_segments_added", "missing_atoms") if isinstance(fixer.get(key), list)})
+        selected = (parameters.get("modelling_options") or {}).get("findings", {})
+        if sites := selected.get("atoms"):
+            add("PDBFixer · selected sites", {"sites": sites})
+        else:
+            add("PDBFixer cleaning", {f"{key}_count": len(fixer[key]) for key in (
+                "missing_residue_segments_added", "missing_atoms") if isinstance(fixer.get(key), list)})
         refinement = fixer.get("refinement") or {}
         if refinement.get("engine") or refinement.get("potential_energy_after_kj_mol") is not None:
             add("OpenMM minimization", {key: refinement[key] for key in (
                 "engine", "forcefield", "ligand_context", "restraint_strategy",
                 "potential_energy_before_kj_mol", "potential_energy_after_kj_mol")
                                        if key in refinement})
+    if replacements := (report.get("selected_replacements") or {}).get("replacements"):
+        add("MODELLER residue repair", {"replacements": [
+            {key: row.get(key) for key in ("key", "target")} for row in replacements]})
     if extension := report.get("terminal_extension"):
         if extension.get("enabled") is not False and parameters.get("extension_sequence"):
             add("MODELLER C-terminal extension", {"chain": parameters.get("extension_chain"),
