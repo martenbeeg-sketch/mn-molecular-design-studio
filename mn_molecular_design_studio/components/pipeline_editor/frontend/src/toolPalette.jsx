@@ -1,5 +1,5 @@
-import React, {useMemo, useState} from 'react';
-import {activities, activityFor, groupActivities, suggestedInputs, choiceKey, selectedSource, chosenWires} from './guidedSteps.js';
+import React, {useState} from 'react';
+import {assemblyOptions, assemblyRoute, assemblySteps, molecularTasks, activities, activityFor, groupActivities, suggestedInputs, choiceKey, selectedSource, chosenWires} from './guidedSteps.js';
 import {libraryTools, searchMatches, toolRank} from './canvasTools.js';
 
 const artifactNames = {
@@ -65,7 +65,7 @@ export function InputChoice({item,value,onChange,toolLabel}) {
   </label>;
 }
 
-function ToolCard({spec, inlets, upstream, onAdd, suggestions, values, onSelect, onToolDrag}) {
+function ToolCard({spec, inlets, upstream, assembled, onAdd, suggestions, values, onSelect, onToolDrag}) {
   const direction = upstream ? 'from' : 'to';
   const inputs = portsFor(spec, 'inputs');
   const outputs = portsFor(spec, 'outputs');
@@ -94,7 +94,7 @@ function ToolCard({spec, inlets, upstream, onAdd, suggestions, values, onSelect,
       <button className="palette-card-content" aria-label={'Add ' + spec.label}
         draggable={!inlets} onDragStart={drag} onDragEnd={()=>onToolDrag(null)} onClick={add}>{content}</button>}
     {inlets?.length > 0 && <div className="palette-inlets">
-      {inlets.length === 1 ? <small>Connects {direction} {inlets[0].label}</small> : inlets.map(inlet =>
+      {assembled ? <small>Via Molecular inputs</small> : inlets.length === 1 ? <small>Connects {direction} {inlets[0].label}</small> : inlets.map(inlet =>
         <button key={inlet.id} onClick={() => onAdd(spec.key, inlet.id)}>Connect {direction} {inlet.label}</button>)}
     </div>}
     {suggestions.map(item=><InputChoice key={item.input.id} item={item} toolLabel={spec.label}
@@ -102,28 +102,56 @@ function ToolCard({spec, inlets, upstream, onAdd, suggestions, values, onSelect,
   </article>;
 }
 
-export function ToolPalette({context, onToolDrag, catalog, preset, startWithInput, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
+function AssemblyControls({route,setMode,mode}) {
+  const {task,tasks,reversible,anchor,additional}=route;
+  const chosen=additional && selectedSource(additional,mode.source);
+  return <section className="assembly-options">
+    <strong>Insert Molecular inputs</strong>
+    {tasks.length>1 ? <label>Prediction task
+      <select value={task} onChange={event=>setMode({task:event.target.value})}>
+        {tasks.map(key=><option key={key} value={key}>{molecularTasks[key]}</option>)}
+      </select>
+    </label> : <small>{molecularTasks[task]}</small>}
+    {reversible && <label>Use this collection as
+      <select value={anchor} onChange={event=>setMode({task,role:event.target.value})}>
+        <option value="sequences">Target sequences</option><option value="partners">Partner sequences</option>
+      </select>
+    </label>}
+    {additional?.choices.length>0 && <InputChoice item={additional} value={mode.source}
+      toolLabel="Molecular inputs" onChange={source=>setMode({...mode,source})}/>}
+    {additional && !chosen && <small>{additional.choices.length?'Choose a source or configure':'Configure'} {additional.input.label.toLowerCase()} in Molecular inputs.</small>}
+    <small>Models marked “Via Molecular inputs” add both steps and their wires.</small>
+  </section>;
+}
+
+export function ToolPalette({context, onSteps, onToolDrag, catalog, preset, startWithInput, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
   const [activity,setActivity]=useState(null);
   const [selections,setSelections]=useState({});
   const suggestions=spec=>branch ? branch.companions?.[spec.key]||[] : suggestedInputs(context,spec);
-  const add=(kind,handle)=>onAdd(kind,handle,chosenWires(suggestions(catalog[kind]),selections[kind]));
+  const [mode,setMode]=useState({});
+  const options=assemblyOptions(context,branch,mode.task,mode.role);
+  const route=assemblyRoute(context,options,mode.source);
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({});
   const [inputsOnly, setInputsOnly] = useState(startWithInput);
   const [compact, setCompact] = useState(true);
   const [advanced, setAdvanced] = useState(false);
   const [openGroups, setOpenGroups] = useState({});
-  const available = useMemo(() => libraryTools(catalog, preset, branch), [catalog, preset, branch?.inlets]);
   const searching = Boolean(query.trim());
-  const index = useMemo(() => available.map(spec => {
-    const haystack = [spec.label, spec.key, spec.description, spec.palette?.description, spec.category,
+  const via=route && (activity==='predict' || searching) ? route.models : {};
+  const add=(kind,handle)=>via[kind] ? onSteps(assemblySteps(context,branch,route,kind)) :
+    onAdd(kind,handle,chosenWires(suggestions(catalog[kind]),selections[kind]));
+  const available = libraryTools(catalog,preset,branch && {...branch,inlets:{...branch.inlets,...via}});
+  const index = available.map(spec => {
+    const haystack = [spec.label, spec.description, spec.palette?.description, spec.category,
       ...(spec.tile_labels || []), ...(spec.palette?.functions || []), ...(spec.palette?.modalities || []).map(modalityLabel),
       ...portsFor(spec, 'inputs').map(port => port.label),
       ...portsFor(spec, 'outputs').map(port => port.label) ];
     return {spec, haystack};
-  }), [available]);
+  });
   const searched = searching
-    ? index.filter(item => searchMatches(item.haystack,query)).map(item => item.spec)
+    ? index.filter(({spec,haystack})=>searchMatches(haystack,query) ||
+      spec.key.includes(query.trim().toLowerCase())).map(item=>item.spec)
     : available;
   const matches = (spec, except) => filterFields.every(([key, , get]) =>
     key === except || !filters[key] || get(spec).includes(filters[key]));
@@ -131,11 +159,15 @@ export function ToolPalette({context, onToolDrag, catalog, preset, startWithInpu
   const eligible = matching.filter(spec => !usedStages.has(spec.key) && (branch || !inputsOnly ||
     (!portsFor(spec,'inputs').length && portsFor(spec,'outputs').length)));
   const downstream = branch && !branch.upstream;
-  const actions = downstream ? groupActivities(eligible,branch.companions) : [];
+  const indirect=Object.keys(route?.models||{}).filter(kind=>!available.includes(catalog[kind])).map(kind=>catalog[kind]);
+  const actions = downstream ? groupActivities([...eligible,...indirect],branch.companions) : [];
   const filtered = Object.values(filters).some(Boolean);
   const choosing = downstream && !searching && !filtered && !advanced && !activity && actions.length>1;
   const scope = !searching && !filtered && activity && activity!=='all' ? activity : null;
   const shown = eligible.filter(spec=>!scope || activityFor(spec)===scope);
+  const showAssembly=route && (scope==='predict' || shown.some(spec=>via[spec.key]) ||
+    (searching && !shown.length && Object.keys(route.blocked).some(k=>searchMatches([catalog[k].label,k],query))));
+  const total = shown.length + (choosing ? indirect.length : 0);
   const existing = (branch?.existing || []).filter(option => {
     const spec = catalog[option.kind];
     if(scope && activityFor(spec)!==scope)return false;
@@ -147,10 +179,11 @@ export function ToolPalette({context, onToolDrag, catalog, preset, startWithInpu
       && !available.includes(spec)).sort((a,b)=>toolRank(a,query)-toolRank(b,query))[0] : null;
   const grouped = new Map();
   for (const spec of shown) {
-    if (!grouped.has(spec.category)) grouped.set(spec.category, []);
-    grouped.get(spec.category).push(spec);
+    const group=via[spec.key]?'Models via Molecular inputs':spec.category;
+    if (!grouped.has(group)) grouped.set(group, []);
+    grouped.get(group).push(spec);
   }
-  const rank = spec => searching ? toolRank(spec, query) :
+  const rank = spec => searching ? toolRank(spec, query) : via[spec.key] ? -2 :
     branch?.companions?.[spec.key]?.some(item=>item.choices.length===1) ? -1 : 0;
   for (const group of grouped.values()) group.sort((a,b)=>rank(a)-rank(b)||a.label.localeCompare(b.label));
   const groups = [...grouped.keys()].sort((a, b) => rank(grouped.get(a)[0])-rank(grouped.get(b)[0]) ||
@@ -181,8 +214,8 @@ export function ToolPalette({context, onToolDrag, catalog, preset, startWithInpu
         onChange={event => setQuery(event.target.value)}
         onKeyDown={event=>{
           if(event.key==='Escape') query ? setQuery('') : activity ? setActivity(null) : onClose();
-          if(event.key==='Enter' && shown.length===1 && !existing.length){
-            const key=shown[0].key, ports=branch?.inlets[key];
+          if(event.key==='Enter' && !choosing && shown.length===1 && !existing.length && !event.nativeEvent.isComposing){
+            const key=shown[0].key, ports=via[key]||branch?.inlets[key];
             if(!ports || ports.length===1)add(key,ports?.[0]?.id);
           }
         }}/>
@@ -195,7 +228,7 @@ export function ToolPalette({context, onToolDrag, catalog, preset, startWithInpu
           title="Toggle tool descriptions and sockets" onClick={() => setCompact(!compact)}>Details</button>}
         {(filterCount > 0 || searching) && <button type="button"
           onClick={() => {setQuery('');setFilters({});}}>Clear</button>}
-        <span role="status">{shown.length} {shown.length === 1 ? 'tool' : 'tools'}
+        <span role="status">{total} {total === 1 ? 'tool' : 'tools'}
           {existing.length > 0 && ' · ' + existing.length + ' existing'}</span>
       </div>
       {advanced && <div className="palette-filters">
@@ -222,9 +255,10 @@ export function ToolPalette({context, onToolDrag, catalog, preset, startWithInpu
       <button className="browse-compatible" onClick={()=>setActivity('all')}>Browse all compatible tools</button>
     </section> : <>
     {scope && <h3 className="activity-title">{activities[scope]}</h3>}
+    {showAssembly && <AssemblyControls route={route} mode={mode} setMode={setMode}/>}
     {downstream && onDesignBinder && branch.node.data.kind==='target' && scope==='design' &&
       <button className="guided-binder" onClick={()=>onDesignBinder(branch.node.id)}>Guided binder setup…</button>}
-    {unavailable && <p className="palette-empty" role="status">{branch.blocked?.[unavailable.key] ||
+    {unavailable && <p className="palette-empty" role="status">{route?.blocked[unavailable.key] || branch.blocked?.[unavailable.key] ||
       (branch.upstream
         ? unavailable.label+' has no compatible output for '+branch.input.label+'.'
         : unavailable.label+' cannot use this output directly. '+(portsFor(unavailable,'inputs').length
@@ -243,7 +277,7 @@ export function ToolPalette({context, onToolDrag, catalog, preset, startWithInpu
           <span>{opened ? '▾' : '▸'} {group}</span><span>{grouped.get(group).length}</span>
         </button>
         {opened && grouped.get(group).map(spec =>
-          <ToolCard key={spec.key} spec={spec} onToolDrag={onToolDrag} inlets={branch?.inlets[spec.key]} upstream={branch?.upstream} onAdd={add}
+          <ToolCard key={spec.key} spec={spec} onToolDrag={onToolDrag} assembled={!!via[spec.key]} inlets={via[spec.key]||branch?.inlets[spec.key]} upstream={branch?.upstream} onAdd={add}
             suggestions={suggestions(spec)} values={selections[spec.key]} onSelect={(id,value)=>
               setSelections(prev=>({...prev,[spec.key]:{...prev[spec.key],[id]:value}}))}/>)}
       </section>;

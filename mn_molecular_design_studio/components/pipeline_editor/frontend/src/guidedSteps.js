@@ -1,4 +1,4 @@
-import {acceptsTarget, taskProblem, canAddTool, connectionProblem, fitsCanvas, freePosition, uid} from './canvasTools.js';
+import {acceptsTarget, taskProblem, canAddTool, connectionProblem, fitsCanvas, freePosition, nextStepPosition, uid} from './canvasTools.js';
 
 // Discovery groups are display hints. Only registered ports determine eligibility.
 export const activities = {
@@ -102,7 +102,10 @@ export function planAddition(context, additions, focusIndex=additions.length-1, 
       return {error:spec.label+' is already on the canvas. Connect to its existing input.'};
     }
     const params=Object.fromEntries(spec.fields.map(field=>[field.name,field.default]));
-    if(kind==='cofold_input' && wires.some(w=>w.targetHandle==='compounds' && !w.target))params.task_type='protein_ligand';
+    if(kind==='cofold_input'){
+      if(step.task)params.task_type=step.task;
+      if(wires.some(w=>w.targetHandle==='compounds' && !w.target))params.task_type='protein_ligand';
+    }
     const node={id:kind+'-'+makeId().slice(0,10),type:'studio',position:freePosition(position,nodes),
       selected:index===focusIndex,data:{kind,label:spec.label,params}};
     nodes.push(node);
@@ -120,4 +123,73 @@ export function planAddition(context, additions, focusIndex=additions.length-1, 
     created.push(node);
   }
   return {created,edges,focus:created[focusIndex],wireCount:total};
+}
+
+export const molecularTasks = {
+  protein_ligand:'Protein + compounds',protein_protein:'Protein + partner',protein:'Protein only',
+};
+
+// Offer an adapter only for explicitly registered source → assembly → model
+// paths. A direct structure input can be a template, not the model's main input.
+export function assemblyOptions(context,branch,requestedTask,role) {
+  const {catalog,matrix,preset}=context;
+  const adapter=catalog.cofold_input;
+  if(!branch || branch.upstream || !branch.inlets.cofold_input || !canAddTool(adapter,preset))return null;
+  const handles=branch.inlets.cofold_input.map(port=>port.id);
+  const fixed=handles.includes('compounds')?'compounds':handles.includes('target')?'target':
+    handles.includes('sequences')?'sequences':null;
+  if(!fixed)return null;
+  const ports=adapter.capabilities.inputs;
+  const otherSources=id=>{
+    const port=ports.find(input=>input.id===id);
+    return port ? sourcesForInput(context,adapter,port).filter(c=>c.node.id!==branch.node.id) : [];
+  };
+  const compoundFirst=fixed==='compounds';
+  const tasks=compoundFirst?['protein_ligand']:Object.keys(molecularTasks);
+  const task=tasks.includes(requestedTask)?requestedTask:
+    compoundFirst || otherSources('compounds').length===1?'protein_ligand':
+      otherSources('partners').length===1?'protein_protein':'protein';
+  const partner=task==='protein_protein';
+  const reversible=partner && handles.includes('partners') && fixed==='sequences';
+  const anchor=reversible && role==='partners'?'partners':fixed;
+  const second=anchor==='compounds'||anchor==='partners'?['target','sequences']:
+    task==='protein_ligand'?['compounds']:partner?['partners']:[];
+  const choices=second.flatMap(id=>otherSources(id).map(choice=>({...choice,handle:id})));
+  const label=second.length===2?'Target structure or sequences':ports.find(input=>input.id===second[0])?.label;
+  const additional=second.length ? {input:{id:'other',label},choices} : null;
+  return {adapter,task,tasks,anchor,reversible,additional,
+    wire:{source:branch.node.id,sourceHandle:branch.port,targetHandle:anchor}};
+}
+
+export function assemblyRoute(context,options,choice) {
+  if(!options)return null;
+  const {catalog,matrix,preset}=context;
+  const {adapter,wire,task,additional}=options;
+  const wires=[wire];
+  const chosen=additional && selectedSource(additional,choice);
+  if(chosen)wires.push({source:chosen.node.id,sourceHandle:chosen.port.id,targetHandle:chosen.handle});
+  const fixed=wires.some(link=>link.targetHandle==='target');
+  const output=adapter.capabilities.outputs.find(port=>port.artifact_types.includes('molecule_task'));
+  if(!output)return null;
+  const models={},blocked={};
+  for(const [kind,ports] of Object.entries(matrix.wires[adapter.key]?.[output.id]||{})){
+    const spec=catalog[kind];
+    if(!canAddTool(spec,preset) || !spec.molecule_tasks?.length)continue;
+    const inputs=spec.capabilities.inputs.filter(port=>ports[port.id] && port.artifact_types.includes('molecule_task'));
+    if(inputs.length!==1)continue;
+    const problem=taskProblem({task_type:task},spec) || (spec.requires_target_structure && !fixed &&
+      spec.label+' needs a fixed target structure. Start from a structure or use the collection as partner sequences.');
+    if(problem)blocked[kind]=problem;
+    else models[kind]=inputs;
+  }
+  return {...options,wires,models,blocked,output};
+}
+
+export function assemblySteps(context,branch,route,kind) {
+  const first=nextStepPosition(branch.node,context.nodes);
+  const next=nextStepPosition({position:first},context.nodes);
+  return [
+    {kind:route.adapter.key,task:route.task,position:first,wires:route.wires},
+    {kind,position:next,wires:[{fromStep:0,sourceHandle:route.output.id,targetHandle:route.models[kind][0].id}]},
+  ];
 }

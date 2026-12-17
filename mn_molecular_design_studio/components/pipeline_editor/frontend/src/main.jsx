@@ -395,7 +395,8 @@ function Editor({args}){
     setPalette(false);
     setSelection(plan.focus.id);
     setPanel('connections');
-    setNotice(plan.wireCount ? plan.focus.data.label+' added · '+plan.wireCount+
+    const added=plan.created.length>1 ? plan.created.length+' steps' : plan.focus.data.label;
+    setNotice(plan.wireCount ? added+' added · '+plan.wireCount+
       (plan.wireCount===1?' connection':' connections') : '');
   };
   const addNode=(kind,position,wires=[])=>{
@@ -906,8 +907,8 @@ function Editor({args}){
     <div className="workspace">
       {!readOnly && palette && !canvasOnly && <ToolPalette key={JSON.stringify([branchData?.nodeId,branchData?.port,branchData?.upstream,args.tool_preset?.id,args.tool_preset?.level,args.tool_preset?.nodes,Object.values(catalog).map(s=>s.category)])}
         preset={args.tool_preset}
-        onToolDrag={step=>{draggedTool.current=step;}}
-        context={{nodes,edges,catalog,matrix,emittedTypes}} catalog={catalog} startWithInput={startWithInput} branch={branchData} usedStages={usedStages}
+        onSteps={addSteps} onToolDrag={step=>{draggedTool.current=step;}}
+        context={{nodes,edges,catalog,matrix,emittedTypes,preset:args.tool_preset}} catalog={catalog} startWithInput={startWithInput} branch={branchData} usedStages={usedStages}
         onConnect={wire=>{if(onConnect(wire)){showPanel('connections');locate(wire.target);}}}
         onBranchPort={port=>setBranch({...branch,port})}
         onClearBranch={()=>setBranch(null)} onClose={()=>showPanel(branch?'connections':'')}
