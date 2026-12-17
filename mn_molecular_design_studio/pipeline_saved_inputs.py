@@ -7,7 +7,7 @@ import sqlite3
 
 import streamlit as st
 
-from mn_molecular_design_studio.dataset_picker import in_scope, library, pick_members
+from mn_molecular_design_studio.dataset_picker import compound_snapshot, in_scope, library
 
 
 def _groups(database, user, project_id):
@@ -52,26 +52,14 @@ def graph_structure_names(graph, project_id):
     return structure_names(paths, project_id)
 
 
-def sequence_text(records):
-    # One saved molecule is one FASTA record, even when it contains multiple chains.
-    return "\n".join(">" + " ".join(row["name"].splitlines()) + "\n" + row["sequence"] for row in records)
-
-
 def compound_choice(node, user, project_id, key):
     """Materialize an immutable compound set only when saving the edited step."""
     current = node["data"]["params"].get("compound_set_file") or ""
     if user and project_id:
-        database = library()
-        rows, group_id = pick_members("small_molecule", "Compounds", key=key+"-compounds",
-                                 project_id=project_id, multiple=True, user=user, database=database, allow_whole=True)
-        if group_id:
-            st.caption("Save step captures this dataset as a snapshot for the pipeline.")
-            return {node["id"]: {}}, lambda: database.compound_group_snapshot(
-                user, group_id, project_id=project_id)["path"]
-        if rows:
-            members = [(row["group_id"], row["molecule_id"]) for row in rows]
-            return {node["id"]: {}}, lambda: database.compound_member_snapshot(
-                user, members, project_id=project_id)["path"]
+        snapshot = compound_snapshot(key=key+"-compounds", project_id=project_id, user=user)
+        if snapshot:
+            st.caption("Save step captures this selection as a snapshot for the pipeline.")
+            return {node["id"]: {}}, lambda: snapshot()["path"]
     else:
         st.info("Choose a project to use saved compounds.")
     if current:

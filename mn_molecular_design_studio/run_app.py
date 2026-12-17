@@ -891,20 +891,15 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             else:
                 target_input.coldspots = ""
         else:
-            st.caption("BindCraft2 treats this as an intrinsically disordered region (IDR) and co-folds it with the binder. Upload one named FASTA record; its header becomes the target name. Only the 20 standard amino acids are accepted. The Binder modality is the general-purpose starting point; Peptide selects a short linear binder format.")
-            sequence_file = st.file_uploader(
-                "Upload target FASTA",
-                type=["fasta", "fa", "faa"],
-                key="bindcraft2-sequence-upload",
-                help="Upload a FASTA file with one record. The text after > is used as the target name.",
-            )
-            if sequence_file is not None:
+            from mn_molecular_design_studio.dataset_picker import choose, sequence_text
+
+            st.caption("Select one disordered target sequence. Its dataset name becomes the target name.")
+            records = choose("protein", "Target sequence", project_id=project_id or "", key="bindcraft2-sequence")
+            if records:
                 try:
-                    target_fasta_text = sequence_file.getvalue().decode("utf-8-sig")
+                    target_fasta_text = sequence_text(records)
                     target_name, target_sequence = bindcraft2.parse_disordered_target_fasta(target_fasta_text)
-                    st.caption(f"Target name from FASTA: {target_name}")
-                except UnicodeDecodeError:
-                    target_error = "The FASTA file must be UTF-8 text."
+                    st.caption(f"Target name · {target_name}")
                 except ValueError as exc:
                     target_error = str(exc)
             st.markdown("**Disordered-target sampling**")
@@ -7360,9 +7355,13 @@ def _database_compound_set_path(compound_set_id: str) -> Path:
 
 
 def _database_compound_tool_options() -> list[dict[str, Any]]:
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    library = MolecularDatabase()
-    options = library.compound_options(CURRENT_USER)
+    # Only hydrate the saved preparation, never snapshot every accessible library on page load.
+    options = []
+    selected = st.session_state.get("ligand-tool-compound-set-ligand.docking.vina") or ""
+    if selected.startswith("library:") and "vina-compound-input" not in st.session_state:
+        from mn_molecular_design_studio.molecular_database import MolecularDatabase
+        snapshot = MolecularDatabase().compound_group_snapshot(CURRENT_USER, selected.removeprefix("library:"))
+        options.append({**snapshot, "group_id": selected})
     selection = st.session_state.get("database-pending-compound-selection")
     if selection and Path(selection["path"]).is_file():
         options.append(selection)

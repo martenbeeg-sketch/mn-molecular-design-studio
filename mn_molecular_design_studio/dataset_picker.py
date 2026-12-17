@@ -45,7 +45,7 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
     args = {"captured": json.dumps(captured), "results": json.dumps(results), "dataset": dataset_id,
             "only_selected": only_selected, "groups": json.dumps(list(groups)), "formats": json.dumps(list(formats)),
             "query": "%" + query.strip().lower() + "%", "selected": json.dumps(list(selected)),
-            "offset": offset, "structure_id": structure_id, "limit": limit + len(selected), "kind": kind}
+            "offset": offset, "structure_id": structure_id, "limit": limit + len(selected), "kind": json.dumps(kind) if isinstance(kind, tuple) else kind}
     if coordinates:
         identifier = "s.id"
         columns = "s.id AS structure_id, s.format, s.label, s.context"
@@ -63,7 +63,12 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
         identifier = "mm.group_id || '/' || mm.molecule_id"
         columns = "NULL AS structure_id"
         join = ""
-        if kind == "small_molecule":
+        if isinstance(kind, tuple):
+            # An editor imports the entire molecule. Never drop unsupported components silently.
+            condition = """json_array_length(mm.components)>0 AND NOT EXISTS (
+                SELECT 1 FROM json_each(mm.components) component
+                WHERE json_extract(component.value,'$.type') NOT IN (SELECT value FROM json_each(:kind)))"""
+        elif kind == "small_molecule":
             condition = """json_array_length(mm.components)=1
                 AND json_extract(mm.components,'$[0].type')='small_molecule'
                 AND coalesce(json_extract(mm.components,'$[0].smiles'),'')<>''"""
@@ -102,6 +107,8 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
             item["docking_box"] = metadata.get("docking_box")
             detail = " · ".join(filter(None, [inventory.structure_accession(context, metadata),
                                                row["label"], row["format"].upper()]))
+        elif isinstance(kind, tuple):
+            detail = inventory.MEMBER_LABELS.get(row["member_kind"], row["member_kind"])
         elif kind == "small_molecule":
             item["smiles"] = item["components"][0]["smiles"]
             detail = item["smiles"][:40]
@@ -121,7 +128,7 @@ def _import_new(key, kind, project_id):
     from mn_molecular_design_studio.navigation import request_dataset_import
 
     _finish(key)
-    source = {"structure": "structure", "small_molecule": "compound"}.get(kind, "sequence")
+    source = "" if isinstance(kind, tuple) else {"structure": "structure", "small_molecule": "compound"}.get(kind, "sequence")
     request_dataset_import(st.session_state, source, project_id=project_id or "", return_to="Workflow setup")
 
 
@@ -270,7 +277,10 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
     title.caption(label + (" · Select one or more rows" if multiple else " · Select one row"))
     cancel.button("Cancel", key=key+"-back", on_click=_finish, args=(key,), width="stretch")
     groups = _datasets(database, user, project_id, cache=cache) if database.path.is_file() else {}
-    if kind == "small_molecule":
+    if isinstance(kind, tuple):
+        if "small_molecule" not in kind:
+            groups = {k: g for k, g in groups.items() if set(g["member_kinds"]) != {"small_molecule"}}
+    elif kind == "small_molecule":
         groups = {k: g for k, g in groups.items() if "small_molecule" in g["member_kinds"]}
     elif kind != "structure" or set(formats) <= set(COORDINATE_FORMATS):
         groups = {k: g for k, g in groups.items() if set(g["member_kinds"]) != {"small_molecule"}}
@@ -325,7 +335,7 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
 
 
 def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDINATE_FORMATS,
-                 user=None, database=None, initial_id="", allow_whole=False, help=None):
+                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False):
     """Return confirmed member records or an entire authorized compound dataset."""
     user = user or st.session_state.get("_molecular_database_user")
     formats = tuple(str(fmt).lower().lstrip(".") for fmt in formats)
@@ -356,12 +366,16 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
                 st.button("Import new data in Datasets", icon=":material/upload:", key=key+"-import",
                           disabled=read_only_workspace(), on_click=_import_new, args=(key, kind, project_id))
     # Resolve again in the current user's scope, even after the popup closes.
-    if current:
+    if consume:
+        # Editable forms take a copy once. Later reruns must not reset the user's edits.
+        st.session_state.pop(key+"-dataset-picked", None)
+    elif current:
         st.button("Remove selection", key=key+"-remove", on_click=_finish, args=(key, {}))
     if group_id := current.get("group"):
         group = _datasets(database, user, project_id, cache=cache).get(group_id)
         if allow_whole and group and group["category"] == "Small-molecule libraries":
-            st.caption(f"{group['name']} · {group['molecule_count']:,} compounds")
+            if not consume:
+                st.caption(f"{group['name']} · {group['molecule_count']:,} compounds")
             return [], group_id
         st.warning("This dataset is no longer available. Choose another dataset.")
         return [], None
@@ -372,7 +386,8 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     if set(ids).difference(records):
         st.warning("A selected member is no longer available. Choose the inputs again.")
         return [], None
-    st.caption(" · ".join(records[i]["label"] for i in ids[:2]) + (f" · +{len(ids)-2:,} more" if len(ids) > 2 else ""))
+    if not consume:
+        st.caption(" · ".join(records[i]["label"] for i in ids[:2]) + (f" · +{len(ids)-2:,} more" if len(ids) > 2 else ""))
     return [records[i] for i in ids], None
 
 
@@ -389,3 +404,49 @@ def choose(kind, label, *, user=None, database=None, include_metadata=False, **k
     except (OSError, sqlite3.Error, ValueError) as exc:
         st.error(f"Could not open Datasets. {exc}")
         return []
+
+
+def sequence_text(records):
+    # One saved molecule is one FASTA record, even when it contains multiple chains.
+    return "\n".join(">" + " ".join(row["name"].splitlines()) + "\n" + row["sequence"] for row in records)
+
+
+def compound_snapshot(*, key, project_id, user, consume=False):
+    """Defer snapshot creation to the caller's confirmation step."""
+    database = library()
+    rows, group_id = pick_members(
+        "small_molecule", "Compounds", key=key, project_id=project_id, multiple=True,
+        user=user, database=database, allow_whole=True, consume=consume,
+    )
+    if group_id:
+        return lambda: database.compound_group_snapshot(user, group_id, project_id=project_id)
+    if rows:
+        members = [(row["group_id"], row["molecule_id"]) for row in rows]
+        return lambda: database.compound_member_snapshot(user, members, project_id=project_id)
+    return None
+
+
+def choose_compounds(*, key, project_id, current=None, state_key=None):
+    """Standalone collection inputs keep the last confirmed snapshot in their own form."""
+    user = st.session_state.get("_molecular_database_user")
+    state_key = state_key or f"{key}-{(user or {}).get('id')}-{project_id}-snapshot"
+    if user and project_id:
+        try:
+            snapshot = compound_snapshot(key=key, project_id=project_id, user=user, consume=True)
+            if snapshot:
+                selection = snapshot()
+                selection["group_id"] = "selection:" + Path(selection["path"]).stem[:24]
+                selection["source_path"] = selection["path"]
+                st.session_state[state_key] = selection
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            st.error(f"Could not open this compound selection. {exc}")
+            return None
+    else:
+        st.caption("Choose a project to select compounds from Datasets.")
+    selected = st.session_state.get(state_key, current)
+    if selected and Path(selected["path"]).is_file():
+        st.caption(f"{selected['name']} · {selected['compound_count']:,} compounds")
+        st.button("Remove compounds", key=key+"-remove-compounds",
+                  on_click=st.session_state.update, args=({state_key: None},))
+        return selected
+    return None

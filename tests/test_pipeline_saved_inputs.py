@@ -31,7 +31,7 @@ def test_membership_filtering_and_multichain_sequences(database):
     assert len(selected) == 1
     assert len(inputs.options(database, A, "another-project", "protein")) == 1
     assert len(inputs.options(database, A, "project-1", "protein", "shared", list(selected))) == 2
-    assert sequence_collection(pipeline.sequence_text(selected.values())) == [
+    assert sequence_collection(inputs.sequence_text(selected.values())) == [
         {"name": "Two chains", "protein_sequences": "ACDE:GQ"}]
 
 
@@ -267,3 +267,41 @@ def test_picker_retains_page_selection_and_cancels_pending_edits(database, monke
     assert app.button(key=key+"-use").disabled
     app.button(key=key+"-back").click().run()
     assert app.session_state["params"]["sequences"] == before
+
+
+def test_standalone_molecule_editor_filters_components_and_consumes_only_once(database, monkeypatch):
+    database.import_records(A, [_protein("Protein", "ACDE"), _compound("Not a protein", "1")], name="Mixed")
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.database_ui import render_molecule_picker
+row = render_molecule_picker({A!r}, key="editor", allowed_types={{"protein"}})
+if row:
+    st.session_state["entries"] = st.session_state.get("entries", []) + [row["name"]]
+""").run()
+    key = "editor-library"
+    _open(app, key)
+    assert app.dataframe[0].value["Name"].tolist() == ["Protein"]
+    _pick(app, key)
+    _use(app, key)
+    app.run()
+    assert app.session_state["entries"] == ["Protein"]
+
+
+def test_standalone_compound_input_requires_confirmation_and_preserves_choice(database, monkeypatch):
+    database.import_records(A, [_compound("Ethanol", "one")], name="Demo")
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_picker import choose_compounds
+st.session_state["_molecular_database_user"] = {A!r}
+st.session_state["selected"] = choose_compounds(key="demo", project_id="project-1")
+""").run()
+    _open(app, "demo")
+    _pick(app, "demo")
+    assert app.session_state["selected"] is None
+    _use(app, "demo")
+    app.run()
+    assert app.session_state["selected"]["compound_count"] == 1
+    app.button(key="demo-remove-compounds").click().run()
+    assert app.session_state["selected"] is None

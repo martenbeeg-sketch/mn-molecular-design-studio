@@ -1,4 +1,4 @@
-"""Shared TMol settings, standalone upload, and result presentation."""
+"""Shared TMol settings, dataset selection, and result presentation."""
 from __future__ import annotations
 
 import hashlib
@@ -38,7 +38,7 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True, pi
             value=int(values.get("repeats", 1)), key=key + "-repeats"))
     values["prepare_ligands"] = st.checkbox(
         "Prepare ligands and nonstandard residues in complexes", value=bool(values.get("prepare_ligands")),
-        help="Use the supplied structural chemistry. SDF and MOL2 inputs are parameterized automatically. Unsupported components are reported per structure.",
+        help="Use the supplied structural chemistry. SDF inputs are parameterized automatically. Unsupported components are reported per structure.",
         key=key + "-ligand-preparation",
     )
     if connected:
@@ -48,12 +48,8 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True, pi
     elif upload:
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
-        formats = ("pdb", "ent", "cif", "mmcif", "sdf")
-        uploads = select_dataset_files("Saved molecular structures", formats=(*formats, "mol2") if pipeline else formats,
+        uploads = select_dataset_files("Saved molecular structures", formats=("pdb", "ent", "cif", "mmcif", "sdf", "mol2"),
                                        multiple=True, key=key + "-structures")
-        if not pipeline:
-            extra = st.file_uploader("Ligand MOL2 files", type=["mol2"], accept_multiple_files=True, key=key + "-mol2")
-            uploads.extend(extra or [])
         if uploads:
             values["structure_paths"] = _store_uploads(uploads, owner_id)
             values.pop("source_run_dir", None)

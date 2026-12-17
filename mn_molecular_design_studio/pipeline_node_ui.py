@@ -1703,8 +1703,8 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
                      observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None, step_facts=None):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
-    from mn_molecular_design_studio.pipeline_saved_inputs import sequence_text, structure_names
-    from mn_molecular_design_studio.dataset_picker import choose
+    from mn_molecular_design_studio.pipeline_saved_inputs import structure_names
+    from mn_molecular_design_studio.dataset_picker import choose, sequence_text
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
     kind = node["data"]["kind"]

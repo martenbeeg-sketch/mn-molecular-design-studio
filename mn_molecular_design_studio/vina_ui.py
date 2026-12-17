@@ -342,12 +342,10 @@ def _render_residue_picker(sequence_by_chain: dict) -> float:
 
 
 def _active_compound_input(compound_sets: list[dict]) -> dict | None:
-    if st.session_state.get("vina-ligand-format") == "Database compound set":
-        selected_id = str(st.session_state.get("ligand-tool-compound-set-ligand.docking.vina") or "")
-        return next(
-            (row for row in compound_sets if str(row.get("group_id")) == selected_id),
-            compound_sets[0] if compound_sets else None,
-        )
+    # Resolve explicitly saved preparations from before the dataset picker.
+    selected_id = st.session_state.get("ligand-tool-compound-set-ligand.docking.vina")
+    if selected_id and "vina-compound-input" not in st.session_state:
+        return next((row for row in compound_sets if row["group_id"] == selected_id), None)
     selected = st.session_state.get("vina-compound-input")
     return selected if isinstance(selected, dict) else None
 
@@ -761,16 +759,6 @@ def _remember_boltz_prediction(context: dict, *, previous=None) -> None:
         _save_current_preparation()
 
 
-def _use_database_set(group_id: str) -> None:
-    st.session_state["vina-ligand-format"] = "Database compound set"
-    st.session_state["ligand-tool-compound-set-ligand.docking.vina"] = group_id
-
-
-def _remove_ligand_input() -> None:
-    st.session_state.pop("vina-compound-input", None)
-    st.session_state["vina-input-epoch"] = st.session_state.get("vina-input-epoch", 0) + 1
-
-
 def _set_ligand_preview_index(state_key: str, index: int) -> None:
     st.session_state[state_key] = index
 
@@ -846,58 +834,17 @@ def _render_ligand_2d_preview(compound_set: dict) -> None:
 
 
 def _render_ligand_input(owner_id: str, project_id: str | None, compound_sets: list[dict]) -> dict | None:
-    fmt = st.selectbox("Ligand Format", ["SDF File", "SMILES (CSV)", "Database compound set"], key="vina-ligand-format", width=300,
-        help="Upload SDF coordinates or a CSV containing a SMILES column, or choose a compound set from Studio Database.",
-        persist_state="session")
-    if fmt == "Database compound set":
-        saved_selection = st.session_state.get("vina-compound-input") or {}
-        if (str(saved_selection.get("group_id") or "").startswith("selection:")
-                and Path(saved_selection.get("path") or "").is_file()
-                and saved_selection["group_id"] not in {row["group_id"] for row in compound_sets}):
-            compound_sets = [*compound_sets, saved_selection]
-        if not compound_sets:
-            st.caption("Import compounds in Database, or choose SDF File or SMILES (CSV) above.")
-            return None
-        group_id = st.selectbox("My compounds", [str(row["group_id"]) for row in compound_sets],
-            format_func=lambda value: next(f"{row['name']} · {row['compound_count']:,} compounds" for row in compound_sets if str(row["group_id"]) == value),
-            key="ligand-tool-compound-set-ligand.docking.vina", persist_state="session")
-        selected_set = next(row for row in compound_sets if str(row["group_id"]) == group_id)
-        _render_ligand_2d_preview(selected_set)
-        return selected_set
-    st.markdown('<p class="vina-label">Ligand File</p>', unsafe_allow_html=True)
-    st.caption("SDF structure file for your ligand" if fmt == "SDF File" else "CSV file with a SMILES column and optional compound names")
-    with st.container(key="vina-ligand-source"):
-        upload_col, database_col = st.columns([3, 1], gap="small")
-        uploaded = upload_col.file_uploader("Ligand File", label_visibility="collapsed", type=["sdf", "mol"] if fmt == "SDF File" else ["csv", "tsv", "smi"],
-            key=f"vina-ligand-upload-{fmt}-{st.session_state.get('vina-input-epoch', 0)}", accept_multiple_files=False)
-        with database_col.popover("My compounds", use_container_width=True):
-            if compound_sets:
-                value = st.selectbox("Database compound set", [str(row["group_id"]) for row in compound_sets],
-                    format_func=lambda value: next(str(row["name"]) for row in compound_sets if str(row["group_id"]) == value), key="vina-compound-popover")
-                st.button("Use compounds", key="vina-use-compounds", on_click=_use_database_set, args=(value,))
-            else:
-                st.caption("Your Database compound sets will appear here.")
-        if uploaded is not None:
-            try:
-                digest = hashlib.sha256(uploaded.getvalue()).hexdigest()[:20]
-                if (st.session_state.get("vina-compound-input") or {}).get("source_sha256") != digest:
-                    st.session_state["vina-compound-input"] = vina_inputs.stage_compound_input(owner_id, uploaded.name, uploaded.getvalue(), project_id=str(project_id or ""))
-            except (ValueError, OSError) as exc:
-                st.error(f"Could not read ligand input: {exc}")
-                return None
-        selected = st.session_state.get("vina-compound-input")
-        if selected:
-            source = Path(selected["source_path"])
-            if source.is_file() and ((fmt == "SDF File") == (source.suffix.lower() in {".sdf", ".mol"})):
-                with upload_col:
-                    _file_row(source)
-                database_col.button("Remove", key="vina-remove-ligand", on_click=_remove_ligand_input, use_container_width=True)
-                _render_ligand_2d_preview(selected)
-                return selected
-    return None
+    from mn_molecular_design_studio.dataset_picker import choose_compounds
+
+    selected = choose_compounds(key="vina-compounds", project_id=project_id,
+                                current=_active_compound_input(compound_sets), state_key="vina-compound-input")
+    if selected:
+        _render_ligand_2d_preview(selected)
+    return selected
 
 
 def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, project_selector, submit, title, prediction_state=None):
+    from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
     from mn_molecular_design_studio.ligand_tools_ui import (
         _vina_target_as_pdb, _vina_protein_atom_coordinates, _selected_vina_protein_residues,
         _vina_box_from_points, _set_vina_derived_box, _save_reference_ligand_upload,
@@ -1160,9 +1107,9 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                         key=settings_key, max_compounds=compound_limit_max, standalone=True,
                     )
                     reference_mode = search["reference_mode"]
-                    reference_upload = st.file_uploader(
+                    reference_upload = select_dataset_files(
                         "Reference ligand coordinates (SDF) *" if reference_mode == "reference_guided" else "Reference ligand coordinates (SDF, optional)",
-                        type=["sdf"], key="ligand-rosetta-reference-ligand",
+                        formats=("sdf",), project_id=project_id, key="vina-target-dataset-rosetta-reference",
                     )
                     st.caption("RosettaLigand scores are reported in REU. Compare scores within the same protocol.")
                     parameters = {**center, **search, "job_name": job_name}
@@ -1188,8 +1135,8 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
                                        "Reference ligand SDF for UniDock Pro docking *"
                                        if needs_reference_ligand else "Coordinate-bearing alignment ligand (SDF) *")
                     if align or needs_reference_ligand:
-                        alignment_upload = st.file_uploader(
-                            alignment_label, type=["sdf"], key=f"ligand-{tool_key}-alignment-ligand",
+                        alignment_upload = select_dataset_files(
+                            alignment_label, formats=("sdf",), project_id=project_id, key=f"vina-target-dataset-{tool_key}-alignment",
                             help="Use coordinate-bearing SDF. Axis alignment rotates the receptor, box, and returned poses together.",
                         )
                     if is_gnina:

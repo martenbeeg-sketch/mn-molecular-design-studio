@@ -1696,25 +1696,9 @@ def render_use_selection(database, user, projects, ids, project_id="", *, struct
 
 
 def render_molecule_picker(user, *, key, allowed_types=None, multiple=False, lazy=False):
-    library_label = "Protein Library" if allowed_types and set(allowed_types) <= {"protein"} else "Molecular Library"
-    popover = st.popover(library_label, icon=":material/storage:",
-                         key=key + "-library-open" if lazy else None,
-                         on_change="rerun" if lazy else "ignore")
-    with popover:
-        if lazy and not popover.open:
-            return None
-        database = MolecularDatabase()
-        query = st.text_input("Search Database", key=key + "-library-query")
-        groups = database.groups(user, collection="library")
-        group_id = st.selectbox("Group", ["", *[row["id"] for row in groups]], format_func=lambda value: next((row["name"] for row in groups if row["id"] == value), "All molecules"), key=key + "-library-group")
-        rows = database.list_molecules(user, query=query, group_id=group_id, limit=100, collection="library")["items"]
-        if allowed_types:
-            rows = [row for row in rows if all(component["type"] in allowed_types for component in row["components"])]
-        if not rows:
-            st.caption("No matching molecules. Import them in Database first.")
-            return None
-        picker = st.multiselect if multiple else st.selectbox
-        selected = picker("Molecules" if multiple else "Molecule", [row["id"] for row in rows], format_func=lambda value: next(row["name"] for row in rows if row["id"] == value), key=key + "-library-molecule")
-        if st.button("Use selected molecules" if multiple else "Use molecule", key=key + "-library-use", disabled=multiple and not selected):
-            return [row for row in rows if row["id"] in selected] if multiple else next(row for row in rows if row["id"] == selected)
-    return None
+    from mn_molecular_design_studio.dataset_picker import choose
+
+    allowed = tuple(sorted(allowed_types or {"protein", "dna", "rna", "small_molecule"}))
+    rows = choose(allowed, "Molecules" if multiple else "Molecule", key=key+"-library",
+                  project_id=None, multiple=multiple, user=user, consume=True)
+    return rows if multiple else next(iter(rows), None)
