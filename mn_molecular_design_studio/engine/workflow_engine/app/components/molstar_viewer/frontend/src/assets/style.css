@@ -34,3 +34,11 @@
 .vina-minimal-viewer .msp-selection-viewport-controls,
 .vina-minimal-viewer .fullscreen-btn { display: none; }
 .vina-minimal-viewer .msp-plugin { background: #fff; }
+
+/* Only the Datasets inspector reserves extra space for the linked sequence. */
+.dataset-inspection .msp-plugin .msp-layout-standard-landscape .msp-layout-top { height: 145px; }
+.dataset-inspection .msp-plugin .msp-layout-standard-landscape .msp-layout-main { top: 145px; }
+.dataset-inspection .msp-plugin .msp-layout-standard-landscape .msp-layout-hide-top .msp-layout-main { top: 0; }
+.dataset-inspection .msp-plugin .msp-selection-viewport-controls { display: none; }
+.dataset-inspection .msp-plugin .msp-sequence-wrapper-non-empty { background: white; }
+.dataset-inspection .msp-plugin .msp-sequence-wrapper span[data-seqid] { cursor: pointer; }

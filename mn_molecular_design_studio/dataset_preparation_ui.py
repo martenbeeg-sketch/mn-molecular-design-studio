@@ -83,17 +83,53 @@ def _render_expected_sequence_check(data, filename, components, chosen, metadata
                 st.caption(message)
 
 
-def render_coordinate_preview(data, *, key, height=350, show_ligands=False, pick_residue=False, highlights=None):
+def _viewer_coordinates(data, report):
+    """Restore display-only PDB chain breaks lost when Bio.PDB writes a subset.
+
+    Some ligands (e.g. T3) look like amino acids to Mol* when a chain
+    terminator is missing. Never put a break before a modified polymer site.
+    """
+    text = data.decode("utf-8", errors="replace")
+    if not report or "loop_" in text or not report["findings"].get("components"):
+        return text
+    lines, polymer = [], False
+    for line in text.splitlines(keepends=True):
+        if line.startswith(("ATOM  ", "HETATM")):
+            try:
+                site = (line[21].strip() or "_", int(line[22:26]), line[26].strip())
+            except (IndexError, ValueError):
+                return text
+            current = report["sites"].get(site) == line[17:20].strip()
+            if polymer and not current:
+                lines.append("TER   \n")
+            polymer = current
+        elif line.startswith(("TER", "ENDMDL")):
+            polymer = False
+        lines.append(line)
+    return "".join(lines)
+
+
+def render_coordinate_preview(data, *, key, height=430, report=None, pick_residue=False, highlights=None):
     if len(data) > MAX_INLINE_COORDINATE_BYTES:
         st.caption("These coordinates are too large for the inline viewer.")
         return
     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
 
-    molstar_custom_component([StructureVisualization(pdb=data.decode("utf-8", errors="replace"), color="chain-id",
-        representation_type="cartoon+ball-and-stick" if show_ligands else "cartoon",
-        highlighted_selections=highlights)],
-        key=key, height=height, show_structure_tools=False, pick_residue=pick_residue)
+    from mn_molecular_design_studio.structure_health import viewer_marks
+
+    marks = viewer_marks(report) if report else []
+    # Mol* creates a separate ligand representation. Never add sticks to the protein.
+    polymer = bool(report and report["sites"])
+    molstar_custom_component([StructureVisualization(pdb=_viewer_coordinates(data, report),
+        color="uniform", representation_type="cartoon", highlighted_selections=highlights)],
+        key=key, height=height, show_controls=polymer, show_structure_tools=False, pick_residue=pick_residue,
+        preparation_marks=marks, component_names=report["components"] if report else None)
+    kinds = {mark[-1] for mark in marks}
+    legend = {"gap": ":orange-background[Gap edges]", "modified": ":violet-background[Modified]",
+              "incomplete": ":red-background[Incomplete / zero occupancy]", "excluded": ":gray-background[Trimmed]"}
+    if kinds:
+        st.caption("  ·  ".join(label for kind, label in legend.items() if kind in kinds))
 
 
 def _dismiss_preparation():
@@ -241,9 +277,8 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             if has_polymer:
                 pick_residue = bool(viewer_key and tip)
                 st.caption(tip if pick_residue else "Selected chains and residue ranges")
-                render_coordinate_preview(changed, key=viewer_key if pick_residue else key + "-viewer", height=410,
-                    pick_residue=pick_residue, highlights=highlights,
-                    show_ligands=not remove_nonpolymer and any(component["type"] == "small_molecule" for component in record["components"]))
+                render_coordinate_preview(changed, key=viewer_key if pick_residue else key + "-viewer", height=515,
+                    pick_residue=pick_residue, highlights=highlights, report=coordinate_report)
             else:
                 st.info("Keep at least one polymer chain to preview and save a prepared variant.")
     except (*ERRORS, UnicodeError, StopIteration) as exc:

@@ -31,3 +31,33 @@ def test_zero_occupancy_and_alternate_positions():
     report = inspect_structure(data, "test.pdb")
     assert report["segments"][0]["kind"] == "zero_occupancy"
     assert report["findings"]["alternate"] == ["A · CYS 2"]
+
+
+def test_gap_edges_do_not_cross_chains_or_mark_numbering_jumps():
+    from mn_molecular_design_studio.structure_health import _mark_segments
+
+    sites = {("A", 10, ""): "CYS", ("A", 10, "A"): "GLY", ("A", 14, ""): "ASP", ("B", 15, ""): "GLY"}
+    marks = {}
+    _mark_segments(sites, [{"chain": "A", "first": "11", "last": "13", "kind": "numbering_jump"}], marks)
+    assert not marks
+    _mark_segments(sites, [{"chain": "A", "first": "11", "last": "13", "kind": "unobserved"},
+                           {"chain": "A", "first": "15", "last": "15", "kind": "unobserved"}], marks)
+    assert marks == {("A", 10, "A"): "gap", ("A", 14, ""): "gap"}
+
+
+def test_molstar_keeps_ligands_separate_from_modified_protein(monkeypatch):
+    from mn_molecular_design_studio.dataset_preparation_ui import render_coordinate_preview
+    from mn_molecular_design_studio.engine.workflow_engine.app.components import molstar_viewer
+
+    data = _pdb_acd_with_generic_ligand().replace("TER\n", "").replace("LIG B   1", " T3 A 500").encode()
+    report = inspect_structure(data, "example.pdb")
+    captured = {}
+    monkeypatch.setattr(molstar_viewer, "molstar_custom_component",
+                        lambda structures, **kwargs: captured.update(structure=structures[0], **kwargs))
+    render_coordinate_preview(data, key="preview", report=report)
+    assert captured["component_names"] == ["T3"]
+    assert captured["show_controls"] and not captured["show_structure_tools"]
+    assert captured["structure"].representation_type == "cartoon"
+    assert "\nTER   \nHETATM" in captured["structure"].pdb
+    assert b"TER" not in data
+    assert len(captured["preparation_marks"]) == 3

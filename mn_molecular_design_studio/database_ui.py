@@ -155,9 +155,7 @@ def _review_structure_chains(records, key):
             if chosen and set(chosen) != original:
                 reviewed[index] = cropped_record(records[index], chosen)
         focused = reviewed[selected]
-        with preview:
-            render_coordinate_preview(focused["files"][0]["content"], key=key + "-viewer",
-                show_ligands=any(component["type"] == "small_molecule" for component in focused["components"]))
+        report = None
         with options:
             from mn_molecular_design_studio.dataset_health_ui import MAX_PREVIEW_BYTES, health_report, render_health
 
@@ -167,9 +165,12 @@ def _review_structure_chains(records, key):
                 subset = file is not source
                 annotations = (source["content"], source["name"]) if subset else None
                 scope = {chain: None for chain in keep} if subset else None
-                render_health(health_report(file["content"], file["name"], annotations, scope))
+                report = health_report(file["content"], file["name"], annotations, scope)
+                render_health(report)
             else:
                 st.caption("Structure health unavailable for files over 50 MB.")
+        with preview:
+            render_coordinate_preview(file["content"], key=key + "-viewer", report=report)
     return reviewed, selected, True
 
 

@@ -17,6 +17,7 @@ import { Binding } from "molstar/lib/mol-util/binding";
 import { ButtonsType, ModifiersKeys } from "molstar/lib/mol-util/input/input-observer";
 import { PluginConfig } from "molstar/lib/mol-plugin/config";
 import { PluginCommands } from "molstar/lib/mol-plugin/commands";
+import { authorSite, enablePreparation, paintPreparation, PreparationMark } from "./preparation";
 import { parseResidueSelections } from "./residueSelection";
 import { ChargedGroupDistance3D } from "./groupDistance";
 import { createStructureRepresentationParams } from "molstar/lib/mol-plugin-state/helpers/structure-representation-params";
@@ -38,6 +39,8 @@ interface Props {
   minimalViewer?: boolean;
   selectionMode: boolean;
   pickResidue?: boolean;
+  componentNames?: string[];
+  preparationMarks?: PreparationMark[];
   contigs: ContigSegment[][];
   highlightedContig: ContigSegment & { structureIdx: number; } | null;
   updateStreamlitComponentValue: (value: StreamlitComponentValue) => void;
@@ -141,6 +144,8 @@ function MolstarCustomComponent(props: Props) {
       plugin.canvas3d?.setProps({ cameraFog: { name: 'off', params: {} }, cameraClipping: { far: false } });
     }
 
+    if (props.preparationMarks) enablePreparation(plugin);
+
     // Turn on selection mode if requested
     if (props.pickResidue) {
       plugin.selectionMode = true;
@@ -151,15 +156,19 @@ function MolstarCustomComponent(props: Props) {
         if (!StructureElement.Loci.is(loci)) return;
         const location = StructureElement.Loci.getFirstLocation(loci);
         if (!location || !Unit.isAtomic(location.unit)) return;
+        const first = authorSite(location);
+        let rangeEnd;
+        if (props.preparationMarks && loci.elements.length === 1) {
+          // A native sequence drag produces one loci spanning the range.
+          const last = StructureElement.Location.clone(location);
+          StructureElement.Loci.forEachLocation(loci, loc => StructureElement.Location.copy(last, loc));
+          const end = authorSite(last);
+          if (end.chainId === first.chainId && (end.residueNumber !== first.residueNumber ||
+              end.insertionCode !== first.insertionCode)) rangeEnd = end;
+        }
         props.updateStreamlitComponentValue({
-          sequenceSelections: [],
-          residuePick: {
-            eventId: `${performance.timeOrigin}:${++eventId}`,
-            chainId: StructureProperties.chain.auth_asym_id(location),
-            residueNumber: StructureProperties.residue.auth_seq_id(location),
-            insertionCode: StructureProperties.residue.pdbx_PDB_ins_code(location),
-            residueName: StructureProperties.residue.label_comp_id(location),
-          },
+          sequenceSelections: [], rangeEnd,
+          residuePick: { eventId: `${performance.timeOrigin}:${++eventId}`, ...first },
         });
       });
     } else if (props.selectionMode) {
@@ -538,9 +547,19 @@ function MolstarCustomComponent(props: Props) {
     innerProps.structures[structureIdx] = structure;
 
     if (structureToLoad.representation_type) {
+      if (props.componentNames?.length) {
+        // Some ligands (e.g. T3) resemble modified amino acids to the PDB parser.
+        // Match the identities used by the Datasets component check instead.
+        const other = await plugin.builders.structure.tryCreateComponentFromExpression(structure,
+          MS.struct.generator.atomGroups({
+            'residue-test': MS.core.set.has([MS.set(...props.componentNames), MS.ammp('label_comp_id')]),
+          }), 'dataset-components', { label: 'Non-polymer components' });
+        if (other) await plugin.builders.structure.representation.addRepresentation(other, { type: 'ball-and-stick' });
+      }
       const shownGroups = ["ligand", "nucleic", "lipid", "branched", "non-standard", "coarse"] as const;
 
       for (const group of shownGroups) {
+        if (props.componentNames && (group === "non-standard" || group === "ligand" || group === "lipid")) continue;
         const component = await plugin.builders.structure.tryCreateComponentStatic(structure, group);
         if (component) {
           await plugin.builders.structure.representation.addRepresentation(component, {
@@ -949,6 +968,15 @@ function MolstarCustomComponent(props: Props) {
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.structures, structureLoad]);
+
+  useEffect(() => {
+    const plugin = innerProps.plugin;
+    const polymer = innerProps.representations[0]?.[0];
+    const model = innerProps.structures[0]?.data;
+    if (structureLoad && plugin && model && polymer && props.preparationMarks) {
+      void paintPreparation(plugin, model as Structure, polymer, props.preparationMarks);
+    }
+  }, [structureLoad, JSON.stringify(props.preparationMarks)]);
 
   // force reload of the component data if forceReload changed to true
   useEffect(() => {
