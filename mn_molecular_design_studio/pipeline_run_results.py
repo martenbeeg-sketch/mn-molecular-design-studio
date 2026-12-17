@@ -272,7 +272,9 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
         target_group, grouped_label = labels.get(node, ("", ""))
         steps.append({
             "id": node, "label": grouped_label or nodes.get(node, {}).get("label") or summary.get("label") or node,
-            "status": summary.get("status") or "pending", "ensemble_count": ensemble_count,
+            "status": summary.get("status") or ("not_reached" if parent.get("status") in {
+                "cancelled", "canceled", "stopped", "failed", "lost"} else "pending"),
+            "ensemble_count": ensemble_count,
             "candidate_count": summary.get("collected_candidate_count"),
             "worker_batch_statuses": summary.get("worker_batch_statuses") or {},
             **({"target_group": target_group} if target_group else {}),

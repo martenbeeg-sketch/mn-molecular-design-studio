@@ -337,3 +337,26 @@ export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTy
   }
   return reachesSource(target) ? 'This connection would create a cycle. Choose an earlier source.' : '';
 }
+
+
+// Keep parallel producers at the same distance from their shared result.
+// A short branch must not appear to pass through a longer branch's tool.
+export function monitorLayout(nodes, edges) {
+  const links = edges.filter(e => !e.loop_back);
+  const inverse = links.map(e => ({source:e.target, target:e.source}));
+  const arranged = arrangeNodes(nodes, inverse);
+  const bottom = Math.max(0, ...arranged.map(n => n.position.y));
+  const result = arranged.map(n => ({...n, position:{
+    x:n.position.x, y:(bottom - n.position.y) * .8,
+  }}));
+  const byId = new Map(result.map(n => [n.id,n]));
+  for (const n of [...result].sort((a,b) => a.position.y-b.position.y)) {
+    const parents = links.filter(e => e.target===n.id).map(e => byId.get(e.source)).filter(Boolean);
+    if (!parents.length) continue;
+    const x = parents.reduce((sum,p) => sum+p.position.x,0)/parents.length;
+    const collision = result.some(peer => peer!==n && peer.position.y===n.position.y &&
+      Math.abs(x-peer.position.x) < nodeSize(n).width+24);
+    if (!collision) n.position.x=x;
+  }
+  return result;
+}

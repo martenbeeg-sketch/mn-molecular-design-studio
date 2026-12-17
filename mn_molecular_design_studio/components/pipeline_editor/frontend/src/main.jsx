@@ -7,6 +7,7 @@ import {companionInputs, planAddition} from './guidedSteps.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
+import {RunMonitor} from './runMonitor.jsx';
 import {Icon, MoreActions} from './editorToolbar.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
 import {ToolPalette, artifactLabel, compatibleInlets, portsFor} from './toolPalette.jsx';
@@ -1072,6 +1073,9 @@ const root=createRoot(document.getElementById('root'));
 window.addEventListener('message', event => {
   if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
   applyStudioTheme(event.data.theme);
-  root.render(<ReactFlowProvider><Editor args={event.data.args}/></ReactFlowProvider>);
+  const {args} = event.data;
+  root.render(<ReactFlowProvider>{args.monitor
+    ? <RunMonitor monitor={args.monitor} post={post}/>
+    : <Editor args={args}/>}</ReactFlowProvider>);
 });
 post('streamlit:componentReady',{apiVersion:1});post('streamlit:setFrameHeight',{height:760});

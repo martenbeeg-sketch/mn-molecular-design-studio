@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pendingSteps, stepContext, connectionProblem, arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
+import {pendingSteps, stepContext, connectionProblem, arrangeNodes, monitorLayout, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -250,4 +250,17 @@ test('tool and placed step searches share aliases and rank public engine names a
   const params={task_type:'protein_ligand',ligand_input_type:'ccd'};
   assert.equal(taskProblem(params,model),'');
   assert.match(taskProblem(params,model,[{targetHandle:'compounds'}]),/SMILES/);
+});
+
+test('monitor keeps parallel tools above the merge without modifying the saved draft', () => {
+  const nodes = ['a','b','c','join','predict','score','result'].map((id,i)=>({
+    id, position:{x:i,y:0}, width:232, height:92,
+  }));
+  const edges = [['a','join'],['b','join'],['join','predict'],['c','score'],
+                 ['predict','result'],['score','result']].map(([source,target])=>({source,target}));
+  const placed = Object.fromEntries(monitorLayout(nodes,edges).map(n=>[n.id,n.position]));
+  assert.equal(placed.score.y, placed.predict.y);
+  assert.notEqual(placed.predict.x, placed.score.x);
+  assert.ok(edges.every(e=>placed[e.source].y < placed[e.target].y));
+  assert.ok(nodes.every(n=>n.position.y===0));
 });

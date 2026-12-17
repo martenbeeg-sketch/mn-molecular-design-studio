@@ -1738,7 +1738,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                                 database_user=database_user, project_id=project_id, drafts=definitions)
             return
         if section == "Runs":
-            _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs)
+            _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, user_id=owner_id)
             return
         if section == "Trash":
             st.subheader("Trashed pipelines")
@@ -2148,7 +2148,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                  submit_api, search_jobs, search_cluster_runs, can_edit_templates=can_edit_templates, database_user=database_user, preset=preset)
         return
     if view == "runs":
-        _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph)
+        _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph, user_id=owner_id)
         return
     if not opened_template:
         from mn_molecular_design_studio.pipeline_graph import upgrade_benchmark_refold_selection
@@ -2486,23 +2486,24 @@ def _merge_pipeline_runs(rows, local_node_id):
     return merged
 
 
-def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None):
+def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None, user_id=None):
     from mn_molecular_design_studio.cluster import config
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
 
-    if graph:
-        st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-runs-back",
-                  on_click=st.session_state.update, args=({prefix + "-view": "editor"},))
-        st.title("Pipeline runs")
-        st.caption(graph["name"])
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if graph:
+            st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-runs-back",
+                      on_click=st.session_state.update, args=({prefix + "-view": "editor"},))
+            st.text(graph["name"])
+        else:
+            st.subheader("Pipeline runs", anchor=False, width="content")
+        st.button("Refresh runs", key=prefix + "-refresh-runs", icon=":material/refresh:")
     submitted = st.session_state.pop(prefix + "-run-notice", None)
     if submitted:
         st.success(f"Run submitted · {submitted}")
     if not project_id:
         st.info("Choose a project to view pipeline runs.")
         return
-    if st.button("Refresh runs", key=prefix + "-refresh-runs", icon=":material/refresh:"):
-        st.rerun()
 
     def pages(search, **filters):
         page = search(project_id=project_id, tools=["visual_pipeline"], limit=100, offset=0, **filters)
@@ -2563,7 +2564,6 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
                  "running": "blue", "paused": "orange"}.get(value, "gray")
         st.badge(str(value).replace("_", " ").capitalize(), color=color)
 
-    st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
     inspectable = {_job_details_reference(row): row for row in rows if row.get("run_dir")}
     selected = None
     selected_key, widget_key = prefix + "-selected-run", prefix + "-run-progress"
@@ -2576,6 +2576,7 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         if submitted or st.session_state.get(widget_key) not in inspectable:
             st.session_state[widget_key] = preferred
         with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
             ref = st.selectbox("Monitor run", list(inspectable), key=widget_key,
                                format_func=lambda value: label(inspectable[value]) +
                                (" · " + describe(inspectable[value]) if not graph else ""),
@@ -2594,6 +2595,11 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
                         st.caption(label(child))
                         status(child)
                         open_results(child, selected, child=True)
+
+    if selected:
+        from mn_molecular_design_studio.pipeline_run_results_ui import render_monitor
+        render_monitor(selected, _pipeline_run_graph(selected), _component(), _render_pipeline_run_progress, user_id)
+
 
     others = [row for row in rows if row is not selected]
     if others:
@@ -2616,8 +2622,6 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
                         st.button("Monitor", key=prefix + "-monitor-" + ref, on_click=st.session_state.update,
                                   args=({widget_key: ref, selected_key: ref},))
                     open_results(row, row)
-    if selected:
-        _render_pipeline_run_progress(Path(selected["run_dir"]), _pipeline_run_graph(selected))
 
 
 def _render_pipeline_run_progress(run_dir, snapshot):

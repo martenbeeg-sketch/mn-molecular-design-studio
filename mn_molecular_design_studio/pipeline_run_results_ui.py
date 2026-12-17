@@ -308,6 +308,13 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
         open_step_job(direct, parent_ref, label)
         st.rerun(scope="app")
 
+    render_step_details(step, parent_ref, graph, execution, run_dir, user_id, key, inputs)
+
+
+def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, key, inputs):
+    from mn_molecular_design_studio.pipeline_monitor import step_reason
+
+    selected, label, direct = step["id"], step["label"], step["result_reference"]
     st.subheader(label)
     caption = _status(step["status"])
     if ensemble_count := step["ensemble_count"]:
@@ -321,18 +328,21 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
             st.warning(f"{selection['unranked_inputs']:,} inputs had several models with no rank or confidence score.")
         if selection["missing_structure_inputs"]:
             st.warning(f"{selection['missing_structure_inputs']:,} inputs had no available structure.")
+    reason = step_reason(graph, execution, step)
     if step["error"]:
         st.error(str(step["error"]))
-    if direct:
-        st.button("Open tool results", key=key + "-tool-" + selected, on_click=open_step_job,
-                  args=(direct, parent_ref, label))
+    elif reason:
+        st.info(reason)
+    if direct and st.button("Open tool results", key=key + "-tool-" + selected):
+        open_step_job(direct, parent_ref, label)
+        st.rerun(scope="app")
     if step["batches"]:
         _render_batches(step["batches"], key + "-batch-" + selected, parent_ref, label, user_id)
     if step["candidate_preview_available"]:
         _render_candidate_preview(run_dir, execution, selected, key + "-" + selected)
     if selected in inputs:
         _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
-    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"]):
+    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason):
         st.caption("This step has no separate tool result.")
     graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
     params = (graph_node.get("data") or {}).get("params")
@@ -341,3 +351,73 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
         if panel.open:
             with panel:
                 render_result_details(st, params)
+
+
+
+def render_monitor(row, graph, component, diagnostics, user_id):
+    """Refresh only this saved execution, never the editable canvas or its draft."""
+    from pathlib import Path
+    from mn_molecular_design_studio.cluster.ui import _job_details_reference
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
+    from mn_molecular_design_studio.logical_runs import TERMINAL
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+
+    directory = Path(row["run_dir"])
+    reference = _job_details_reference(row)
+    key = "run-monitor-" + reference
+    live = row.get("status") not in TERMINAL and read_json_raw(directory / "metadata.json").get("status") not in TERMINAL
+    linked = row.get("children") or []
+
+    @st.dialog("Step details", width="large")
+    def inspect(step_id):
+        execution = read_json_raw(directory / "graph_execution.json")
+        view = pipeline_run_results.project_steps(reference, row, graph, execution, linked, run_dir=directory,
+                                                  step_id=step_id)
+        if not view.get("step"):
+            st.info("This step is unavailable in the recorded run.")
+            return
+        inputs = pipeline_run_results.saved_input_steps(graph, execution)
+        render_step_details(view["step"], reference, graph, execution, directory, user_id, key, inputs)
+        if st.session_state.get("page") == "Job details":
+            st.rerun(scope="app")
+
+    @st.fragment(run_every=5 if live else None)
+    def progress():
+        execution = read_json_raw(directory / "graph_execution.json")
+        current = read_json_raw(directory / "metadata.json").get("status") or row.get("status")
+        if live and current in TERMINAL:
+            st.rerun(scope="app")
+        monitor = monitor_graph(reference, {**row, "status": current}, graph, execution, linked)
+        if not monitor["cards"]:
+            st.info("Waiting for the controller to record the submitted steps.")
+            return
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(monitor["summary"])
+            if live:
+                st.badge("Updating every 5 seconds", color="blue")
+            st.space("stretch")
+            issues = [c for c in monitor["cards"] if c["tone"] == "issue"]
+            jump = issues and st.button("Inspect first issue", key=key + "-first")
+        event = component(monitor=monitor, key=key + "-canvas", default=None) or {}
+        st.caption("Select a step to see its inputs, outputs, workers and batches.")
+        choice = None
+        if len(monitor["cards"]) > 10:
+            cards = {card["id"]: card for card in monitor["cards"]}
+            choice = st.selectbox("Find a step", list(cards), index=None, key=key + "-find",
+                                  placeholder="Search by step name or status",
+                                  format_func=lambda k: cards[k]["label"] + " · " + cards[k]["status"])
+        if jump:
+            inspect(issues[0]["id"])
+        elif choice and choice != st.session_state.get(key + "-last-choice"):
+            inspect(choice)
+        elif (event.get("event") and event["event"] != st.session_state.get(key + "-event")
+              and event.get("step") in {card["id"] for card in monitor["cards"]}):
+            st.session_state[key + "-event"] = event["event"]
+            inspect(event["step"])
+        st.session_state[key + "-last-choice"] = choice
+        if execution.get("nodes"):
+            panel = st.expander("Execution details", key=key + "-details", on_change="rerun")
+            if panel.open:
+                with panel:
+                    diagnostics(directory, graph)
+    progress()

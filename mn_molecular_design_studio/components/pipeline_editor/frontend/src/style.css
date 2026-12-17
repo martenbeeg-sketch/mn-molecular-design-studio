@@ -530,3 +530,22 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .comparison-picker footer button { padding:9px; }
 .comparison-picker footer button:enabled { color:white; background:var(--studio-accent); }
 .comparison-picker footer button:enabled:hover { filter:brightness(.92); }
+
+.run-monitor { background:var(--studio-background); border:1px solid var(--studio-border); border-radius:12px; }
+.run-card { --state:var(--studio-muted); width:232px; height:92px; }
+.run-card[data-tone="done"] { --state:var(--studio-accent); }
+.run-card[data-tone="active"] { --state:#397cc1; }
+.run-card[data-tone="issue"] { --state:#c95f28; }
+.run-card button {
+  display:flex; flex-direction:column; gap:3px; padding:8px 13px; width:100%; height:100%;
+  color:var(--studio-ink); background:var(--studio-surface); border:1px solid var(--studio-border);
+  border-left:4px solid var(--state); border-radius:10px; text-align:left; font-size:14px;
+  box-shadow:0 2px 6px #0001; cursor:pointer;
+}
+.run-card button:is(:hover, :focus-visible) { outline:2px solid var(--state); outline-offset:2px; }
+.run-card :is(strong, span) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:100%; line-height:19px; }
+.run-card strong { font-size:15px; }
+.run-state { color:var(--state); font-weight:600; }
+.run-count { font-variant-numeric:tabular-nums; }
+.run-card progress { width:100%; height:6px; accent-color:var(--state); }
+.run-card .react-flow__handle { background:var(--state); width:8px; height:8px; border:1px solid var(--studio-field); }
