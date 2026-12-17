@@ -2050,7 +2050,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 )
                 _render_target_preview({"target_pdb": str(selected[index].path)}, key=key, highlights=False)
         elif kind == "cofold_input":
-            from mn_molecular_design_studio.pipeline_molecule_inputs import WIRED_FIELDS, sequence_collection
+            from mn_molecular_design_studio.pipeline_molecule_inputs import WIRED_FIELDS, sequence_collection, target_sequence_source
             from mn_molecular_design_studio.target_editor import render_saved_target_sequence
 
             values["task_type"] = _render_field(next(f for f in spec["fields"] if f["name"] == "task_type"), values, key)
@@ -2061,8 +2061,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             port_labels = {port["id"]: port["label"] for port in spec["inputs"]}
             for port, source in wired.items():
                 detail = source["label"]
-                if port == "target" and "sequences" not in wired:
-                    detail += " · uses the selected chains when target sequences are blank"
                 if port in {"sequences", "partners"}:
                     try:
                         detail += f" · {len(sequence_collection(source['params']['sequences']))} sequence records"
@@ -2098,6 +2096,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             for field in spec["fields"]:
                 if field["name"] in visible:
                     values[field["name"]] = _render_field(field, values, key)
+            sequence_source = target_sequence_source(values, wired)
+            if sequence_source:
+                st.caption(f"Target sequence source · {sequence_source}")
             has_target = bool("sequences" in wired or (target or {}).get("target_pdb")
                               or values.get("target_protein_sequences", "").strip() or values.get("sequence_file"))
             has_partner = bool("partners" in wired or values.get("partner_protein_sequences", "").strip())

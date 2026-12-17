@@ -42,6 +42,22 @@ def structure_collection(paths, *, require_files):
     return [str(path) for path in resolved]
 
 
+STRUCTURE_SEQUENCE = "selected chains of the connected structure"
+
+
+def target_sequence_source(params, ports):
+    """The prediction adapter prioritizes wired records, then file records, then explicit text."""
+    if "sequences" in ports:
+        return "connected sequence collection"
+    if params.get("sequence_file"):
+        return "sequence file"
+    if params.get("target_protein_sequences", "").strip():
+        return "sequences entered in this step"
+    if "target" in ports:
+        return STRUCTURE_SEQUENCE
+    return ""
+
+
 def molecular_task(params, inputs, *, resolve_path):
     """Use a wire for its input field and keep saved settings as disconnected fallbacks."""
     task = dict(params)
@@ -60,7 +76,7 @@ def molecular_task(params, inputs, *, resolve_path):
         chains = target["target_chains"]
         selected = [chain for chain in re.split(r"[,;\s]+", chains) if chain] if isinstance(chains, str) else chains
         task.update(target_pdb=target["target_pdb"], target_chain_id=",".join(selected))
-        if not (task.get("target_protein_sequences") or task.get("sequence_file") or task.get("target_sequence_records")):
+        if target_sequence_source(params, inputs) == STRUCTURE_SEQUENCE:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.design import _sequences_by_chain
 
             target_path = resolve_path(target["target_pdb"])

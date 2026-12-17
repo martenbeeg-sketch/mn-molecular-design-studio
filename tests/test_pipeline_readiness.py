@@ -91,3 +91,31 @@ render_pipeline_builder(owner_id="user", project_selector=lambda _: "project",
     assert app.button(key=prefix + "-submit-run").disabled
     next(button for button in app.button if button.label == "Show connections").click().run()
     assert not app.exception and rendered["locate_step"]["node_id"] == source
+
+
+def test_structure_sequence_selection_matches_editor_and_run_preview(monkeypatch, tmp_path):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import design
+    from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task, target_sequence_source
+    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview
+
+    monkeypatch.setattr(design, "_sequences_by_chain", lambda _: {"A": "ACDE"})
+    draft, target = add_block(blank_program(), "target")
+    params = draft["nodes"][-1]["data"]["params"]
+    params.update(target_pdb=str(tmp_path / "example.pdb"), target_chains="A")
+    draft, molecules = add_block(draft, "cofold_input", source=target, target_port="target")
+    draft["nodes"][-1]["data"]["params"].update(task_type="protein")
+    draft, prediction = add_block(draft, "boltz2", source=molecules)
+    draft, results = add_block(draft, "results", source=prediction)
+    review = review_pipeline(draft)
+    route = review.steps[molecules]["inputs"]["target"]
+    assert not route["required"] and not route["multiple"] and route["sources"][0]["id"] == target
+    assert review.steps[results]["inputs"]["in"]["multiple"]
+    preview = {row[0]: row[2] for row in run_input_preview(
+        review.plan, read_path=lambda path, _: path, expand_predictions=True, steps=review.steps)}
+    assert preview[molecules].summary == "Target sequence source · selected chains of the connected structure"
+    inputs = {"target": {"target": params}}
+    assert molecular_task({}, inputs, resolve_path=str)["target_protein_sequences"] == "ACDE"
+    entered = {"target_protein_sequences": "QRST"}
+    assert molecular_task(entered, inputs, resolve_path=str)["target_protein_sequences"] == "QRST"
+    assert target_sequence_source(entered, inputs) == "sequences entered in this step"
+    assert target_sequence_source(entered, {"target", "sequences"}) == "connected sequence collection"

@@ -6,13 +6,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, PipelineIssue, inspect_graph, is_screening_graph
-from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task, sequence_collection, structure_collection
+from mn_molecular_design_studio.pipeline_molecule_inputs import (
+    molecular_task, sequence_collection, structure_collection, target_sequence_source,
+)
 
 
 @dataclass(frozen=True)
 class Selection:
     summary: str
     labels: tuple[str, ...] = ()
+    expected_samples: int | None = None
 
 
 def _screen_run_requirements(graph):
@@ -59,6 +62,32 @@ class PipelineReview:
         return self.plan is not None and not self.issues
 
 
+def _input_routes(graph, nodes):
+    """Describe each port once, including configured fallbacks and disabled wires."""
+    routes = {}
+    for node_id, data in nodes.items():
+        routes[node_id] = {
+            port.get("id", "in"): {
+                "label": port["label"], "required": not port.get("optional"),
+                "multiple": bool(port.get("multiple")), "sources": [],
+            } for port in NODE_CATALOG[data["kind"]]["inputs"]
+        }
+    for edge in graph["edges"]:
+        upstream = nodes.get(edge["source"])
+        port = routes.get(edge["target"], {}).get(edge.get("targetHandle", "in"))
+        if not upstream or not port:
+            continue
+        output = next((p for p in NODE_CATALOG[upstream["kind"]]["outputs"]
+                       if p["id"] == edge.get("sourceHandle", "out")), None)
+        if output:
+            port["sources"].append({
+                "id": edge["source"], "label": upstream["label"], "output": output["label"],
+                "handle": output["id"], "type": output["type"], "enabled": upstream.get("enabled", True),
+                "feedback": bool(edge.get("loop_back")),
+            })
+    return routes
+
+
 def review_pipeline(graph):
     """Describe the draft using the submission checks, without fetching results or starting work."""
     from mn_molecular_design_studio import candidate_execution
@@ -75,6 +104,7 @@ def review_pipeline(graph):
     for issue in issues:
         by_node[issue.node_id].append(issue)
     sources = candidate_execution.batch_source_types(graph)
+    routes = _input_routes(graph, nodes)
     steps = {}
     pending = set()
     for node_id in plan["order"] if plan else nodes:
@@ -101,6 +131,7 @@ def review_pipeline(graph):
         native, scheduler, editor = step_batching(graph, data, sources[node_id])
         steps[node_id] = {
             "status": status,
+            "inputs": routes[node_id],
             "issues": [item.message for item in problems],
             "outputs": [port["label"] for port in spec["outputs"]],
             "native": native, "scheduler": scheduler, "editor": editor,
@@ -191,6 +222,8 @@ def _saved_input(kind, params, read_path):
         # The reference also records the exact output when the Run has several.
         run, _, output = params["run_reference"].partition("~")
         detail = f" · Output {output}" if output else ""
+        if poses := params.get("selected_docking_poses"):
+            return {}, _selection((pose["pose_id"] for pose in poses), "pose", source=f"Saved Run {run}{detail}")
         return {}, Selection(f"Saved Run {run}{detail}")
     if kind == "md_source":
         from mn_molecular_design_studio.md_pipeline import source_selections
@@ -234,44 +267,40 @@ def _prediction_selection(kind, params, inputs, name, read_path):
         unit = "sequence–compound pair" if source["molecule_task"].get("compound_set_file") else "prediction input"
         selection = _selection(labels, unit)
         samples = request["samples"]
-        return Selection(f"{selection.summary} · {samples} sample{'s' if samples != 1 else ''} per input", selection.labels)
+        return Selection(f"{selection.summary} · {samples} sample{'s' if samples != 1 else ''} per input", selection.labels,
+                         len(tasks) * samples)
     if batch := request.get("batch_inputs"):
         records = source["molecule_task"].get("partner_sequence_records") or []
         return Selection(f"{len(batch):,} prediction inputs", tuple(row["name"] for row in records))
     return Selection("One configured molecular input")
 
 
-def run_input_preview(plan, *, read_path, expand_predictions):
+def run_input_preview(plan, *, read_path, expand_predictions, steps=None):
     """Follow saved wires in execution order without opening previous results as future outputs."""
     from Bio.PDB.PDBExceptions import PDBConstructionException
 
     nodes = {node["id"]: node["data"] for node in plan["graph"]["nodes"]}
-    feedback = defaultdict(list)
-    for edge in plan["graph"]["edges"]:
-        if edge.get("loop_back"):
-            feedback[edge["target"]].append(edge)
+    from mn_molecular_design_studio.candidate_execution import batch_source_types
+
+    sources = batch_source_types(plan["graph"])
+    routes = {key: step["inputs"] for key, step in steps.items()} if steps else _input_routes(plan["graph"], nodes)
     outputs = {}
     for node_id in plan["order"]:
         data = nodes[node_id]
         kind, params = data["kind"], data["params"]
         spec = NODE_CATALOG[kind]
-        inputs, connections, source_types = {}, [], set()
-        for edge in (*plan["incoming_edges"][node_id], *feedback[node_id]):
-            source_id, handle = edge["source"], edge.get("targetHandle", "in")
-            upstream = nodes[source_id]
-            source_port = next(port for port in NODE_CATALOG[upstream["kind"]]["outputs"]
-                               if port["id"] == edge.get("sourceHandle", "out"))
-            if upstream.get("enabled", True):
-                source_types.add(source_port["type"])
-                if upstream["kind"] == "run_source":
-                    source_types.add("saved result")
-            target_port = next(port for port in spec["inputs"] if port.get("id", "in") == handle)
-            output, selection = outputs.get(source_id, {}).get(edge.get("sourceHandle", "out"), ({}, None))
-            inputs[handle] = output
-            origin = f"{target_port['label']} ← {upstream['label']} · {source_port['label']}"
-            if not upstream.get("enabled", True):
-                selection = Selection("Source step is disabled.")
-            connections.append((origin, selection))
+        inputs, connections, source_types = {}, [], sources[node_id]
+        for handle, route in routes[node_id].items():
+            for source in route["sources"]:
+                output, selection = outputs.get(source["id"], {}).get(source["handle"], ({}, None))
+                if not source["enabled"]:
+                    selection = Selection("Source step is disabled.")
+                elif source["feedback"]:
+                    selection = Selection("Used from the second round onward.")
+                elif not route["multiple"]:
+                    inputs[handle] = output
+                origin = f"{route['label']} ← {source['label']} · {source['output']}"
+                connections.append((origin, selection))
 
         if not data.get("enabled", True):
             yield node_id, data, Selection("Disabled"), connections, source_types
@@ -289,7 +318,9 @@ def run_input_preview(plan, *, read_path, expand_predictions):
                         return read_path(value, (*COORDINATE_FORMATS, "json", "fa", "fasta", "faa", "fas", "txt", "seq"))
 
                     output = {"molecule_task": molecular_task(params, inputs, resolve_path=resolve_molecule)}
-                selection = Selection("Assemble the selected molecules" if output else "Molecular inputs have yet to resolve.")
+                source = target_sequence_source(params, inputs)
+                selection = Selection(f"Target sequence source · {source}" if source and output
+                                      else "Molecular inputs have yet to resolve.")
             elif inputs.get("in", {}).get("molecule_task"):
                 selection = _prediction_selection(kind, params, inputs, data["label"], read_path)
             else:

@@ -1753,6 +1753,8 @@ _render_pipeline_run_setup("test", "project", st.session_state["graph"], submit,
     assert not app.button(key="test-submit-run").disabled
     captions = [item.value for item in app.caption]
     assert "4 sequence–compound pairs · 5 samples per input" in captions
+    assert "Target sequence source · connected sequence collection" in captions
+    assert "Requested prediction samples · 20" in captions
     assert "first + ethanol · first + acetamide · second + ethanol · second + acetamide" in captions
     assert captions.count("first.pdb · second.cif") == 3
     assert "Input details resolve when the source step runs." in captions

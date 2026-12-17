@@ -1896,7 +1896,7 @@ def _show_run_inputs(prefix, review):
     graph = plan["graph"]
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
     for node_id, data, selection, connections, _ in run_input_preview(
-        plan, read_path=read_path, expand_predictions=True,
+        plan, read_path=read_path, expand_predictions=True, steps=review.steps,
     ):
         with st.container(border=True):
             step = review.steps[node_id]
@@ -1904,6 +1904,8 @@ def _show_run_inputs(prefix, review):
             caption(" · ".join([step["status"], *step["outputs"]]))
             if selection:
                 show_selection(selection)
+                if selection.expected_samples is not None:
+                    caption(f"Requested prediction samples · {selection.expected_samples:,}")
             for origin, source_selection in connections:
                 st.text(origin)
                 if source_selection:
