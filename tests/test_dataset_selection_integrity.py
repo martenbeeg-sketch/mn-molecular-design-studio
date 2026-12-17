@@ -135,3 +135,18 @@ def test_disappearing_file_is_rechecked_after_peer_read(database, monkeypatch):
         datasets.create_dataset(database, USER, "Rejected", molecule_ids=[molecule],
             source_groups={molecule: group}, source_structures=[(group, molecule, sid)])
     assert [row["id"] for row in database.groups(USER)] == [group]
+
+
+def test_select_multiple_molecules_and_reopen_collection(database, monkeypatch):
+    from test_database_workspace import _library
+
+    source = _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    app.button(key="datasets-select-page").click().run()
+    app.button(key="data-browser-selection-actions").click().run()
+    assert any("2 molecules · 0 structures" in caption.value for caption in app.caption)
+    _finish_save(app, "Both compounds")
+    current = app.session_state["datasets-selected"]
+    assert current != source["group_id"]
+    members = datasets.DatasetView(database, current).list_molecules(USER)["items"]
+    assert {member["id"] for member in members} == set(source["molecule_ids"])

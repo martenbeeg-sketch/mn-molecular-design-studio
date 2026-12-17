@@ -598,6 +598,7 @@ class MolecularDatabase:
                 "input_version", "preparation_history", "source_filename", "pdb_id", "pdb_provenance",
                 "coordinate_partner_type", "source_model_number", "source_model_id", "source_sha256",
                 "source_archive", "archive_member", "source_pdb_id", "target_pdb_id", "source_run_id",
+                "molecule_index", "dimensions", "source_row", "preparation_run_id",
             ) if key in source}
             context.update(source_group_id=group, source_structure_id=sid, content_sha256=path.stem)
             if source.get("run_id"):
