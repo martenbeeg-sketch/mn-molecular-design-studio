@@ -398,13 +398,28 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 }
 .card-title-row .configure-icon:hover { background:var(--studio-hover); color:var(--studio-accent); }
 .card-status { margin-top:4px; }
+.react-flow__edge-path { vector-effect:non-scaling-stroke; }
+.react-flow__edge:not(.selected) .react-flow__edge-path { stroke:var(--studio-muted); }
+.react-flow__edge.selected .react-flow__edge-path { stroke:var(--studio-accent); stroke-width:2.5; }
 .step-readiness::before { content:""; display:inline-block; height:7px; width:7px; background:currentColor; border-radius:50%; margin-right:6px; }
-.flow-card.overview-card :is(.node-socket-text,.card-title-row,.card-status,.node-summary,.node-count,.socket-branch) { visibility:hidden; }
+.card-facts { font-size:12px; line-height:1.4; overflow-wrap:anywhere; }
+.card-facts .source-name { color:var(--studio-muted); }
+.card-facts code { display:block; font-size:12px; padding:5px 0; letter-spacing:.02em; }
+.card-facts span {
+  display:inline-block; padding:2px 6px; margin:4px 4px 0 0; border-radius:4px; background:var(--studio-background);
+  border:1px solid var(--studio-border); font-size:11px;
+}
+.card-facts .planned-counts { margin-top:5px; font-variant-numeric:tabular-nums; font-weight:550; }
+.flow-card.overview-card :is(.node-socket-text,.card-title-row,.card-facts,.card-status,.node-summary,.node-count,.socket-branch) { visibility:hidden; }
 .flow-card.overview-card .node-socket-row { background:transparent; }
 .overview-title {
   pointer-events:none; position:absolute; inset:50% 12px auto; transform:translateY(-50%);
-  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
-  font-size:29px; font-weight:650; letter-spacing:-.03em; line-height:1.16; overflow-wrap:anywhere;
+  font-size:28px; font-weight:650; letter-spacing:-.03em; line-height:1.14; overflow-wrap:anywhere;
+}
+.overview-title span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.overview-title small {
+  display:block; margin-top:5px; color:var(--studio-muted); font-weight:500; font-size:20px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
 .flow-card.overview-card { border-top-width:3px; box-shadow:inset 0 9px var(--node-color); }
 .flow-card.overview-card:is([data-status="Needs attention"],[data-status="Invalid"]) { box-shadow:inset 0 9px light-dark(#a33a0b,#ffb184); }

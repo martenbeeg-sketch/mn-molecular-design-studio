@@ -2352,7 +2352,11 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     from mn_molecular_design_studio.tool_presets_ui import canvas_rows
     from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
+    from mn_molecular_design_studio.dataset_structure_input import readable_input_path
+    from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
+
     review = review_pipeline(graph)
+    facts = canvas_facts(review, read_path=readable_input_path)
     readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
     step_batches = {}
     for node_id, step in review.steps.items():
@@ -2384,7 +2388,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          binder_picker=not preset and not opened_template and not in_trash,
                          guided_setup=not preset and not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
-                         execution=execution, step_batches=step_batches, readiness=readiness,
+                         execution=execution, step_batches=step_batches, readiness=readiness, step_facts=facts,
                          general_issues=[issue.message for issue in review.issues if not issue.node_id],
                          locate_step=st.session_state.pop(prefix + "-locate-step", None),
                          settings_update=st.session_state.get(prefix+"-settings-update"),

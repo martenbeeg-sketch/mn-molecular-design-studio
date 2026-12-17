@@ -1737,6 +1737,22 @@ def test_run_setup_previews_wired_inputs_without_submitting(monkeypatch, tmp_pat
     draft = connect_blocks(draft, design, "out", results, "in")
     draft = connect_blocks(draft, score, "out", results, "in")
 
+    from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
+    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+
+    review = review_pipeline(draft)
+    facts = canvas_facts(review, read_path=read_path)
+    assert facts[sequences]["sequence"] == "ACDE"
+    assert facts[compound_set]["name"] == "Demo compounds"
+    assert facts[molecules]["counts"] == ["4 sequence–compound pairs"]
+    assert facts[prediction]["counts"] == ["4 sequence–compound pairs in", "20 predictions requested", "1 planned job"]
+    assert facts[design]["counts"][0] == facts[score]["counts"][0] == "2 structures in"
+    assert facts[results]["counts"] == ["3 sources"]
+    assert str(tmp_path) not in str(facts)
+    # A cached compound summary must not bypass a different account's file access.
+    restricted = canvas_facts(review, read_path=lambda *_: None)
+    assert not restricted[compound_set]["counts"] and not restricted[prediction]["counts"]
+
     app = AppTest.from_string("""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup

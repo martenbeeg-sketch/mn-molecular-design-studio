@@ -5,6 +5,7 @@ import pytest
 
 from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, clean_graph, validate_graph
+from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
 from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
 
@@ -15,6 +16,7 @@ def test_registration_can_be_inspected_before_any_inputs_are_supplied():
         draft["nodes"] = [{"id": "step", "data": {"kind": kind, "params": settings}}]
         review = review_pipeline(clean_graph(draft))
         assert not review.ready, kind
+        canvas_facts(review, read_path=lambda *_: None)
         assert review.steps["step"]["outputs"] == [port["label"] for port in spec["outputs"]]
 
 
@@ -46,6 +48,7 @@ def test_draft_review_tracks_input_roles_and_disabled_and_retained_steps():
     review = review_pipeline(draft)
     assert review.ready
     assert review.steps[other]["status"] == "Disabled"
+    assert other not in canvas_facts(review, read_path=lambda *_: None)
     assert review.steps[source]["status"] == review.steps[predictor]["status"] == "Ready"
     assert review.steps[results]["status"] == "Waiting for upstream"
     nodes[predictor]["retained_run_dir"] = "previous-run"
@@ -156,3 +159,15 @@ for node in graph["nodes"]:
     assert ce.node_policy(draft, nodes[evaluation])["mode"] == "native"
     nodes[evaluation]["execution"].pop("inherit_batch")
     assert ce.node_policy(draft, nodes[evaluation])["batch_size"] == 7
+
+
+def test_canvas_filter_shows_source_and_rule_without_assuming_yield():
+    draft, source = add_block(blank_program(), "cofold_input")
+    draft["nodes"][-1]["data"]["params"].update(target_protein_sequences="ACDE", partner_protein_sequences="GHIK")
+    draft, model = add_block(draft, "boltz2", source=source)
+    draft, filtered = add_block(draft, "filter", source=model)
+    draft["nodes"][-1]["data"]["params"].update(
+        rules=[{"field": "common.confidence.generator.complex.iptm", "operator": ">=", "value": 0.7}])
+    draft, _ = add_block(draft, "results", source=filtered)
+    facts = canvas_facts(review_pipeline(draft), read_path=lambda *_: None)
+    assert facts[filtered] == {"name": "Boltz-2", "settings": ["iptm >= 0.7"], "counts": []}

@@ -61,6 +61,9 @@ const StudioNode=memo(({id,data,selected})=>{
   const spec=catalog[data.kind];
   const label=data.label||spec.label;
   const status=data.readiness?.status;
+  const facts=data.facts;
+  const overviewDetail=(facts?.counts[0] || facts?.settings[0] || data.batching?.[0])
+    ?.replace('sequence–compound pairs','pairs').replace('sequence–compound pair','pair');
   return <div className={'studio-node flow-card'+(selected?' is-selected':'')+(overview?' overview-card':'')}
     data-dimmed={data.dimmed} data-status={status} style={{'--node-color':spec.color}}
     title={[label,status,...(data.readiness?.issues||[])].filter(Boolean).join(' · ')}>
@@ -72,12 +75,21 @@ const StudioNode=memo(({id,data,selected})=>{
         <Icon name="edit"/>
       </button>}
     </div>
+    {facts && <div className="card-facts">
+      {facts.name && facts.name!==label && <div className="source-name">{facts.name}</div>}
+      {facts.sequence && <code>{facts.sequence}</code>}
+      {facts.settings.map(setting=><span key={setting}>{setting}</span>)}
+      {!!facts.counts.length && <div className="planned-counts">{facts.counts.join(' · ')}</div>}
+    </div>}
     <div className="card-status">
       {status && <span className="step-readiness" data-status={status}>{status}</span>}
       {data.status&&<span className={'node-status '+data.status}>{statusLabels[data.status]||data.status}</span>}
     </div>
     {data.batching?.map(detail=><div key={detail} className="node-summary">{detail}</div>)}
-    {overview&&<div className="overview-title" aria-hidden="true">{label.split(' · ')[0]}</div>}
+    {overview&&<div className="overview-title" aria-hidden="true">
+      <span>{label.split(' · ')[0]}</span>
+      {overviewDetail && <small>{overviewDetail}</small>}
+    </div>}
     {data.count!==undefined&&<div className="node-count">{data.count} candidates</div>}
     <SocketList ports={portsFor(spec, 'outputs')} side="output" counts={data.outputCounts} onBranch={data.onBranch}/>
   </div>;
@@ -634,6 +646,7 @@ function Editor({args}){
       configure:readOnly?undefined:()=>openSettings(n.id),
       count:mdStep?undefined:args.execution?.[n.id]?.candidate_count,
       summary:summary || args.round_outline?.screen?.step_details[n.id],
+      facts:args.step_facts?.[n.id],
       batching:args.step_batches?.[n.id],
       inputCounts:inputCounts[n.id],outputCounts:outputCounts[n.id],
       onBranch:readOnly?undefined:port=>openBranch(n.id,port)}};
