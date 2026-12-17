@@ -209,6 +209,41 @@ def candidate_preview(run_dir, execution, step_id):
     return {"rows": rows, "truncated": truncated}
 
 
+def group_controllers(rows, local_node_id):
+    """Attach nested pipeline controllers only by recorded, unambiguous parent IDs.
+
+    Local catalogs can contain a separate visual_pipeline row for the screening
+    part of a mixed run. Two launches of the same draft remain independent.
+    """
+    def identity(row):
+        return (row.get("project_id"), row.get("owner_id"), row.get("node_id") or local_node_id)
+
+    records = [dict(row, children=[]) for row in rows]
+    by_run = {}
+    for index, row in enumerate(records):
+        if row.get("run_id"):
+            by_run.setdefault((identity(row), row["run_id"]), []).append(index)
+    parents = {}
+    for index, row in enumerate(records):
+        project, owner, node = identity(row)
+        parent_id = row.get("parent_run_id") or row.get("campaign_id")
+        parent_node = row.get("pipeline_parent_node_id") or row.get("parent_node_id") or node
+        candidates = by_run.get(((project, owner, parent_node), parent_id), [])
+        if len(candidates) == 1 and index != candidates[0]:
+            parents[index] = candidates[0]
+    roots = []
+    for index, row in enumerate(records):
+        root, seen = index, set()
+        while root in parents and root not in seen:
+            seen.add(root)
+            root = parents[root]
+        if root == index or root in seen:
+            roots.append(row)
+        else:
+            records[root]["children"].append(row)
+    return roots
+
+
 def linked_jobs(runs, parent):
     """Select the jobs of this specific authorized controller, including retries."""
     from mn_molecular_design_studio.cluster import config

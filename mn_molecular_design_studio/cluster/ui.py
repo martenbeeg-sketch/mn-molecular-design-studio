@@ -3216,10 +3216,11 @@ def render_job(reference, user, token, submit):
                 st.info("Waiting for the owning workstation to return the results."); return
             data = op["response"]
             if _is_visual_pipeline_row(row):
-                from mn_molecular_design_studio.pipeline_run_results_ui import render_pipeline_steps
+                from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
                 outputs = (data.get("result") or {}).get("outputs") or {}
                 graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
                 directory = (data.get("job") or {}).get("run_dir")
+                origin_links(reference, graph, row.get("project_id"), user["id"])
                 with st.expander("Pipeline steps", expanded=True):
                     render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {}},
                                           [], run_dir=Path(directory) if directory else None, user_id=user["id"])

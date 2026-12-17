@@ -2526,7 +2526,10 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
     last_job = st.session_state.get(prefix + "-last-job")
     if last_job and (not graph or st.session_state.get(prefix + "-last-job-graph") == graph["id"]):
         rows.append({**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")})
-    rows = _merge_pipeline_runs(rows, config.identity())
+    from mn_molecular_design_studio.pipeline_run_results import group_controllers
+
+    local_node = config.identity()
+    rows = group_controllers(_merge_pipeline_runs(rows, local_node), local_node)
 
     if graph:
         rows = [row for row in rows
@@ -2535,32 +2538,86 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         st.info("No runs recorded for this pipeline." if graph else "No pipeline runs in this project yet.")
         return
     rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
-    page_size = 15
-    page_count = (len(rows) + page_size - 1) // page_size
-    page_number = 1
-    if page_count > 1:
-        page_number = st.number_input("Page", min_value=1, max_value=page_count, value=1,
-                                      key=prefix + "-runs-page-" + (graph["id"] if graph else "all"))
-    st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
-    rows = rows[(page_number - 1) * page_size:page_number * page_size]
-    for row in rows:
+    def describe(row):
+        name = row.get("pipeline_name") or row.get("campaign_name") or (graph or {}).get("name") or "Pipeline run"
+        return config.display_text(name)
+
+    def label(row):
+        code = str(row.get("job_code") or _job_details_reference(row))
+        stamp = str(row.get("created_at") or "")[:16].replace("T", " ")
+        return " · ".join(filter(None, (code, stamp, row.get("node_name"))))
+
+    def open_results(row, root, *, child=False):
         reference = _job_details_reference(row)
-        name, status, action = st.columns([3, 1, 1], vertical_alignment="center")
-        name.write(config.display_text(row.get("pipeline_name") or row.get("campaign_name") or (graph or {}).get("name") or "Pipeline run"))
-        job_code = row.get("job_code") or reference
-        name.caption(" · ".join(value for value in (job_code, str(row.get("created_at") or "")[:10], row.get("node_name")) if value))
-        status.write(str(row.get("status") or "submitted").replace("_", " ").capitalize())
-        if action.button("Open results", key=prefix + "-results-" + reference, width="stretch"):
+        if st.button("Child results" if child else "Open results", key=prefix + "-results-" + reference):
+            st.session_state["pipeline-history-return"] = {
+                "reference": reference, "project": project_id, "root": _job_details_reference(root),
+                "graph": (graph or {}).get("id"),
+            }
             snapshot = _pipeline_run_graph(row)
             _navigate_to_job_details(reference, final_results=(snapshot or graph or {}).get("template_id") == "unidock_active_learning")
 
-    inspectable = [row for row in rows if row.get("run_dir")]
+    def status(row):
+        value = row.get("status") or "submitted"
+        color = {"completed": "green", "succeeded": "green", "failed": "red", "partial": "orange",
+                 "running": "blue", "paused": "orange"}.get(value, "gray")
+        st.badge(str(value).replace("_", " ").capitalize(), color=color)
+
+    st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
+    inspectable = {_job_details_reference(row): row for row in rows if row.get("run_dir")}
+    selected = None
+    selected_key, widget_key = prefix + "-selected-run", prefix + "-run-progress"
     if inspectable:
-        selected = st.selectbox("Inspect run progress", inspectable, index=None, placeholder="Choose a run",
-                                format_func=lambda row: row.get("job_code") or _job_details_reference(row),
-                                key=prefix + "-run-progress")
-        if selected:
-            _render_pipeline_run_progress(Path(selected["run_dir"]), _pipeline_run_graph(selected))
+        preferred = st.session_state.get(selected_key)
+        if submitted and last_job:
+            preferred = _job_details_reference(last_job)
+        if preferred not in inspectable:
+            preferred = next(iter(inspectable))
+        if submitted or st.session_state.get(widget_key) not in inspectable:
+            st.session_state[widget_key] = preferred
+        with st.container(horizontal=True, vertical_alignment="center"):
+            ref = st.selectbox("Monitor run", list(inspectable), key=widget_key,
+                               format_func=lambda value: label(inspectable[value]) +
+                               (" · " + describe(inspectable[value]) if not graph else ""),
+                               label_visibility="collapsed")
+            selected = inspectable[ref]
+            st.session_state[selected_key] = ref
+            status(selected)
+            open_results(selected, selected)
+        if selected.get("node_name"):
+            st.caption("Controller · " + config.display_name(selected["node_name"]))
+        if selected["children"]:
+            with st.expander(f"Child pipelines · {len(selected['children'])}"):
+                for child in selected["children"]:
+                    with st.container(horizontal=True, vertical_alignment="center"):
+                        st.text(describe(child))
+                        st.caption(label(child))
+                        status(child)
+                        open_results(child, selected, child=True)
+
+    others = [row for row in rows if row is not selected]
+    if others:
+        with st.expander("Run history", expanded=not selected or bool(submitted and last_job and
+                         _job_details_reference(last_job) not in inspectable)):
+            page_size = 15
+            page_count = (len(others) + page_size - 1) // page_size
+            page = 1
+            if page_count > 1:
+                page = st.number_input("Page", min_value=1, max_value=page_count, value=1,
+                                       key=prefix + "-runs-page-" + (graph["id"] if graph else "all"))
+            for row in others[(page-1)*page_size:page*page_size]:
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    with st.container():
+                        st.text(describe(row))
+                        st.caption(label(row))
+                    status(row)
+                    if row.get("run_dir"):
+                        ref = _job_details_reference(row)
+                        st.button("Monitor", key=prefix + "-monitor-" + ref, on_click=st.session_state.update,
+                                  args=({widget_key: ref, selected_key: ref},))
+                    open_results(row, row)
+    if selected:
+        _render_pipeline_run_progress(Path(selected["run_dir"]), _pipeline_run_graph(selected))
 
 
 def _render_pipeline_run_progress(run_dir, snapshot):

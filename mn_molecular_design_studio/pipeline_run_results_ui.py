@@ -12,6 +12,37 @@ from mn_molecular_design_studio.data_browser_table import table_csv
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label
 
 
+def origin_links(reference, graph, project_id, user_id):
+    """Return to the run list in this tab or open the saved draft without replacing edits."""
+    from urllib.parse import urlencode
+    from mn_molecular_design_studio.pipeline_graph import find_definition
+
+    if not project_id or not user_id:
+        return
+    origin = st.session_state.get("pipeline-history-return") or {}
+    prefix = f"visual-pipeline-{project_id}"
+    returning = (origin.get("reference") == reference and origin.get("project") == project_id
+                 and origin.get("graph") == (st.session_state.get(prefix + "-graph") or {}).get("id"))
+    graph_id = graph.get("id")
+    try:
+        draft = find_definition(user_id, project_id, graph_id) if graph_id else None
+    except (OSError, ValueError, RecursionError):
+        draft = None
+    if not returning and not draft:
+        return
+    with st.container(horizontal=True):
+        if returning and st.button("Back to pipeline runs", key="pipeline-history-back"):
+            st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
+            st.session_state[prefix + "-view"] = "runs" if origin.get("graph") else "library"
+            st.session_state[prefix + "-library-next-section"] = "Runs"
+            st.session_state[prefix + "-selected-run"] = origin["root"]
+            st.session_state["page"] = "Pipelines"
+            st.rerun(scope="app")
+        if draft and not (draft.get("archived_at") or draft.get("trashed_at")):
+            query = urlencode({"pipeline": graph_id, "pipeline_project": project_id})
+            st.link_button("Open saved pipeline", f"?{query}", help="Open the current saved draft in a separate tab.")
+
+
 def _status(value):
     return str(value or "unknown").replace("_", " ").capitalize()
 

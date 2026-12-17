@@ -6375,10 +6375,11 @@ def _render_job_details() -> None:
         from mn_molecular_design_studio import logical_runs, pipeline_run_results
         from mn_molecular_design_studio.cluster import transport
         from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
-        from mn_molecular_design_studio.pipeline_run_results_ui import render_pipeline_steps
+        from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
 
         saved_graph = foldseek_summary["graph"] if foldseek_summary else read_json_raw(run_dir / "graph_snapshot.json")
         execution = foldseek_summary["execution"] if foldseek_summary else read_json_raw(run_dir / "graph_execution.json")
+        origin_links(reference, saved_graph, project_id, CURRENT_USER["id"])
         saved_inputs = pipeline_run_results.saved_input_steps(saved_graph, execution)
         with st.expander("Pipeline steps & saved graph", expanded=True):
             states = execution.get("nodes") or {}
