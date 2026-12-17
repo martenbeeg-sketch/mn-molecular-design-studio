@@ -144,7 +144,8 @@ st.session_state["params"] = render_node_form(
 """).run()
     assert not app.exception
     assert all(kind == "tile_prepare_library" and field.label == "Worker nodes" for field in app.text_area)
-    assert not app.get("file_uploader")
+    assert all(kind == "tile_tmol" and field.label == "Prepared ligand parameters"
+               for field in app.get("file_uploader"))
     return app
 
 
@@ -358,3 +359,38 @@ def test_analysis_selection_keeps_chosen_membership_and_rechecks_before_save(dat
     database.remove_from_group(A, second["group_id"], ids)
     with pytest.raises(PermissionError):
         freeze_protein_selection(database, A, ids, "project-1", memberships=memberships)
+
+
+def test_tmol_mol2_dataset_preserves_the_original_coordinates(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from mn_molecular_design_studio.database_ui import _structure_text
+
+    data = b"""@<TRIPOS>MOLECULE
+Water
+3 2 0 0 0
+SMALL
+NO_CHARGES
+
+@<TRIPOS>ATOM
+1 O 0.000 0.000 0.000 O.3
+2 H1 0.750 0.000 0.500 H
+3 H2 -0.750 0.000 0.500 H
+@<TRIPOS>BOND
+1 1 2 1
+2 1 3 1
+"""
+    records = molecule_imports.parse_structure(data, "water.mol2")
+    database.import_records(A, datasets.input_records(records), name="Coordinates", origin=datasets.input_origin(A))
+    assert not inputs.options(database, A, "project-1", "structure", formats=("pdb",))
+    choice, = inputs.options(database, A, "project-1", "structure", formats=("mol2",))
+    path = database.structure_file(A, choice)
+    assert path.read_bytes() == data and "HETATM" in _structure_text(path, {})
+    with pytest.raises(ValueError, match="one molecule"):
+        molecule_imports.parse_structure(data + data, "two.mol2")
+    app = _form(database, monkeypatch, "tile_tmol", {"workflow_parameters": {}})
+    key = "fixture-structures"
+    _open(app, key)
+    _pick(app, key)
+    _use(app, key)
+    saved, = app.session_state["params"]["workflow_parameters"]["structure_paths"]
+    assert Path(saved).read_bytes() == data

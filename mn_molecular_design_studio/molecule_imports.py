@@ -569,6 +569,22 @@ def analyze_smiles_text(text: str, *, corrections=None) -> dict:
     )
 
 
+def read_mol2(data: bytes):
+    """Read one MOL2 molecule while preserving the original file for tools."""
+    from rdkit import Chem
+
+    if len(data) > MAX_BYTES:
+        raise ValueError("The structure file exceeds 100 MB.")
+    if data.count(b"@<TRIPOS>MOLECULE") != 1:
+        raise ValueError("Choose one molecule per MOL2 file.")
+    molecule = Chem.MolFromMol2Block(data.decode("utf-8-sig"), removeHs=False)
+    if molecule is None or not molecule.GetNumAtoms() or not molecule.GetNumConformers():
+        raise ValueError("Could not read the MOL2 coordinates.")
+    if not all(math.isfinite(value) for xyz in molecule.GetConformer().GetPositions() for value in xyz):
+        raise ValueError("The MOL2 coordinates must be finite.")
+    return molecule
+
+
 def parse_sdf(data: bytes, filename: str = "molecules.sdf") -> list[dict]:
     from rdkit import Chem
     if len(data) > MAX_BYTES:
@@ -641,6 +657,16 @@ def parse_structure(data: bytes, filename: str, *, include_ligands: bool = True,
     suffix = Path(filename).suffix.lower()
     if suffix in {".sdf", ".mol"}:
         return parse_sdf(data, filename)
+    if suffix == ".mol2":
+        from rdkit import Chem
+
+        molecule = read_mol2(data)
+        name = molecule.GetProp("_Name").strip() if molecule.HasProp("_Name") else ""
+        smiles = Chem.MolToSmiles(Chem.RemoveHs(molecule), isomericSmiles=True)
+        return [{"name": name or Path(filename).stem,
+                 "components": [canonical_component({"type": "small_molecule", "chain": "L", "smiles": smiles})],
+                 "files": [{"name": Path(filename).name, "content": data, "label": "Imported structure",
+                            "dimensions": 3 if molecule.GetConformer().Is3D() else 2}]}]
     try:
         structure, document = read_coordinate_file(data, filename)
         models = list(structure.get_models())
@@ -721,7 +747,7 @@ def parse_archive(data: bytes) -> list[dict]:
         raise ValueError("This is not a readable ZIP archive.") from exc
     with archive_file as archive:
         entries = [entry for entry in archive.infolist() if not entry.is_dir() and
-                   entry.filename.lower().endswith((".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".mol"))]
+                   entry.filename.lower().endswith((".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".mol", ".mol2"))]
         if not entries or len(entries) > 500:
             raise ValueError("A ZIP must contain between 1 and 500 structure files.")
         manifests = [entry for entry in archive.infolist() if entry.filename == MANIFEST]

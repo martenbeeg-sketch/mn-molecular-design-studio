@@ -344,8 +344,8 @@ def _import_content(method, *, recover_preparation=False):
         protein = method == "Protein files"
         formats = ["pdb", "ent", "cif", "mmcif", "gz", "zip"]
         if not protein:
-            formats.extend(["sdf", "mol"])
-        uploads = st.file_uploader("PDB, mmCIF, or preparation ZIP" if protein else "PDB, mmCIF, SDF, MOL, or ZIP",
+            formats.extend(["sdf", "mol", "mol2"])
+        uploads = st.file_uploader("PDB, mmCIF, or preparation ZIP" if protein else "PDB, mmCIF, SDF, MOL, MOL2, or ZIP",
             type=formats, accept_multiple_files=True, key="molecular-import-structures-" + method)
         include_ligands = st.checkbox("Include bound ligands", value=not protein, key="molecular-import-include-ligands-" + method)
         for upload in uploads:
@@ -830,6 +830,9 @@ def _remote_source_workstation(origin):
 
 
 def _structure_text(path, context):
+    if path.suffix.lower() == ".mol2":
+        from rdkit import Chem
+        return Chem.MolToPDBBlock(imports.read_mol2(path.read_bytes()))
     if path.suffix.lower() in {".sdf", ".mol"}:
         from rdkit import Chem
         supplier = Chem.SDMolSupplier(str(path), removeHs=False)
@@ -966,7 +969,7 @@ def render_details(database, user, record, *, properties_outcome=None):
                             st.success("Saved in the shared Database. Other workstations will receive it during sync.")
                     except PermissionError:
                         pass
-                if path.suffix.lower() in {".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".mol", ".pdbqt"} and path.stat().st_size < 50_000_000:
+                if path.suffix.lower() in {".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".mol", ".mol2", ".pdbqt"} and path.stat().st_size < 50_000_000:
                     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
                     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
                     structure_context = structure.get("context") or {}

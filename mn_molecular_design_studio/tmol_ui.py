@@ -27,7 +27,7 @@ def _store_uploads(uploads, owner_id, formats=FORMATS):
     return paths
 
 
-def render_settings(settings, *, owner_id, key, connected=False, upload=True, pipeline=False):
+def render_settings(settings, *, owner_id, key, connected=False, upload=True, pipeline=False, project_id=""):
     values = dict(settings)
     modes = list(MODE_LABELS)
     selected = values.get("mode", "fast_relax")
@@ -38,7 +38,7 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True, pi
             value=int(values.get("repeats", 1)), key=key + "-repeats"))
     values["prepare_ligands"] = st.checkbox(
         "Prepare ligands and nonstandard residues in complexes", value=bool(values.get("prepare_ligands")),
-        help="Use the supplied structural chemistry. SDF inputs are parameterized automatically. Unsupported components are reported per structure.",
+        help="Use the supplied structural chemistry. SDF and MOL2 inputs are parameterized automatically. Unsupported components are reported per structure.",
         key=key + "-ligand-preparation",
     )
     if connected:
@@ -49,7 +49,7 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True, pi
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
         uploads = select_dataset_files("Saved molecular structures", formats=("pdb", "ent", "cif", "mmcif", "sdf", "mol2"),
-                                       multiple=True, key=key + "-structures")
+                                       multiple=True, project_id=project_id, key=key + "-structures")
         if uploads:
             values["structure_paths"] = _store_uploads(uploads, owner_id)
             values.pop("source_run_dir", None)
@@ -88,9 +88,9 @@ def render_setup(schema, *, owner_id, project_selector, submit, source_job_optio
     st.title("TMol")
     st.write("Score a saved geometry, minimize coordinates, or run FastRelax on existing molecular structures.")
     project_id = project_selector("tmol")
-    source_mode = st.radio("Input source", ["Upload structures", "Saved results"], horizontal=True)
+    source_mode = st.radio("Input source", ["Datasets", "Saved results"], horizontal=True)
     try:
-        parameters = render_settings({}, owner_id=owner_id, key="tmol-setup", upload=source_mode == "Upload structures")
+        parameters = render_settings({}, owner_id=owner_id, key="tmol-setup", project_id=project_id, upload=source_mode == "Datasets")
         if source_mode == "Saved results" and project_id:
             sources = source_job_options(project_id)
             labels = {item["reference"]: item["label"] for item in sources}

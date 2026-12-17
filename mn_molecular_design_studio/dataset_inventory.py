@@ -175,7 +175,7 @@ def structure_entries(database, groups, *, member_kinds=(), include_ligands=Fals
     group_ids = [group["id"] for group in groups]
     captured = [group["id"] for group in groups if filtered_project_inputs(group)]
     member_kind = member_kind_sql()
-    formats = ("pdb", "ent", "cif", "mmcif", "sdf", "mol") if include_ligands else ("pdb", "ent", "cif", "mmcif")
+    formats = ("pdb", "ent", "cif", "mmcif", "sdf", "mol", "mol2") if include_ligands else ("pdb", "ent", "cif", "mmcif")
     with database.connection() as connection:
         rows = connection.execute(f"""
             SELECT s.id,s.molecule_id,s.group_id,s.context,s.label,mm.name,mm.metadata

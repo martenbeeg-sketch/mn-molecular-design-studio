@@ -704,7 +704,7 @@ class MolecularDatabase:
 
     def _store_file(self, name: str, content: bytes) -> Path:
         suffix = Path(name).suffix.lower()
-        if suffix not in {".pdb", ".ent", ".cif", ".mmcif", ".pdbqt", ".sdf", ".mol", ".fasta", ".fa"}:
+        if suffix not in {".pdb", ".ent", ".cif", ".mmcif", ".pdbqt", ".sdf", ".mol", ".mol2", ".fasta", ".fa"}:
             raise ValueError("Unsupported molecular structure file.")
         return self._store_molecular_blob(suffix, content)
 
