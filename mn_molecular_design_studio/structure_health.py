@@ -10,6 +10,7 @@ from Bio.PDB.Polypeptide import is_aa, is_nucleic
 
 from mn_molecular_design_studio.coordinate_coverage import model_coverage
 from mn_molecular_design_studio.molecule_imports import read_coordinate_file
+from mn_molecular_design_studio.preparation_findings import BACKBONE, missing_protein_atoms
 
 
 def inspect_structure(data, filename, *, annotation_source=None, ranges=None, deposited=None):
@@ -45,10 +46,13 @@ def inspect_structure(data, filename, *, annotation_source=None, ranges=None, de
             if not is_aa(residue, standard=True):
                 findings["modified"].append(label)
                 marks[site] = "modified"
-            missing = sorted({"N", "CA", "C", "O"} - set(residue.child_dict))
+            missing = sorted(BACKBONE.difference(residue.child_dict))
             if missing:
                 marks[site] = "incomplete"
                 findings["backbone"].append(f"{label} lacks {', '.join(missing)}")
+            elif sidechain := missing_protein_atoms(residue.resname, residue.child_dict):
+                marks[site] = "incomplete"
+                findings["sidechain"].append(f"{label} lacks {', '.join(sidechain)}")
             if previous is not None and 0 <= number - previous.id[1] <= 1 and "C" in previous and "N" in residue:
                 distance = previous["C"] - residue["N"]
                 if distance > 2.2:

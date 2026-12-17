@@ -1118,6 +1118,7 @@ def _merge_modeled_chain(
     model_pdb: str,
     *,
     chain: str,
+    gaps_only: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     chain_id = " " if chain == "_" else chain
     model_atom_lines = [
@@ -1137,6 +1138,25 @@ def _merge_modeled_chain(
     if not model_lines:
         raise RuntimeError(f"MODELLER produced no coordinates for chain {chain}")
     original = complex_pdb.splitlines()
+    if gaps_only:
+        # MODELLER emits a complete chain, including atoms at unrelated incomplete
+        # sites. Preserve every observed residue exactly for the later PDBFixer step.
+        observed: dict[str, list[str]] = {}
+        for line in original:
+            if line.startswith("ATOM  ") and len(line) >= 27 and line[21] == chain_id:
+                observed.setdefault(line[22:27], []).append(line)
+        merged_lines = []
+        emitted = set()
+        for line in model_lines:
+            label = line[22:27]
+            if label not in observed:
+                merged_lines.append(line)
+            elif label not in emitted:
+                merged_lines.extend(observed[label])
+                emitted.add(label)
+        if emitted != observed.keys():
+            raise RuntimeError("The reconstructed gap did not preserve all observed residue numbers.")
+        model_lines = merged_lines
     first_index = next(
         (
             index
@@ -1294,6 +1314,7 @@ def model_internal_gaps_with_modeller(
                 current,
                 numbered_model,
                 chain=chain,
+                gaps_only=confirmed_only,
             )
             merged_candidate, removed_oxt = remove_internal_oxt(merged_candidate)
             geometry = audit_target_geometry(merged_candidate)
@@ -1591,6 +1612,67 @@ def _fail_cleaning_job(
     return JobRecord.load(run_dir, task_group="protein-cleaning")
 
 
+def _cleaning_fragments(pdb_data: str) -> tuple[str, dict[str, dict]]:
+    """Keep an open coordinate gap from becoming a covalent bond in PDBFixer.
+
+    Only for a single-model Datasets subset. Require both a numbering gap and
+    spatially disconnected flanks. Restore author IDs before Studio validation.
+    """
+    import string
+    from math import dist
+
+    candidates = coordinate_gap_candidates(pdb_data)
+    if not candidates:
+        return pdb_data, {}
+    lines = pdb_data.splitlines()
+    atoms = {}
+    taken = set()
+    for line in lines:
+        if not line.startswith(("ATOM  ", "HETATM")) or len(line) < 54:
+            continue
+        taken.add(line[21])
+        if line[12:16].strip() not in ("N", "C") or line[26] != " ":
+            continue
+        if line[17:20].strip() in REFERENCE_AMINO_ACIDS:
+            key = (line[21].strip() or "_", int(line[22:26]), line[12:16].strip())
+            atoms.setdefault(key, []).append(tuple(float(line[i:i+8]) for i in (30, 38, 46)))
+    unused = iter(ch for ch in string.ascii_uppercase + string.ascii_lowercase + string.digits if ch not in taken)
+    fragments = {}
+    for gap in candidates:
+        chain = gap["chain"]
+        left = atoms.get((chain, gap["left_resseq"], "C"), [])
+        right = atoms.get((chain, gap["right_resseq"], "N"), [])
+        if not left or not right or min(dist(a, b) for a in left for b in right) <= 2.2:
+            continue
+        temporary = next(unused, None)
+        if not temporary:
+            raise ValueError("Too many disconnected fragments for single-character PDB chain IDs.")
+        fragments[temporary] = {"chain": chain, "start": gap["right_resseq"]}
+    if not fragments:
+        return pdb_data, {}
+    for index, line in enumerate(lines):
+        if line.startswith(("ATOM  ", "HETATM")) and line[17:20].strip() in REFERENCE_AMINO_ACIDS:
+            offset, number = 21, int(line[22:26])
+        elif line.startswith("MODRES"):
+            offset, number = 16, int(line[18:22])
+        else:
+            continue
+        for temporary, record in reversed(fragments.items()):
+            if (line[offset].strip() or "_") == record["chain"] and number >= record["start"]:
+                lines[index] = line[:offset] + temporary + line[offset+1:]
+                break
+    return "\n".join(lines) + "\n", fragments
+
+
+def _restore_fragment_ids(target: str, fragments: dict[str, dict]) -> str:
+    lines = target.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(("ATOM  ", "TER   ")) and len(line) > 21 and line[21] in fragments:
+            author = fragments[line[21]]["chain"]
+            lines[index] = line[:21] + (" " if author == "_" else author) + line[22:]
+    return "\n".join(lines) + "\n"
+
+
 def run_protein_cleaning_job(
     import_run_id: str,
     *,
@@ -1606,6 +1688,7 @@ def run_protein_cleaning_job(
     noncanonical_replacements: list[dict[str, str]] | None = None,
     internal_gap_definitions: list[dict[str, Any]] | None = None,
     confirmed_gaps_only: bool = False,
+    separate_open_gaps: bool = False,
 ) -> tuple[JobRecord, dict[str, Any]]:
     source_job = load_protein_import_job(import_run_id)
     source_ref = imported_target(source_job)
@@ -1683,6 +1766,12 @@ def run_protein_cleaning_job(
     cleaning_source_path = run_dir / "artifacts" / "modeller" / "repaired_source.pdb"
     cleaning_source_path.parent.mkdir(parents=True, exist_ok=True)
     cleaning_source_path.write_text(working_data)
+    fragments = {}
+    if separate_open_gaps:
+        fragment_data, fragments = _cleaning_fragments(working_data)
+        if fragments:
+            cleaning_source_path = cleaning_source_path.with_name("cleaning_fragments.pdb")
+            cleaning_source_path.write_text(fragment_data)
     input_payload = {
         "source_task_group": "protein-import",
         "input_artifact": source_ref.to_dict(),
@@ -1765,6 +1854,8 @@ def run_protein_cleaning_job(
         error = "Protein cleaner returned no prepared structure"
         return _fail_cleaning_job(run_dir, metadata, error, returncode=process.returncode), native_payload
     prepared_target = _protein_only_pdb(prepared_data)
+    if fragments:
+        prepared_target = _restore_fragment_ids(prepared_target, fragments)
     prepared_dir = run_dir / "artifacts" / "prepared"
     report_dir = run_dir / "artifacts" / "reports"
     prepared_dir.mkdir(parents=True)
@@ -1788,6 +1879,7 @@ def run_protein_cleaning_job(
         "modeller_noncanonical_repair": modeller_report,
         "modeller_internal_gap_repair": gap_report,
         "sequence_record_synchronization": sequence_sync_report,
+        "cleaning_fragments": fragments,
         "input_artifact": source_ref.to_dict(),
         "parameters": input_payload["parameters"],
     }

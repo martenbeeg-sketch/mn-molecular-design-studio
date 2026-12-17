@@ -279,6 +279,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             noncanonical_replacements=replacements,
             internal_gap_definitions=gap_definitions,
             confirmed_gaps_only=selected is not None or bool(gap_definitions),
+            separate_open_gaps=selected is not None or input_history is not None,
         )
         if repair_job.status != "completed" or not native_payload.get("success"):
             raise RuntimeError(
@@ -426,18 +427,25 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     # A partial Datasets plan can leave a gap or modified site in the complex.
     # Do not advertise a receptor when validation fails or protein-only export would lose those sites.
     review = ""
+    if repair_report.get("cleaning_fragments"):
+        review = "The protein was cleaned in separate fragments. An open gap remains."
     if selected is not None:
         remaining = catalogue(complex_data)
-        if remaining["atoms"] or remaining["modified"] or remaining["gaps"]:
-            review = "Protein findings remain. Review the complex before further preparation."
+        pending = [f"{len(remaining[kind])} {label}" for kind, label in (
+            ("modified", "modified sites"), ("gaps", "numbering gaps"), ("atoms", "incomplete sites")
+        ) if remaining[kind]]
+        if pending:
+            review = "Remaining protein findings · " + " · ".join(pending)
     protein = _protein_only(complex_data)
     try:
         prepared_target_data, target_validation = prepare_target_for_publication(protein)
     except ValueError as exc:
-        if selected is None:
+        if selected is None and not review:
             raise
-        review = str(exc)
-        target_validation = {"valid": False, "error": review}
+        # A protein-only export would omit modified HETATM sites and can report
+        # spurious breaks there. Preserve the full diagnostic in the report.
+        review = review or str(exc)
+        target_validation = {"valid": False, "error": str(exc)}
     if review:
         outputs = {"review_complex.pdb": complex_data}
     else:

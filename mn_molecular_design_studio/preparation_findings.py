@@ -3,7 +3,24 @@ from __future__ import annotations
 
 import re
 
+from Bio.Data.PDBData import protein_letters_3to1
+from Bio.PDB.ic_data import residue_atom_bond_state
+
 from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, parse_options
+
+
+BACKBONE = frozenset({"N", "CA", "C", "O"})
+
+
+def missing_protein_atoms(name, observed):
+    """Expected heavy atoms for a standard residue, excluding hydrogens and terminal OXT."""
+    code = protein_letters_3to1.get(name)
+    if not code:
+        return []
+    expected = BACKBONE.union(residue_atom_bond_state.get(code, {}))
+    if code != "G":
+        expected = expected.union({"CB"})
+    return sorted(expected.difference(observed))
 
 
 def parse_preparation_options(parameters):
@@ -55,8 +72,8 @@ def catalogue(source):
     for line in source.splitlines():
         if line.startswith("ATOM  ") and len(line) >= 27 and line[17:20].strip() in CANONICAL_AMINO_ACIDS:
             observed.setdefault(site_key(line), set()).add(line[12:16].strip())
-    backbone = {"N", "CA", "C", "O"}
-    atoms = {key: sorted(backbone - names) for key, names in observed.items() if not backbone <= names}
+    atoms = {key: missing for key, names in observed.items()
+             if (missing := missing_protein_atoms(key.split("|")[0], names))}
     modified = {}
     for site in detect_noncanonical_residues(source):
         target = site["suggested_target"]
@@ -99,7 +116,9 @@ def selected_atom_output(source, repaired, selected, available):
             continue
         key = site_key(line)
         if key in wanted and line[12:16].strip() != "OXT" and line[76:78].strip() not in {"H", "D"}:
-            additions[key][line[12:16].strip()] = line
+            name = line[12:16].strip()
+            if name in wanted[key]:
+                additions[key][name] = line
     lines = source.splitlines()
     existing, last = {key: set() for key in selected}, {}
     for i, line in enumerate(lines):
@@ -109,7 +128,7 @@ def selected_atom_output(source, repaired, selected, available):
     insert = {}
     for key in selected:
         if key not in last or not wanted[key] <= additions[key].keys():
-            raise ValueError(f"PDBFixer did not return the missing backbone atoms at {key}.")
+            raise ValueError(f"PDBFixer did not return the requested heavy atoms at {key}.")
         insert[last[key]] = [line for name, line in additions[key].items() if name not in existing[key]]
     result, serial = [], 0
     for i, line in enumerate(lines):

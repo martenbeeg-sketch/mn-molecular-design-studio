@@ -30,7 +30,7 @@ def test_per_site_checklist_rejects_stale_or_global_selections(tmp_path):
     source.write_text(PDB)
     available = ligand_tools.inspect_preparation_findings(PDB.encode())
     assert available["modified"] == {CAS: "CYS", "CAS|X|435|_": "CYS"}
-    assert available["atoms"][HIS] == ["C", "CA", "O"]
+    assert available["atoms"][HIS] == ["C", "CA", "CB", "CD2", "CE1", "CG", "ND1", "NE2", "O"]
     settings = params(atoms=[HIS], modified=[CAS])
     ligand_tools.validate_ligand_tool_request("ligand.complex.prepare", {"source_pdb": source, **settings})
     for invalid in [params(), params(atoms=[HIS, HIS]), params(modified=[HIS]), params(atoms=["HIS|X|414|_"]),
@@ -45,11 +45,11 @@ def test_per_site_checklist_rejects_stale_or_global_selections(tmp_path):
 def test_selective_atoms_leave_observations_unchecked_sites_and_heterogens_alone():
     available = ligand_tools.inspect_preparation_findings(PDB.encode())
     fixed = "\n".join(line.replace(" N  ", f" {name:<3}").replace("2.000", "8.000")
-                      for line in PDB.splitlines()[:2] for name in ("N", "C", "CA", "O", "CB"))
+                      for line in PDB.splitlines()[:2] for name in ("N", *available["atoms"][HIS], "OXT"))
     result = selected_atom_output(PDB, fixed, [HIS], available)
-    assert [line[12:16].strip() for line in result.splitlines() if "HIS X 414A" in line] == ["N", "C", "CA", "O", "CB"]
+    assert [line[12:16].strip() for line in result.splitlines() if "HIS X 414A" in line] == ["N", *available["atoms"][HIS]]
     assert result.count("413 ") == 1 and result.count("2.000") == 5 and " T3 X 500" in result
-    with pytest.raises(ValueError, match="missing backbone"):
+    with pytest.raises(ValueError, match="requested heavy atoms"):
         selected_atom_output(PDB, PDB, [HIS], available)
 
 
@@ -204,3 +204,52 @@ def test_combined_job_passes_explicit_sites_and_confirmed_gap_to_native_cleaning
     settings.write_text(json.dumps(plan))
     with pytest.raises(Captured):
         runner.run(source, tmp_path / "out", settings)
+
+
+def test_sidechain_findings_match_the_viewer_and_exclude_glycine_and_oxt():
+    from mn_molecular_design_studio.preparation_findings import missing_protein_atoms
+    from mn_molecular_design_studio.structure_health import inspect_structure
+
+    backbone = ["N", "CA", "C", "O"]
+    assert missing_protein_atoms("GLY", backbone) == []
+    assert missing_protein_atoms("ALA", [*backbone, "CB"]) == []
+    assert missing_protein_atoms("CAS", backbone) == []
+    leucine = "\n".join(f"ATOM  {i:5d} {name:>4} LEU A 154       {i}.000   2.000   3.000  1.00 20.00           C"
+                        for i, name in enumerate([*backbone, "CB"], 1)).encode()
+    report = inspect_structure(leucine, "subset.pdb")
+    assert report["marks"]["A", 154, ""] == "incomplete"
+    assert report["findings"]["sidechain"] == ["A · LEU 154 lacks CD1, CD2, CG"]
+    assert ligand_tools.inspect_preparation_findings(leucine)["atoms"] == {"LEU|A|154|_": ["CD1", "CD2", "CG"]}
+
+
+def test_gap_merge_never_completes_an_unchecked_residue(monkeypatch):
+    monkeypatch.syspath_prepend(str(ligand_tools._studio_ligand_runtime_root()))
+    from mn_ligand.workflows.protein_preparation import _merge_modeled_chain
+
+    first, last = PDB.splitlines()[:2]
+    last = last.replace("414A", "415 ")
+    source = "\n".join((first, last, PDB.splitlines()[-2], "END"))
+    model = "\n".join((first.replace("1.000", "8.000"), first.replace(" N  ", " CA "),
+                       first.replace("413", "414"), last))
+    output, _ = _merge_modeled_chain(source, model, chain="X", gaps_only=True)
+    records = [line for line in output.splitlines() if line.startswith("ATOM")]
+    assert [int(line[22:26]) for line in records] == [413, 414, 415]
+    assert records[0] == first
+    assert "T3 X 500" in output
+
+
+def test_open_gap_uses_temporary_chains_only_for_disconnected_flanks(monkeypatch):
+    monkeypatch.syspath_prepend(str(ligand_tools._studio_ligand_runtime_root()))
+    from mn_ligand.workflows.protein_preparation import _cleaning_fragments, _restore_fragment_ids
+
+    left = PDB.splitlines()[0].replace(" N  ", " C  ")
+    right = PDB.splitlines()[1].replace("414A", "416 ")
+    ligand = PDB.splitlines()[-2]
+    data = "\n".join((left, right, ligand, "END", ""))
+    disconnected, mapping = _cleaning_fragments(data)
+    assert list(mapping.values()) == [{"chain": "X", "start": 416}]
+    assert ligand in disconnected and "HIS X 416" not in disconnected
+    assert _restore_fragment_ids(disconnected, mapping) == data
+    # Numbering alone and abnormal geometry alone are both insufficient.
+    assert not _cleaning_fragments(data.replace("4.000", "2.300"))[1]
+    assert not _cleaning_fragments(data.replace("416 ", "414 "))[1]

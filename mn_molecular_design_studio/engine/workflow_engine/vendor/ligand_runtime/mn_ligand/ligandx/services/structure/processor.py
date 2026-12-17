@@ -368,7 +368,13 @@ class StructureProcessor:
         components = self.component_analyzer.identify_components(structure)
         
         # Extract ligands with target information
-        ligands = self.extract_ligands(structure, components["ligands"], 
+        # Polymer modifications can be HETATM records. They must never become
+        # the small molecule used as the OpenMM ligand context.
+        from Bio.PDB.Polypeptide import is_aa, is_nucleic
+
+        bound = [residue for residue in components["ligands"]
+                 if not is_aa(residue) and not is_nucleic(residue)]
+        ligands = self.extract_ligands(structure, bound,
                                      target_pdb_id=target_pdb_id, 
                                      target_structure_id=target_structure_id)
         retained_heterogens = {}
@@ -411,14 +417,7 @@ class StructureProcessor:
                     )
                 )
                 options = dict(repair_options or {})
-                primary_ligand_sdf = next(
-                    (
-                        str(item.get("sdf_data"))
-                        for item in ligands.values()
-                        if item.get("sdf_data")
-                    ),
-                    None,
-                )
+                primary_ligand = next((item for item in ligands.values() if item.get("sdf_data")), None)
                 cleaning_result = self.protein_preparer.repair_imported_structure(
                     repair_input,
                     ph=float(options.get("ph", 7.4)),
@@ -430,7 +429,7 @@ class StructureProcessor:
                     refine_rebuilt_positions=bool(
                         options.get("refine_rebuilt_positions", True)
                     ),
-                    ligand_sdf_data=primary_ligand_sdf,
+                    ligand_sdf_data=primary_ligand["sdf_data"] if primary_ligand else None,
                     preserve_original_backbone=bool(options.get("preserve_original_backbone", False)),
                 )
                 cleaned_protein_data = cleaning_result["pdb_data"]
@@ -446,6 +445,11 @@ class StructureProcessor:
                     ),
                 }
                 
+                refinement = repair_report.get("refinement") or {}
+                if primary_ligand and refinement.get("ligand_context"):
+                    refinement["ligand_site"] = {
+                        field: primary_ligand[field] for field in ("name", "chain", "residue_number")
+                    }
                 # Reinsert ligands into cleaned protein
                 if ligands or retained_heterogens:
                     cleaned_protein_data = self.reinsert_ligands(

@@ -18,6 +18,7 @@ POSITIONS = {"internal": "Internal", "before_observed": "Before observed region"
 CHECKS = {
     "invalid": ("Invalid coordinates", "Check the source file before using this version."),
     "backbone": ("Incomplete backbone", "Missing atoms can interrupt the ribbon. Inspect the site before considering PDBFixer."),
+    "sidechain": ("Incomplete side chain", "Check the missing heavy atoms and choose which sites PDBFixer should repair."),
     "break": ("Possible backbone break", "The C–N distance exceeds 2.2 Å. Check chain continuity against the source."),
     "modified": ("Modified or nonstandard", "Some tools expect standard amino acids. Review mapping before running repair."),
     "alternate": ("Alternate positions", "The file describes more than one conformation. Check which positions your tool uses."),
@@ -44,7 +45,7 @@ def render_health(report, *, preparing=False, saved=False):
         labels = [f"{row['chain']} · {_span(row)}" for row in segments if row["kind"] == kind]
         if labels:
             st.write(f":orange[**{title}**]  {_locations(labels)}")
-    for key in ("invalid", "backbone", "break", "modified"):
+    for key in ("invalid", "backbone", "sidechain", "break", "modified"):
         if labels := findings.get(key):
             color = "violet" if key == "modified" else "orange"
             st.write(f":{color}[**{CHECKS[key][0]}**]  {_locations(labels)}")

@@ -82,6 +82,8 @@ def report_steps(report):
             add("MODELLER gap reconstruction", _gap_details(gaps))
         fixer = repair.get("pdbfixer") or {}
         selected = (parameters.get("modelling_options") or {}).get("findings", {})
+        if fragments := repair.get("cleaning_fragments"):
+            add("Separate open fragments for cleaning", {"boundaries": list(fragments.values())})
         if sites := selected.get("atoms"):
             add("PDBFixer · selected sites", {"sites": sites})
         else:
@@ -90,7 +92,7 @@ def report_steps(report):
         refinement = fixer.get("refinement") or {}
         if refinement.get("engine") or refinement.get("potential_energy_after_kj_mol") is not None:
             add("OpenMM minimization", {key: refinement[key] for key in (
-                "engine", "forcefield", "ligand_context", "restraint_strategy",
+                "engine", "forcefield", "ligand_context", "ligand_site", "restraint_strategy",
                 "potential_energy_before_kj_mol", "potential_energy_after_kj_mol")
                                        if key in refinement})
     if replacements := (report.get("selected_replacements") or {}).get("replacements"):
