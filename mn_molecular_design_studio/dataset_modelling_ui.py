@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.database_actions_ui import ERRORS
+from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
 from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import inspect_complex_gaps
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
@@ -253,6 +253,61 @@ def _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_c
     return {"repair": False, "modelling_options": parse_options(options) if ready else None}, ready, sites
 
 
+def _preparation_project(user, projects, preferred_projects, key):
+    """Use Studio ownership and membership rules without nesting a second dialog."""
+    from mn_molecular_design_studio.project_lifecycle import project_writable
+    from mn_molecular_design_studio.workspace import create_project_for_user
+
+    active = {project["id"]: project["name"] for project in projects if project_writable(project)}
+    widget = key + "-modelling-project"
+    creating = widget + "-creating"
+    pending = st.session_state.pop(widget + "-created", None)
+    if pending:
+        if pending in active:
+            st.session_state[widget] = pending
+            st.success(f"Created and selected {active[pending]}.")
+        else:
+            st.warning("Project created. Refresh the project list to check access before submitting.")
+    ids = list(active)
+    preferred = next((project for project in preferred_projects if project in active), None)
+    if st.session_state.get(widget) not in active:
+        st.session_state.pop(widget, None)
+
+    if not read_only_workspace() and (not ids or st.session_state.get(creating)):
+        with st.form(widget + "-form"):
+            st.markdown("**New project for this job**")
+            name = st.text_input("Project name", key=widget + "-name")
+            description = st.text_input("Description (optional)", key=widget + "-description")
+            with st.container(horizontal=True):
+                create = st.form_submit_button("Create project", type="primary")
+                cancel = ids and st.form_submit_button("Cancel")
+        if cancel:
+            previous = st.session_state.pop(creating, None)
+            if previous in active:
+                st.session_state[widget] = previous
+            st.rerun()
+        if create:
+            try:
+                new = create_project_for_user(user, name.strip(), description.strip())
+            except ERRORS as exc:
+                st.error(f"Could not create project. {exc}")
+            else:
+                st.session_state.pop(creating, None)
+                st.session_state[widget + "-created"] = new["id"]
+                # Refresh the caller's authorized project list, keeping the open preparation request.
+                st.rerun()
+        return None
+
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        project = st.selectbox("Project for the preparation job", ids,
+                               index=ids.index(preferred) if preferred else None, placeholder="Choose a project",
+                               format_func=active.get, key=widget)
+        if st.button("New project", icon=":material/add:", key=widget + "-new", disabled=read_only_workspace()):
+            st.session_state[creating] = project or True
+            st.rerun()
+    return project
+
+
 def render_protein_tools(user, source_path, selected_pdb, input_history, key, projects, preferred_projects, submit,
                          *, viewer_key="", coordinate_coverage=None):
     st.markdown("**Repair and model the selected trim**")
@@ -276,14 +331,7 @@ def render_protein_tools(user, source_path, selected_pdb, input_history, key, pr
             highlights.append(f"{chain}:{number}^{insertion.strip() or '_'}")
     except (*ERRORS, RuntimeError) as exc:
         st.error(str(exc))
-    active = {project["id"]: project["name"] for project in projects
-              if not project.get("archived_at") and not project.get("deleted_at")}
-    ids = list(active)
-    preferred = next((project for project in preferred_projects if project in active), None)
-    project = st.selectbox("Project for the preparation job", ids, index=ids.index(preferred) if preferred else None,
-                           format_func=active.get, key=key + "-modelling-project")
-    if not ids:
-        st.caption("Create or select an active project to run preparation.")
+    project = _preparation_project(user, projects, preferred_projects, key)
     if st.button("Run preparation", disabled=not ready or not project, type="primary", key=key + "-run-preparation"):
         try:
             source = MolecularDatabase.materialize_structure_input(user, selected_pdb, ".pdb")
