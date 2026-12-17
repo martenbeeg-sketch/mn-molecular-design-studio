@@ -2,7 +2,7 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useStore, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, guidedHint, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {companionInputs, planAddition} from './guidedSteps.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
@@ -180,6 +180,9 @@ function Editor({args}){
   catalog=args.catalog;
   const initial=args.graph;
   const readOnly=Boolean(args.template_read_only);
+  const beginner=Boolean(args.beginner);
+  const advanced=args.advanced!==false;
+  const manualWiring=!readOnly && !beginner;
   const startingPoints=args.starting_points||[];
   const startingPoint=startingPoints.find(point=>point.routes.some(route=>route.id===args.template_id));
   const matrix=args.connections || matrixEmpty;
@@ -191,6 +194,10 @@ function Editor({args}){
   const [groups,setGroups]=useState(initial.layout_groups || []);
   const [decisions,setDecisions]=useState(false);
   const [schemaOpen,setSchemaOpen]=useState(false);
+  useEffect(()=>{
+    if(!advanced)setSchemaOpen(false);
+    if(beginner)setDecisions(false);
+  },[advanced, beginner]);
   const [schemaRequest,setSchemaRequest]=useState(null);
   const [schemaError,setSchemaError]=useState('');
   const [panel,setPanel]=useState('');
@@ -677,6 +684,8 @@ function Editor({args}){
   const pending=pendingSteps(nodes,missing,args.readiness||{});
   const generalIssues=nodes.length ? args.general_issues || [] : [];
   const issueCount=generalIssues.length + Array.from(pending.values()).reduce((sum,list)=>sum+list.length,0);
+  const guide=beginner && !readOnly && !args.shared_template &&
+    guidedHint(nodes,missing,pending,generalIssues,args.review_ready);
   const previousView=useRef(null);
   const locating=useRef(null);
   const locate=(id,created)=>{
@@ -829,8 +838,8 @@ function Editor({args}){
   const saveLabel=args.shared_template?'Shared template':args.save_warning?'Unsaved changes':
     !args.autosave?'Unsaved pipeline':saveState || (args.draft_saved?'Saved':'Not saved yet');
   const decisionKinds=visibleDecisions(args.tool_preset);
-  const showDecisions=args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
-  if(decisions && args.routing)return <ReactFlowProvider>
+  const showDecisions=!beginner && args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
+  if(decisions && showDecisions)return <ReactFlowProvider>
     <OutcomeCanvas key={args.graph.id} args={args} steps={nodes} selected={selection}
       send={decision=>post('streamlit:setComponentValue',{value:{decision}})}
       back={()=>{setDecisions(false);fitPending.current=true;}}/>
@@ -870,8 +879,8 @@ function Editor({args}){
             <Icon name="steps"/>Steps{issueCount>0&&<span className="port-count">{issueCount} {issueCount===1?'issue':'issues'}</span>}
           </button>
           {!args.shared_template && !readOnly && <>
-            <button aria-label="Pipeline settings" title="Pipeline settings · batching and resources"
-              onClick={()=>openCanvasDialog('resources')}><Icon name="settings"/><span className="settings-title">Settings</span></button>
+            <button aria-label={beginner?'View run settings':'Pipeline settings'} title={beginner?'View run settings':advanced?'Pipeline settings · batching and resources':'Batch size by step'}
+              onClick={()=>openCanvasDialog('resources')}><Icon name="settings"/><span className="settings-title">{beginner?'Run settings':advanced?'Settings':'Batches'}</span></button>
             {(args.save_warning || saveState==='Save unconfirmed') && <button onClick={()=>openCanvasDialog('save')}>Retry save</button>}
           </>}
           <MoreActions>
@@ -894,16 +903,16 @@ function Editor({args}){
               <button onClick={()=>{setFocus(!focus);fitPending.current=true;}}>{focus?'Exit focus':'Focus canvas'}</button>
               <button onClick={toggleFullscreen}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
             </section>
-            <section>
-              <strong>Advanced</strong>
-              {!args.shared_template && !readOnly && <button onClick={()=>openCanvasDialog('campaign')}>Campaign</button>}
+            {!beginner && <section>
+              <strong>{advanced?'Advanced':'Tools'}</strong>
+              {advanced && !args.shared_template && !readOnly && <button onClick={()=>openCanvasDialog('campaign')}>Campaign</button>}
               {args.round_outline?.screen && <button onClick={()=>showPanel('round')}>Screening round</button>}
               {!args.shared_template && showDecisions && <button disabled={!nodes.length || args.save_warning} onClick={()=>setDecisions(true)}>
                 Decisions{args.routing.flow.nodes.length ? ' · '+args.routing.flow.nodes.length : ''}
               </button>}
-              <button aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>
+              {advanced && <button aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>}
               <button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph</button>
-            </section>
+            </section>}
             <button onClick={()=>{showPanel('');setHelpOpen(true);setSelection(null);}}>Help and shortcuts</button>
           </MoreActions>
           {args.shared_template ? <>
@@ -913,6 +922,15 @@ function Editor({args}){
               onClick={()=>openCanvasDialog('run')}><Icon name="play"/>Run</button>}
         </div>
       </div>
+      {guide && !canvasOnly && <div className="canvas-guide">
+        <strong>Next</strong>
+        <span title={guide.text}>{guide.text}</span>
+        <button onClick={()=>{
+          if(guide.action==='review')openCanvasDialog('run');
+          else if(guide.action==='configure')openSettings(guide.id);
+          else {showPanel('connections');locate(guide.id || null);}
+        }}>{guide.label}</button>
+      </div>}
       {startingPoint && <div className="template-starting-points">
         <label>Starting point
           <select value={startingPoint.routes[0].id}
@@ -956,7 +974,7 @@ function Editor({args}){
         }}>
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
           edges={projection.edges.map(edge => ({...edge, data: {...edge.data, boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
-          nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={!readOnly}
+          nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={manualWiring}
           onNodesChange={changeCanvasNodes}
           onBeforeDelete={async ({nodes:removed,edges:wires})=>{
             if(readOnly)return false;
@@ -968,7 +986,7 @@ function Editor({args}){
           }}
           onEdgesChange={changes=>setEdges(prev=>applyEdgeChanges(changes,prev))}
           onNodeDragStart={()=>{dragSnapshot.current=snapshot();}} onNodeDragStop={()=>{if(dragSnapshot.current){pushHistory(dragSnapshot.current);dragSnapshot.current=null;}}}
-          onConnect={readOnly?undefined:onConnect} isValidConnection={compatible} onConnectEnd={readOnly?undefined:explainDrop}
+          onConnect={manualWiring?onConnect:undefined} isValidConnection={compatible} onConnectEnd={manualWiring?explainDrop:undefined}
           onNodeClick={clickNode}
           onNodeDoubleClick={(event,node)=>{
             cancelInspect();
@@ -992,7 +1010,7 @@ function Editor({args}){
       </main>
       {!canvasOnly&&panel==='connections'&&<ConnectionPanel key={focusedNode?.id||'empty'}
         node={focusedNode} nodes={nodes} edges={edges} pending={pending} generalIssues={generalIssues} locate={locate}
-        editBatches={readOnly||args.shared_template?undefined:()=>openCanvasDialog('resources')} readiness={args.readiness || {}}
+        editBatches={beginner||readOnly||args.shared_template?undefined:()=>openCanvasDialog('resources')} readiness={args.readiness || {}}
         connect={readOnly?undefined:onConnect} compatible={compatible}
         disconnect={readOnly?undefined:disconnect} catalog={catalog} matrix={matrix} preset={args.tool_preset}
         decisions={showDecisions && !args.save_warning ? {
@@ -1030,11 +1048,12 @@ function Editor({args}){
           <p>Use <strong>Add step</strong> to find a tool. Choose <strong>Inputs</strong> to start with data.</p>
           <p>Click a card to trace its wires. Click the × on a wire to disconnect it. Use Undo to restore it.</p>
           <p>Choose <strong>Add new source</strong> for an open input or
-            <strong> Add next step</strong> for an output. You can also drag between sockets.</p>
+            <strong> Add next step</strong> for an output.{manualWiring && ' You can also drag between sockets.'}</p>
           <p>Use an output’s <strong>+</strong> to choose an activity. Choose <strong>Compare</strong> where available
             to connect several methods to shared inputs and one Results step.</p>
           <p>Double-click or use the pencil to configure a step. Open <strong>Steps</strong> to find missing inputs.</p>
-          {!args.shared_template && <p>Open <strong>Settings</strong> to edit batching. <strong>Run</strong> opens
+          {beginner && <p>Use <strong>Next</strong> to find the next missing input. Switch to Intermediate for manual wiring and batch editing.</p>}
+          {!args.shared_template && <p>{!beginner && <>Open <strong>{advanced?'Settings':'Batches'}</strong> to edit batching. </>}<strong>Run</strong> opens
             a review before submission. The number of results can differ from the requested count.</p>}
           <dl>
             <dt>Pan</dt><dd>Drag the background</dd>
@@ -1064,7 +1083,7 @@ function Editor({args}){
       {focus&&<button onClick={()=>setFocus(false)}>Exit focus</button>}
     </footer>
     {recovery && <RecoveryDialog draft={recovery} choose={chooseRecovery}/>}
-    {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
+    {advanced && schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
       apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}
   </div>;
 }

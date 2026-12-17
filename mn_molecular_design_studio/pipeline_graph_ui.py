@@ -23,6 +23,7 @@ from mn_molecular_design_studio.pipeline_graph import (
     shared_template_starting_points, validate_graph,
 )
 from mn_molecular_design_studio.api_client import StudioAPIConflictError
+from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json, read_json_raw
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
@@ -937,6 +938,8 @@ def _activate_graph(prefix, graph, revision=None):
 def _apply_canvas_schema(prefix, event, graph, *, project_id, submit_api, read_only, preset):
     response = {"id": event["id"]}
     try:
+        if pipeline_level(preset) != ADVANCED:
+            raise ValueError("Switch to Advanced to edit the schema.")
         if read_only or event.get("pipeline_id") != graph["id"]:
             raise ValueError("Open an editable pipeline before applying JSON.")
         updated = _edit_pipeline_schema(event.get("text"), graph, preset=preset)
@@ -1262,7 +1265,105 @@ def _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key):
         st.caption("The connected steps use their tool defaults.")
 
 
-def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
+def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings):
+    from mn_molecular_design_studio import candidate_execution
+    from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
+    automatic_settings(settings)
+    batch_editor = st.container()
+    scheduler_steps = {}
+    has_md_analysis = False
+    for node in graph["nodes"]:
+        data = node["data"]
+        if not data.get("enabled", True) or data.get("retained_run_dir"):
+            continue
+        kind = data["kind"]
+        unit = candidate_execution.scheduler_batch_unit(kind, source_types[node["id"]])
+        if unit == "trajectory":
+            has_md_analysis = True
+        elif unit:
+            scheduler_steps[node["id"]] = node
+    st.subheader("Pipeline defaults")
+    sharded = st.checkbox(
+        "Split compatible inputs into scheduler batches",
+        value=settings["mode"] == "sharded", key=resource_key + "-resources-sharded",
+        help="For MD Analysis, independent trajectories run on the workstation holding their files. Candidate adapters use the same scheduler controls.",
+    )
+    left, middle, right = st.columns(3)
+    settings["gpu_device"] = left.text_input(
+        "GPU selector", value=settings.get("gpu_device", "auto"), key=resource_key + "-resources-gpu",
+        help="Auto lets the scheduler reserve the number of GPUs each step needs. You can also request all GPUs or specific device indices.",
+    ).strip() or "auto"
+    settings["cpu_cores"] = int(middle.number_input(
+        "CPU cores per job", min_value=1, max_value=256, value=settings["cpu_cores"], key=resource_key + "-resources-cpu",
+        help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
+    ))
+    settings["min_vram_gb"] = float(right.number_input(
+        "Minimum free VRAM (GiB)", min_value=0., value=float(settings["min_vram_gb"]), key=resource_key + "-resources-vram",
+    ))
+
+    resources_ready = True
+    if sharded:
+        settings["mode"] = "sharded"
+        settings["one_batch_per_workstation"] = st.checkbox(
+            "Run one batch at a time per workstation", value=settings.get("one_batch_per_workstation", False),
+            key=resource_key + "-resources-serial-batches",
+            help="For each step, a workstation finishes its current batch before starting the next. Other workstations can run batches in parallel.",
+        )
+        columns = st.columns(4)
+        settings["batch_size"] = int(columns[0].number_input(
+            "Inputs per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
+        ))
+        settings["max_in_flight"] = int(columns[1].number_input(
+            "Batches in flight", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
+            help="The limit includes queued and running batches. Each workstation’s scheduler enforces its own worker and resource limits.",
+        ))
+        settings["ram_gb"] = float(columns[2].number_input(
+            "RAM per job (GiB)", min_value=0., value=float(settings["ram_gb"]), key=resource_key + "-resources-ram",
+        ))
+        settings["retries"] = int(columns[3].number_input(
+            "Retries per failed batch", min_value=0, max_value=5, value=settings["retries"], key=resource_key + "-resources-retries",
+        ))
+        settings["incremental_cpu"] = st.checkbox(
+            "Process completed batches while prediction continues (CPU)", value=settings["incremental_cpu"], key=resource_key + "-resources-incremental",
+        )
+        from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
+        st.caption("Dispatch time limits apply to each partitioned step. Shared campaign objectives can set limits across selected design branches.")
+        limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
+        resources_ready = ready
+        if ready:
+            for name in ("max_runtime_seconds", "deadline_at"):
+                settings.pop(name, None)
+            settings.update(limits)
+    else:
+        settings["mode"] = "native"
+        settings.pop("one_batch_per_workstation", None)
+        settings.pop("workstation_pool", None)
+        settings.pop("max_runtime_seconds", None)
+        settings.pop("deadline_at", None)
+    if sharded or has_md_analysis:
+        settings["failure_policy"] = "partial" if st.checkbox(
+            "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
+            key=resource_key + "-resources-partial",
+        ) else "all"
+    graph["candidate_execution"] = candidate_execution.policy(settings)
+    with batch_editor:
+        _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key)
+    if scheduler_steps:
+        from mn_molecular_design_studio.pipeline_node_ui import render_step_scheduling
+
+        selected = st.selectbox("Customize scheduling for a step", list(scheduler_steps), index=None,
+            format_func=lambda node_id: scheduler_steps[node_id]["data"]["label"],
+            placeholder="Choose a step", key=resource_key + "-scheduled-step")
+        if selected and resources_ready:
+            step = scheduler_steps[selected]
+            updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}",
+                                                              batching_controlled=True)
+            if updates:
+                step["data"].update(updates)
+    return resources_ready
+
+
+def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=ADVANCED):
     """Canvas toolbar dialog for shared scheduler and workstation defaults."""
     edits_key = prefix + "-pending-step-batches"
     if not st.session_state.get(prefix + "-resources-open"):
@@ -1281,100 +1382,47 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         graph = copy.deepcopy(st.session_state[state_key])
         settings = candidate_execution.policy(graph.get("candidate_execution"))
         resource_key = prefix + "-" + graph["id"]
-        from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
-        automatic_settings(settings)
         source_types = candidate_execution.batch_source_types(graph)
-        batch_editor = st.container()
-        scheduler_steps = {}
-        has_md_analysis = False
-        for node in graph["nodes"]:
-            data = node["data"]
-            if not data.get("enabled", True) or data.get("retained_run_dir"):
-                continue
-            kind = data["kind"]
-            unit = candidate_execution.scheduler_batch_unit(kind, source_types[node["id"]])
-            if unit == "trajectory":
-                has_md_analysis = True
-            elif unit:
-                scheduler_steps[node["id"]] = node
-        st.subheader("Pipeline defaults")
-        sharded = st.checkbox(
-            "Split compatible inputs into scheduler batches",
-            value=settings["mode"] == "sharded", key=resource_key + "-resources-sharded",
-            help="For MD Analysis, independent trajectories run on the workstation holding their files. Candidate adapters use the same scheduler controls.",
-        )
-        left, middle, right = st.columns(3)
-        settings["gpu_device"] = left.text_input(
-            "GPU selector", value=settings.get("gpu_device", "auto"), key=resource_key + "-resources-gpu",
-            help="Auto lets the scheduler reserve the number of GPUs each step needs. You can also request all GPUs or specific device indices.",
-        ).strip() or "auto"
-        settings["cpu_cores"] = int(middle.number_input(
-            "CPU cores per job", min_value=1, max_value=256, value=settings["cpu_cores"], key=resource_key + "-resources-cpu",
-            help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
-        ))
-        settings["min_vram_gb"] = float(right.number_input(
-            "Minimum free VRAM (GiB)", min_value=0., value=float(settings["min_vram_gb"]), key=resource_key + "-resources-vram",
-        ))
+        if level == BASIC:
+            from mn_molecular_design_studio.pipeline_execution_review import resource_summary
+            from mn_molecular_design_studio.pipeline_run_preview import batch_labels, review_pipeline
 
-        resources_ready = True
-        if sharded:
-            settings["mode"] = "sharded"
-            settings["one_batch_per_workstation"] = st.checkbox(
-                "Run one batch at a time per workstation", value=settings.get("one_batch_per_workstation", False),
-                key=resource_key + "-resources-serial-batches",
-                help="For each step, a workstation finishes its current batch before starting the next. Other workstations can run batches in parallel.",
-            )
-            columns = st.columns(4)
-            settings["batch_size"] = int(columns[0].number_input(
-                "Inputs per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
-            ))
-            settings["max_in_flight"] = int(columns[1].number_input(
-                "Batches in flight", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
-                help="The limit includes queued and running batches. Each workstation’s scheduler enforces its own worker and resource limits.",
-            ))
-            settings["ram_gb"] = float(columns[2].number_input(
-                "RAM per job (GiB)", min_value=0., value=float(settings["ram_gb"]), key=resource_key + "-resources-ram",
-            ))
-            settings["retries"] = int(columns[3].number_input(
-                "Retries per failed batch", min_value=0, max_value=5, value=settings["retries"], key=resource_key + "-resources-retries",
-            ))
-            settings["incremental_cpu"] = st.checkbox(
-                "Process completed batches while prediction continues (CPU)", value=settings["incremental_cpu"], key=resource_key + "-resources-incremental",
-            )
-            from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
-            st.caption("Dispatch time limits apply to each partitioned step. Shared campaign objectives can set limits across selected design branches.")
-            limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
-            resources_ready = ready
-            if ready:
-                for name in ("max_runtime_seconds", "deadline_at"):
-                    settings.pop(name, None)
-                settings.update(limits)
+            st.subheader("How this pipeline will run")
+            st.caption("These are requests per job. The scheduler checks availability when work starts.")
+            steps = review_pipeline(graph).steps
+            displayed = False
+            for node in graph["nodes"]:
+                data = node["data"]
+                step = steps.get(node["id"])
+                if not step:
+                    continue
+                labels = batch_labels(step)
+                source = {"kind": data["kind"]} if step["editor"] == "pipeline" else data
+                resources = resource_summary(data, step, candidate_execution.node_policy(graph, source))
+                if not labels and not resources:
+                    continue
+                displayed = True
+                st.text(data["label"])
+                if resources:
+                    st.caption(resources)
+                if labels:
+                    st.caption(" · ".join(labels))
+                elif step["scheduler"] and resources != "No new job":
+                    st.caption(step["scheduler"])
+            if not displayed:
+                st.caption("Add a tool to see its resource requests.")
+            st.caption("Switch to Intermediate to edit batches or Advanced to change resources.")
+            if st.button("Done", key=resource_key + "-resources-close"):
+                close_settings()
+                st.rerun()
+            return
+        if level == ADVANCED:
+            resources_ready = _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
         else:
-            settings["mode"] = "native"
-            settings.pop("one_batch_per_workstation", None)
-            settings.pop("workstation_pool", None)
-            settings.pop("max_runtime_seconds", None)
-            settings.pop("deadline_at", None)
-        if sharded or has_md_analysis:
-            settings["failure_policy"] = "partial" if st.checkbox(
-                "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
-                key=resource_key + "-resources-partial",
-            ) else "all"
-        graph["candidate_execution"] = candidate_execution.policy(settings)
-        with batch_editor:
+            st.caption("Adjust a step here. Compatible evaluations follow their parent step unless you set a different size.")
             _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key)
-        if scheduler_steps:
-            from mn_molecular_design_studio.pipeline_node_ui import render_step_scheduling
-
-            selected = st.selectbox("Customize scheduling for a step", list(scheduler_steps), index=None,
-                format_func=lambda node_id: scheduler_steps[node_id]["data"]["label"],
-                placeholder="Choose a step", key=resource_key + "-scheduled-step")
-            if selected and resources_ready:
-                step = scheduler_steps[selected]
-                updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}",
-                                                                  batching_controlled=True)
-                if updates:
-                    step["data"].update(updates)
+            st.caption("Saved resource settings are unchanged. Switch to Advanced to edit them.")
+            resources_ready = True
 
         apply_col, cancel_col = st.columns(2)
         if cancel_col.button("Cancel", key=resource_key + "-resources-cancel", width="stretch"):
@@ -1938,7 +1986,7 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
 
 
 def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None,
-                               search_jobs=None):
+                               search_jobs=None, *, level=ADVANCED):
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
     from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
@@ -1971,7 +2019,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     reuse_key = prefix + "-run-reuse-" + graph["id"]
     reuse = not screen and st.session_state.get(reuse_key, st.session_state.get(prefix + "-reuse", True))
     reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
-                                owner_id=owner_id, search_jobs=search_jobs)
+                                owner_id=owner_id, search_jobs=search_jobs, basic=level == BASIC)
     show_problems(prefix, review, graph, _open_node_editor, _locate_connections)
     conflict = st.session_state.get(prefix + "-draft-conflict") == graph["id"]
     if conflict:
@@ -2014,7 +2062,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         readiness = st.container()
         with st.container(horizontal=True, vertical_alignment="center"):
             if not screen:
-                st.button("Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
+                st.button("View run settings" if level == BASIC else "Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
                           args=({prefix + "-resources-open": True},))
             st.space("stretch")
             check_requested = st.button("Check readiness", key=prefix + "-preflight", disabled=not available,
@@ -2096,6 +2144,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             project_id = None if opened_template else project_selector("visual-pipeline")
     else:
         project_id = None if opened_template else project_selector("visual-pipeline")
+    level = pipeline_level(preset)
     prefix = _TEMPLATE_VIEW_PREFIX if opened_template else f"visual-pipeline-{project_id or 'unassigned'}"
     state_key = prefix + "-graph"
     current = st.session_state.get(state_key)
@@ -2212,8 +2261,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     revision = _draft_revision(prefix, graph)
     _sync_draft_link(prefix, project_id, graph["id"] if revision else None)
     if view == "run-setup":
-        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id, search_jobs)
-        _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
+        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id, search_jobs, level=level)
+        _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level)
         _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
                           search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
                           search_cluster_runs=search_cluster_runs)
@@ -2315,7 +2364,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          template_id=opened_template["id"] if opened_template else None,
                          starting_points=starting_points,
                          can_edit_templates=can_edit_templates,
-                         tool_preset=preset,
+                         tool_preset=preset, beginner=level == BASIC, advanced=level == ADVANCED, review_ready=review.ready,
                          binder_picker=not preset and not opened_template and not in_trash,
                          guided_setup=not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
@@ -2476,8 +2525,11 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset)
     if not opened_template and not in_trash:
         _show_binder_branch(prefix, graph, project_id, submit_api)
-    _show_pipeline_campaign(prefix, project_id, submit_api)
-    _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
+    if level == ADVANCED:
+        _show_pipeline_campaign(prefix, project_id, submit_api)
+    else:
+        st.session_state.pop(prefix + "-campaign-open", None)
+    _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level)
     _show_pipeline_versions(prefix, owner_id, project_id, graph, saved_draft, submit_api)
     if can_edit_templates:
         _show_save_pipeline_template(prefix, submit_api)

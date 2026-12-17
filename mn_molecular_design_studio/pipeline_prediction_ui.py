@@ -128,13 +128,26 @@ def _read_value(value, field):
     raise ValueError(f"Enter a valid value for {field['label']}.")
 
 
-def render_prediction_form(form, values, *, key, ready, submit_label=None):
+def render_prediction_form(form, values, *, key, ready, submit_label=None, basic=False):
     config, sources = form
     initial = {name: values.get(field["name"], field["default"]) for name, field in sources.items()}
     config = dict(config)
     localfold_profiles = config.pop("localfold_profiles", None)
+    # Keep every saved value and validate the full form. Only the displayed controls change.
+    def display(profile):
+        if not basic:
+            return profile
+        primary = {"model", "num_recycles", "seed", "seed_count", "use_msa", "msa_mode"}
+        return {**profile, "fields": [
+            field if field.get("required") or field["key"] in primary else {**field, "hidden": True}
+            for field in profile["fields"]
+        ]}
+
+    profiles = localfold_profiles
+    if basic and profiles:
+        profiles = {model: {**v, "prediction": display(v["prediction"])} for model, v in profiles.items()}
     settings, applied = render_prediction_settings_editor(
-        config, initial, key=key, can_apply=ready, localfold_profiles=localfold_profiles, submit_label=submit_label,
+        display(config), initial, key=key, can_apply=ready, localfold_profiles=profiles, submit_label=submit_label,
     )
     try:
         active = sources.keys()

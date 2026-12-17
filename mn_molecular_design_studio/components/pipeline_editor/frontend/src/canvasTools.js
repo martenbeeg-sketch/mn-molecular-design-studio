@@ -224,6 +224,21 @@ export function pendingSteps(nodes, missing, readiness) {
   return pending;
 }
 
+// Route each hint to an existing editor. The server still owns readiness and submission.
+export function guidedHint(nodes, missing, pending, generalIssues, ready) {
+  if (!nodes.length) return null;
+  if (missing.length) {
+    const {node, port} = missing[0];
+    return {action:'connect', id:node.id, label:'Choose source', text:node.data.label+' needs '+port.label+'.'};
+  }
+  const problem = nodes.find(node => pending.get(node.id)?.length);
+  if (problem) return {action:'configure', id:problem.id, label:'Configure '+problem.data.label,
+    text:pending.get(problem.id)[0]};
+  if (generalIssues.length) return {action:'issues', label:'Show issues', text:generalIssues[0]};
+  if (ready) return {action:'review', label:'Review run', text:'Check inputs and expected work before submitting.'};
+  return {action:'steps', label:'Show steps', text:'Use + on an output to add a compatible step.'};
+}
+
 // Index displayed names, tile labels and internal keys consistently. Keep word
 // boundaries so short aliases cannot match across unrelated metadata fields.
 export function searchText(value) {

@@ -185,7 +185,7 @@ def show_readiness(check):
             st.warning(str(warning))
 
 
-def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs):
+def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs, basic=False):
     def plain(text):
         # File, step and item names are text, even when they contain Markdown syntax.
         return re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", text)
@@ -223,6 +223,8 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                                  help="Include input sources, routing, screening rounds and Results.")
             if not show_all:
                 rows = main
+    if basic:
+        st.caption("Open a row to check its inputs and change tool settings. Check readiness verifies inputs without starting jobs.")
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
     screening = {key: (label, detail) for label, key, detail, missing in review.screening if not missing}
     st.html(_REVIEW_STYLE)
@@ -285,13 +287,13 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                     if node_id in screening and not step["issues"]:
                         st.button("Configure", key=prefix + "-run-input-" + node_id,
                                   on_click=open_editor, args=(prefix, node_id))
-                    elif native and enabled:
+                    elif native and enabled and not basic:
                         st.button("Edit tool batching", key=f"{prefix}-run-tool-batch-{node_id}",
                                   on_click=open_editor, args=(prefix, node_id))
                     elif node_id not in screening:
                         st.button("Edit step", key=f"{prefix}-run-edit-{node_id}",
                                   on_click=open_editor, args=(prefix, node_id))
-                    if editor and enabled:
+                    if editor and enabled and not basic:
                         st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
                                   on_click=st.session_state.update, args=({prefix + "-resources-open": True,
                                       scheduler_key: node_id if editor == "step" else None},))

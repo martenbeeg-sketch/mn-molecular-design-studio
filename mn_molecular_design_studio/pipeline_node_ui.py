@@ -12,6 +12,7 @@ import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import readable_input_path, select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
+from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
 
 from mn_molecular_design_studio.pipeline_graph import (
@@ -407,6 +408,8 @@ def _render_docking_box(values, defaults, target, *, key, rosetta=False):
 def _step_details(node, graph, key, tool_preset):
     data = node["data"]
     label = st.text_input("Step name", value=data["label"], key=key + "-label").strip() or NODE_CATALOG[data["kind"]]["label"]
+    if pipeline_level(tool_preset) == BASIC:
+        return label, None, None
     replacements = compatible_node_replacements(node, graph)
     if tool_preset is not None:
         replacements = [kind for kind in replacements if kind in tool_preset["nodes"]]
@@ -422,7 +425,7 @@ def _step_details(node, graph, key, tool_preset):
     return label, replacement, "replace" if replace else None
 
 
-def _render_step_execution(node, graph, key, *, summary=st, values=None):
+def _render_step_execution(node, graph, key, *, summary=st, values=None, level=ADVANCED):
     """Render branch controls and describe the scheduling policy applied to the step."""
     from mn_molecular_design_studio import candidate_execution
     from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
@@ -431,7 +434,7 @@ def _render_step_execution(node, graph, key, *, summary=st, values=None):
     kind = data.get("kind")
     category = NODE_CATALOG[kind]["category"]
     updates = {}
-    if category in {"Design engine", "Design pipeline", "Structure prediction"}:
+    if category in {"Design engine", "Design pipeline", "Structure prediction"} and level != BASIC:
         updates["enabled"] = st.checkbox(
             "Enable this branch", value=data.get("enabled", True), key=key + "-branch-enabled",
         )
@@ -455,9 +458,11 @@ def _render_step_execution(node, graph, key, *, summary=st, values=None):
     if eligible or batch_input or NODE_CATALOG[kind]["workflow"] or kind == "active_docking":
         summary.markdown("### Execution")
         if not updates.get("enabled", data.get("enabled", True)):
-            summary.caption("This branch is disabled. Enable it in Advanced step settings.")
-        elif updates.get("retained_run_dir"):
-            summary.caption("This step reuses a saved run. Change it in Advanced step settings.")
+            summary.caption("This branch is disabled. Switch to Intermediate to enable it." if level == BASIC
+                            else "This branch is disabled. Enable it in Advanced step settings.")
+        elif updates.get("retained_run_dir", data.get("retained_run_dir")):
+            summary.caption("This step reuses a saved run. Switch to Intermediate to change it." if level == BASIC
+                            else "This step reuses a saved run. Change it in Advanced step settings.")
         else:
             params = values if values is not None else data.get("params", {})
             native, detail, scope = step_batching(graph, current, sources, edited_params=params)
@@ -466,14 +471,14 @@ def _render_step_execution(node, graph, key, *, summary=st, values=None):
                     summary.caption(f"{label} · {value:,} · Tool settings")
             if detail:
                 summary.caption(detail)
-                if scope == "step":
+                if scope == "step" and level != BASIC:
                     summary.caption("Edit scheduler batches in Pipeline settings. Compatible evaluations inherit them automatically.")
             elif batch_input and not sources:
                 summary.caption("Scheduler batching depends on the connected input.")
             elif kind != "active_docking":
                 summary.caption("This step runs with the pipeline. The tool manages its own batches.")
 
-    if (batch_input and batch_input != "trajectory") or not eligible:
+    if level != ADVANCED or (batch_input and batch_input != "trajectory") or not eligible:
         return updates, True
 
     scheduling, execution_ready = render_step_scheduling(node, graph, key)
@@ -1691,6 +1696,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
 
     kind = node["data"]["kind"]
     spec = NODE_CATALOG[kind]
+    level = pipeline_level(tool_preset)
     shared_prediction = prediction_form(kind, spec["fields"])
     prediction_defaults = {field["name"]: field["default"] for field in shared_prediction[1].values()} if shared_prediction else {}
     values = node_form_defaults(kind)
@@ -2921,6 +2927,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 has_stop_node = any(item.get("data", {}).get("kind") == "campaign_stop" for item in graph.get("nodes", []))
                 if has_stop_node:
                     st.info("Campaign limits are configured in the connected Campaign Stop node. Keep this workflow's native stages and parameters here.")
+                elif level != ADVANCED:
+                    if values.get("distributed_campaign") or node["id"] in shared_campaign.get("generator_nodes", []):
+                        st.caption("This step uses a saved campaign objective. Switch to Advanced to review or edit the objective.")
                 elif shared_campaign.get("enabled") and node["id"] in shared_campaign.get("generator_nodes", []):
                     st.info("This branch uses the graph’s shared campaign objective and distributed budgets. Configure them in the Shared campaign panel. Scientific filtering is optional; passing-count goals use explicitly configured criteria.")
                 else:
@@ -2939,19 +2948,21 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         ready = ready and campaign_ready
         if shared_prediction:
             settings = values.get("workflow_parameters", values)
-            updates, applied = render_prediction_form(shared_prediction, settings, key=key, ready=ready)
+            if level == BASIC:
+                st.caption("Saved options stay in effect. Switch to Intermediate to edit the full set of prediction settings.")
+            updates, applied = render_prediction_form(shared_prediction, settings, key=key, ready=ready, basic=level == BASIC)
             settings.update({name: value for name, value in updates.items()
                              if name in settings or value != prediction_defaults[name]})
             ready = ready and bool(updates)
         with connections:
             _render_connection_card(node, graph, values, step_facts or {})
         execution = st.container()
-        with st.expander("Advanced step settings", expanded=False):
+        with st.expander("Step name" if level == BASIC else "Advanced step settings", expanded=False):
             label, replacement_kind, action = _step_details(node, graph, key, tool_preset)
             if kind == "md_analysis" and md_batch:
                 node_updates, execution_ready = {}, True
             else:
-                node_updates, execution_ready = _render_step_execution(node, graph, key, summary=execution, values=values)
+                node_updates, execution_ready = _render_step_execution(node, graph, key, summary=execution, values=values, level=level)
         if annotations is not None or "interface_overrides" in node["data"]:
             node_updates["interface_overrides"] = annotations
         ready = ready and execution_ready and interface_ready

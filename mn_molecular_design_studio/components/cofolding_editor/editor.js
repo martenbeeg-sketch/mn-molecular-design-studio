@@ -135,7 +135,7 @@
       ["max_parallel_samples",setting('Parallel Samples','Maximum samples evaluated concurrently. Lower values reduce GPU memory use.',control('settings.max_parallel_samples',s.max_parallel_samples,'number','min="1" max="5"'))],
       ["cpu_cores",setting('CPU cores','Number of CPU cores to use for this prediction.',control('settings.cpu_cores',s.cpu_cores,'number','min="1" max="256"'))],
       ["prioritize",setting('Prioritize in scheduler queue','Move this job ahead of normal queued work when resources are available.',toggle('prioritize'),true)],
-    ].filter(([key])=>!config||config.fields.some(field=>field.key===key)).map(([,html])=>html).join('');
+    ].filter(([key])=>!config||config.fields.some(field=>field.key===key&&!field.hidden)).map(([,html])=>html).join('');
     return `${sampleControl(config?.sample_min??1,config?.sample_max??5,config?.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}</details>`;
   }
   function restraintError(row){

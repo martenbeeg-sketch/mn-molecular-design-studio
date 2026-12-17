@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pendingSteps, stepContext, connectionProblem, arrangeNodes, monitorLayout, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
+import {guidedHint, pendingSteps, stepContext, connectionProblem, arrangeNodes, monitorLayout, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -263,4 +263,16 @@ test('monitor keeps parallel tools above the merge without modifying the saved d
   assert.notEqual(placed.predict.x, placed.score.x);
   assert.ok(edges.every(e=>placed[e.source].y < placed[e.target].y));
   assert.ok(nodes.every(n=>n.position.y===0));
+});
+
+test('beginner guidance uses the next actionable problem before offering review', () => {
+  const node = {id:'item',data:{label:'Source'}};
+  const problems = new Map([['item', ['Select data.']]]);
+  assert.equal(guidedHint([],[],problems,[],false),null);
+  const missing = [{node,port:{label:'a structure'}}];
+  assert.equal(guidedHint([node],missing,problems,[],false).action,'connect');
+  assert.equal(guidedHint([node],[],problems,[],false).action,'configure');
+  assert.equal(guidedHint([node],[],new Map(),['Invalid connection'],true).action,'issues');
+  assert.equal(guidedHint([node],[],new Map(),[],false).action,'steps');
+  assert.equal(guidedHint([node],[],new Map(),[],true).action,'review');
 });

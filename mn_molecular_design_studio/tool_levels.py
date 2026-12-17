@@ -13,6 +13,11 @@ BASIC, INTERMEDIATE, ADVANCED = LEVELS
 DECISION_LABELS = {"report": "Report", "if": "If / Else", "while": "While"}
 
 
+def pipeline_level(preset):
+    """The unrestricted canvas has no preset. Levels affect presentation only."""
+    return (preset or {}).get("level", ADVANCED)
+
+
 def _form_size(tile):
     # Use public form metadata only. This is a clutter heuristic, never a
     # judgment about scientific suitability, resource cost or run readiness.
