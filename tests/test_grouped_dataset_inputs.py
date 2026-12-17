@@ -105,9 +105,16 @@ def test_grouped_selection_resolves_owner_ids_on_peer(library):
         grouped.resolve_groups(database, {"id": "another-user", "role": "member"}, remote)
 
 
-def test_api_accepts_grouped_target_without_an_uploaded_structure(library, tmp_path, monkeypatch):
+@pytest.fixture
+def studio_api():
+    # The API binds auth functions on import. Load it before the library fixture
+    # replaces per-user paths and project access for these synthetic datasets.
     from mn_molecular_design_studio import api
+    return api
 
+
+def test_api_accepts_grouped_target_without_an_uploaded_structure(studio_api, library, tmp_path, monkeypatch):
+    api = studio_api
     _, selector, _, _ = library
     monkeypatch.setattr(api, "_request_payload_and_project", lambda payload, _: (payload, PROJECT))
     monkeypatch.setattr(api, "_request_directory", lambda *_: tmp_path)
