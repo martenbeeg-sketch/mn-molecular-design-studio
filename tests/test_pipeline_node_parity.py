@@ -200,3 +200,76 @@ for kind, tile in TILES.items():
             assert (other.label, other.value) == (widget.label, widget.value)
             if widget.type == "number_input":
                 assert (other.min, other.max) == (widget.min, widget.max)
+
+
+def test_every_visible_step_opens_with_one_draft_action_and_connected_structure_preview(tmp_path, monkeypatch):
+    """Exercise the real dialog body, including registered tools outside standard presets."""
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_node_ui
+    from mn_molecular_design_studio.binder_pipeline import TEMPLATE_IDR_STEPS
+
+    for name in ("MN_MOLECULAR_DESIGN_STUDIO_HOME", "MN_MOLECULAR_DESIGN_STUDIO_APP_HOME",
+                 "MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", "MDS_CLUSTER_HOME"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setattr(pipeline_node_ui, "_available_docking_machines", lambda *args: [])
+    path = tmp_path / "input.pdb"
+    path.write_text("ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00  0.00           C\nEND\n")
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_input_previews import connected_inputs
+from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults, render_node_form
+
+kind = st.session_state.kind
+step = {"id": "tool", "data": {"kind": kind, "label": NODE_CATALOG[kind]["label"], "params": node_form_defaults(kind)}}
+graph = {"nodes": [step], "edges": []}
+if st.session_state.port:
+    graph["nodes"].append({"id": "source", "data": {"kind": "target", "label": "Saved structure", "params": {
+        "target_pdb": st.session_state.path, "target_chains": "A", "target_input": "structure",
+    }}})
+    graph["edges"].append({"id": "wire", "source": "source", "sourceHandle": "out",
+                           "target": "tool", "targetHandle": st.session_state.port})
+inputs = connected_inputs(step, graph, "", None)
+render_node_form(step, graph, key="qa-" + kind, owner_id="qa", render_input=dict, preview_inputs=inputs)
+""", default_timeout=10)
+    app.session_state["_molecular_database_user"] = {"id": "qa", "role": "admin"}
+    app.session_state["path"] = str(path)
+    for kind in canvas_rows(canvas_catalog([]), None):
+        ports = [port["id"] for port in NODE_CATALOG[kind]["inputs"] if "target" in port["accepts"]]
+        for port in [None, *ports]:
+            app.session_state["kind"] = kind
+            app.session_state["port"] = port
+            app.run()
+            assert not app.exception, (kind, port, app.exception)
+            labels = [button.label for button in app.button]
+            assert labels.count("Save step") == 1 and labels.count("Cancel") == 1, (kind, port)
+            assert not {"Submit", "Run workflow", "Run"} & set(labels), (kind, port)
+            if port:
+                assert sum(item.value == "**Connected inputs**" for item in app.markdown) == 1, kind
+                if kind not in TEMPLATE_IDR_STEPS:
+                    assert any("molstar" in item.proto.component_name for item in app.get("component_instance")), kind
+
+
+def test_optimized_prediction_fields_keep_tile_defaults_choices_and_bounds():
+    from mn_molecular_design_studio.cofolding_input import prediction_settings_for
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+    from mn_molecular_design_studio.pipeline_graph import OPTIMIZED_PREDICTION_NODE_ENGINES
+    from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form
+
+    profiles = {"af3": "alphafold3", "boltz2": "boltz2", **OPTIMIZED_PREDICTION_NODE_ENGINES}
+    for kind, engine in profiles.items():
+        if engine == "localfold":
+            continue  # Checked per model above.
+        tile = prediction_settings_for(ENGINE_PROFILES[engine])
+        config, _ = prediction_form(kind, NODE_CATALOG[kind]["fields"])
+        assert (config["samples"], config["sample_max"]) == (tile["samples"], tile["sample_max"]), kind
+        controls = {item["key"]: item for item in config["fields"]}
+        for field in tile["fields"]:
+            if field.get("hidden") or field["key"] == "prioritize":
+                continue  # Submission belongs to the pipeline.
+            control = controls[field["key"]]
+            for key in ("default", "min", "max"):
+                assert field.get(key) == control.get(key), (kind, field["key"], key)
+            if field.get("choices"):
+                choices = [item[0] if isinstance(item, (list, tuple)) else item for item in field["choices"]]
+                assert [value for value, _ in control["choices"]] == choices, (kind, field["key"])
