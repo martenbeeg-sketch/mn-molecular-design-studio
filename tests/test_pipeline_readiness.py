@@ -63,3 +63,31 @@ def test_invalid_wire_is_attached_to_the_receiving_step():
     assert any(issue.node_id == receiver and issue.invalid and issue.action == "connections" for issue in review.issues)
     with pytest.raises(ValueError):
         validate_graph(draft, require_inputs=True, require_files=False)
+
+
+def test_canvas_uses_same_readiness_and_run_links_to_the_affected_step(monkeypatch, tmp_path):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph as graph, pipeline_graph_ui as ui
+    from mn_molecular_design_studio.binder_pipeline import SEQUENCE_TARGET_STEPS
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    rendered = {}
+    monkeypatch.setattr(ui, "_component", lambda: lambda **args: rendered.update(args))
+    draft, source = add_block(blank_program(), "target")
+    saved = graph.save_definition(draft, "user", "project")
+    prefix = "visual-pipeline-project"
+    app = AppTest.from_string("""
+from mn_molecular_design_studio.pipeline_graph_ui import render_pipeline_builder
+render_pipeline_builder(owner_id="user", project_selector=lambda _: "project",
+                        submit_api=None, search_jobs=lambda **_: {"items": []})
+""").run()
+    app.button(key=prefix + "-open-" + saved["graph"]["id"]).click().run()
+    assert not app.exception
+    assert rendered["readiness"][source]["status"] == "Needs attention"
+    assert set(rendered["connections"]["sequence_target_steps"]) == SEQUENCE_TARGET_STEPS
+    app.session_state[prefix + "-view"] = "run-setup"
+    app.run()
+    assert app.button(key=prefix + "-submit-run").disabled
+    next(button for button in app.button if button.label == "Show connections").click().run()
+    assert not app.exception and rendered["locate_step"]["node_id"] == source

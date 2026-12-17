@@ -2,7 +2,7 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Panel, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {acceptsTarget, connectionProblem, arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
@@ -66,6 +66,8 @@ const StudioNode=memo(({id,data,selected})=>{
   return <div className={`studio-node flow-card ${selected?'is-selected':''}`} style={{'--node-color':spec.color}}>
     <SocketList ports={portsFor(spec, 'inputs')} side="input" counts={data.inputCounts}/>
     <div className="node-category"><span className="category-dot"/>{spec.category}{data.status&&<span className={`node-status ${data.status}`}>{statusLabels[data.status]||data.status}</span>}</div>
+    {data.readiness && <div className="step-readiness" data-status={data.readiness.status}
+      title={data.readiness.issues.join('\n')}>{data.readiness.status}</div>}
     <div className="node-title" title={spec.tile_labels?.length ? 'Tool tiles · ' + spec.tile_labels.join(' · ') : undefined}>
       {data.label||spec.label}
     </div>
@@ -342,29 +344,21 @@ function Editor({args}){
     const current=originalConnection(connection,groupEndpoints.current);
     return {...current,sourceHandle:current.sourceHandle||'out',targetHandle:current.targetHandle||'in'};
   };
-  const compatible=useCallback(connection=>{
-    const ns=state.current.nodes,es=state.current.edges;
-    connection=normalizeConnection(connection);
-    const source=ns.find(n=>n.id===connection.source),target=ns.find(n=>n.id===connection.target);
-    if(!source||!target||source.id===target.id)return false;
-    if(source.data.kind==='target' && source.data.params?.target_input==='idr' && target.data.kind!=='rfd4')return false;
-    const a=catalog[source.data.kind],b=catalog[target.data.kind];
-    const outputs=a.capabilities?.outputs||a.outputs||[],inputs=b.capabilities?.inputs||b.inputs||[];
-    const output=outputs.find(port=>port.id===connection.sourceHandle);
-    const input=inputs.find(port=>port.id===connection.targetHandle);
-    if(!output||!input||!matrix.wires[source.data.kind]?.[output.id]?.[target.data.kind]?.[input.id])return false;
-    const produced=emittedTypes(source,connection.sourceHandle,es,ns),accepts=input.artifact_types||input.accepts||[];
-    if(!produced.some(type=>accepts.includes(type)))return false;
-    const occupied=es.filter(e=>e.target===target.id&&(e.targetHandle||'in')===input.id);
-    if(occupied.length&&(!input.multiple||occupied.some(e=>e.source===source.id&&(e.sourceHandle||'out')===output.id)))return false;
-    if(feedback(source.data.kind,output.id,target.data.kind,input.id))return true;
-    const visit=(id,seen=new Set())=>{if(id===source.id)return true;if(seen.has(id))return false;seen.add(id);return es.filter(e=>e.source===id&&!e.loop_back).some(e=>visit(e.target,seen));};
-    return !visit(target.id);
-  },[matrix]);
+  const problem=connection=>connectionProblem(normalizeConnection(connection),
+    state.current.nodes,state.current.edges,catalog,matrix,emittedTypes);
+  const compatible=connection=>!problem(connection);
+  const explainDrop=(_,result)=>{
+    if(result.isValid || !result.fromHandle || !result.toHandle)return;
+    const [from,to]=result.fromHandle.type==='source'
+      ? [result.fromHandle,result.toHandle] : [result.toHandle,result.fromHandle];
+    setNotice(problem({source:from.nodeId,sourceHandle:from.id,target:to.nodeId,targetHandle:to.id})
+      || 'Connect an output to an input.');
+  };
   const onConnect=c=>{
     if(readOnly)return;
     if(!fitsCanvas(nodes,edges,0,1)){setNotice(limitNotice);return;}
-    if(!compatible(c)){setNotice('These sockets are incompatible, occupied, or would create a cycle.');return;}
+    const reason=problem(c);
+    if(reason){setNotice(reason);return;}
     pushHistory();
     const wire=normalizeConnection(c);
     const source=nodes.find(node=>node.id===wire.source), target=nodes.find(node=>node.id===wire.target);
@@ -375,7 +369,7 @@ function Editor({args}){
   const connectNext=(source, output, kind, inlet)=>{
     const match=matrix.wires[source.data.kind]?.[output]?.[kind]?.[inlet];
     const accepted=catalog[kind]?.capabilities?.inputs.find(port=>port.id===inlet)?.artifact_types||[];
-    if(!match||!emittedTypes(source,output,edges,nodes).some(type=>accepted.includes(type)))return false;
+    if(!acceptsTarget(source,kind,matrix)||!match||!emittedTypes(source,output,edges,nodes).some(type=>accepted.includes(type)))return false;
     const position=nextStepPosition(source,nodes);
     return addNode(kind,position,{source:source.id,sourceHandle:output,targetHandle:inlet,
       ...(feedback(source.data.kind,output,kind,inlet)?{loop_back:true}:{})});
@@ -534,7 +528,7 @@ function Editor({args}){
     const inlets=compatibleInlets(catalog,matrix.wires,source.data.kind,branch.port,
       emittedTypes(source,branch.port,edges,nodes));
     if(source.data.kind==='target' && source.data.params?.target_input==='idr'){
-      for(const kind of Object.keys(inlets)) if(kind!=='rfd4') delete inlets[kind];
+      for(const kind of Object.keys(inlets)) if(!acceptsTarget(source,kind,matrix)) delete inlets[kind];
     }
     const existing=nodes.flatMap(target => (inlets[target.data.kind] || []).flatMap(port => {
       const wire={source:source.id,sourceHandle:branch.port,target:target.id,targetHandle:port.id};
@@ -575,6 +569,7 @@ function Editor({args}){
       ? hasOtherResults?'Candidates + surface evidence':'Residue consensus · surface view'
       : undefined;
     return {...n,data:{...n.data,status:args.execution?.[n.id]?.status,
+      readiness:args.readiness?.[n.id],
       count:mdStep?undefined:args.execution?.[n.id]?.candidate_count,
       summary:summary || args.round_outline?.screen?.step_details[n.id],
       batching:n.data.kind==='active_docking' && args.round_outline?.screen ? [] : args.step_batches?.[n.id],
@@ -599,6 +594,15 @@ function Editor({args}){
     if(target)rf.setCenter(target.position.x+(target.measured?.width||278)/2,
       target.position.y+(target.measured?.height||220)/2,{zoom:.9,duration:200});
   };
+  const lastLocation=useRef(null);
+  useEffect(()=>{
+    const request=args.locate_step;
+    if(!request || request.id===lastLocation.current || (!initialized && nodes.length))return;
+    lastLocation.current=request.id;
+    setFocus(false);
+    setPanel('connections');
+    locate(request.node_id);
+  },[args.locate_step,initialized]);
   const disconnect=id=>{
     if(readOnly)return;
     pushHistory();
@@ -738,7 +742,7 @@ function Editor({args}){
           }}
           onEdgesChange={changes=>setEdges(prev=>applyEdgeChanges(changes,prev))}
           onNodeDragStart={()=>{dragSnapshot.current=snapshot();}} onNodeDragStop={()=>{if(dragSnapshot.current){pushHistory(dragSnapshot.current);dragSnapshot.current=null;}}}
-          onConnect={readOnly?undefined:onConnect} isValidConnection={compatible}
+          onConnect={readOnly?undefined:onConnect} isValidConnection={compatible} onConnectEnd={readOnly?undefined:explainDrop}
           onNodeClick={clickNode}
           onNodeDoubleClick={(event,node)=>{
             if(!readOnly && panel==='connections' && node.type==='studio' && !event.target.closest('.react-flow__handle'))openSettings(node.id);
@@ -760,7 +764,7 @@ function Editor({args}){
         {notice&&<div className="canvas-notice" role="status">{notice}</div>}
       </main>
       {!canvasOnly&&panel==='connections'&&<ConnectionPanel key={focusedNode?.id||'empty'}
-        node={focusedNode} nodes={nodes} edges={edges} missing={missing} locate={locate}
+        node={focusedNode} nodes={nodes} edges={edges} missing={missing} locate={locate} readiness={args.readiness || {}}
         connect={readOnly?undefined:onConnect} compatible={compatible}
         disconnect={readOnly?undefined:disconnect} catalog={catalog} matrix={matrix} preset={args.tool_preset}
         decisions={showDecisions && !args.save_warning ? {

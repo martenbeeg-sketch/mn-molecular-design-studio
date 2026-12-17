@@ -160,7 +160,9 @@ def editor_connections():
     handoffs = {}
     for row in _handoffs():
         handoffs.setdefault(row["source"], []).append(row)
-    return {"wires": wires, "handoffs": handoffs, "screening_feedback": SCREENING_FEEDBACK}
+    from mn_molecular_design_studio.binder_pipeline import SEQUENCE_TARGET_STEPS
+    return {"wires": wires, "handoffs": handoffs, "screening_feedback": SCREENING_FEEDBACK,
+            "sequence_target_steps": sorted(SEQUENCE_TARGET_STEPS)}
 
 
 def connection_catalog(*, view: ConnectionView, query: str, operation: str, direction: ConnectionDirection,

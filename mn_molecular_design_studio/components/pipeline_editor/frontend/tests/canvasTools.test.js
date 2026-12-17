@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
+import {connectionProblem, arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -148,4 +148,28 @@ test('decision starters never insert controls outside the selected view', () => 
   assert.deepEqual(starter(1,2,'',[]),{nodes:[],edges:[]});
   assert.deepEqual(visibleDecisions({decisions:['report','while']}),['while','report']);
   assert.ok(starter(1,2,'',visibleDecisions(null)).nodes.some(n => n.kind==='if'));
+});
+
+test('disabled and reused steps do not request open inputs', () => {
+  const nodes = [step('a'), step('b')];
+  nodes[0].data.enabled = false;
+  nodes[1].data.retained_run_dir = 'existing';
+  assert.deepEqual(missingInputs(nodes, [], {test: {capabilities: {inputs: [{id:'in',required:true}]}}}), []);
+});
+
+test('wire feedback distinguishes type, duplicate, occupancy and cycle and uses registered sequence support', () => {
+  const nodes = [step('a'), step('b'), step('c')];
+  nodes[0].data = {kind:'target', params:{target_input:'idr'}};
+  const catalog = {test:{capabilities:{inputs:[{id:'in', artifact_types:['x'], label:'Input'}]}}};
+  const matrix = {wires:{target:{out:{test:{in:'x'}}}}, sequence_target_steps:[]};
+  const wire = {source:'a', target:'b', sourceHandle:'out', targetHandle:'in'};
+  const problem = (edges=[], type='x') => connectionProblem(wire, nodes, edges, catalog, matrix, () => [type]);
+  assert.match(problem(), /needs a structure/);
+  matrix.sequence_target_steps.push('test');
+  assert.equal(problem(), '');
+  assert.match(problem([], 'y'), /cannot supply/);
+  assert.match(problem([wire]), /already connected/);
+  assert.match(problem([{...wire,source:'c'}]), /one wire/);
+  assert.match(problem([{source:'b',target:'a'}]), /cycle/);
+  assert.equal(problem([{source:'b',target:'a',loop_back:true}]), '');
 });

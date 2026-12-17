@@ -2,12 +2,15 @@ import React, {useState} from 'react';
 import {matchesStep} from './canvasTools.js';
 import {artifactLabel, portsFor} from './toolPalette.jsx';
 
-function StepList({nodes, missing, locate, catalog, close}) {
+function StepList({nodes, missing, locate, catalog, close, readiness}) {
   const [query, setQuery] = useState('');
   const pending = new Map();
   for (const {node, port} of missing) {
     if (!pending.has(node.id)) pending.set(node.id, []);
     pending.get(node.id).push(port.label);
+  }
+  for (const node of nodes) {
+    if (readiness[node.id]?.issues.length) pending.set(node.id, readiness[node.id].issues);
   }
   const visible = nodes.filter(node => matchesStep(node, query, catalog, pending));
   const counts = new Map();
@@ -24,7 +27,7 @@ function StepList({nodes, missing, locate, catalog, close}) {
       }}/>
     {visible.map(node => <button key={node.id} onClick={() => locate(node.id)}>
       {node.data.label}{counts.get(node.data.label) > 1 && <small> · {node.id.slice(-6)}</small>}
-      {pending.has(node.id) && <small className="missing-input">Needs {pending.get(node.id).join(', ')}</small>}
+      {pending.has(node.id) && <small className="missing-input">{pending.get(node.id).join(" · ")}</small>}
     </button>)}
     {!visible.length && <p>{nodes.length ? 'No matching steps.' : 'Add a step from the tool library.'}</p>}
   </section>;
@@ -49,7 +52,7 @@ function SourcePicker({node, port, nodes, catalog, compatible, connect}) {
   </select>;
 }
 
-export function ConnectionPanel({node, nodes, edges, missing, locate, connect, compatible, disconnect, catalog, matrix, preset, close, configure, branch, decisions}) {
+export function ConnectionPanel({node, nodes, edges, missing, locate, readiness, connect, compatible, disconnect, catalog, matrix, preset, close, configure, branch, decisions}) {
   const [handoffsOpen, setHandoffsOpen] = useState(false);
   const spec = node && catalog[node.data.kind];
   const inputs = portsFor(spec, 'inputs');
@@ -65,8 +68,8 @@ export function ConnectionPanel({node, nodes, edges, missing, locate, connect, c
         : edge.source === node.id && (edge.sourceHandle || 'out') === port.id);
       return <li key={port.id}>
         <strong>{port.label}</strong>
-        <small>{port.artifact_types.map(artifactLabel).join(', ')}</small>
-        {input && !links.length && <small className={port.required ? 'missing-input' : ''}>
+        <small>{input && (port.required ? 'Required · ' : 'Optional wire · ')}{port.artifact_types.map(artifactLabel).join(', ')}</small>
+        {input && !links.length && node.data.enabled !== false && !node.data.retained_run_dir && <small className={port.required ? 'missing-input' : ''}>
           {port.required ? 'Required connection missing' : 'Connect or configure in the step'}
         </small>}
         {input && port.multiple && <small>Accepts multiple links</small>}
@@ -86,10 +89,12 @@ export function ConnectionPanel({node, nodes, edges, missing, locate, connect, c
   }
   return <aside className="node-inspector connection-panel" aria-label="Connections">
     <div className="panel-heading"><span>Connections</span><button onClick={close} aria-label="Close connections">×</button></div>
-    {!spec ? <StepList nodes={nodes} missing={missing} locate={locate} catalog={catalog} close={close}/> : <>
+    {!spec ? <StepList readiness={readiness} nodes={nodes} missing={missing} locate={locate} catalog={catalog} close={close}/> : <>
       <button className="all-steps" onClick={() => locate(null)}>← All steps{missing.length ? ` · ${missing.length} open input${missing.length === 1 ? '' : 's'}` : ''}</button>
       <div className="port-summary">
         <h2>{node.data.label}</h2>
+        {readiness[node.id] && <strong>{readiness[node.id].status}</strong>}
+        {readiness[node.id]?.issues.map(message => <p key={message} className="missing-input">{message}</p>)}
         {spec.tile_labels?.length > 0 && <p className="palette-linked-tiles">
           {spec.tile_labels.length === 1 ? 'Tile' : 'Tiles'} · {spec.tile_labels.join(' · ')}
         </p>}

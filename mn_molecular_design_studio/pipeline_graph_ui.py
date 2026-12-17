@@ -17,7 +17,7 @@ from mn_molecular_design_studio.dataset_structure_input import select_dataset_fi
 import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
-    ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, PipelineInputError, clean_graph, fingerprint, is_screening_graph,
+    ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, clean_graph, fingerprint, is_screening_graph,
     find_definition, get_shared_pipeline_template, list_definitions, list_pipeline_templates, list_shared_pipeline_templates,
     list_versions, migrate_template_graph, new_graph, screening_graph_issues,
     shared_template_starting_points, validate_graph,
@@ -638,6 +638,11 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             contexts[node_id]['source_scope'] = params['source_scope']
         params.update(contexts[node_id])
     return contexts
+
+
+def _locate_connections(prefix, node_id):
+    st.session_state[prefix + "-view"] = "editor"
+    st.session_state[prefix + "-locate-step"] = {"id": uuid.uuid4().hex, "node_id": node_id}
 
 
 def _open_node_editor(prefix, node_id):
@@ -1960,9 +1965,12 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     input_column, execution_column = st.columns([1.5, 1], gap="large")
     with input_column, st.container(border=True):
         st.subheader("Inputs")
-        for issue in review.issues:
+        for index, issue in enumerate(review.issues):
             if issue.action == "connections" or not issue.node_id:
                 st.warning(issue.message)
+                st.button("Show connections" if issue.node_id else "Return to canvas",
+                          key=f"{prefix}-run-locate-{index}", on_click=_locate_connections,
+                          args=(prefix, issue.node_id))
         if not blocked and not inputs:
             st.write(f"{len(review.steps)} steps configured")
         for label, node_id, detail, missing in inputs:
@@ -2294,20 +2302,20 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         except (ValueError, OSError, RecursionError):
             st.warning("The saved decision nodes are unavailable. The pipeline can still be edited.")
     from mn_molecular_design_studio.tool_presets_ui import canvas_rows
-    from mn_molecular_design_studio.pipeline_run_preview import step_batching
+    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
-    source_types = candidate_execution.batch_source_types(graph)
+    review = review_pipeline(graph)
+    readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
     step_batches = {}
-    for node in graph["nodes"]:
-        data = node["data"]
-        if not data.get("enabled", True) or data.get("retained_run_dir"):
+    for node_id, step in review.steps.items():
+        if step["status"] in {"Disabled", "Reusing results"}:
             continue
-        native, scheduler, editor = step_batching(graph, data, source_types[node["id"]])
+        native, scheduler, editor = step["native"], step["scheduler"], step["editor"]
         summaries = [f"{label} · {value:,}" for label, value in native if value is not None]
         if editor and "per scheduler batch" in scheduler:
             summaries.append(scheduler)
         if summaries:
-            step_batches[node["id"]] = summaries
+            step_batches[node_id] = summaries
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
                          routing=routing, decision_response=st.session_state.get(response_key),
@@ -2325,7 +2333,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          binder_picker=not preset and not opened_template and not in_trash,
                          guided_setup=not preset and not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
-                         execution=execution, step_batches=step_batches,
+                         execution=execution, step_batches=step_batches, readiness=readiness,
+                         locate_step=st.session_state.pop(prefix + "-locate-step", None),
                          settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
     if value and isinstance(value.get("schema_edit"), dict):
@@ -2450,7 +2459,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                 if failure and not st.session_state.get(prefix + "-save-error"):
                     st.session_state[prefix + "-save-notice"] = f"Saved {graph['name']}."
                     st.rerun()
-                if changed and not action_type and (screen_issues is not None or is_screening_graph(updated)):
+                if changed and not action_type:
                     st.rerun()
             except StudioAPIConflictError:
                 st.rerun()
@@ -2472,18 +2481,22 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                         st.write(issue)
             else:
                 st.caption("Screening graph complete · includes next-round feedback")
-        try:
-            plan = validate_graph(graph, require_inputs=True, require_files=False)
-        except PipelineInputError as exc:
-            node = next(n for n in graph["nodes"] if n["id"] == exc.node_id)
-            st.info(str(exc))
-            st.button(f"Configure {node['data']['label']}", key=prefix + "-configure-required",
-                      on_click=_open_node_editor, args=(prefix, node["id"]))
-        except ValueError as exc:
-            st.info(f"Before running · {exc}")
-        else:
-            if project_id:
-                st.caption(f"{len(plan['order'])} steps configured")
+        if review.issues and graph["nodes"]:
+            labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+            count = len(review.issues)
+            with st.expander(f"Before running · {count} {'issue' if count == 1 else 'issues'}"):
+                for index, issue in enumerate(review.issues):
+                    if not issue.node_id:
+                        st.write(issue.message)
+                        continue
+                    message, action = st.columns([3, 1], vertical_alignment="center")
+                    message.write(f"{labels[issue.node_id]} · {issue.message}")
+                    wire = issue.action == "connections"
+                    action.button("Show connections" if wire else "Configure step",
+                                  key=f"{prefix}-issue-{index}", on_click=_locate_connections if wire else _open_node_editor,
+                                  args=(prefix, issue.node_id))
+        elif project_id and review.ready:
+            st.caption(f"{len(review.steps)} steps configured")
         if last_job:
             reference = _job_details_reference(last_job)
             st.caption(f"Last submission · {last_job.get('job_code') or reference}")

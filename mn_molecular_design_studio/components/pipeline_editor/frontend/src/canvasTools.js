@@ -10,6 +10,7 @@ export const fitsCanvas = (nodes, edges, extraNodes, extraEdges) =>
 export function missingInputs(nodes, edges, catalog) {
   const wired = new Set(edges.map(edge => edge.target + '/' + (edge.targetHandle || 'in')));
   return nodes.flatMap(node => {
+    if (node.data.enabled === false || node.data.retained_run_dir) return [];
     const ports = catalog[node.data.kind]?.capabilities?.inputs || [];
     return ports.filter(port => port.required && !wired.has(node.id + '/' + port.id))
       .map(port => ({node, port}));
@@ -185,4 +186,35 @@ export function canAddTool(spec, preset) {
 export function libraryTools(catalog, preset, branch) {
   return Object.values(catalog).filter(spec =>
     canAddTool(spec, preset) && (!branch || branch.inlets[spec.key]));
+}
+
+export function acceptsTarget(source, kind, matrix) {
+  return source.data.kind !== 'target' || source.data.params?.target_input !== 'idr'
+    || matrix.sequence_target_steps.includes(kind);
+}
+
+export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTypes) {
+  const {source, target, sourceHandle, targetHandle} = wire;
+  const from = nodes.find(node => node.id === source), to = nodes.find(node => node.id === target);
+  if (!from || !to || source === target) return 'Connect two different steps.';
+  const a = from.data.kind, b = to.data.kind;
+  if (!acceptsTarget(from, b, matrix)) return to.data.label + ' needs a structure instead of a target sequence.';
+  const input = catalog[b].capabilities.inputs.find(port => port.id === targetHandle);
+  if (!input || !matrix.wires[a]?.[sourceHandle]?.[b]?.[targetHandle] ||
+      !emittedTypes(from, sourceHandle, edges, nodes).some(type => input.artifact_types.includes(type))) {
+    return from.data.label + ' cannot supply ' + (input?.label || 'this input') + ' on ' + to.data.label + '.';
+  }
+  const occupied = edges.filter(e => e.target === target && (e.targetHandle || 'in') === targetHandle);
+  if (occupied.some(e => e.source === source && (e.sourceHandle || 'out') === sourceHandle))
+    return 'These ports are already connected.';
+  if (occupied.length && !input.multiple) return input.label + ' accepts one wire. Disconnect its current source first.';
+  if (matrix.screening_feedback?.join('/') === [a, sourceHandle, b, targetHandle].join('/')) return '';
+  const seen = new Set();
+  function reachesSource(id) {
+    if (id === source) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return edges.some(e => e.source === id && !e.loop_back && reachesSource(e.target));
+  }
+  return reachesSource(target) ? 'This connection would create a cycle. Choose an earlier source.' : '';
 }

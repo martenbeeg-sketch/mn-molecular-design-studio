@@ -342,3 +342,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .palette-linked-tiles { display:block; margin-top:4px; font-size:11px; line-height:1.35;
   color:var(--studio-ink); overflow-wrap:anywhere; }
 .palette-group span:first-child, .node-category { overflow-wrap:anywhere; }
+
+.flow-card .step-readiness { font-size:11px; font-weight:600; line-height:1.4; color:var(--studio-muted); margin-bottom:3px; }
+.flow-card .step-readiness[data-status="Ready"] { color:var(--studio-accent); }
+.flow-card .step-readiness:is([data-status="Needs attention"],[data-status="Invalid"]) { color:light-dark(#a33a0b,#ffb184); }
