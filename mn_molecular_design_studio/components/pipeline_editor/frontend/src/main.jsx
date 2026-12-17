@@ -388,7 +388,7 @@ function Editor({args}){
     if(plan.error){setNotice(plan.error);return;}
     pushHistory();
     fitPending.current=false;
-    focusAdded.current=plan.focus.id;
+    focusAdded.current={id:plan.focus.id,created:plan.created};
     setNodes(prev=>[...prev.map(n=>({...n,selected:false})),...plan.created]);
     setEdges(plan.edges);
     setBranch(null);
@@ -675,13 +675,14 @@ function Editor({args}){
   const issueCount=generalIssues.length + Array.from(pending.values()).reduce((sum,list)=>sum+list.length,0);
   const previousView=useRef(null);
   const locating=useRef(null);
-  const locate=id=>{
+  const locate=(id,created)=>{
     if(id && !previousView.current)previousView.current=rf.getViewport();
     locating.current=id;
     setSelection(id);
     setNodes(prev=>prev.map(node=>({...node,selected:node.id===id})));
     const group=groups.find(group=>group.collapsed&&group.members.includes(id));
-    const target=projection.nodes.find(node=>node.id===(group?.id||id));
+    const target=created?.length>1 ? frameBounds(created) :
+      projection.nodes.find(node=>node.id===(group?.id||id));
     if(target)requestAnimationFrame(()=>{
       const region=shellRef.current?.querySelector('.flow-region')?.getBoundingClientRect();
       if(!region)return;
@@ -695,10 +696,11 @@ function Editor({args}){
   };
   useEffect(()=>{
     if(!initialized || !focusAdded.current)return;
-    const id=focusAdded.current;
+    const {id,created}=focusAdded.current;
     focusAdded.current=null;
     if(selection===id && panel==='connections'){
-      locate(id);
+      // Frame the entire edit in the area left beside the inspector.
+      locate(id,created);
       // The old viewport may not include the new branch.
       previousView.current='fit';
     }
@@ -1006,6 +1008,8 @@ function Editor({args}){
           <p>Use <strong>Add step</strong> to find a tool. Choose <strong>Inputs</strong> to start with data.</p>
           <p>Click a card to trace its wires. Choose <strong>Add new source</strong> for an open input or
             <strong> Add next step</strong> for an output. You can also drag between sockets.</p>
+          <p>Use an output’s <strong>+</strong> to choose an activity. Choose <strong>Compare</strong> where available
+            to connect several methods to shared inputs and one Results step.</p>
           <p>Double-click or use the pencil to configure a step. Open <strong>Steps</strong> to find missing inputs.</p>
           {!args.shared_template && <p>Open <strong>Settings</strong> to edit batching. <strong>Run</strong> opens
             a review before submission. The number of results can differ from the requested count.</p>}

@@ -9,8 +9,24 @@ and connection types. To see the current draft, choose **Steps** or press
 Click once to trace a step’s connections. Choose **Connect from…** for a step
 already on the canvas or **Add new source** to create and wire a compatible
 input. Use **Add next step** or the **+** beside an output to extend a branch.
-When a tool has several compatible sockets, choose the one to connect.
-A single Undo removes the newly added step and its wire together.
+Choose an activity, then a tool. You can also search by an alias such as
+**AF3**, **RF4** or **UniDock**. Expand **Connect an existing step** to
+reuse a card. If a match is unavailable, the picker explains which input or
+task it needs.
+
+Review the proposed wires on the tool card. A unique matching source is
+preselected. Clear its checkbox to leave the input open. If several sources
+or sockets match, choose one. For **Predict a complex**, check the task and
+sources above the models. Choosing a model marked **Via Molecular inputs**
+inserts the assembly step and connects it to the model.
+
+For example, choose **+ → Dock compounds → Compare docking methods** from a
+target. Choose a shared compound set or add a new one, select at least two
+methods, then choose **Add comparison**. Each method gets its own settings
+and sends its output to one new **Results & comparison** step. Configure
+each method before running. Prediction models and sequence designers also
+offer comparisons when at least two tools can share the input. One Undo
+removes all the steps and wires added together.
 
 Cards show selected inputs, key settings, filter rules and known quantities.
 Zoom in or click a card to read more. Planned jobs and requested outputs

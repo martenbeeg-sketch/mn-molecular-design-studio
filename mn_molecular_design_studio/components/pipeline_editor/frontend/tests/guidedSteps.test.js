@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {comparisonOptions,comparisonSteps} from '../src/comparisons.js';
 import assert from 'node:assert/strict';
 import {assemblyOptions,assemblyRoute,assemblySteps,activityFor,companionInputs,groupActivities,chosenWires,planAddition,suggestedInputs} from '../src/guidedSteps.js';
 
@@ -84,4 +85,93 @@ test('assembly follows both registry hops and preserves tool defaults and the pr
   assert.deepEqual(assemblyRoute({...ctx,preset:{nodes:['cofold_input']}},options).models,{});
   assert.equal(assemblyOptions({...ctx,preset:{nodes:['model']}},branch),null);
   assert.equal(assemblyOptions(ctx,{...branch,inlets:{}}),null);
+});
+
+function dockingGraph(){
+  const {ctx,branch}=predictionGraph();
+  const {catalog,matrix}=ctx;
+  catalog.results={key:'results',fields:[],capabilities:{inputs:[{...port('in','docking_result'),multiple:true}]}};
+  catalog.compound_set_input={...source,key:'compound_set_input',fields:[]};
+  matrix.wires.compound_set_input={out:{}};
+  for(const key of ['one','two']){
+    catalog[key]={key,label:key,category:'Molecular Docking',fields:[{name:'setting',default:key}],
+      capabilities:{inputs:[target,compounds],outputs:[port('out','docking_result')]}};
+    matrix.wires[key]={out:{results:{in:'docking_result'}}};
+    matrix.wires.target.out[key]={target:'target'};
+    matrix.wires.compound_set_input.out[key]=matrix.wires.source.out[key]={compounds:'compound_set'};
+    branch.inlets[key]=[target];
+  }
+  return {ctx,branch};
+}
+
+test('comparisons share sources, keep independent defaults and join a single Results step',()=>{
+  const {ctx,branch}=dockingGraph();
+  const options=comparisonOptions(ctx,branch,'dock');
+  const methods=['one','two'];
+  assert.deepEqual(comparisonSteps(ctx,branch,options,['one']),[]);
+  const steps=comparisonSteps(ctx,branch,options,methods);
+  assert.equal(steps[0].position.y,steps[1].position.y);
+  assert.notEqual(steps[0].position.x,steps[1].position.x);
+  assert.ok(steps.at(-1).position.y>steps[1].position.y);
+  let id=0;
+  const {created,edges,focus}=planAddition(ctx,steps,undefined,()=>String(++id));
+  assert.deepEqual(created.map(n=>n.data.params.setting),['one','two',undefined]);
+  assert.deepEqual(edges.map(e=>e.source),['target','a','target','a',created[0].id,created[1].id]);
+  assert.equal(focus.data.kind,'results');
+  assert.equal(edges.filter(e=>e.target===focus.id).length,2);
+  assert.equal(ctx.edges.length,0);
+  assert.equal(comparisonOptions({...ctx,preset:{nodes:methods}},branch,'dock'),null);
+  delete ctx.matrix.wires.two.out.results;
+  assert.equal(comparisonOptions(ctx,branch,'dock'),null);
+});
+
+test('ambiguous shared inputs require a choice and new inputs are created only once',()=>{
+  const {ctx,branch}=dockingGraph();
+  ctx.nodes.push({...ctx.nodes[1],id:'b'});
+  const options=comparisonOptions(ctx,branch,'dock');
+  const build=source=>comparisonSteps(ctx,branch,options,['one','two'],source);
+  assert.deepEqual(build(),[]);
+  assert.deepEqual(build('b/out').slice(0,2).map(step=>step.wires[1].source),['b','b']);
+  const steps=build('new');
+  assert.equal(steps[0].kind,'compound_set_input');
+  let id=0;
+  const {created,edges}=planAddition(ctx,steps,undefined,()=>String(++id));
+  assert.equal(created.length,4);
+  assert.equal(edges.filter(e=>e.source===created[0].id).length,2);
+  assert.equal(edges.filter(e=>e.target===created[3].id).length,2);
+});
+
+test('models share precisely one assembly and reuse the task-filtered list',()=>{
+  const {ctx,branch}=predictionGraph();
+  const {catalog,matrix}=ctx;
+  catalog.results={key:'results',fields:[],capabilities:{inputs:[{...port('in','prediction'),multiple:true}]}};
+  for(const key of ['model','other','unavailable']){
+    catalog[key]={...catalog.model,key,category:'Structure Prediction',label:key,
+      capabilities:{inputs:[port('in','molecule_task')],outputs:[port('out','prediction')]}};
+    matrix.wires.cofold_input.out[key]={in:'molecule_task'};
+    matrix.wires[key]={out:{results:{in:'prediction'}}};
+  }
+  catalog.unavailable.molecule_tasks=['protein'];
+  const route=assemblyRoute(ctx,assemblyOptions(ctx,branch));
+  const options=comparisonOptions(ctx,branch,'predict',route);
+  assert.deepEqual(options.methods.map(m=>m.spec.key),['model','other']);
+  const steps=comparisonSteps(ctx,branch,options,['model','other']);
+  let id=0;
+  const {created,edges}=planAddition(ctx,steps,undefined,()=>String(++id));
+  assert.deepEqual(created.map(n=>n.data.kind),['cofold_input','model','other','results']);
+  assert.deepEqual(edges.map(e=>e.source),['target','a',created[0].id,created[0].id,created[1].id,created[2].id]);
+});
+
+test('a crowded canvas leaves a clear footprint for all methods and Results',()=>{
+  const {ctx,branch}=dockingGraph();
+  const options=comparisonOptions(ctx,branch,'dock');
+  const build=()=>comparisonSteps(ctx,branch,options,['one','two']);
+  const before=build();
+  const occupied=before.at(-1).position;
+  ctx.nodes.push({position:occupied});
+  const after=build();
+  assert.equal(after[0].position.y,after[1].position.y);
+  assert.notDeepEqual(after.at(-1).position,occupied);
+  assert.equal(after.at(-1).position.x,(after[0].position.x+after[1].position.x)/2);
+  assert.ok(after.at(-1).position.y>after[0].position.y);
 });

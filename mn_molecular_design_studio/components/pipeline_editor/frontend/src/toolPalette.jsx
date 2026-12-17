@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
 import {assemblyOptions, assemblyRoute, assemblySteps, molecularTasks, activities, activityFor, groupActivities, suggestedInputs, choiceKey, selectedSource, chosenWires} from './guidedSteps.js';
+import {comparisonOptions, comparisonSteps} from './comparisons.js';
 import {libraryTools, searchMatches, toolRank} from './canvasTools.js';
 
 const artifactNames = {
@@ -102,7 +103,7 @@ function ToolCard({spec, inlets, upstream, assembled, onAdd, suggestions, values
   </article>;
 }
 
-function AssemblyControls({route,setMode,mode}) {
+function AssemblyControls({route,setMode,mode,compare}) {
   const {task,tasks,reversible,anchor,additional}=route;
   const chosen=additional && selectedSource(additional,mode.source);
   return <section className="assembly-options">
@@ -120,12 +121,67 @@ function AssemblyControls({route,setMode,mode}) {
     {additional?.choices.length>0 && <InputChoice item={additional} value={mode.source}
       toolLabel="Molecular inputs" onChange={source=>setMode({...mode,source})}/>}
     {additional && !chosen && <small>{additional.choices.length?'Choose a source or configure':'Configure'} {additional.input.label.toLowerCase()} in Molecular inputs.</small>}
-    <small>Models marked “Via Molecular inputs” add both steps and their wires.</small>
+    <small>{compare ? 'All models will share one Molecular inputs step.' :
+      'Models marked “Via Molecular inputs” add both steps and their wires.'}</small>
   </section>;
+}
+
+function ComparisonPicker({context,branch,options,mode,setMode,onSteps,onBack,onClose}) {
+  const {label,methods,assembly,shared}=options;
+  const [selected,setSelected]=useState([]);
+  const [source,setSource]=useState(undefined);
+  const choice=shared && selectedSource(shared,source);
+  const key=choice ? choiceKey(choice) : source ?? (!shared?.choices.length && shared?.create ? 'new' : '');
+  const steps=comparisonSteps(context,branch,options,selected,key);
+  const wires=steps.reduce((count,step)=>count+step.wires.length,0);
+  const count=methods.filter(({spec})=>selected.includes(spec.key)).length;
+  return <aside className="node-library tool-palette comparison-picker" aria-label={label}
+    onKeyDown={event=>{if(event.key==='Escape')onBack();}}>
+    <div className="panel-heading">
+      <button autoFocus onClick={onBack}>‹ Back</button>
+      <button onClick={onClose} aria-label="Hide library">×</button>
+    </div>
+    <h3 className="activity-title">{label}</h3>
+    <section className="assembly-options">
+      <strong>Shared inputs</strong>
+      <span>{branch.node.data.label}</span>
+      {shared && <label>{shared.input.label}
+        <select value={key} onChange={event=>setSource(event.target.value)}>
+          <option value="" disabled>Choose a source…</option>
+          {shared.choices.map(item=><option key={choiceKey(item)} value={choiceKey(item)}>
+            {item.node.data.label}{shared.choices.filter(c=>c.node.data.label===item.node.data.label).length>1 ?
+              ' · '+item.node.id.slice(-6) : ''}
+          </option>)}
+          {shared.create && <option value="new">+ New {shared.create.label}</option>}
+        </select>
+      </label>}
+      {shared && !key && <small>{shared.choices.length ? 'Choose one source for every method.' :
+        'Add a compatible '+shared.input.label.toLowerCase()+' to the canvas first.'}</small>}
+      {key==='new' && <small>Configure the new input once for all methods.</small>}
+    </section>
+    {assembly && <AssemblyControls route={assembly} mode={mode} setMode={value=>{
+      setMode(value);setSelected([]);
+    }} compare/>}
+    <fieldset>
+      <legend>Choose two or more methods</legend>
+      {methods.map(({spec})=><label key={spec.key}>
+        <input type="checkbox" checked={selected.includes(spec.key)}
+          onChange={event=>setSelected(event.target.checked ? [...selected,spec.key] :
+            selected.filter(kind=>kind!==spec.key))}/>
+        {spec.label}
+      </label>)}
+    </fieldset>
+    <footer>
+      <strong>{count} selected → 1 new Results step</strong>
+      <small>{steps.length ? steps.length+' steps · '+wires+' connections' : 'Each method has its own settings.'}</small>
+      <button className="primary" disabled={!steps.length} onClick={()=>onSteps(steps)}>Add comparison</button>
+    </footer>
+  </aside>;
 }
 
 export function ToolPalette({context, onSteps, onToolDrag, catalog, preset, startWithInput, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
   const [activity,setActivity]=useState(null);
+  const [comparing,setComparing]=useState(false);
   const [selections,setSelections]=useState({});
   const suggestions=spec=>branch ? branch.companions?.[spec.key]||[] : suggestedInputs(context,spec);
   const [mode,setMode]=useState({});
@@ -164,6 +220,10 @@ export function ToolPalette({context, onSteps, onToolDrag, catalog, preset, star
   const filtered = Object.values(filters).some(Boolean);
   const choosing = downstream && !searching && !filtered && !advanced && !activity && actions.length>1;
   const scope = !searching && !filtered && activity && activity!=='all' ? activity : null;
+  const family=scope || (actions.length===1 ? actions[0].id : null);
+  const comparison=comparisonOptions(context,branch,family,route);
+  if(comparing && comparison)return <ComparisonPicker context={context} branch={branch} options={comparison}
+    mode={mode} setMode={setMode} onSteps={onSteps} onBack={()=>setComparing(false)} onClose={onClose}/>;
   const shown = eligible.filter(spec=>!scope || activityFor(spec)===scope);
   const showAssembly=route && (scope==='predict' || shown.some(spec=>via[spec.key]) ||
     (searching && !shown.length && Object.keys(route.blocked).some(k=>searchMatches([catalog[k].label,k],query))));
@@ -250,11 +310,14 @@ export function ToolPalette({context, onSteps, onToolDrag, catalog, preset, star
       {actions.map(({id,label,tools,source})=>
         <button key={id} aria-label={label} onClick={()=>setActivity(id)}>
           <span>{label}</span><small>{tools.length} ›</small>
+          {comparisonOptions(context,branch,id,route) && <small className="activity-compare">Choose one or compare</small>}
           {source && <small className="activity-fit" title={source}>Can use {source}</small>}
         </button>)}
       <button className="browse-compatible" onClick={()=>setActivity('all')}>Browse all compatible tools</button>
     </section> : <>
     {scope && <h3 className="activity-title">{activities[scope]}</h3>}
+    {comparison && !searching && !filtered &&
+      <button className="guided-binder compare-methods" onClick={()=>setComparing(true)}>{comparison.label}</button>}
     {showAssembly && <AssemblyControls route={route} mode={mode} setMode={setMode}/>}
     {downstream && onDesignBinder && branch.node.data.kind==='target' && scope==='design' &&
       <button className="guided-binder" onClick={()=>onDesignBinder(branch.node.id)}>Guided binder setup…</button>}

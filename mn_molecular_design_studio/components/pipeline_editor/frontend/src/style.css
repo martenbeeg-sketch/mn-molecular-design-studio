@@ -503,3 +503,24 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .assembly-options small { color:var(--studio-muted); font-size:12px; line-height:1.45; }
 .assembly-options :is(.wire-choice,.wire-select) { padding:0; color:var(--studio-ink); }
 .assembly-options .wire-choice span { white-space:normal; overflow-wrap:anywhere; }
+
+.next-activities .activity-compare { grid-column:1/-1; }
+.compare-methods { width:100%; margin:8px 0; color:var(--studio-accent); }
+.comparison-picker .panel-heading { padding:10px 0; }
+.comparison-picker .assembly-options { overflow-wrap:anywhere; }
+.comparison-picker fieldset { display:grid; border:0; margin:14px 0; padding:0; min-width:0; }
+.comparison-picker legend { padding:0 0 6px; font-size:12px; font-weight:600; }
+.comparison-picker fieldset label {
+  display:flex; align-items:center; gap:9px; font-size:13px; padding:9px 5px;
+  border-bottom:1px solid var(--studio-border); cursor:pointer; overflow-wrap:anywhere;
+}
+.comparison-picker fieldset label:is(:hover,:focus-within,:has(:checked)) { background:var(--studio-hover); }
+.comparison-picker input { margin:0; flex:none; accent-color:var(--studio-accent); }
+.comparison-picker footer {
+  display:grid; gap:6px; position:sticky; bottom:0; padding:12px 0;
+  background:var(--studio-surface); border-top:1px solid var(--studio-border); font-size:13px;
+}
+.comparison-picker footer small { color:var(--studio-muted); font-size:12px; }
+.comparison-picker footer button { padding:9px; }
+.comparison-picker footer button:enabled { color:white; background:var(--studio-accent); }
+.comparison-picker footer button:enabled:hover { filter:brightness(.92); }

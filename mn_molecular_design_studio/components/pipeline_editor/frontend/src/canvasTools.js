@@ -72,11 +72,11 @@ export function cardsOverlap(nodes) {
     i < j && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom));
 }
 
-export function freePosition(position, nodes) {
+export function freePosition(position, nodes, size = nodeSize({})) {
   const {x} = position;
   let y = position.y;
   const gap = 32;
-  const {width, height} = nodeSize({});
+  const {width, height} = size;
   const neighbors = nodes.filter(node => x < node.position.x + nodeSize(node).width + gap &&
     x + width + gap > node.position.x)
     .sort((a, b) => a.position.y - b.position.y);
