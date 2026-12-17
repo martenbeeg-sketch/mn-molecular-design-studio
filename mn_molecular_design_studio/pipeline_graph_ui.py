@@ -14,7 +14,6 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
-from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
@@ -458,20 +457,16 @@ def _render_active_target(params, key):
 
 
 def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, graph=None, *, library_catalog_available=True):
+    from mn_molecular_design_studio.pipeline_saved_inputs import choose
+
     if selected["data"]["kind"] == "ligand_sdf_input":
-        from mn_molecular_design_studio.ligand_tools_ui import _save_reference_ligand_upload
+        from mn_molecular_design_studio.dataset_structure_input import readable_input_path
 
         params = selected["data"]["params"]
-        path = resolve_stored_path(params.get("ligand_sdf"), must_exist=True)
-        upload = st.file_uploader("Ligand structure", type=["sdf"], key=prefix + "-ligand-sdf")
-        if upload is not None:
-            try:
-                path = _save_reference_ligand_upload(owner_id, upload.name, upload.getvalue())
-            except (OSError, ValueError) as exc:
-                st.error(str(exc))
-                return {}
+        files = choose("structure", "Ligand SDF", formats=("sdf",), project_id=project_id, key=prefix+"-sdf")
+        path = files[0].path if files else readable_input_path(params.get("ligand_sdf"), formats=("sdf",))
         if path:
-            st.caption(f"Selected {upload.name if upload else path.name}")
+            st.caption(f"Selected {files[0].name if files else path.name}")
             params["ligand_sdf"] = str(path)
             return {selected["id"]: {"ligand_sdf": str(path)}}
         return {}
@@ -491,8 +486,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             }}
         return {}
     from mn_molecular_design_studio.target_editor import (
-        TargetSource, _hash, _target_widget_keys, render_saved_target_sequence,
-        render_target_editor, render_target_source,
+        TargetSource, _hash, _target_widget_keys, render_target_editor,
     )
     from mn_molecular_design_studio.design_validation import design_candidates
     from mn_molecular_design_studio.generation_io import generated_candidates
@@ -502,8 +496,10 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
     if selected["data"]["kind"] == "target" and params.get("target_input") == "idr":
         from mn_molecular_design_studio.binder_pipeline import stage_idr_target
 
-        sequence = st.text_area("Target sequence or FASTA", value=params.get("target_sequence", ""),
-                                key=key + "-idr-sequence")
+        records = choose("protein", "Target sequence", project_id=project_id, key=key+"-idr")
+        sequence = records[0]["sequence"] if records else params.get("target_sequence", "")
+        if sequence and not records:
+            st.caption("Keeping the current target sequence.")
         if sequence.strip():
             try:
                 values = stage_idr_target(sequence, owner_id)
@@ -515,7 +511,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
         else:
             values = {"target_pdb": "", "target_sequence": ""}
         params.update(values)
-        return {node_id: values}
+        return {node_id: values} if values["target_sequence"] else {}
     if selected["data"]["kind"] == "target":
         from mn_molecular_design_studio.pipeline_graph import RFD4_ORIGINAL_DESIGN_NODES
         from mn_molecular_design_studio.rfd4_proteina_input import CYCLIC_TASK
@@ -525,8 +521,10 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
                and node["data"]["params"].get("task") == CYCLIC_TASK for node in (graph or {}).get("nodes", [])):
             from mn_molecular_design_studio import rfd4_proteina_input as inputs
 
-            st.caption("Upload the annotated mmCIF with the receptor, peptide ring and design conditions.")
-            upload = select_dataset_files('Annotated cyclic complex', formats=['cif', 'mmcif'], key=key + '-cyclic-complex')
+            st.caption("Choose the saved annotated mmCIF with the receptor, peptide ring and design conditions.")
+            files = choose("structure", "Annotated cyclic complex", formats=("cif", "mmcif"),
+                           project_id=project_id, key=key+"-cyclic-complex")
+            upload = files[0] if files else None
             try:
                 path = resolve_stored_path(params.get("target_pdb"), must_exist=True) if params.get("target_pdb") else None
                 if upload is not None:
@@ -543,18 +541,18 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             params.update(values)
             return {node_id: values}
         path = resolve_stored_path(params.get("target_pdb"), must_exist=True) if params.get("target_pdb") else None
-        source = render_target_source(
-            key_prefix=key, label="Target Structure",
-            allow_cif=True, owner_id=owner_id,
-            allow_saved_targets=True, project_id=project_id,
-            initial_molecule_id=params.get("target_source_molecule_id", "") if not path else "",
-            initial_structure_id=params.get("target_source_structure_id", ""),
-        )
-        if not source.path and path:
-            source = TargetSource(path=path, name=path.stem, owner_id=owner_id,
+        files = choose("structure", "Target structure", project_id=project_id, key=key+"-target",
+                       initial_id=params.get("target_source_structure_id") if not path else "")
+        if path and not files:
+            st.caption("Keeping the current target. Choose another saved structure to replace it.")
+        if files:
+            file = files[0]
+            source = TargetSource(file.path, Path(file.name).stem, owner_id,
+                                  molecule_id=file.molecule_id, structure_id=file.structure_id)
+        else:
+            source = TargetSource(path=path, name=path.stem if path else "", owner_id=owner_id,
                                   molecule_id=params.get("target_source_molecule_id", ""),
                                   structure_id=params.get("target_source_structure_id", ""))
-        render_saved_target_sequence(owner_id=owner_id, project_id=project_id, key=key)
         if source.path:
             chain_key = f"{key}-chains-" + _hash(str(source.path))
             st.session_state.setdefault(chain_key, [c.strip() for c in params.get("target_chains", "A").split(",") if c.strip()])
@@ -685,35 +683,13 @@ def _clear_node_editor_state(key):
 
 
 def _compound_set_choice(node, user, project_id, key):
-    """Offer live library memberships. Create a frozen copy only on Apply."""
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from mn_molecular_design_studio.pipeline_saved_inputs import compound_choice
 
-    current = node["data"]["params"].get("compound_set_file") or ""
-    if user and project_id:
-        try:
-            database = MolecularDatabase()
-            groups = database.compound_groups(user)
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            st.warning(f"Could not list compound datasets. {exc}")
-            groups = []
-        if groups:
-            labels = {group["id"]: f"{group['name']} · {group['molecule_count']:,} compounds · {group['id'][:8]}"
-                      for group in groups}
-            placeholder = "Keep current snapshot" if current else "Choose a dataset…"
-            group_id = st.selectbox("Compound dataset", ["", *labels],
-                                    format_func=lambda value: labels.get(value, placeholder),
-                                    key=key + "-compound-group")
-            if group_id:
-                st.caption("Save step captures the current dataset as a snapshot for this pipeline.")
-                return {node["id"]: {}}, lambda: database.compound_group_snapshot(
-                    user, group_id, project_id=project_id)["path"]
-        else:
-            st.info("Import a dataset containing only compounds with SMILES in Datasets to select it here.")
-    elif not project_id:
-        st.caption("Choose a project to use a compound dataset.")
-    with st.expander("Saved compound set file", expanded=not user or not project_id):
-        path = st.text_input("Compound set", value=current, key=key + "-compound-path").strip()
-    return ({node["id"]: {"compound_set_file": path}} if path else {}), None
+    try:
+        return compound_choice(node, user, project_id, key)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.error(f"Could not open saved compounds. {exc}")
+        return {}, None
 
 
 def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, stage_edits=False, preset=None,
@@ -789,7 +765,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         snapshot = None
         def render_input():
             nonlocal snapshot
-            if working["data"]["kind"] == "compound_set_input":
+            if working["data"]["kind"] in {"compound_set_input", "cofold_input"}:
                 contexts, snapshot = _compound_set_choice(working, database_user, project_id, key)
                 return contexts
             if working["data"]["kind"] == "md_source":
@@ -1913,7 +1889,7 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
     dialog()
 
 
-def _show_run_inputs(prefix, review):
+def _show_run_inputs(prefix, review, project_id=""):
     from mn_molecular_design_studio.dataset_structure_input import readable_input_path
     from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
     from mn_molecular_design_studio.pipeline_run_preview import run_input_preview, run_step_summary
@@ -1942,9 +1918,11 @@ def _show_run_inputs(prefix, review):
     plan = review.plan
     graph = plan["graph"]
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
-    facts = canvas_facts(review, read_path=readable_input_path)
+    from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
+    names = graph_structure_names(graph, project_id)
+    facts = canvas_facts(review, read_path=readable_input_path, names=names)
     screening = {key: (label, detail) for label, key, detail, missing in review.screening if not missing}
-    rows = run_input_preview(plan, read_path=read_path, expand_predictions=True, steps=review.steps)
+    rows = run_input_preview(plan, read_path=read_path, expand_predictions=True, steps=review.steps, names=names)
     for index, (node_id, data, selection, connections, _) in enumerate(rows, start=1):
         step = review.steps[node_id]
         summary = run_step_summary(step, selection, facts.get(node_id, {}))
@@ -2120,7 +2098,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         with st.container(horizontal=True, vertical_alignment="center"):
             st.subheader("Review steps")
             st.caption(f"{count} step{'s' if count != 1 else ''} · {links} connection{'s' if links != 1 else ''}")
-        _show_run_inputs(prefix, review)
+        _show_run_inputs(prefix, review, project_id)
 
 
 def _decision_event(event, owner_id, graph, execution):
@@ -2366,7 +2344,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
 
     review = review_pipeline(graph)
-    facts = canvas_facts(review, read_path=readable_input_path)
+    from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
+    names = graph_structure_names(graph, project_id)
+    facts = canvas_facts(review, read_path=readable_input_path, names=names)
     readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
     step_batches = {node_id: labels for node_id, step in review.steps.items() if (labels := batch_labels(step))}
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)

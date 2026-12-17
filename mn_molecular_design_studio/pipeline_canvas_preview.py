@@ -26,18 +26,18 @@ def _compound_summary(path, modified, size):
     return len(saved["compounds"]), _short(saved.get("name") or path.name)
 
 
-def _input_summary(kind, params, read_path):
+def _input_summary(kind, params, read_path, names):
     if kind == "sequence_set_input":
         records = sequence_collection(params["sequences"])
         first = records[0]
         return len(records), "sequence", _short(first["name"]), _short(first["protein_sequences"])
     if kind == "structure_set_input":
         paths = structure_collection(params["structure_paths"], require_files=False)
-        return len(paths), "structure", _short(Path(paths[0]).name), ""
+        return len(paths), "structure", _short(names.get(str(paths[0]), Path(paths[0]).name)), ""
     if kind == "target" and params.get("target_input") == "idr" and params.get("target_sequence"):
         return 1, "sequence", "", _short(params["target_sequence"])
     if kind in {"target", "active_target"} and params.get("target_pdb"):
-        name = params.get("target_name") or Path(params["target_pdb"]).name
+        name = params.get("target_name") or names.get(str(params["target_pdb"]), Path(params["target_pdb"]).name)
         chains = params.get("target_chains")
         return 1, "structure", _short(name) + (f" · Chains {chains}" if chains else ""), ""
     if kind == "compound_set_input" and params.get("compound_set_file"):
@@ -48,7 +48,7 @@ def _input_summary(kind, params, read_path):
                 count, name = _compound_summary(path, stat.st_mtime_ns, stat.st_size)
                 return count, "compound", name, ""
     if kind == "ligand_sdf_input" and params.get("ligand_sdf"):
-        return 1, "file", _short(Path(params["ligand_sdf"]).name), ""
+        return 1, "file", _short(names.get(str(params["ligand_sdf"]), Path(params["ligand_sdf"]).name)), ""
     if selected := params.get("selected_candidate_ids"):
         return len(selected), "candidate", "", ""
     if poses := params.get("selected_docking_poses"):
@@ -102,7 +102,7 @@ def _settings(kind, params):
         yield f"Seeds · {values['seed_count']:,}"
 
 
-def canvas_facts(review, *, read_path):
+def canvas_facts(review, *, read_path, names=None):
     """Propagate known record counts only across deterministic input assembly."""
     from mn_molecular_design_studio.candidate_pipeline import execution_plan
 
@@ -121,7 +121,7 @@ def canvas_facts(review, *, read_path):
                    for key, port in step["inputs"].items()}
         wired = {key: ids for key, ids in sources.items() if ids}
         try:
-            summary = _input_summary(kind, params, read_path)
+            summary = _input_summary(kind, params, read_path, names or {})
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             summary = None
         if summary:

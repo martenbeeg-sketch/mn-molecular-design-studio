@@ -415,14 +415,14 @@ def render_connected_structures(inputs, graph=None, *, key, owner_id, project_id
             state, remote, pending = remote_choices(
                 graph, inputs, local, key=key, owner_id=owner_id, project_id=project_id, search=search_cluster_runs,
             )
-            _draw_connected_structures(inputs, local, remote, key=key, state=state, pending=pending)
+            _draw_connected_structures(inputs, local, remote, key=key, state=state, pending=pending, project_id=project_id)
 
         preview()
     else:
-        _draw_connected_structures(inputs, local, {}, key=key)
+        _draw_connected_structures(inputs, local, {}, key=key, project_id=project_id)
 
 
-def _draw_connected_structures(inputs, local, remote, *, key, state=None, pending=False):
+def _draw_connected_structures(inputs, local, remote, *, key, state=None, pending=False, project_id=""):
     from zipfile import BadZipFile
 
     available = {}
@@ -441,6 +441,8 @@ def _draw_connected_structures(inputs, local, remote, *, key, state=None, pendin
             detail = f"{label} · Run {connection.run_code}" if connection.output is not None else f"{label} · Saved input"
             available[edge_id] = (detail, local[edge_id], False)
         elif not pending:
+            if source["kind"] == "cofold_input" and not source["params"].get("target_pdb") and connection.output is None:
+                continue  # Sequence-only molecular inputs do not supply a structure to preview.
             st.caption(f"MolView · {label} has no matching structure available on this workstation.")
     if pending:
         st.caption("Looking for connected structures on the owning workstation…")
@@ -479,8 +481,13 @@ def _draw_connected_structures(inputs, local, remote, *, key, state=None, pendin
 
         item = choices[0]
         if len(choices) > 1:
+            from mn_molecular_design_studio.pipeline_saved_inputs import structure_names
+
+            names = structure_names([model.path for model in choices], project_id)
+            labels = [names.get(str(model.path), " · ".join(dict.fromkeys([model.label, model.path.name])))
+                      for model in choices]
             choice = st.selectbox("Input structure", range(len(choices)), key=step_key + "-structure",
-                                  format_func=lambda index: f"{choices[index].label} · {choices[index].path.name}")
+                                  format_func=lambda index: labels[index])
             item = choices[choice]
         try:
             if coordinates := _coordinates(item):

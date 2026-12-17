@@ -1,0 +1,150 @@
+"""Source nodes reuse stored, authorized records instead of importing local files."""
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from mn_molecular_design_studio import ligand_compounds, pipeline_saved_inputs as inputs
+from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection
+from test_database_browser import database
+from test_molecular_database import A, B
+
+
+def _protein(name, sequence):
+    return {"name": name, "components": [{"chain": "A", "type": "protein", "sequence": sequence}]}
+
+
+def _compound(name, identifier):
+    return {"name": name, "components": [{"chain": "L", "type": "small_molecule", "smiles": "CCO"}],
+            "metadata": {"compound_id": identifier}}
+
+
+def test_membership_filtering_and_multichain_sequences(database):
+    record = _protein("Two\nchains", "ACDE")
+    record["components"].append({"chain": "B", "type": "protein", "sequence": "GQ"})
+    database.import_records(A, [record], name="Targets")
+    database.import_records(A, [_protein("Shared", "GAGA")], name="Selected", project_id="project-1")
+    database.import_records(B, [_protein("Private", "KDE")], name="Hidden")
+    options = inputs.options(database, A, "project-1", "protein")
+    assert len(options) == 2
+    selected = inputs.options(database, A, "project-1", "protein", "targets")
+    assert len(selected) == 1
+    assert len(inputs.options(database, A, "another-project", "protein")) == 1
+    assert len(inputs.options(database, A, "project-1", "protein", "shared", list(selected))) == 2
+    assert sequence_collection(inputs.sequence_text(selected.values())) == [
+        {"name": "Two chains", "protein_sequences": "ACDE:GQ"}]
+
+
+def test_coordinate_sources_filter_formats_and_materialize_verified_files(database, monkeypatch):
+    group = database.create_group(A, "Browser results", project_id="project-1", import_method="tool_output")
+    with database.connection() as connection:
+        for i, fmt in enumerate(["pdb", "sdf"]):
+            database._put(connection, group, {**_protein("Example", "ACDE"),
+                          "files": [{"name": "source."+fmt, "content": b"coordinates"}]}, source_key=str(i))
+    structures = inputs.options(database, A, "project-1", "structure")
+    assert len(structures) == 1
+    assert not inputs.options(database, B, "project-1", "structure")
+    ligand, = inputs.options(database, A, "project-1", "structure", formats=("sdf",)).values()
+    assert ligand["filename"].endswith(".sdf")
+    path = database.structure_file(A, next(iter(structures)))
+    monkeypatch.setattr(inputs, "library", lambda: database)
+    monkeypatch.setattr(inputs.st, "session_state", {"_molecular_database_user": A})
+    assert inputs.structure_names([path], "project-1")[str(path)] == "Example"
+    assert inputs.structure_names([path], "another-project")[str(path)] == "Saved structure"
+
+
+def test_compound_memberships_remain_distinct_and_permissions_are_rechecked(database):
+    pairs = []
+    for name in ("First", "Second"):
+        saved = database.import_records(A, [_compound(name, name), _protein("Mixed", "ACDE")], name=name)
+        pairs.append((saved["group_id"], saved["molecule_ids"][0]))
+    assert len(inputs.options(database, A, "project-1", "small_molecule")) == 2
+    saved = database.compound_member_snapshot(A, pairs[::-1], project_id="project-1")
+    compounds = ligand_compounds.load_compound_set(Path(saved["path"]))["compounds"]
+    assert [row["compound_id"] for row in compounds] == ["Second", "First"]
+    with pytest.raises(PermissionError):
+        database.compound_member_snapshot(B, pairs, project_id="project-1")
+    database.remove_from_group(A, pairs[0][0], [pairs[0][1]])
+    with pytest.raises(ValueError, match="no longer"):
+        database.compound_member_snapshot(A, pairs, project_id="project-1")
+
+
+def test_individual_compound_picker_freezes_on_apply(database, monkeypatch):
+    database.import_records(A, [_compound("Ethanol", "one")], name="Demo")
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _compound_set_choice
+values, snapshot = _compound_set_choice(dict(id="c", data=dict(params={{}})), {A!r}, "project-1", "test")
+if snapshot and st.button("Apply"):
+    st.session_state["path"] = snapshot()
+""").run()
+    app.radio[0].set_value("Individual compounds").run()
+    assert not app.exception
+    choice, = inputs.options(database, A, "project-1", "small_molecule")
+    app.multiselect[0].select(choice).run()
+    assert not app.exception
+    assert "path" not in app.session_state
+    app.button[0].click().run()
+    assert not app.exception
+    assert ligand_compounds.load_compound_set(Path(app.session_state["path"]))["compounds"][0]["compound_id"] == "one"
+
+
+def _form(database, monkeypatch, kind, params, sources=()):
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+from mn_molecular_design_studio.pipeline_graph_ui import _compound_set_choice
+user = st.session_state["_molecular_database_user"] = {A!r}
+kind = {kind!r}
+spec = NODE_CATALOG[kind]
+node = dict(id="step", data=dict(kind=kind, label=spec["label"], params={params!r}))
+graph = dict(nodes=[node], edges=[])
+for port, source, params in {sources!r}:
+    graph["nodes"].append(dict(id=port, data=dict(kind=source, label=port, params=params)))
+    graph["edges"].append(dict(id=port, source=port, sourceHandle="out", target="step", targetHandle=port))
+def render_input():
+    choices, snapshot = _compound_set_choice(node, user, "project-1", "molecule")
+    st.session_state["snapshot"] = bool(snapshot)
+    return choices
+st.session_state["params"] = render_node_form(
+    node, graph, key="fixture", render_input=render_input, owner_id=user["id"], project_id="project-1"
+)[0]
+""").run()
+    assert not app.exception
+    assert not app.text_area and not app.get("file_uploader")
+    return app
+
+
+def test_source_form_keeps_previous_records_until_replaced(database, monkeypatch):
+    database.import_records(A, [_protein("Saved", "ACDE")], name="Demo")
+    app = _form(database, monkeypatch, "sequence_set_input", {"sequences": "AAAA"})
+    assert app.session_state["params"]["sequences"] == "AAAA"
+    choice, = inputs.options(database, A, "project-1", "protein")
+    app.multiselect[0].select(choice).run()
+    assert not app.exception
+    assert app.session_state["params"]["sequences"] == ">Saved\nACDE"
+    assert not app.button(key="fixture-apply").disabled
+
+
+def test_open_and_wired_assembly_inputs(database, monkeypatch):
+    database.import_records(A, [_protein("Saved", "ACDE")], name="Demo")
+    group = database.import_records(A, [_compound("Ethanol", "one")], name="Library")
+    params = {"task_type": "protein_ligand"}
+    app = _form(database, monkeypatch, "cofold_input", params)
+    assert app.button(key="fixture-apply").disabled
+    choice, = inputs.options(database, A, "project-1", "protein")
+    app.selectbox(key="fixture-primary-records").select(choice).run()
+    app.selectbox(key="molecule-compound-group").select(group["group_id"]).run()
+    assert not app.exception and app.session_state["snapshot"]
+    assert app.session_state["params"]["target_protein_sequences"] == "ACDE"
+    assert not app.button(key="fixture-apply").disabled
+    wired = _form(database, monkeypatch, "cofold_input", params, [
+        ("sequences", "sequence_set_input", {"sequences":"AAAA"}),
+        ("compounds", "compound_set_input", {"compound_set_file":"saved.json"}),
+    ])
+    assert not wired.button(key="fixture-apply").disabled
+    assert not {"Target sequence", "Compound dataset"}.intersection(widget.label for widget in wired.selectbox)
+    assert not {"SMILES", "Compound collection", "Sequence collection"}.intersection(widget.label for widget in wired.text_input)

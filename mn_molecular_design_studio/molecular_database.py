@@ -1933,6 +1933,32 @@ class MolecularDatabase:
             )}
         return [group for group in groups if group["id"] in eligible]
 
+    def compound_member_snapshot(self, user, members, *, project_id):
+        """Freeze the selected memberships in order, preserving dataset-specific identifiers."""
+        from mn_molecular_design_studio.auth import require_project_access
+        from mn_molecular_design_studio.datasets import project_references
+
+        require_project_access(user, project_id)
+        if not 1 <= len(members) <= 100_000:
+            raise ValueError("Choose between 1 and 100,000 compounds.")
+        groups = {g["id"] for g in self.groups(user, scope="all") if
+                  (not g["project_id"] and g["owner_id"] == user["id"]) or project_id in project_references(g)}
+        if any(group not in groups for group, _ in members):
+            raise PermissionError("A compound dataset is no longer available.")
+        with self.connection() as connection:
+            rows = connection.execute("""
+                SELECT mm.molecule_id AS id, mm.name, mm.components, mm.metadata
+                FROM json_each(?) selected JOIN molecule_members mm
+                  ON mm.group_id=json_extract(selected.value,'$[0]')
+                  AND mm.molecule_id=json_extract(selected.value,'$[1]')
+                ORDER BY selected.key
+            """, (_json(members),)).fetchall()
+        if len(rows) != len(members):
+            raise ValueError("A selected compound is no longer in its dataset.")
+        records = [{**dict(row), "components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}
+                   for row in rows]
+        return self._write_compound_snapshot(user, records, name="Selected compounds", project_id=project_id)
+
     def compound_group_snapshot(self, user, group_id, *, project_id=None):
         """Use names, source identifiers and properties from this membership only."""
         from mn_molecular_design_studio.auth import require_project_access

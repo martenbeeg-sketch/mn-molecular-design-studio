@@ -231,13 +231,16 @@ def _file_name(value):
     return Path(value).name
 
 
-def _saved_input(kind, params, read_path):
+def _saved_input(kind, params, read_path, names):
+    def display(value):
+        return names.get(str(value), _file_name(value))
+
     if kind == "sequence_set_input":
         records = sequence_collection(params["sequences"])
         return {"sequence_set": records}, _selection((row["name"] for row in records), "sequence")
     if kind == "structure_set_input":
         paths = structure_collection(params["structure_paths"], require_files=False)
-        return {"structure_paths": paths}, _selection(map(_file_name, paths), "structure")
+        return {"structure_paths": paths}, _selection(map(display, paths), "structure")
     if kind == "compound_set_input":
         from mn_molecular_design_studio.ligand_compounds import load_compound_set
 
@@ -252,9 +255,9 @@ def _saved_input(kind, params, read_path):
         if path := params.get("target_pdb"):
             chains = params.get("target_chains")
             detail = f" · Chains {chains}" if chains else ""
-            return {"target": params}, Selection(f"{_file_name(path)}{detail}")
+            return {"target": params}, Selection(f"{display(path)}{detail}")
     if kind == "ligand_sdf_input" and params.get("ligand_sdf"):
-        return {}, Selection(_file_name(params["ligand_sdf"]))
+        return {}, Selection(display(params["ligand_sdf"]))
     if kind == "run_source" and params.get("run_reference"):
         # The reference also records the exact output when the Run has several.
         run, _, output = params["run_reference"].partition("~")
@@ -312,7 +315,7 @@ def _prediction_selection(kind, params, inputs, name, read_path):
     return Selection("One configured molecular input")
 
 
-def run_input_preview(plan, *, read_path, expand_predictions, steps=None):
+def run_input_preview(plan, *, read_path, expand_predictions, steps=None, names=None):
     """Follow saved wires in execution order without opening previous results as future outputs."""
     from Bio.PDB.PDBExceptions import PDBConstructionException
 
@@ -361,7 +364,7 @@ def run_input_preview(plan, *, read_path, expand_predictions, steps=None):
             elif inputs.get("in", {}).get("molecule_task"):
                 selection = _prediction_selection(kind, params, inputs, data["label"], read_path)
             else:
-                output, selection = _saved_input(kind, params, read_path)
+                output, selection = _saved_input(kind, params, read_path, names or {})
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, StopIteration, PDBConstructionException):
             selection = Selection("Input details are unavailable in this preview. Check the source or step settings.",
                                   unavailable=True)

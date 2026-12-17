@@ -1690,6 +1690,7 @@ def _available_docking_machines(gpu_engine, owner_id=None):
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
                      observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
+    from mn_molecular_design_studio.pipeline_saved_inputs import choose, sequence_text, structure_names
     from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 
     kind = node["data"]["kind"]
@@ -2031,40 +2032,44 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "sequence_set_input":
             from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection
 
-            upload = st.file_uploader("Load FASTA or a sequence list", type=["fa", "faa", "fasta", "txt"],
-                                      key=key + "-sequence-upload")
-            text_key = key + "-sequences"
-            if upload is not None and st.button("Use this file", key=key + "-load-sequences"):
-                try:
-                    st.session_state[text_key] = upload.getvalue().decode("utf-8-sig")
-                except UnicodeError:
-                    st.error("Choose a UTF-8 FASTA or text file.")
-            values["sequences"] = st.text_area(
-                "Protein sequences", value=values["sequences"], key=text_key,
-                help="Each FASTA record or line is one independent input. Use colons between chains in a complex.",
-            )
+            records = choose("protein", "Protein sequences", multiple=True, project_id=project_id,
+                             key=key+"-sequences")
+            if records:
+                values["sequences"] = sequence_text(records)
+            elif values["sequences"]:
+                st.caption("Keeping the current collection. Choose saved records to replace it.")
             try:
                 rows = sequence_collection(values["sequences"]) if values["sequences"].strip() else []
                 ready = bool(rows)
                 if rows:
-                    st.caption(f"{len(rows)} sequence records")
+                    st.caption("1 sequence record" if len(rows) == 1 else f"{len(rows)} sequence records")
+                    with st.expander("Preview sequences"):
+                        for row in rows[:20]:
+                            st.text(row["name"])
+                            st.code(row["protein_sequences"], language=None)
+                        if len(rows) > 20:
+                            st.caption("Showing the first 20 records.")
             except ValueError as exc:
                 st.warning(str(exc))
                 ready = False
         elif kind == "structure_set_input":
-            selected = select_dataset_files("Structures", multiple=True, project_id=project_id,
-                                            initial_paths=values["structure_paths"], key=key + "-collection")
-            values["structure_paths"] = [str(file.path) for file in selected]
-            ready = bool(selected)
+            selected = choose("structure", "Structures", multiple=True, project_id=project_id, key=key+"-collection")
+            if selected:
+                values["structure_paths"] = [str(file.path) for file in selected]
+            elif values["structure_paths"]:
+                st.caption("Keeping the current collection. Choose saved records to replace it.")
+            paths = values["structure_paths"]
+            ready = bool(paths)
             if ready:
-                index = 0 if len(selected) == 1 else st.selectbox(
-                    "Preview structure", range(len(selected)), format_func=lambda i: selected[i].name,
+                saved_names = structure_names(paths, project_id)
+                names = [saved_names.get(str(path), Path(path).name) for path in paths]
+                index = 0 if len(paths) == 1 else st.selectbox(
+                    "Preview structure", range(len(paths)), format_func=lambda i: names[i],
                     key=key + "-collection-preview",
                 )
-                _render_target_preview({"target_pdb": str(selected[index].path)}, key=key, highlights=False)
+                _render_target_preview({"target_pdb": paths[index]}, key=key, highlights=False)
         elif kind == "cofold_input":
-            from mn_molecular_design_studio.pipeline_molecule_inputs import WIRED_FIELDS, sequence_collection, target_sequence_source
-            from mn_molecular_design_studio.target_editor import render_saved_target_sequence
+            from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection, target_sequence_source
 
             values["task_type"] = _render_field(next(f for f in spec["fields"] if f["name"] == "task_type"), values, key)
             task_type = values["task_type"]
@@ -2081,34 +2086,51 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         detail += " · choose sequences in the source"
                 st.caption(f"{port_labels[port]} · {detail}")
             target = _target_connection(graph, node["id"], handle="target") if "target" in wired else None
+            has_compound_selection = False
             if "sequences" not in wired:
-                render_saved_target_sequence(owner_id=owner_id, project_id=project_id, key=key,
-                                             destination_key=key + "-target_protein_sequences")
-            visible = {"target_protein_sequences", "target_chain_id", "sequence_file"}
+                records = choose("protein", "Target sequence", key=key+"-primary", project_id=project_id)
+                if records:
+                    values.update(target_protein_sequences=records[0]["sequence"], sequence_file="")
+                elif values.get("target_protein_sequences") or values.get("sequence_file"):
+                    if st.checkbox("Clear saved target sequences", key=key+"-clear-sequences"):
+                        values.update(target_protein_sequences="", sequence_file="")
+                elif "target" in wired:
+                    st.caption("Leave empty to use the sequence from the connected structure.")
             if "target" not in wired:
-                template = select_dataset_files(
-                    "Target structure template (optional)", key=key + "-template", project_id=project_id,
-                    initial_path=values.get("target_pdb"),
-                )
-                if template:
-                    values["target_pdb"] = str(template.path)
+                templates = choose("structure", "Target structure template (optional)", key=key+"-template",
+                                   project_id=project_id)
+                if templates:
+                    values["target_pdb"] = str(templates[0].path)
                 elif values.get("target_pdb"):
                     st.caption(f"Template · {Path(values['target_pdb']).name}")
-                if values.get("target_pdb") and st.checkbox("Clear target template", key=key + "-clear-template"):
+                if values.get("target_pdb") and st.checkbox("Clear target template", key=key+"-clear-template"):
                     values["target_pdb"] = ""
+                if values.get("target_pdb"):
+                    field = next(field for field in spec["fields"] if field["name"] == "target_chain_id")
+                    values["target_chain_id"] = _render_field(field, values, key)
             _render_target_preview(target if "target" in wired else values, key=key, highlights=False)
-            if task_type in {"protein_protein", "protein_macrocyclic"}:
-                visible.add("partner_protein_sequences")
-            elif task_type == "protein_ligand":
-                visible.update({"ligand_input_type", "ligand_ccd_codes", "ligand_smiles", "compound_name", "compound_set_file"})
-            elif task_type == "protein_dna":
-                visible.add("dna_sequences")
-            elif task_type == "protein_rna":
-                visible.add("rna_sequences")
-            visible.difference_update(field for port in wired for field in WIRED_FIELDS[port])
-            for field in spec["fields"]:
-                if field["name"] in visible:
-                    values[field["name"]] = _render_field(field, values, key)
+            if task_type in {"protein_protein", "protein_macrocyclic"} and "partners" not in wired:
+                partners = choose("protein", "Partner sequence", key=key+"-partner", project_id=project_id)
+                if partners:
+                    values["partner_protein_sequences"] = partners[0]["sequence"]
+                elif values["partner_protein_sequences"]:
+                    st.caption("Keeping the current partner sequence.")
+            elif task_type == "protein_ligand" and "compounds" not in wired:
+                choice = render_input()
+                has_compound_selection = node["id"] in choice
+                if has_compound_selection and not choice[node["id"]]:
+                    # The editor freezes this selection on Save step.
+                    values.update(ligand_input_type="smiles", ligand_smiles="", ligand_ccd_codes="", compound_name="")
+                elif not choice and (values["ligand_smiles"] or values["ligand_ccd_codes"]):
+                    st.caption("Keeping the current ligand selection.")
+            elif task_type in {"protein_dna", "protein_rna"}:
+                kind_name = task_type.removeprefix("protein_")
+                chains = choose(kind_name, kind_name.upper()+" sequences", key=key+"-"+kind_name,
+                                multiple=True, project_id=project_id)
+                if chains:
+                    values[kind_name+"_sequences"] = ":".join(chain["sequence"] for chain in chains)
+                elif values[kind_name+"_sequences"]:
+                    st.caption("Keeping the current nucleotide sequences.")
             sequence_source = target_sequence_source(values, wired)
             if sequence_source:
                 st.caption(f"Target sequence source · {sequence_source}")
@@ -2121,7 +2143,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 if task_type == "protein_macrocyclic":
                     values["cyclic_partner"] = True
             elif task_type == "protein_ligand":
-                if "compounds" in wired:
+                if "compounds" in wired or has_compound_selection:
                     ready = has_target
                 elif values.get("ligand_input_type") == "ccd":
                     values["ligand_smiles"] = ""
@@ -2132,7 +2154,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             elif task_type in {"protein_dna", "protein_rna"}:
                 ready = has_target and bool(values.get(task_type.removeprefix("protein_") + "_sequences", "").strip())
             if not ready:
-                st.info("Enter or connect the inputs required for the selected prediction task.")
+                st.info("Choose saved inputs or connect source steps for the selected prediction task.")
         elif kind in {"esm_if1", "caliby", "boltzgen_inverse"}:
             from mn_molecular_design_studio.inverse_folding_ui import render_inputs
 

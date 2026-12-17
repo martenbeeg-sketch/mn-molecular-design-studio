@@ -50,13 +50,23 @@ workstation. A report cannot trigger a workflow. See the
 [reporting walkthrough](manual-workflows.md#route-recorded-outcomes-to-reports).
 
 Follow an existing link in the step inspector to visit its other end.
-To disconnect a wire, select the wire or find its link in the inspector and
-choose **×**.
+Double-click a card or click its pencil to open the step settings. To
+disconnect a wire, click **×** on the wire or beside its link in the
+inspector. **Undo** restores the connection.
 
-The **Compound set** form lists accessible compound datasets. **Apply to
-pipeline** freezes a copy with the selected dataset's names, identifiers and
-properties. Later edits to the dataset leave this copy unchanged. Select the
-dataset again to refresh it. The saved-file field remains available.
+Choose saved inputs from **Datasets** and **Data browser**. Search by
+record or dataset name. Import new files in **Datasets** first.
+
+- **Target Structure** and **Ligand SDF** take one saved structure.
+- **Structure collection** and **Sequence collection** accept one or more
+  records. A multi-chain protein stays together as one sequence record.
+- **Compound set** accepts a whole dataset or individual compounds.
+  **Save step** freezes the selection with its names, identifiers and
+  properties. Select the dataset again to refresh the snapshot.
+- **Molecular inputs** displays its connected sources. For open inputs,
+  choose saved records or connect a collection on the canvas.
+
+Existing drafts keep their saved inputs until you replace them.
 
 Shift-click several steps, then choose the group action in the footer or
 **More → Group selected steps** to name, collapse or duplicate them. A
@@ -164,7 +174,7 @@ chemical hydrogen-bond classification. See [MD analysis contracts and limits](md
 - Branch an output to compare downstream engines; Results can collect several branches.
 - Select a block to inspect it. Double-click to open the form. Main controls and **Optional settings** start with the saved values. **Reset to tool defaults** loads the tool's defaults.
 - **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
-- Double-click **Target Structure** to choose or upload the shared structure. Double-click **Successful project designs** to choose eligible designs.
+- Double-click **Target Structure** to choose the shared structure. Double-click **Successful project designs** to choose eligible designs.
 - Connected structures and sequences appear in engine forms. In a compatible design step, choose target chains and optional hotspots or coldspots in MolView. Each design step saves its own selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
 - Scroll to zoom, drag the background to pan, or press **F** to fit.
 - Press **Ctrl+F** on the canvas to find a step by name, tool, identifier or missing input. Press **Enter** to locate the first match. **Escape** clears the search and a second press closes it.

@@ -103,7 +103,7 @@ NODE_CATALOG = {
         field("max_farep", "Maximum repulsive-energy increase", 10.0, minimum=0., maximum=10000.),
         field("keep_bidentates", "Retain template bidentate contacts", False, kind="boolean"),
         field("cpu_cores", "CPU cores", 4, minimum=1, maximum=256), SEED], formats=("pdb",)),
-    "cofold_input": _spec("cofold_input", "Molecular inputs", "Cofolding input", "Enter a protein target and any partner molecules for the selected prediction task.", output="molecule_task", color="#758f84", fields=[
+    "cofold_input": _spec("cofold_input", "Molecular inputs", "Cofolding input", "Connect inputs or choose saved molecules for the selected prediction task.", output="molecule_task", color="#758f84", fields=[
         field("task_type", "Prediction task", "protein_protein", kind="select", options=["protein", "protein_protein", "protein_ligand", "protein_dna", "protein_rna", "protein_macrocyclic"], section="basic"),
         field("target_protein_sequences", "Target protein sequence(s)", "", kind="text", section="basic", help="Enter one sequence per target chain. Separate chains with a colon or new line."),
         field("partner_protein_sequences", "Protein partner sequence(s)", "", kind="text", section="basic", help="Used for protein–protein and protein–macrocycle tasks. Separate partner chains with a colon or new line."),
@@ -3892,7 +3892,7 @@ for _kind in (*inverse_folding_input.ENGINES, *RFD4_FOLDING_NODES):
     NODE_CATALOG[_kind]["inputs"][0]["accepts"].append("structure_set")
 
 NODE_CATALOG["ligand_sdf_input"] = _spec(
-    "ligand_sdf_input", "Ligand SDF", "Input", "Use an uploaded ligand structure as a separate workflow input.",
+    "ligand_sdf_input", "Ligand SDF", "Input", "Choose a saved ligand structure from Datasets or Data browser.",
     output="ligand_sdf", formats=("sdf",),
     fields=[field("ligand_sdf", "Ligand SDF", "", kind="text", section="basic")],
 )
