@@ -1725,12 +1725,13 @@ def render_database(user, projects):
         render_column_dialog(user, group_id)
 
 
-def render_use_selection(database, user, projects, ids, project_id="", *, structures=None, selected_files=None):
+def render_use_selection(database, user, projects, ids, project_id="", *, structures=None, selected_files=None,
+                         selected_records=None):
     from mn_molecular_design_studio.database_selections import open_in_tool
     from mn_molecular_design_studio.bound_docking import is_bound_pose
     from mn_molecular_design_studio.quality_tools import WORKFLOWS
 
-    records = database.molecules_by_ids(user, ids)
+    records = selected_records if selected_records is not None else database.molecules_by_ids(user, ids)
     if selected_files is not None:
         # Keep the action menu scoped to these files. The read-only browser
         # must not rebuild score projections or substitute a different pose.

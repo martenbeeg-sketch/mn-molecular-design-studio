@@ -91,3 +91,47 @@ def test_filters_keep_the_search_and_respect_literal_compound_ids(database, monk
     app.button(key="datasets-reset-filters").click().run()
     assert app.text_input(key="datasets-member-query").value == "Sample_1"
     assert app.selectbox(key="datasets-molecule-type").value == "All molecules"
+
+
+def test_selection_controls_follow_the_current_rows_and_compatible_formats(database, monkeypatch):
+    from test_database_workspace import _select_rows
+
+    _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    assert not any(b.key in {"datasets-clear-selection", "data-browser-selection-actions"} for b in app.button)
+    _select_rows(app, "datasets-members-", [0])
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (1)"
+    app.button(key="datasets-select-page").click().run()
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (2)"
+    app.button(key="datasets-clear-selection").click().run()
+    assert not any(b.key == "data-browser-selection-actions" for b in app.button)
+    app.button(key="datasets-select-page").click().run()
+    app.button(key="data-browser-selection-actions").click().run()
+    assert not app.exception
+    assert app.selectbox(key="data-browser-molecule-export-format").options == ["CSV", "SMILES", "SDF"]
+    assert any("Ethanol" in item.value and "Methanol" in item.value for item in app.text)
+
+
+def test_structure_exports_use_only_the_chosen_versions(database, monkeypatch):
+    import io
+    import zipfile
+    import pytest
+    from mn_molecular_design_studio import datasets
+    from mn_molecular_design_studio.molecule_exports import export_molecules
+    from test_dataset_selection_integrity import _versions
+    from test_molecular_database_policy import _pdb_acd
+
+    group, molecule, versions = _versions(database)
+    view = datasets.DatasetView(database, group)
+    app = _app(database, monkeypatch, inputs=True)
+    app.button(key="datasets-select-page").click().run()
+    app.button(key="data-browser-selection-actions").click().run()
+    assert app.selectbox(key="data-browser-molecule-export-format").options == ["CSV", "FASTA", "Structures ZIP"]
+    expected = {_pdb_acd().encode() + b"\n"}
+    for chosen in ([versions["Second file"]], list(versions.values())):
+        content, _, _ = export_molecules(view, USER, [molecule], "Structures ZIP", structure_ids=chosen)
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            assert {archive.read(name) for name in archive.namelist()} == expected
+        expected.add(_pdb_acd().encode())
+    with pytest.raises(ValueError, match="unavailable"):
+        export_molecules(view, USER, [molecule], "Structures ZIP", structure_ids=["missing"])

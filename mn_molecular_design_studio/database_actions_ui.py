@@ -149,7 +149,7 @@ def _dismiss_selection():
 
 def member_selection(row, group_id, *, focused_structure=None, results=False):
     """Use the current viewer choice for the focused row, otherwise its own scoped files."""
-    return {"id": row["id"], "source_kind": "results" if results else "imported",
+    return {"id": row["id"], "name": row["name"], "source_kind": "results" if results else "imported",
             "structure_id": focused_structure,
             "result": {"group_id": group_id, "molecule_id": row["id"],
                        "structure_ids": [item["id"] for item in row["structures"]]}}
@@ -163,7 +163,6 @@ def _chosen_files(database, user, entries):
         for sid in ids:
             options.setdefault(sid, set()).add(result["molecule_id"])
     if not options:
-        st.caption("No structures selected. Only the molecule records will be saved.")
         return [], {}
     library = getattr(database, "database", database)
     with library.connection() as connection:
@@ -177,8 +176,16 @@ def _chosen_files(database, user, entries):
         files.append((row["group_id"], row["molecule_id"], sid))
     if len(files) > 1:
         key = hashlib.sha256(repr(files).encode()).hexdigest()[:16]
+        names = {e["result"]["molecule_id"]: e["name"] for e in entries if e.get("name")}
+
+        def file_label(sid):
+            row = rows[sid]
+            context = json.loads(row["context"])
+            label = (context.get("input_version") or {}).get("label") or row["label"]
+            return " · ".join(filter(None, (names.get(row["molecule_id"]), label, sid[-8:])))
+
         keep = st.multiselect("Structures to retain", list(options), default=list(options),
-            format_func=lambda sid: f"{rows[sid]['label']} · {sid[-8:]}",
+            format_func=file_label,
             key="data-browser-keep-structures-" + key)
         files = [item for item in files if item[2] in keep]
     else:
@@ -194,15 +201,53 @@ def selection_summary(ids, files):
     count = len(ids)
     summary = f"{count:,} molecule{'s' if count != 1 else ''} · {len(files):,} structure{'s' if len(files) != 1 else ''}"
     missing = count - len({mid for _, mid, _ in files})
-    if missing:
+    if missing and files:
         summary += f" · {missing:,} without coordinates"
     return summary
+
+
+def _export_controls(database, user, ids, files, records):
+    from mn_molecular_design_studio.molecule_exports import export_molecules
+
+    selected = None
+    if records is not None:
+        selected = {sid for _, _, sid in files}
+        formats = ["CSV"]
+        if all(all(c.get("sequence") for c in r["components"]) for r in records):
+            formats.append("FASTA")
+        if all(len(r["components"]) == 1 and r["components"][0].get("smiles") for r in records):
+            formats.append("SMILES")
+            if all(sum(s["id"] in selected and s["format"] in {"sdf", "mol"} for s in r["structures"]) <= 1
+                   for r in records):
+                formats.append("SDF")
+        if {mid for _, mid, _ in files} == set(ids):
+            formats.append("Structures ZIP")
+    else:
+        formats = ["CSV", "FASTA", "SMILES", "SDF", "Structures ZIP"]
+    key = "data-browser-molecule-export-format"
+    if st.session_state.get(key) not in formats:
+        st.session_state[key] = formats[0]
+    export_format = st.selectbox("Molecule export format", formats, key=key)
+    if export_format == "Structures ZIP" and selected:
+        st.caption("Includes the selected coordinate file." if len(selected) == 1 else
+                   f"Includes all {len(selected):,} selected coordinate files.")
+    if export_format == "SDF" and records:
+        st.caption("Compounds without a selected SDF or MOL file will use a 2D depiction.")
+    if st.button("Prepare molecule download", key="data-browser-molecule-export-prepare"):
+        try:
+            content, suffix, mime = export_molecules(database, user, ids, export_format, structure_ids=selected)
+        except ERRORS as exc:
+            st.error(str(exc))
+        else:
+            st.download_button("Download " + export_format, content, file_name="selected-molecules." + suffix,
+                mime=mime, key="data-browser-molecule-export-download")
+    if records is None:
+        st.caption("Molecule exports include accessible saved molecular data. For exact displayed results and their linked analyses, use Table columns & CSV export.")
 
 
 @st.dialog("Selected data", width="large", on_dismiss=_dismiss_selection)
 def _selection_dialog(database, user, projects, entries, project_id):
     from mn_molecular_design_studio.database_ui import render_use_selection
-    from mn_molecular_design_studio.molecule_exports import export_molecules
 
     sources = {}
     for entry in entries:
@@ -212,6 +257,12 @@ def _selection_dialog(database, user, projects, entries, project_id):
     from_results = (not getattr(database, "input_only", False)
                     or any(entry.get("source_kind") == "results" for entry in entries))
     try:
+        members = database.molecules_by_ids(user, ids) if getattr(database, "input_only", False) else None
+        if members:
+            names = [m["name"] for m in members[:3]]
+            if len(members) > 3:
+                names.append(f"+{len(members) - 3:,} more")
+            st.text(" · ".join(names))
         files, by_molecule = _chosen_files(database, user, entries)
     except ERRORS as exc:
         st.error(str(exc))
@@ -223,7 +274,8 @@ def _selection_dialog(database, user, projects, entries, project_id):
         st.caption("Repeated molecules are saved once using the first selected row’s name and metadata.")
     read_only = read_only_workspace()
     if st.button("Save result selection" if from_results else "Save as reusable dataset",
-                 disabled=read_only, key="data-browser-collect-selection"):
+                 disabled=read_only, key="data-browser-collect-selection",
+                 icon=":material/create_new_folder:", type="primary" if members else "secondary"):
         st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
                                                      "from_results": from_results, "source_groups": sources,
                                                      "source_structures": files}
@@ -242,18 +294,12 @@ def _selection_dialog(database, user, projects, entries, project_id):
             else:
                 structures[molecule_id] = structure_id
         render_use_selection(database, user, projects, ids, project_id, structures=structures,
-                             selected_files=by_molecule)
-    export_format = st.selectbox("Molecule export format", ["CSV", "FASTA", "SMILES", "SDF", "Structures ZIP"],
-        key="data-browser-molecule-export-format")
-    if st.button("Prepare molecule download", key="data-browser-molecule-export-prepare"):
-        try:
-            content, suffix, mime = export_molecules(database, user, ids, export_format)
-        except ERRORS as exc:
-            st.error(str(exc))
-        else:
-            st.download_button("Download " + export_format, content, file_name="selected-molecules." + suffix,
-                mime=mime, key="data-browser-molecule-export-download")
-    st.caption("Molecule exports include accessible saved molecular data. For exact displayed results and their linked analyses, use Table columns & CSV export.")
+                             selected_files=by_molecule, selected_records=members)
+    if members:
+        with st.expander("Export selection", icon=":material/download:"):
+            _export_controls(database, user, ids, files, members)
+    else:
+        _export_controls(database, user, ids, files, members)
     if not getattr(database, "input_only", False) and st.toggle("Compare these saved results", key="data-browser-compare-selection"):
         from mn_molecular_design_studio.comparison_ui import render_comparison
         from mn_molecular_design_studio.data_browser import load_saved_record
@@ -270,8 +316,14 @@ def render_selection_actions(database, user, projects, selected_entries, *, proj
             ("group_id", "molecule_id", "evaluation_id", "observation_id"))) for entry in selected_entries))
     if st.session_state.get("data-browser-selection-dialog") != signature:
         _dismiss_selection()
-    if st.button("Data actions", icon=":material/more_horiz:", disabled=not selected_entries,
-            help="Select table rows to collect, export, compare or reuse their molecules.", key="data-browser-selection-actions"):
+    contextual = getattr(database, "input_only", False)
+    if contextual and not selected_entries:
+        return
+    label = f"Use selection ({len(selected_entries):,})" if contextual else "Data actions"
+    if st.button(label, icon=":material/more_horiz:", disabled=not selected_entries,
+            type="primary" if contextual else "secondary", key="data-browser-selection-actions",
+            help="Save, export or open these molecules in a tool." if contextual else
+                 "Select table rows to collect, export, compare or reuse their molecules."):
         st.session_state["data-browser-selection-dialog"] = signature
     if selected_entries and st.session_state.get("data-browser-selection-dialog") == signature:
         _selection_dialog(database, user, projects, selected_entries, project_id)

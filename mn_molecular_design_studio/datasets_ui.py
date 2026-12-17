@@ -99,11 +99,7 @@ def _member_page(view, user, signature, **filters):
         controls[1].number_input("Member page", min_value=1, max_value=pages, step=1, key=key)
         controls[2].button("Next", key="datasets-member-next", disabled=page == pages, width="stretch",
                            on_click=st.session_state.update, kwargs={key: page + 1})
-    if total:
-        if pages > 1:
-            st.caption(f"{(page - 1) * size + 1:,}–{min(page * size, total):,} of {total:,} members · Page {page:,} of {pages:,}")
-        else:
-            st.caption("1 member" if total == 1 else f"{total:,} members")
+        st.caption(f"{(page - 1) * size + 1:,}–{min(page * size, total):,} of {total:,} members · Page {page:,} of {pages:,}")
     return page, listing["items"]
 
 
@@ -270,6 +266,22 @@ def _render_bound_ligand_actions(database, user, group_id, molecule_id, structur
     if st.button("Analyze bound ligand", key="dataset-ligand-analysis-" + structure_id,
                  icon=":material/biotech:", disabled=read_only):
         open_database_complex(molecule_id, structure_id=structure_id, exact_model=True)
+
+
+def _set_page_rows(context, ids, revision):
+    st.session_state["datasets-page-selection"] = {"context": context, "ids": ids, "revision": revision + 1}
+
+
+def _row_controls(context, page_ids, selected_ids, revision):
+    if not selected_ids:
+        st.caption("1 member" if len(page_ids) == 1 else f"{len(page_ids):,} members on this page")
+    if len(selected_ids) < len(page_ids):
+        st.button("Select page" if len(page_ids) > 1 else "Select", type="tertiary",
+                  icon=":material/select_all:", key="datasets-select-page",
+                  on_click=_set_page_rows, args=(context, page_ids, revision))
+    if selected_ids:
+        st.button("Clear", key="datasets-clear-selection", type="tertiary", help="Clear the selection",
+                  on_click=_set_page_rows, args=(context, [], revision))
 
 
 def _import_menu(read_only):
@@ -559,25 +571,17 @@ def render_datasets(user, projects, *, database=None, submit=None):
         page_ids = [record["id"] for record in records]
         snapshot = hashlib.sha256(json.dumps(page_ids).encode()).hexdigest()[:16]
         select_revision = retained.get("revision", 0)
-        with st.container(horizontal=True):
-            if st.button("Select page", key="datasets-select-page"):
-                selected_ids = page_ids
-                select_revision += 1
-            if st.button("Clear selection", key="datasets-clear-selection"):
-                selected_ids = []
-                select_revision += 1
+        actions = st.container(horizontal=True, vertical_alignment="center", gap="small")
         selected_ids = member_table(
             records, selected_ids, names=names, accessions=accessions, surface_members=surface_members,
             key=f"datasets-members-{signature}-{page}-{snapshot}-{select_revision}",
         )
         st.session_state["datasets-page-selection"] = {"context": context, "ids": selected_ids, "revision": select_revision}
-        st.caption(f"{len(selected_ids):,} selected on this page")
         focus = st.session_state.pop("datasets-focus-molecule", "")
         if not focus:
             ranked = sorted(records, key=lambda record: record["id"] not in surface_members)
             preferred = coordinate_entry.get("molecule_id")
             focus = selected_ids[-1] if selected_ids else preferred if preferred in page_ids else ranked[0]["id"]
-        actions = st.container()
         chosen_structure = None
         record = None
         _dataset_history(database, user, group)
@@ -676,6 +680,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
             else:
                 chosen.append(member_selection(by_id[identifier], selected))
         render_selection_actions(view, user, projects, chosen)
+        _row_controls(context, page_ids, selected_ids, select_revision)
     request = st.session_state.get("datasets-prepare-request")
     if (request and request["group_id"] == selected and managed_dataset and not read_only and not group["read_only"]
             and not any(st.session_state.get(key) for key in ("molecular-import-open", "data-browser-management", "datasets-project-editor"))):
