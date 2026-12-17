@@ -486,3 +486,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .next-activities .browse-compatible { color:var(--studio-accent); border:0; }
 .palette-existing summary { cursor:pointer; padding:10px 0; font-size:12px; font-weight:600; }
 .tool-palette .palette-empty { font-size:13px; line-height:1.55; }
+
+.tool-palette .wire-choice,.tool-palette .wire-select { display:flex; gap:6px; align-items:center; padding:4px 9px 8px; color:var(--studio-muted); font-size:12px; }
+.tool-palette .wire-choice input { accent-color:var(--studio-accent); margin:0; flex:none; }
+.wire-choice span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tool-palette .wire-select { display:grid; grid-template-columns:minmax(0,1fr); }
+.tool-palette .wire-select select { width:100%; min-width:0; font-size:12px; padding:6px; }
+.tool-palette .palette-inlets small { font-size:12px; color:var(--studio-accent); }

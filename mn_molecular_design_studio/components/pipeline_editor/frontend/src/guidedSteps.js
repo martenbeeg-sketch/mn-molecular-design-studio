@@ -1,4 +1,4 @@
-import {acceptsTarget, taskProblem} from './canvasTools.js';
+import {acceptsTarget, taskProblem, canAddTool, connectionProblem, fitsCanvas, freePosition, uid} from './canvasTools.js';
 
 // Discovery groups are display hints. Only registered ports determine eligibility.
 export const activities = {
@@ -59,4 +59,65 @@ export function groupActivities(specs, companions) {
     return {id,label:activities[id],tools,source:fit?.choices[0].node.data.label};
   });
   return groups.filter(group=>group.tools.length).sort((a,b)=>Number(!!b.source)-Number(!!a.source));
+}
+
+// A free-standing addition may have one unambiguous role, or independent
+// target and compound roles. Leave multi-input results and templates explicit.
+export function suggestedInputs(context,spec) {
+  const inputs=spec.capabilities.inputs;
+  if (spec.screening_stage || spec.key==='cofold_input') return [];
+  const pair=inputs.some(port=>port.id==='target') && inputs.some(port=>port.id==='compounds');
+  const possible=pair ? inputs.filter(port=>['target','compounds'].includes(port.id)) :
+    inputs.length===1 && !inputs[0].multiple ? inputs : inputs.filter(port=>port.required&&!port.multiple);
+  return possible.map(input=>({input,choices:sourcesForInput(context,spec,input)}))
+    .filter(({choices})=>choices.length===1);
+}
+
+export const choiceKey=({node,port})=>node.id+'/'+port.id;
+
+export function selectedSource({choices},value) {
+  return value===undefined && choices.length===1 ? choices[0] :
+    choices.find(choice=>choiceKey(choice)===value);
+}
+
+export function chosenWires(inputs,values={}) {
+  return inputs.flatMap(item=>{
+    const choice=selectedSource(item,values[item.input.id]);
+    return choice ? [{source:choice.node.id,sourceHandle:choice.port.id,targetHandle:item.input.id}] : [];
+  });
+}
+
+// Build the complete edit first. A rejected edge must never leave a partial
+// branch on the canvas. fromStep refers to a preceding addition in this edit.
+export function planAddition(context, additions, focusIndex=additions.length-1, makeId=uid) {
+  const {catalog,matrix,emittedTypes,preset}=context;
+  const nodes=[...context.nodes],edges=[...context.edges],created=[];
+  const total=additions.reduce((sum,step)=>sum+step.wires.length,0);
+  if(!fitsCanvas(nodes,edges,additions.length,total))return {error:'A pipeline supports up to 100 steps and 250 connections.'};
+  for(const [index,step] of additions.entries()){
+    const {kind,position,wires}=step;
+    const spec=catalog[kind];
+    if(!canAddTool(spec,preset))return {error:'This tool is unavailable in the current preset.'};
+    if(spec.screening_stage && nodes.some(n=>n.data.kind===kind)){
+      return {error:spec.label+' is already on the canvas. Connect to its existing input.'};
+    }
+    const params=Object.fromEntries(spec.fields.map(field=>[field.name,field.default]));
+    if(kind==='cofold_input' && wires.some(w=>w.targetHandle==='compounds' && !w.target))params.task_type='protein_ligand';
+    const node={id:kind+'-'+makeId().slice(0,10),type:'studio',position:freePosition(position,nodes),
+      selected:index===focusIndex,data:{kind,label:spec.label,params}};
+    nodes.push(node);
+    for(const {source,fromStep,sourceHandle,target,targetHandle} of wires){
+      const wire={source:fromStep==null ? source || node.id : created[fromStep]?.id,
+        target:target||node.id,sourceHandle,targetHandle};
+      const error=connectionProblem(wire,nodes,edges,catalog,matrix,emittedTypes);
+      if(error)return {error};
+      const kindOf=id=>nodes.find(n=>n.id===id).data.kind;
+      if(matrix.screening_feedback?.join('/')===[kindOf(wire.source),sourceHandle,kindOf(wire.target),targetHandle].join('/')){
+        wire.loop_back=true;
+      }
+      edges.push({...wire,id:'edge-'+makeId()});
+    }
+    created.push(node);
+  }
+  return {created,edges,focus:created[focusIndex],wireCount:total};
 }

@@ -2,8 +2,8 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useStore, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, canAddTool, cardsOverlap, downwardWire, fitsCanvas, freePosition, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
-import {companionInputs} from './guidedSteps.js';
+import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {companionInputs, planAddition} from './guidedSteps.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
@@ -381,42 +381,29 @@ function Editor({args}){
     return()=>{document.removeEventListener('fullscreenchange',updateFullscreen);document.removeEventListener('webkitfullscreenchange',updateFullscreen);};
   },[rf,fitPadding]);
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),5500);return()=>clearTimeout(t);}},[notice]);
-  const addNode=useCallback((kind,position,connection=null)=>{
-    const spec=catalog[kind];
-    if(readOnly||!canAddTool(spec,args.tool_preset))return false;
-    if(!fitsCanvas(state.current.nodes,state.current.edges,1,connection?1:0)){
-      setNotice(limitNotice);
-      return false;
-    }
-    if(spec.screening_stage && state.current.nodes.some(node=>node.data.kind===kind)){
-      setNotice(spec.label+' is already on the canvas. Connect to its existing input.');
-      return false;
-    }
-    const suggested=args.screening_positions?.[kind];
-    const pos=position||(suggested&&{x:suggested.x,y:suggested.y})||rf.screenToFlowPosition({x:window.innerWidth*.49,y:330});
-    const open=freePosition(pos,state.current.nodes);
-    const n={id:`${kind}-${uid().slice(0,10)}`,type:'studio',position:open,selected:true,data:{kind,label:spec.label,params:Object.fromEntries(spec.fields.map(f=>[f.name,f.default]))}};
-    let wire;
-    if(connection){
-      wire={...connection,id:'edge-'+uid(),...(connection.target ? {source:n.id} : {target:n.id})};
-      const current=[...state.current.nodes,n];
-      const reason=connectionProblem(wire,current,state.current.edges,catalog,matrix,emittedTypes);
-      if(reason){setNotice(reason);return false;}
-      const kindOf=id=>current.find(node=>node.id===id).data.kind;
-      if(feedback(kindOf(wire.source),wire.sourceHandle,kindOf(wire.target),wire.targetHandle))wire.loop_back=true;
-    }
+  const draggedTool=useRef(null);
+  const addSteps=(additions,focusIndex)=>{
+    if(readOnly)return;
+    const plan=planAddition({...state.current,catalog,matrix,emittedTypes,preset:args.tool_preset},additions,focusIndex);
+    if(plan.error){setNotice(plan.error);return;}
     pushHistory();
     fitPending.current=false;
-    focusAdded.current=n.id;
-    setNodes(prev=>[...prev.map(n=>({...n,selected:false})),n]);
-    if(wire)setEdges(prev=>[...prev,wire]);
+    focusAdded.current=plan.focus.id;
+    setNodes(prev=>[...prev.map(n=>({...n,selected:false})),...plan.created]);
+    setEdges(plan.edges);
     setBranch(null);
     setPalette(false);
-    setSelection(n.id);
+    setSelection(plan.focus.id);
     setPanel('connections');
-    setNotice(wire ? spec.label+' added and connected.' : '');
-    return true;
-  },[args.screening_positions,args.tool_preset,pushHistory,rf,readOnly,matrix]);
+    setNotice(plan.wireCount ? plan.focus.data.label+' added · '+plan.wireCount+
+      (plan.wireCount===1?' connection':' connections') : '');
+  };
+  const addNode=(kind,position,wires=[])=>{
+    const suggested=args.screening_positions?.[kind];
+    const pos=position||(suggested&&{x:suggested.x,y:suggested.y})||
+      rf.screenToFlowPosition({x:window.innerWidth*.49,y:330});
+    addSteps([{kind,position:pos,wires}]);
+  };
   const normalizeConnection=connection=>{
     const current=originalConnection(connection,groupEndpoints.current);
     return {...current,sourceHandle:current.sourceHandle||'out',targetHandle:current.targetHandle||'in'};
@@ -919,20 +906,30 @@ function Editor({args}){
     <div className="workspace">
       {!readOnly && palette && !canvasOnly && <ToolPalette key={JSON.stringify([branchData?.nodeId,branchData?.port,branchData?.upstream,args.tool_preset?.id,args.tool_preset?.level,args.tool_preset?.nodes,Object.values(catalog).map(s=>s.category)])}
         preset={args.tool_preset}
-        catalog={catalog} startWithInput={startWithInput} branch={branchData} usedStages={usedStages}
+        onToolDrag={step=>{draggedTool.current=step;}}
+        context={{nodes,edges,catalog,matrix,emittedTypes}} catalog={catalog} startWithInput={startWithInput} branch={branchData} usedStages={usedStages}
         onConnect={wire=>{if(onConnect(wire)){showPanel('connections');locate(wire.target);}}}
         onBranchPort={port=>setBranch({...branch,port})}
         onClearBranch={()=>setBranch(null)} onClose={()=>showPanel(branch?'connections':'')}
         onDesignBinder={args.binder_picker ? id=>openCanvasDialog({type:'binder_picker',node_id:id}) : undefined}
-        onAdd={(kind,handle) => {
-          if(!branchData)return addNode(kind);
+        onAdd={(kind,handle,otherWires) => {
+          if(!branchData){
+            const parent=nodes.find(node=>node.id===otherWires[0]?.source);
+            return addNode(kind,parent && nextStepPosition(parent,nodes),otherWires);
+          }
           const {node,port,upstream}=branchData;
-          addNode(kind,nextStepPosition(node,nodes,upstream),upstream
-            ? {target:node.id,targetHandle:port,sourceHandle:handle}
-            : {source:node.id,sourceHandle:port,targetHandle:handle});
+          const wire=upstream ? {target:node.id,targetHandle:port,sourceHandle:handle}
+            : {source:node.id,sourceHandle:port,targetHandle:handle};
+          addNode(kind,nextStepPosition(node,nodes,upstream),[wire,...otherWires]);
         }}/>}
       <main className="flow-region" onPointerDownCapture={rememberSelection} onDragOver={readOnly?undefined:e=>{e.preventDefault();e.dataTransfer.dropEffect='move';}}
-        onDrop={readOnly?undefined:e=>{e.preventDefault();const kind=e.dataTransfer.getData('application/studio-node');if(catalog[kind])addNode(kind,rf.screenToFlowPosition({x:e.clientX,y:e.clientY}));}}>
+        onDrop={readOnly?undefined:e=>{
+          e.preventDefault();
+          const kind=e.dataTransfer.getData('application/studio-node');
+          const dragged=draggedTool.current;
+          if(dragged && dragged.kind===kind)addNode(kind,rf.screenToFlowPosition({x:e.clientX,y:e.clientY}),dragged.wires);
+          draggedTool.current=null;
+        }}>
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
           edges={projection.edges.map(edge => ({...edge, data: {boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
           nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={!readOnly}

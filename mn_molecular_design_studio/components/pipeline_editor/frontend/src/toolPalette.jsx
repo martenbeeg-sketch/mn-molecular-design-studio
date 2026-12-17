@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {activities, activityFor, groupActivities} from './guidedSteps.js';
+import {activities, activityFor, groupActivities, suggestedInputs, choiceKey, selectedSource, chosenWires} from './guidedSteps.js';
 import {libraryTools, searchMatches, toolRank} from './canvasTools.js';
 
 const artifactNames = {
@@ -42,14 +42,40 @@ const groupOrder = ['Input', 'Target inputs', 'Cofolding input', 'Library screen
   'Structure prediction', 'Molecular dynamics', 'Analysis', 'Collection', 'Results'];
 const groupRank = group => groupOrder.includes(group) ? groupOrder.indexOf(group) : groupOrder.length;
 
-function ToolCard({spec, inlets, upstream, onAdd}) {
+export function InputChoice({item,value,onChange,toolLabel}) {
+  const {input,choices}=item;
+  const chosen=selectedSource(item,value);
+  const label=input.label+' for '+toolLabel;
+  if(choices.length===1){
+    const first=choices[0];
+    return <label className="wire-choice" title={first.node.data.label}>
+      <input type="checkbox" aria-label={'Connect '+label} checked={!!chosen}
+        onChange={event=>onChange(event.target.checked ? choiceKey(first) : '')}/>
+      <span>{input.label} ← {first.node.data.label}</span>
+    </label>;
+  }
+  return <label className="wire-select">{input.label}
+    <select aria-label={label} value={chosen ? choiceKey(chosen) : ''} onChange={event=>onChange(event.target.value)}>
+      <option value="">Choose a source…</option>
+      {choices.map(choice=><option key={choiceKey(choice)} value={choiceKey(choice)}>
+        {choice.node.data.label} · {choice.port.label}{choices.filter(other=>other.node.data.label===choice.node.data.label).length>1 ?
+          ' · '+choice.node.id.slice(-6) : ''}
+      </option>)}
+    </select>
+  </label>;
+}
+
+function ToolCard({spec, inlets, upstream, onAdd, suggestions, values, onSelect, onToolDrag}) {
   const direction = upstream ? 'from' : 'to';
   const inputs = portsFor(spec, 'inputs');
   const outputs = portsFor(spec, 'outputs');
   const description = spec.palette?.description || spec.description;
   const preview = ports => ports.map(port => port.label).join(' · ');
   const add = () => onAdd(spec.key, inlets?.[0]?.id);
-  const drag = event => event.dataTransfer.setData('application/studio-node', spec.key);
+  const drag = event => {
+    event.dataTransfer.setData('application/studio-node', spec.key);
+    onToolDrag({kind:spec.key,wires:chosenWires(suggestions,values)});
+  };
   const content = <>
     <span className="palette-card-header"><strong>{spec.label}</strong>
       {(!inlets || inlets.length === 1) && <span className="palette-add" aria-hidden="true">+</span>}
@@ -66,16 +92,21 @@ function ToolCard({spec, inlets, upstream, onAdd}) {
   return <article className="palette-card" style={{'--tool-color':spec.color}}>
     {inlets?.length > 1 ? <div className="palette-card-content">{content}</div> :
       <button className="palette-card-content" aria-label={'Add ' + spec.label}
-        draggable={!inlets} onDragStart={drag} onClick={add}>{content}</button>}
+        draggable={!inlets} onDragStart={drag} onDragEnd={()=>onToolDrag(null)} onClick={add}>{content}</button>}
     {inlets?.length > 0 && <div className="palette-inlets">
       {inlets.length === 1 ? <small>Connects {direction} {inlets[0].label}</small> : inlets.map(inlet =>
         <button key={inlet.id} onClick={() => onAdd(spec.key, inlet.id)}>Connect {direction} {inlet.label}</button>)}
     </div>}
+    {suggestions.map(item=><InputChoice key={item.input.id} item={item} toolLabel={spec.label}
+      value={values?.[item.input.id]} onChange={value=>onSelect(item.input.id,value)}/>)}
   </article>;
 }
 
-export function ToolPalette({catalog, preset, startWithInput, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
+export function ToolPalette({context, onToolDrag, catalog, preset, startWithInput, branch, usedStages, onConnect, onBranchPort, onClearBranch, onAdd, onClose, onDesignBinder}) {
   const [activity,setActivity]=useState(null);
+  const [selections,setSelections]=useState({});
+  const suggestions=spec=>branch ? branch.companions?.[spec.key]||[] : suggestedInputs(context,spec);
+  const add=(kind,handle)=>onAdd(kind,handle,chosenWires(suggestions(catalog[kind]),selections[kind]));
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({});
   const [inputsOnly, setInputsOnly] = useState(startWithInput);
@@ -152,7 +183,7 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
           if(event.key==='Escape') query ? setQuery('') : activity ? setActivity(null) : onClose();
           if(event.key==='Enter' && shown.length===1 && !existing.length){
             const key=shown[0].key, ports=branch?.inlets[key];
-            if(!ports || ports.length===1)onAdd(key,ports?.[0]?.id);
+            if(!ports || ports.length===1)add(key,ports?.[0]?.id);
           }
         }}/>
       <div className="palette-filter-bar">
@@ -212,7 +243,9 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
           <span>{opened ? '▾' : '▸'} {group}</span><span>{grouped.get(group).length}</span>
         </button>
         {opened && grouped.get(group).map(spec =>
-          <ToolCard key={spec.key} spec={spec} inlets={branch?.inlets[spec.key]} upstream={branch?.upstream} onAdd={onAdd}/>)}
+          <ToolCard key={spec.key} spec={spec} onToolDrag={onToolDrag} inlets={branch?.inlets[spec.key]} upstream={branch?.upstream} onAdd={add}
+            suggestions={suggestions(spec)} values={selections[spec.key]} onSelect={(id,value)=>
+              setSelections(prev=>({...prev,[spec.key]:{...prev[spec.key],[id]:value}}))}/>)}
       </section>;
     })}
     </>}
