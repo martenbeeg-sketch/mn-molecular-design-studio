@@ -12,14 +12,12 @@ def test_one_import_menu_and_secondary_settings(database, monkeypatch):
     _library(database)
     app = _app(database, monkeypatch, inputs=True)
     assert not app.exception
-    assert {button.key for button in _menu(app, "Import").get("button")} == {
-        "datasets-import", "datasets-import-structure", "datasets-import-protein",
-        "datasets-import-compound", "datasets-import-sequence",
-    }
+    assert app.button(key="datasets-import").label == "Import"
     assert any(item.key == "datasets-reset-widths" for item in _menu(app, "Manage").get("button"))
     assert any(item.key == "datasets-project-references" for item in _menu(app, "Details").get("button"))
-    app.button(key="datasets-import-structure").click().run()
-    assert app.session_state["molecular-import-kind"] == "structure"
+    app.button(key="datasets-import").click().run()
+    assert app.segmented_control(key="molecular-import-source").options == [
+        "Upload files", "Paste data", "From identifier", "From Results"]
     app.button(key="molecular-import-cancel-0").click().run()
     assert not app.exception
     assert len(database.groups(USER)) == 1
@@ -32,10 +30,10 @@ def test_results_source_offers_a_direct_route_and_import(database, monkeypatch):
     app.button(key="datasets-browse-results").click().run()
     assert app.session_state["page"] == "Data Browser"
     assert app.session_state["data-browser-view"] == "Results"
-    app.button(key="datasets-import-sequence").click().run()
+    app.button(key="datasets-import").click().run()
     assert not app.exception
     assert app.segmented_control(key="datasets-view").value == "Imported data"
-    assert app.session_state["molecular-import-kind"] == "sequence"
+    assert app.segmented_control(key="molecular-import-source").value == "Upload files"
 
 
 def _table(app):

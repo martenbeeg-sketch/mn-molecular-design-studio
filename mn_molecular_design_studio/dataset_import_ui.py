@@ -1,0 +1,251 @@
+"""Source-first Datasets import. Only the last page may write to the library."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import NamedTuple
+import uuid
+
+import streamlit as st
+
+from mn_molecular_design_studio import database_ui as ui, molecule_imports as imports
+from mn_molecular_design_studio.database_actions_ui import ERRORS
+from mn_molecular_design_studio.navigation import discard_import
+
+STEPS = ("Choose source", "Inspect data", "Review issues", "Save")
+SOURCES = ("Upload files", "Paste data", "From identifier", "From Results")
+FORMATS = {"Paste sequences": "Sequences or FASTA", "SMILES": "SMILES", "Table": "Table with headers"}
+UPLOAD_TYPES = ("pdb", "ent", "cif", "mmcif", "gz", "zip", "sdf", "mol", "mol2",
+                "csv", "tsv", "xlsx", "xlsm", "xls", "txt", "fasta", "fa", "faa", "fna", "smi", "smiles")
+
+
+class SourceFile(NamedTuple):
+    name: str
+    content: bytes
+
+    def getvalue(self):
+        return self.content
+
+
+def _go(step):
+    st.session_state["molecular-import-step"] = step
+    st.rerun(scope="app")
+
+
+def _footer(step, *, back=True):
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if step and back and st.button("Back", key="molecular-import-back", icon=":material/arrow_back:"):
+            _go(step - 1)
+        if st.button("Cancel", key=f"molecular-import-cancel-{step}", type="tertiary"):
+            ui._reset_import()
+        st.space("stretch")
+        return st.container(horizontal=True, width="content")
+
+
+def _upload():
+    cached = st.session_state.get("molecular-import-files")
+    if cached:
+        st.text(" · ".join(f.name for f in cached[:4]) + (f" +{len(cached)-4} more" if len(cached) > 4 else ""))
+        if st.button("Replace files", key="molecular-import-replace"):
+            st.session_state.pop("molecular-import-files")
+            _go(0)
+        return cached
+    files = st.file_uploader("Choose a table, a sequence file, a compound file or several structures",
+                             type=UPLOAD_TYPES, accept_multiple_files=True, key="molecular-import-upload")
+    return [SourceFile(f.name, f.getvalue()) for f in files]
+
+
+def _files_method(files):
+    extensions = {Path(file.name).suffix.lower() for file in files}
+    if extensions <= {".pdb", ".ent", ".cif", ".mmcif", ".gz", ".zip", ".mol", ".mol2", ".sdf"}:
+        return "Structure files"
+    if len(files) > 1:
+        st.warning("Only structure files can be combined. Choose one spreadsheet, SMILES or sequence file at a time.")
+        return None
+    ext = extensions.pop()
+    if ext in {".fasta", ".fa", ".faa", ".fna"}:
+        return "FASTA"
+    if ext in {".smi", ".smiles"}:
+        return "SMILES"
+    if ext == ".txt":
+        return st.selectbox("Text format", ["FASTA", "SMILES", "Table"], index=None,
+                            key="molecular-import-text-format", persist_state="session")
+    return "Table"
+
+
+def _choose_source(kind):
+    source = st.segmented_control("Choose source", SOURCES, default=SOURCES[0], required=True,
+        label_visibility="collapsed", key="molecular-import-source", persist_state="session")
+    method, text, files = None, None, []
+    action = "Inspect data"
+    if source == "Upload files":
+        files = _upload()
+        if files:
+            method = _files_method(files)
+            if method == "Structure files" and kind == "protein":
+                method = "Protein files"
+    elif source == "Paste data":
+        method = st.selectbox("Format", [*FORMATS, "Draw molecule"],
+            index=1 if kind == "compound" else 0, format_func=lambda value: FORMATS.get(value, value),
+            key="molecular-import-format", persist_state="session")
+        if method != "Draw molecule":
+            text = st.text_area("Paste data", placeholder="Paste your data here", height=150,
+                                key="molecular-import-paste", persist_state="session")
+            if not text.strip():
+                method = None
+            elif method == "Table":
+                files = [SourceFile("pasted-table.csv", text.encode("utf-8"))]
+    elif source == "From identifier":
+        cols = st.columns([1, 2])
+        provider = cols[0].selectbox("Database", ["PDB", "UniProt"], key="molecular-import-identifier-source",
+                                     persist_state="session")
+        identifier = cols[1].text_input("Accession", placeholder="1CRN" if provider == "PDB" else "P04637",
+                                        key="molecular-import-identifier", persist_state="session").strip()
+        coordinate_format = "cif"
+        if provider == "PDB":
+            coordinate_format = st.radio("Coordinate format", ["pdb", "cif"], horizontal=True,
+                format_func={"pdb": "PDB", "cif": "mmCIF"}.get, key="molecular-import-pdb-format", persist_state="session")
+        action = "Fetch and inspect"
+        if identifier:
+            method = "FASTA" if provider == "UniProt" else "Protein files" if kind == "protein" else "Structure files"
+    else:
+        st.write("Select molecules in Results and use **Data actions → Save result selection**.")
+        if _footer(0).button("Browse results", key="molecular-import-results", type="primary"):
+            discard_import(st.session_state)
+            st.session_state.update({"page": "Data Browser", "data-browser-view": "Results"})
+            st.rerun(scope="app")
+        return
+    if _footer(0).button(action, key="molecular-import-inspect", type="primary", disabled=not method):
+        if source == "From identifier":
+            fetched = imports.fetch_identifier(identifier, provider, structure_format=coordinate_format)
+            files = [SourceFile(*fetched)]
+        if source == "Upload files":
+            st.session_state["molecular-import-files"] = files
+        st.session_state["molecular-import-source-data"] = {"method": method, "uploads": files, "text": text}
+        st.session_state.pop("molecular-import-reviewed-data", None)
+        st.session_state.pop("molecular-import-preview", None)
+        _go(1)
+
+
+def _count(items, one, many):
+    return f"{len(items):,} {one if len(items) == 1 else many}"
+
+
+def _sample(records, audit, issues):
+    if audit:
+        summary = audit["summary"]
+        st.caption(f"{summary['rows']:,} source rows · {summary['unique_structures']:,} unique compounds · "
+                   f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank")
+        rows = [{"Row": item["row_number"], "Name": item["name"], "SMILES": item["raw_smiles"],
+                 "Status": item["status"]} for item in audit["rows"][:5]]
+    else:
+        st.caption(_count(records, "valid entry", "valid entries") + " · " + _count(issues, "issue", "issues"))
+        rows = [{"Name": row["name"], "Sequence / SMILES": " : ".join(
+            c.get("sequence") or c.get("smiles") or c.get("ccd", "") for c in row["components"])}
+            for row in records[:5]]
+    if rows:
+        st.dataframe(rows, hide_index=True, width="stretch")
+
+
+def _inspect(user, instance, kind):
+    source = st.session_state["molecular-import-source-data"]
+    method = source["method"]
+    issues = []
+    records, audit, content = ui._import_content(**source, issues=issues, recover_preparation=user.get("role") == "admin")
+    records, selected, coordinates = ui._review_structure_chains(records, f"import-structure-{instance}-{method}")
+    if not coordinates and (records or audit):
+        _sample(records, audit, issues)
+    elif coordinates and records:
+        st.caption(_count(records, "entry", "entries") + " · " + _count(issues, "issue", "issues"))
+    if issues and not records:
+        st.warning("No valid entries yet. Go back to edit the input or replace the files.")
+        st.dataframe(issues, hide_index=True, width="stretch")
+    elif issues:
+        st.warning("Some entries could not be read. Review the issues before saving.")
+    footer = _footer(1, back=kind != "prepared")
+    if footer.button("Review issues", type="primary", key="molecular-import-review", disabled=not (records or audit)):
+        st.session_state["molecular-import-preview"] = (records, audit, content, issues, selected, method)
+        _go(2)
+
+
+def _review(database, user, instance):
+    records, audit, content, issues, selected, method = st.session_state["molecular-import-preview"]
+    ready = ui._review_issues(issues, records, instance)
+    if audit:
+        records, audit, _, confirmed = ui._review_compounds(
+            database, user, None, records, audit, content, method, instance, dataset_mode=True)
+        ready = ready and confirmed
+        if not records:
+            st.warning("There are no valid compounds. Correct the rows or save just the validation report.")
+    else:
+        if not issues:
+            st.success("All entries could be read.")
+        ui._preview_members(records, database, user, None, coordinate_preview=selected is not None)
+    if _footer(2).button("Choose destination", key="molecular-import-next", type="primary", disabled=not ready):
+        st.session_state["molecular-import-reviewed-data"] = (records, audit, content, selected)
+        st.session_state.pop("molecular-import-matches", None)
+        _go(3)
+
+
+def _save(database, user, projects, project, instance):
+    records, audit, content, selected = st.session_state["molecular-import-reviewed-data"]
+    destination = ui._import_destination(database, user, projects, dataset_mode=True, default_reference_project=project)
+    group = destination["group_id"]
+    if audit:
+        matched = ui._compound_matches(database, user, group, records, audit)
+        st.markdown(f"**{len(records)-len(matched):,} new** · {len(matched):,} already saved · "
+                    f"{audit['summary']['rows']:,} rows in the validation report")
+        if matched:
+            st.caption(f"{len(matched):,} unique structure(s) are already in this destination. "
+                       "Existing names and properties are kept. Missing properties can be filled.")
+            with st.expander("Already saved"):
+                st.dataframe([{"Name": row["name"], "SMILES": row["canonical_smiles"]}
+                              for row in audit["rows"] if row["matched_existing"]], hide_index=True, width="stretch")
+    else:
+        matched = ui._preview_members(records, database, user, group, coordinate_preview=selected is not None)
+    if not group:
+        st.caption("The dataset belongs to you. Project references help organize it without granting access.")
+    previous = st.session_state.get("molecular-import-matches")
+    st.session_state["molecular-import-matches"] = (group, matched)
+    ready = bool(destination["name"])
+    footer = _footer(3)
+    prepare = False
+    if selected is not None and any(c.get("sequence") for c in records[selected]["components"]):
+        prepare = footer.button("Import and prepare", key="molecular-import-prepare", disabled=not ready,
+                                help="Open preparation for the structure selected during inspection.")
+    label = "Save validation report" if not records else "Add to dataset" if group else "Create dataset"
+    save = footer.button(label, type="primary", disabled=not ready, key="molecular-import-commit")
+    if ready and (save or prepare):
+        if previous != (group, matched):
+            st.warning("The destination changed. Check the updated matches and confirm again.")
+            return
+        ui._save_import(database, user, destination, records, audit, content, instance, matched,
+                        dataset_mode=True, prepare_index=selected if prepare else None)
+
+
+def render_wizard(database, user, projects, project):
+    kind = st.session_state.get("molecular-import-kind", "")
+    instance = st.session_state.setdefault("molecular-import-instance", uuid.uuid4().hex)
+    step = st.session_state.get("molecular-import-step", 0)
+    if kind == "prepared" and not step:
+        st.session_state["molecular-import-source-data"] = {"method": "Prepared structure"}
+        step = st.session_state["molecular-import-step"] = 1
+    st.markdown("　 ›　 ".join(f"**{i+1} {title}**" if i == step else f":gray[{i+1} {title}]"
+                              for i, title in enumerate(STEPS)))
+    try:
+        if step == 0:
+            _choose_source(kind)
+        elif step == 1:
+            _inspect(user, instance, kind)
+        elif step == 2:
+            _review(database, user, instance)
+        else:
+            _save(database, user, projects, project, instance)
+    except (*ERRORS, EOFError) as exc:
+        st.error(str(exc))
+        if step:
+            _footer(step, back=kind != "prepared" or step > 1)
+        if "Library preparation" in str(exc) and st.button("Open Library preparation", key="molecular-import-large-library"):
+            from mn_molecular_design_studio.navigation import open_workflow_tool
+            discard_import(st.session_state)
+            open_workflow_tool(st.session_state, "library.prepare")
+            st.rerun(scope="app")

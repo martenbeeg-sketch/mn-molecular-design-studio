@@ -4,6 +4,7 @@ from io import BytesIO
 import pytest
 
 from mn_molecular_design_studio import molecule_imports as imports
+from dataset_wizard import destination, edit_source, paste
 from test_database_browser import USER, database
 from test_database_workspace import _app
 
@@ -57,25 +58,22 @@ def test_review_search_reuses_only_unchanged_source_and_requires_fresh_confirmat
 
     monkeypatch.setattr(imports, "analyze_smiles_text", counted)
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-compound").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Review").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("SMILES").run()
     source = "CCO first\nCCO second\nCO third"
-    app.text_area(key="molecular-import-smiles").set_value(source).run()
+    paste(app, source)
     search = next(item.key for item in app.text_input if item.label == "Find a source row")
     app.text_input(key=search).set_value("#2").run()
     table = next(item for item in app.dataframe if "Original SMILES" in item.value.columns)
     assert list(table.value.Name) == ["second"]
     assert "Duplicate of row 1" in table.value.Issue.iloc[0]
     next(item for item in app.checkbox if item.label.startswith("I reviewed")).set_value(True).run()
-    assert not app.button(key="molecular-import-commit").disabled
+    assert not app.button(key="molecular-import-next").disabled
     assert calls == [source]
     # Even edits which produce the same normalized source table require review.
     revised = "# new revision\n" + source
-    app.text_area(key="molecular-import-smiles").set_value(revised).run()
+    edit_source(app)
+    paste(app, revised, opening=False)
     assert not app.exception
-    assert app.button(key="molecular-import-commit").disabled
+    assert app.button(key="molecular-import-next").disabled
     assert calls == [source, revised]
     assert not database.groups(USER)
 
@@ -94,11 +92,9 @@ def test_append_preview_reuses_source_fingerprints_and_refreshes_dataset_matches
     with pytest.raises(PermissionError):
         database.group_identity_map(OTHER, group_id, fingerprints=[fingerprint])
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-compound").click().run()
-    app.selectbox(key="molecular-import-group").select(group_id).run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("SMILES").run()
-    app.text_area(key="molecular-import-smiles").set_value("OCC already-there\nCO new").run()
+    paste(app, "OCC already-there\nCO new")
+    next(item for item in app.checkbox if item.label.startswith("I reviewed")).check().run()
+    destination(app, group=group_id)
     assert not app.exception
     assert any("1 unique structure(s) are already" in item.value for item in app.caption)
     database.remove_from_group(USER, group_id, [matches[fingerprint]["id"]])

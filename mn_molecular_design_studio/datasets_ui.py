@@ -331,22 +331,6 @@ def selectable_page(records, context, *, key, compact, **columns):
     return selected, actions
 
 
-def _import_menu(read_only):
-    with st.popover("Import", icon=":material/upload:", type="primary", key="datasets-import-menu",
-                    disabled=read_only):
-        for kind, label, icon in (
-            ("structure", "Structure files", "upload_file"),
-            ("protein", "Protein or PDB ID", "biotech"),
-            ("compound", "Compounds", "science"),
-            ("sequence", "Sequences", "format_list_bulleted"),
-            ("", "Other formats", "more_horiz"),
-        ):
-            st.button(label, icon=f":material/{icon}:", type="tertiary", width="stretch",
-                      key="datasets-import" + ("-" + kind if kind else ""), disabled=read_only,
-                      on_click=request_dataset_import, args=(st.session_state, kind),
-                      kwargs={"project_id": st.session_state.get("datasets-project", "")})
-
-
 def _dataset_details(database, user, projects, group, project_names, *, read_only, scoped):
     from mn_molecular_design_studio.entity_properties_ui import render_folder_properties
 
@@ -400,7 +384,6 @@ def render_datasets(user, projects, *, database=None, submit=None):
         .st-key-datasets-header h1 { font-size: 2rem; padding: 0.4rem 0; }
         .st-key-datasets-panes h3 { font-size: 1.14rem; padding: .35rem 0; overflow-wrap: anywhere; }
         .st-key-datasets-panes [data-testid="stColumn"] > div { gap: .65rem; }
-        [data-testid="stPopoverBody"]:has(.st-key-datasets-import-structure) button { justify-content: flex-start; }
     </style>""")
     header = st.container(horizontal=True, vertical_alignment="center", key="datasets-header")
     render_notice()
@@ -447,7 +430,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
             else:
                 st.button("Browse results", key="datasets-browse-results", icon=":material/folder_open:",
                           on_click=_results_link)
-            _import_menu(read_only)
+            st.button("Import", icon=":material/upload:", type="primary", key="datasets-import", disabled=read_only,
+                      on_click=request_dataset_import, args=(st.session_state,),
+                      kwargs={"project_id": st.session_state.get("datasets-project", "")})
     if view_mode == "Data from results":
         from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
 

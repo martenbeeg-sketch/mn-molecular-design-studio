@@ -7,6 +7,7 @@ import pytest
 
 from mn_molecular_design_studio import dataset_imports, molecule_imports
 from mn_molecular_design_studio.preparation_history import extend_history, portable_bundle, sha256
+from dataset_wizard import destination, edit_source, identify, paste
 from test_database_browser import USER, database
 from test_database_workspace import _app
 from test_molecular_database_policy import _pdb_acd_with_generic_ligand
@@ -67,16 +68,15 @@ def test_file_archive_and_bundle_share_component_selection():
 def test_identifier_requires_explicit_model_before_import(database, monkeypatch):
     monkeypatch.setattr(molecule_imports, "fetch_identifier", lambda *a, **k: ("two.pdb", _ensemble()))
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-protein").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Review").run()
-    app.button(key="molecular-import-next").click().run()
-    app.text_input(key="molecular-import-identifier").set_value("1CRN").run()
-    app.button(key="molecular-import-fetch").click().run()
-    assert app.button(key="molecular-import-commit").disabled
-    assert app.checkbox(key="molecular-import-pdb-ligands").value
+    identify(app, "1CRN")
+    assert not any(button.key == "molecular-import-commit" for button in app.button)
+    assert app.button(key="molecular-import-review").disabled
+    assert any("Choose a model" in issue for frame in app.dataframe if "Issue" in frame.value for issue in frame.value.Issue)
+    assert app.checkbox(key="molecular-import-include-ligands-Structure files").value
     next(field for field in app.selectbox if field.label == "Model for two.pdb").select(2).run()
     assert not app.exception and not app.error
-    app.checkbox(key="molecular-import-pdb-ligands").uncheck().run()
+    app.checkbox(key="molecular-import-include-ligands-Structure files").uncheck().run()
+    destination(app, "Review", inspect=True)
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
     record, = database.list_molecules(USER)["items"]
@@ -123,20 +123,19 @@ def test_original_csv_locations_with_quoted_newlines():
 
 def test_partial_sequence_import_is_opt_in_and_resets_after_edit(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-sequence").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Partial").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("Paste sequences").run()
     source = ">good\nAA\n\n>problem\n?\n"
-    app.text_area(key="molecular-import-sequences").set_value(source).run()
-    assert app.button(key="molecular-import-commit").disabled
+    paste(app, source, "Paste sequences")
+    assert app.button(key="molecular-import-next").disabled
     assert any("Line 4 · problem" in str(table.value) for table in app.dataframe)
     next(field for field in app.checkbox if field.label.startswith("Skip the listed")).check().run()
-    assert not app.button(key="molecular-import-commit").disabled
-    app.text_area(key="molecular-import-sequences").set_value(source.replace("AA", "CC")).run()
-    assert app.button(key="molecular-import-commit").disabled
+    assert not app.button(key="molecular-import-next").disabled
+    edit_source(app)
+    assert app.text_area(key="molecular-import-paste").value == source
+    paste(app, source.replace("AA", "CC"), "Paste sequences", opening=False)
+    assert app.button(key="molecular-import-next").disabled
     assert not database.groups(USER)
     next(field for field in app.checkbox if field.label.startswith("Skip the listed")).check().run()
+    destination(app, "Partial")
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
     row, = database.list_molecules(USER)["items"]
@@ -174,19 +173,18 @@ def test_append_and_cancel_show_duplicates_and_clear_staged_content(database, mo
     saved = database.import_records(USER, molecule_imports.parse_sequences(">Original\nAA"), name="Stock",
                                     origin=datasets.input_origin(USER))
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-sequence").click().run()
-    app.selectbox(key="molecular-import-group").select(saved["group_id"]).run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("Paste sequences").run()
-    app.text_area(key="molecular-import-sequences").set_value(">Old\nAA\n>New\nCC\n>Repeat\nCC").run()
+    paste(app, ">Old\nAA\n>New\nCC\n>Repeat\nCC", "Paste sequences")
+    destination(app, group=saved["group_id"])
     preview = next(frame.value for frame in app.dataframe if "Status" in frame.value)
     assert list(preview.Status) == ["Already saved · Original", "New", "Same molecule as entry 2"]
-    app.button(key="molecular-import-cancel-1").click().run()
+    app.button(key="molecular-import-cancel-3").click().run()
     assert not app.exception
     assert "molecular-import-destination" not in app.session_state
-    assert "molecular-import-sequences" not in app.session_state
+    assert "molecular-import-paste" not in app.session_state
+    assert "molecular-import-reviewed-data" not in app.session_state
     assert database.groups(USER)[0]["molecule_count"] == 1
-    app.button(key="datasets-import-sequence").click().run()
+    paste(app, ">New\nCC", "Paste sequences")
+    destination(app)
     assert app.selectbox(key="molecular-import-group").value == ""
 
 
@@ -200,3 +198,28 @@ def test_zip_and_file_are_two_sources_of_one_version(database):
     item, = datasets.DatasetView(database, saved["group_id"]).list_molecules(USER)["items"]
     assert len(item["structures"]) == 1
     assert {s["source_name"] for s in item["sources"]} == {"archive.zip", "input.pdb"}
+
+
+def test_wizard_retries_a_failed_save_without_reentering_data(database, monkeypatch):
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+
+    app = _app(database, monkeypatch, inputs=True)
+    paste(app, ">One\nACDE\n>Two\nEFGH", "Paste sequences")
+    assert not database.groups(USER)
+    destination(app, "Draft")
+    request_id = app.session_state["molecular-import-instance"]
+    with monkeypatch.context() as patch:
+        def fail(*args, **kwargs):
+            raise OSError("Temporary storage failure")
+
+        patch.setattr(MolecularDatabase, "import_records", fail)
+        app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and any("Temporary storage failure" in e.value for e in app.error)
+    assert app.session_state["molecular-import-instance"] == request_id
+    assert app.text_input(key="molecular-import-group-name").value == "Draft"
+    assert not database.groups(USER)
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+    assert database.groups(USER)[0]["molecule_count"] == 2
+    assert "molecular-import-preview" not in app.session_state
+    assert "molecular-import-source-data" not in app.session_state

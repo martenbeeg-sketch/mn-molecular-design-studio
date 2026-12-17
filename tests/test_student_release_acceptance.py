@@ -225,13 +225,10 @@ def test_student_can_import_coordinates_return_to_setup_and_open_results(api_dat
     app.button(key=picker + "-import").click().run()
     assert not app.exception
     assert app.session_state["page"] == "Datasets"
+    from dataset_wizard import destination, identify
+    identify(app, "1LYZ", opening=False)
+    destination(app, "Student input", inspect=True)
     assert app.selectbox(key="molecular-import-project").value == project_id
-
-    app.text_input(key="molecular-import-group-name").set_value("Student input").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("PDB coordinates").run()
-    app.text_input(key="molecular-import-identifier").set_value("1LYZ").run()
-    app.button(key="molecular-import-fetch").click().run()
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception
     group = datasets.catalog(MolecularDatabase(), api_data["student"])[0]
