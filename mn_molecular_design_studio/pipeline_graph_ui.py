@@ -910,8 +910,26 @@ def _save_draft(prefix, project_id, graph, submit_api, *, version=False, from_ca
     return saved
 
 
+def _sync_draft_link(prefix, project_id, graph_id):
+    """Keep refresh on the active saved draft without reopening it on every rerun."""
+    if not project_id:
+        return
+    if graph_id is None:
+        if st.query_params.get("pipeline_project") == project_id:
+            for field in ("pipeline", "pipeline_project"):
+                st.query_params.pop(field, None)
+            st.session_state.pop("pipeline-link-entry", None)
+            st.session_state.pop(prefix + "-linked-pipeline", None)
+        return
+    if (st.query_params.get("pipeline"), st.query_params.get("pipeline_project")) != (graph_id, project_id):
+        st.session_state[prefix + "-linked-pipeline"] = graph_id
+        st.session_state["pipeline-link-entry"] = (graph_id, project_id)
+        st.query_params.update({"pipeline": graph_id, "pipeline_project": project_id})
+
+
 def _activate_graph(prefix, graph, revision=None):
     """Widget callback: replace the draft before its widgets are instantiated."""
+    st.session_state.pop(prefix + "-save-ack", None)
     st.session_state.pop(prefix + "-form-history", None)
     st.session_state.pop(prefix + "-schema-history", None)
     st.session_state.pop(prefix + "-schema-response", None)
@@ -2225,6 +2243,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     view_key = prefix + "-view"
     view = st.session_state.get(view_key, "editor" if current_graph else "library")
     if view == "library" or current_graph is None:
+        _sync_draft_link(prefix, project_id, None)
         _render_pipeline_library(prefix, owner_id, project_id, definitions, archived, trashed,
                                  submit_api, search_jobs, search_cluster_runs, can_edit_templates=can_edit_templates, database_user=database_user, preset=preset)
         return
@@ -2251,6 +2270,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix + "-library-next-section"] = "Trash" if in_trash else "Saved pipelines"
             st.rerun()
         return
+    revision = _draft_revision(prefix, graph)
+    _sync_draft_link(prefix, project_id, graph["id"] if revision else None)
     if view == "run-setup":
         _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id)
         _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
@@ -2349,7 +2370,10 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          schema_response=st.session_state.get(schema_key),
                          connections=editor_connections(), round_outline=round_outline,
                          reset_token=reset_token, input_contexts={},
-                         draft_saved=bool(_draft_revision(prefix, graph)),
+                         draft_saved=bool(revision), save_ack=st.session_state.get(prefix + "-save-ack"),
+                         draft_revision=str(revision or ""),
+                         recovery_scope=hashlib.sha256(json.dumps([owner_id, project_id, graph["id"]]).encode()).hexdigest()
+                         if owner_id and project_id and revision else None,
                          autosave=bool(project_id),
                          save_warning=bool(failure or st.session_state.get(prefix + "-draft-conflict")),
                          shared_template=bool(opened_template), template_read_only=template_read_only,
@@ -2408,6 +2432,11 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                         # The draft is retained by _save_draft so it can still be reviewed.
                         autosave_failed = True
                 st.session_state[state_key] = graph = updated
+                sync_id = value.get("sync_id")
+                acknowledged = (isinstance(sync_id, str) and len(sync_id) == 32 and project_id
+                                and not autosave_failed and action_type not in {"save_as", "save_template"})
+                if acknowledged:
+                    st.session_state[prefix + "-save-ack"] = sync_id
                 if new_action:
                     st.session_state[prefix+"-handled-action"] = action["id"]
                     if action_type == "edit_node" and not template_read_only:
@@ -2485,7 +2514,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                 if failure and not st.session_state.get(prefix + "-save-error"):
                     st.session_state[prefix + "-save-notice"] = f"Saved {graph['name']}."
                     st.rerun()
-                if changed and not action_type:
+                if acknowledged and action_type == "save":
+                    st.session_state[prefix + "-save-notice"] = f"Saved {graph['name']}."
+                if acknowledged or (changed and not action_type):
                     st.rerun()
             except StudioAPIConflictError:
                 st.rerun()

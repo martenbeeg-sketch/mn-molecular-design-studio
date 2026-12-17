@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Panel, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
 import {acceptsTarget, connectionProblem, arrangeNodes, canAddTool, downwardWire, fitsCanvas, freePosition, missingInputs, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
 import {ConnectionPanel} from './connectionPanel.jsx';
@@ -146,6 +147,18 @@ function SchemaDialog({json, close, apply, pending, error, clearError}) {
   </dialog>;
 }
 
+function RecoveryDialog({draft, choose}) {
+  const dialog=useRef(null);
+  useEffect(()=>{dialog.current.showModal();},[]);
+  return <dialog ref={dialog} className="recovery-dialog" aria-labelledby="recover-title" onCancel={e=>e.preventDefault()}>
+    <h2 id="recover-title">Recover unsaved canvas edits?</h2>
+    <p>This tab has a newer edit to {draft.name} ({draft.nodes.length} steps, {draft.edges.length} connections).</p>
+    <p>Restore the name, layout, steps and wires. Step settings come from the saved draft.</p>
+    <button onClick={()=>choose(true)}>Recover edits</button>
+    <button onClick={()=>choose(false)}>Keep saved draft</button>
+  </dialog>;
+}
+
 function PipelineSettingsNode({settings, onOpen}) {
   const destination = 'Automatic placement';
   const batching = settings.mode === 'sharded' ?
@@ -191,15 +204,39 @@ function Editor({args}){
   const arrangePending = useRef(!args.restore_viewport && initial.edges.length > 0);
   const snapshot=useCallback(()=>authored(state.current.nodes,state.current.edges,{...base.current,name:pipelineNameRef.current,layout_groups:pruneGroups(state.current.groups,state.current.nodes)},viewport.current),[]);
   const restoring=useRef(false);
+  const recoveryKey=args.recovery_scope && 'studio.canvas.v1.'+args.recovery_scope;
+  const [recovery,setRecovery]=useState(()=>readRecovery(recoveryKey,initial,args.draft_revision,catalog));
+  const pendingSave=useRef(null);
+  const [saveState,setSaveState]=useState('');
+  useEffect(()=>{
+    if(!pendingSave.current || pendingSave.current!==args.save_ack)return;
+    pendingSave.current=null;
+    if(changeKey(snapshot())===lastSent.current){
+      writeRecovery(recoveryKey,null);
+      setSaveState('');
+    }
+  },[args.save_ack,recoveryKey,snapshot]);
+  useEffect(()=>{
+    if(saveState!=='Saving…')return;
+    const timer=setTimeout(()=>setSaveState('Save unconfirmed'),10000);
+    return()=>clearTimeout(timer);
+  },[saveState]);
   const emit=useCallback((action=null)=>{
     const actionType=typeof action==='string'?action:action?.type;
     if(['save','save_as','save_template','use_template','template_route'].includes(actionType))viewport.current=rf.getViewport();
     const graph=snapshot();
-    lastSent.current=changeKey(graph);
+    const next=changeKey(graph);
+    const needsAck=args.autosave && (actionType==='save' || pendingSave.current || next!==lastSent.current || restoring.current);
+    const sync_id=needsAck ? uid() : undefined;
+    if(needsAck && !['save_as','save_template'].includes(actionType)){
+      pendingSave.current=sync_id;
+      setSaveState('Saving…');
+    }
+    lastSent.current=next;
     const restore_settings=restoring.current;
     restoring.current=false;
-    post('streamlit:setComponentValue',{value:{graph,restore_settings,...(action?{action:{...(typeof action==='string'?{type:action}:action),id:uid()}}:{})}});
-  },[rf,snapshot]);
+    post('streamlit:setComponentValue',{value:{graph,restore_settings,sync_id,...(action?{action:{...(typeof action==='string'?{type:action}:action),id:uid()}}:{})}});
+  },[rf,snapshot,args.autosave]);
   const editingName=useRef(false);
   const pushHistory=useCallback((snap=null)=>{
     const h=history.current;
@@ -263,16 +300,35 @@ function Editor({args}){
     setNodes(prev=>prev.map(n=>args.input_contexts[n.id]?{...n,data:{...n.data,params:{...n.data.params,...args.input_contexts[n.id]}}}:n));
   },[JSON.stringify(args.input_contexts)]);
   useEffect(()=>{
-    if(readOnly||decisions||schemaOpen)return;
+    if(readOnly||decisions||schemaOpen||recovery)return;
     // Pan, zoom and selecting a node are local interactions. Include the
     // latest viewport with the next actual edit or explicit save.
     if(lastSent.current===null) lastSent.current=changeKey(authored(initial.nodes,initial.edges,
       {...initial,layout_groups:initial.layout_groups||[]},viewport.current));
+    const graph=snapshot();
+    if(!restoring.current && changeKey(graph)===lastSent.current){
+      if(!pendingSave.current && !args.save_warning){
+        setSaveState('');
+        writeRecovery(recoveryKey,null);
+      }
+      return;
+    }
+    if(args.autosave){
+      setSaveState('Unsaved changes');
+      if(recoveryKey)writeRecovery(recoveryKey,canvasRecord(graph,initial,args.draft_revision));
+    }
     const timer=setTimeout(()=>{
       if(restoring.current||changeKey(snapshot())!==lastSent.current)emit();
     },500);
     return()=>clearTimeout(timer);
-  },[nodes,edges,groups,pipelineName,readOnly,snapshot,emit,decisions,schemaOpen]);
+  },[nodes,edges,groups,pipelineName,readOnly,snapshot,emit,decisions,schemaOpen,recovery,recoveryKey,args.draft_revision]);
+  const chooseRecovery=accept=>{
+    if(accept){
+      pushHistory();
+      restore(recovery,false);
+    }else writeRecovery(recoveryKey,null);
+    setRecovery(null);
+  };
   useEffect(()=>{
     if (!initialized || !fitPending.current) return;
     if (arrangePending.current) {
@@ -470,7 +526,7 @@ function Editor({args}){
     emit(action);
   },[emit]);
   useEffect(()=>{
-    if(decisions || schemaOpen)return;
+    if(decisions || schemaOpen || recovery)return;
     const handler=e=>{
       const mod=e.ctrlKey||e.metaKey;
       if(mod&&e.key.toLowerCase()==='s'&&!readOnly){
@@ -498,7 +554,7 @@ function Editor({args}){
       if(mod&&e.key.toLowerCase()==='c'&&!window.getSelection()?.toString())clipboard.current=copySelection();
       if(mod&&e.key.toLowerCase()==='v'&&clipboard.current?.nodes.length){e.preventDefault();paste(clipboard.current);}
     };window.addEventListener('keydown',handler);return()=>window.removeEventListener('keydown',handler);
-  },[decisions,schemaOpen,undo,redo,copySelection,paste,rf,fitPadding,readOnly,openCanvasDialog,args.shared_template,nodes.length]);
+  },[decisions,schemaOpen,recovery,undo,redo,copySelection,paste,rf,fitPadding,readOnly,openCanvasDialog,args.shared_template,nodes.length]);
   const layout=()=>{
     pushHistory();
     fitPending.current = true;
@@ -654,6 +710,8 @@ function Editor({args}){
     if(canvasOnly)setFocus(false);
     setPanel('connections');
   };
+  const saveLabel=args.shared_template?'Shared template':args.save_warning?'Unsaved changes':
+    !args.autosave?'Unsaved pipeline':saveState || (args.draft_saved?'Saved':'Not saved yet');
   const decisionKinds=visibleDecisions(args.tool_preset);
   const showDecisions=args.routing && (args.routing.flow.nodes.length > 0 || decisionKinds.includes('report'));
   if(decisions && args.routing)return <ReactFlowProvider>
@@ -673,7 +731,9 @@ function Editor({args}){
               setPipelineName(event.target.value);
             }}
             onBlur={()=>{editingName.current=false;setPipelineName(name=>name.trim()||'Untitled pipeline');}} title={args.shared_template?'Template name':'Pipeline name'}/>
-          <span className={'draft-chip'+(args.save_warning?' save-warning':'')}>{args.shared_template?'Shared template':args.save_warning?'Unsaved changes':args.autosave?'Autosave on':'Unsaved pipeline'}</span>
+          <span role="status" className={'draft-chip'+(args.save_warning||saveState==='Save unconfirmed'?' save-warning':'')}>
+            {saveLabel}
+          </span>
         </div>
         <div className="toolbar-actions primary-actions">
           <button type="button" aria-haspopup="dialog" onClick={()=>{setSchemaError('');setSchemaOpen(true);}}>View schema</button>
@@ -814,6 +874,7 @@ function Editor({args}){
       </aside>}
       {!canvasOnly&&helpOpen&&!readOnly&&<aside className="node-inspector"><div className="panel-heading"><span>Build without losing work</span><button onClick={()=>setHelpOpen(false)} title="Close help">×</button></div><div className="inspector-welcome"><div className="welcome-icon">⌘</div><h2>Connect your experiment</h2><p>Move the blocks freely. Drag between sockets to pass structures and sequences to the next step.</p><p>Click a step to open its settings. Open Connections to inspect its inputs and outputs.</p>{!args.shared_template&&<div className="non-destructive-note">Versions stores snapshots of this saved pipeline. Runs opens the execution history.</div>}<dl><dt>Pan</dt><dd>Drag the background</dd><dt>Zoom</dt><dd>Scroll</dd><dt>Select several</dt><dd>Shift + drag</dd><dt>Save</dt><dd>Ctrl + S</dd><dt>Canvas undo / redo</dt><dd>Ctrl + Z / Ctrl + Shift + Z</dd><dt>Duplicate</dt><dd>Ctrl + D</dd><dt>Find a step</dt><dd>Ctrl + F</dd><dt>Fit canvas</dt><dd>F</dd><dt>Remove wire</dt><dd>Double-click it</dd></dl></div></aside>}
     </div><footer className="canvas-footer"><span>{nodes.length} steps · {edges.length} connections</span><span>{args.shared_template?'Use template creates a separate pipeline.':'Run checks inputs before queueing the pipeline.'}</span><button onClick={()=>downloadGraph(JSON.stringify(snapshot(),null,2))}>Export graph ↗</button></footer>
+    {recovery && <RecoveryDialog draft={recovery} choose={chooseRecovery}/>}
     {schemaOpen && <SchemaDialog json={JSON.stringify(snapshot(),null,2)} close={()=>setSchemaOpen(false)}
       apply={readOnly ? undefined : applySchema} pending={Boolean(schemaRequest)} error={schemaError} clearError={()=>setSchemaError('')}/>}
   </div>;

@@ -19,27 +19,28 @@ from mn_molecular_design_studio.pipeline_graph_ui import render_pipeline_builder
 
 def submit(endpoint, payload):
     assert endpoint == '/api/v1/pipelines/save'
-    st.session_state.setdefault("attempts", []).append(payload["expected_revision"])
+    st.session_state.setdefault("attempts", []).append(payload.get("expected_revision"))
     if not st.session_state.get("online"):
         raise StudioAPIError("Disconnected")
-    return save_definition(payload["graph"], "user", "project", expected_revision=payload["expected_revision"])
+    return save_definition(payload["graph"], "user", "project", expected_revision=payload.get("expected_revision"))
 
 render_pipeline_builder(owner_id="user", project_selector=lambda _: "project",
                         submit_api=submit, search_jobs=lambda **_: {"items": []})
 """).run()
     app.button(key=prefix + "-open-" + saved["graph"]["id"]).click().run()
     edited = dict(saved["graph"], name="Updated locally")
-    app.session_state["event"] = {"graph": edited}
+    app.session_state["event"] = {"graph": edited, "sync_id": "a" * 32}
     app.run()
     assert not app.exception
     assert "Disconnected" in app.error[0].value
+    assert prefix + "-save-ack" not in app.session_state
     assert app.get("download_button")[0].label == "Download unsaved pipeline"
     assert app.session_state[prefix + "-graph"]["name"] == edited["name"]
     assert graph.list_definitions("user", "project")[0]["revision"] == saved["revision"]
     app.session_state["online"] = True
     app.run()
     assert app.session_state["attempts"] == [saved["revision"]]
-    app.session_state["event"] = {"graph": edited, "action": {"type": "save", "id": "retry"}}
+    app.session_state["event"] = {"graph": edited, "sync_id": "b" * 32, "action": {"type": "save", "id": "retry"}}
     app.run()
     assert not app.exception and not app.error
     assert any("Updated locally" in item.value for item in app.success)
@@ -47,6 +48,14 @@ render_pipeline_builder(owner_id="user", project_selector=lambda _: "project",
     latest = graph.list_definitions("user", "project")[0]
     assert latest["graph"]["name"] == edited["name"]
     assert app.session_state[prefix + "-draft-base"] == (edited["id"], latest["revision"])
+    assert app.session_state[prefix + "-save-ack"] == "b" * 32
+    assert app.query_params["pipeline"] == edited["id"]
+    app.session_state["event"] = {"graph": edited, "action": {"type": "save_as", "id": "copy"}}
+    app.run()
+    app.button(key=prefix + "-save-as-submit").click().run()
+    assert not app.exception
+    new_id = app.session_state[prefix + "-graph"]["id"]
+    assert new_id != edited["id"] and app.query_params["pipeline"] == new_id
 
 
 def test_draft_search_includes_identifiers_and_renamed_steps():

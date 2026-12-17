@@ -348,3 +348,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .flow-card .step-readiness:is([data-status="Needs attention"],[data-status="Invalid"]) { color:light-dark(#a33a0b,#ffb184); }
 
 .canvas-notice button { margin-left:12px; color:inherit; border:0; background:transparent; font:inherit; font-weight:700; text-decoration:underline; cursor:pointer; }
+
+.editor-heading .toolbar-title .draft-chip { display:inline-flex; flex-shrink:0; font-size:11px; }
+.recovery-dialog { color:var(--studio-ink); background:var(--studio-surface); border:1px solid var(--studio-border); border-radius:12px; max-width:min(420px,85vw); padding:22px; }
+.recovery-dialog::backdrop { background:#19291e59; }
+.recovery-dialog h2 { font-size:18px; margin:0; }
+.recovery-dialog p { line-height:1.55; font-size:13px; overflow-wrap:anywhere; }
+.recovery-dialog button { cursor:pointer; padding:8px 12px; margin:6px 6px 0 0; border-radius:7px; color:inherit; border:1px solid var(--studio-border); background:var(--studio-field); }
+.recovery-dialog button:first-of-type { background:var(--studio-accent); color:var(--studio-accent-ink); }
+@media (max-width:560px) { .editor-heading .toolbar-title { flex-wrap:wrap; } }
