@@ -77,11 +77,11 @@ export function freePosition(position, nodes) {
   return {x, y};
 }
 
-export function nextStepPosition(source, nodes) {
+export function nextStepPosition(source, nodes, upstream = false) {
   const {width, height} = nodeSize(source);
   const newWidth = nodeSize({}).width;
   const origin = source.position.x + (width - newWidth) / 2;
-  const y = source.position.y + height + 64;
+  const y = source.position.y + (upstream ? -nodeSize({}).height - 64 : height + 64);
   for (let lane = 0; lane <= nodes.length; lane++) {
     const offset = Math.ceil(lane / 2) * (lane % 2 ? 1 : -1);
     const x = origin + offset * (newWidth + 64);
@@ -206,6 +206,27 @@ export function matchesStep(node, query, catalog, pending) {
 // Scope only discovery. Existing steps keep their ports, settings and connections.
 export function canAddTool(spec, preset) {
   return Boolean(spec && !spec.hidden && (!preset || preset.nodes.includes(spec.key)));
+}
+
+export function compatibleSources(catalog, wires, targetKind, input) {
+  const sources = {};
+  for (const spec of Object.values(catalog)) {
+    if (spec.hidden) continue;
+    const matches = (spec.capabilities?.outputs || []).filter(output =>
+      wires[spec.key]?.[output.id]?.[targetKind]?.[input.id] &&
+      output.artifact_types.some(type => input.artifact_types.includes(type)));
+    if (matches.length) sources[spec.key] = matches;
+  }
+  return sources;
+}
+
+export function toolRank(spec, query) {
+  const term = query.trim().toLowerCase();
+  const names = [spec.label, spec.key].map(value => value.toLowerCase());
+  if (names.includes(term)) return 0;
+  if (names.some(name => name.startsWith(term))) return 1;
+  if (names.some(name => name.includes(term))) return 2;
+  return 3;
 }
 
 export function libraryTools(catalog, preset, branch) {

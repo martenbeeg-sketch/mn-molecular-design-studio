@@ -189,3 +189,26 @@ test('step search includes port labels and authoritative issues replace pending 
   assert.equal(matchesStep(node,'file',{},pending), true);
   assert.equal(matchesStep(node,'ligand',{test:{capabilities:{inputs:[{label:'Ligand file'}]}}},pending), true);
 });
+
+test('adding a source uses registered outputs and places it above the receiving step', async () => {
+  const {compatibleSources} = await import('../src/canvasTools.js');
+  const output = {id:'records',artifact_types:['table']};
+  const source = {key:'source',capabilities:{outputs:[output,{id:'chart',artifact_types:['chart']}]}};
+  const catalog = {source, other:{...source,key:'other'}, hidden:{...source,key:'hidden',hidden:true}};
+  const ports = {records:{sink:{data:true}},chart:{sink:{data:true}}};
+  const wires = {source:ports, hidden:ports};
+  const matches = compatibleSources(catalog,wires,'sink',{id:'data',artifact_types:['table']});
+  assert.deepEqual(matches,{source:[output]});
+  const sink = step('sink',500);
+  const position = nextStepPosition(sink,[sink,step('block',210)],true);
+  assert.ok(position.y < 500);
+  assert.notEqual(position.x,sink.position.x);
+});
+
+test('direct tool name matches rank above substring and description matches', async () => {
+  const {toolRank} = await import('../src/canvasTools.js');
+  const rank = label => toolRank({key:'example',label},' Results ');
+  assert.ok(rank('Results') < rank('Results viewer'));
+  assert.ok(rank('Results viewer') < rank('Collect results'));
+  assert.ok(rank('Collect results') < rank('Analysis'));
+});

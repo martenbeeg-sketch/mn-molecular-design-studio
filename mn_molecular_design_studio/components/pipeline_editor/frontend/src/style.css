@@ -283,14 +283,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 
 .palette-modes { display:flex; gap:4px; margin:4px 0 8px; }
 .palette-modes button { flex:auto; font-size:12px; padding:6px; }
-.palette-modes button[aria-pressed=true], .palette-filter-bar button[aria-pressed=true],
-.placed-steps button[aria-pressed=true] { background:var(--studio-hover); border-color:var(--studio-accent); }
+.palette-modes button[aria-pressed=true], .palette-filter-bar button[aria-pressed=true] { background:var(--studio-hover); border-color:var(--studio-accent); }
 .tool-palette.is-compact .palette-card-description,
 .tool-palette.is-compact .palette-card-ports { display:none; }
 .tool-palette.is-compact .palette-card { margin-bottom:3px; }
-.placed-steps { display:grid; gap:5px; margin-top:6px; }
-.placed-steps button { display:grid; gap:4px; border-left:3px solid var(--tool-color); text-align:left; overflow-wrap:anywhere; }
-.placed-steps small { color:var(--studio-muted); }
 .palette-filter-bar { flex-wrap:wrap; }
 
 .outcome-node {
@@ -445,3 +441,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .connection-panel .port-summary dd { margin:6px 0 15px; }
 .connection-panel .port-summary dt { font-size:13px; font-weight:650; }
 .studio-node.flow-card { min-height:104px; }
+
+.canvas-empty button + button { margin-left:8px; }
+.canvas-empty button:first-of-type { background:var(--studio-accent); color:var(--studio-accent-ink); }
+.palette-branch { background:var(--studio-hover); color:var(--studio-ink); }
+.palette-branch-heading { flex-wrap:wrap; overflow-wrap:anywhere; }
+.tool-palette.is-compact .palette-linked-tiles { display:none; }
+.tool-palette .palette-card-header, .tool-palette .palette-group { font-size:13px; }
+.tool-palette .palette-card-content { padding:10px; }
+.tool-palette .palette-empty button { margin-top:6px; }

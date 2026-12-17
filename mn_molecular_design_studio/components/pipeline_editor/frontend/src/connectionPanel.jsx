@@ -87,8 +87,11 @@ export function ConnectionPanel({node, nodes, edges, pending, generalIssues, edi
         {input && !links.length && node.data.enabled !== false && !node.data.retained_run_dir && <small className={port.required ? 'missing-input' : ''}>
           {port.required ? 'Required connection missing' : 'Connect or configure in the step'}
         </small>}
-        {input && connect && (!links.length || port.multiple) &&
-          <SourcePicker {...{node, port, nodes, catalog, compatible, connect}}/>}
+        {input && connect && (!links.length || port.multiple) && <>
+          <SourcePicker {...{node, port, nodes, catalog, compatible, connect}}/>
+          {branch && <button className="next-action" aria-label={'Add source for '+port.label}
+            onClick={()=>branch(port.id,true)}>+ Add new source</button>}
+        </>}
         {!input && branch && <button className="next-action" onClick={()=>branch(port.id)}>+ Add next step</button>}
         {links.map(edge => {
           const peer = nodes.find(item => item.id === (input ? edge.source : edge.target));
