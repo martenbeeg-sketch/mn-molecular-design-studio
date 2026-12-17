@@ -1482,6 +1482,39 @@ def test_refolded_result_includes_target_aligned_binder_rmsd(tmp_path, design_so
     assert scored["metrics"]["target_aligned_binder_rmsd_status"] == "ok"
 
 
+def test_pipeline_recovery_keeps_upstream_even_with_cross_run_reuse_off(execution_harness, monkeypatch):
+    from types import SimpleNamespace
+    from mn_molecular_design_studio import pipeline_recovery as recovery
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+
+    draft, calls, _ = execution_harness
+    original = runner._submit
+
+    def fail_second(request, parent, node, **kwargs):
+        child = original(request, parent, node, **kwargs)
+        if len(calls) == 2:
+            jobs.write_json(child / "metadata.json", {"status": "failed", "parent_run_id": parent.name,
+                                                      "graph_node_id": node["id"]})
+            jobs.write_json(child / "result.json", {"success": False})
+        return child
+
+    monkeypatch.setattr(runner, "_submit", fail_second)
+    folder = runner.run_graph_pipeline(draft, "test", "owner", "project", reuse_completed=False)
+    assert len(calls) == 2
+    state = jobs.read_json(folder / "graph_execution.json")
+    plan = recovery.recovery_plan(jobs.read_json_raw(folder / "graph_snapshot.json"), state)
+    upstream = copy.deepcopy(state["nodes"]["rfd3-2"])
+    recovery._prepare(folder, state, plan)
+    jobs.write_json(folder / "graph_execution.json", state)
+    monkeypatch.setattr(runner, "create_job", lambda *a, **k: SimpleNamespace(run_dir=folder))
+    monkeypatch.setattr(runner, "_submit", original)
+    runner.run_graph_pipeline(draft, "test", "owner", "project", reuse_completed=False)
+    after = jobs.read_json(folder / "graph_execution.json")
+    assert after["status"] == "completed"
+    assert after["nodes"]["rfd3-2"] == upstream
+    assert calls == ["rfd3", "foundry_mpnn", "foundry_mpnn", "rf3"]
+
+
 def test_failure_blocks_descendants_without_submitting_them(execution_harness,monkeypatch):
     g,calls,_=execution_harness
     def fail(*a,**k):raise ValueError("test engine failure")
@@ -2341,6 +2374,31 @@ _render_pipeline_runs("test", "project-1", lambda **kwargs: {{"items": [local]}}
     app.button(key=f"test-results-{expected_reference}").click().run()
     assert not app.exception
     assert app.session_state["opened-result"] == expected_reference
+
+
+def test_new_remote_submission_never_displays_an_old_local_monitor(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.cluster import config
+
+    monkeypatch.setattr(config, "identity", lambda: "here")
+    app = AppTest.from_string('''
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_runs
+
+local = dict(task_group="campaign", run_id="old", run_dir="/local/runs/campaign/old", job_code="OLD")
+remote = dict(cluster_job_id="new", node_id="elsewhere", job_code="NEW", run_dir="cluster://elsewhere/new")
+if "test-last-job" not in st.session_state:
+    st.session_state["test-last-job"] = remote
+    st.session_state["test-run-notice"] = "NEW"
+_render_pipeline_runs("test", "project", lambda **kwargs: {"items": [local]}, None)
+''').run()
+    assert not app.exception
+    assert app.selectbox(key="test-run-progress").value is None
+    assert any("follow NEW" in item.value for item in app.info)
+    assert app.button(key="test-results-cluster:new")
+    app.button(key="test-monitor-campaign/old").click().run()
+    assert not app.exception
+    assert app.selectbox(key="test-run-progress").value == "campaign/old"
 
 
 def test_canvas_campaign_dialog_keeps_shared_objective_editor_available():

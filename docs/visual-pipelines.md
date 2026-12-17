@@ -281,6 +281,38 @@ every connected calculation step. Cofolding Inputs can reference a Database
 compound snapshot or a FASTA sequence collection; all selected records are passed
 to the engine's native batch runner in one job. See [automatic collection execution](automatic-collections.md).
 
+### Monitor a submitted run
+
+Choose **More → Runs** on the canvas or open **Runs** in the pipeline library.
+Choose a submission by its job code. Child pipelines are grouped under their
+parent. For a run on another workstation, use **Open results** in **Run history**.
+
+The local monitor shows the submitted graph. While work is active, it reads
+progress every five seconds. A progress bar counts processed inputs when the
+step reports a total. A step can return several outputs per input. Select a step
+to see its inputs, outputs, errors, worker assignments and individual batches.
+Use **Inspect first issue** to jump to a problem. Skipped and blocked steps show
+a reason when the controller recorded one or the upstream connection explains it.
+
+Choose **Open results** to inspect saved outputs. **View collected outputs**
+opens a preview with a CSV download. **Back to pipeline runs** returns to the
+selected submission. **Open saved pipeline** opens the current saved draft in a
+separate tab. The draft can differ from the submitted graph.
+
+### Recover failed work
+
+On an eligible failed local run, the owner can choose **Review recovery** from
+the monitor or Results. Check the list of failed steps or batches and the count
+of steps to keep. **Resume from failed step** or **Retry failed batches** uses
+the original settings and the same run. Successful steps and batches stay in
+place, even when reuse across separate submissions is off. Blocked steps can
+continue once their inputs are ready.
+
+Recovery checks the saved request, previous workers and recorded files before
+queuing. It requires the original workstation to accept work. Shared campaigns,
+screening loops, grouped runs, remote jobs and uncertain or partial outcomes
+require separate review. Start a new run to change settings or inputs.
+
 ## Binder and IDR outcomes
 
 Open a completed design or pipeline in **My Results** and expand **Binder design

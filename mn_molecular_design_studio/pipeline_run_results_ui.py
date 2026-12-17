@@ -456,7 +456,62 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
 
 
 
-def render_monitor(row, graph, component, diagnostics, user_id):
+def recovery_controls(row, graph, execution, user_id, submit_api, *, can_submit=True):
+    """Offer one explicit action, with the scope visible before it can queue anything."""
+    from mn_molecular_design_studio.cluster.workstation_access import require_local
+    from mn_molecular_design_studio.pipeline_recovery import recovery_plan
+
+    if execution.get("recovery_history"):
+        last = execution["recovery_history"][-1]
+        st.caption(f"Resumed · {len(last['kept']):,} steps kept · {len(last['previous']):,} retried")
+    if row.get("status") != "failed" or row.get("task_group") != "campaign":
+        return
+    try:
+        plan = recovery_plan(graph, execution)
+    except ValueError as exc:
+        st.caption(str(exc))
+        return
+    if row.get("cluster_job_id") or row.get("owner_id") != user_id:
+        st.caption("Recovery is available to the run owner on the original workstation.")
+        return
+    with st.popover("Review recovery", icon=":material/replay:"):
+        st.markdown("**Resume this run**")
+        for key in plan["failed"]:
+            batches = [batch for node, batch in plan["batches"] if node == key]
+            st.text(plan["labels"][key])
+            if batches:
+                st.caption(f"Retry {len(batches):,} failed batches · " + ", ".join(batches[:12]))
+            else:
+                st.caption("Retry this step with its submitted settings.")
+        retained, blocked = len(plan["keep"]), len(plan["blocked"])
+        st.caption(f"Keep {retained:,} recorded {'step' if retained == 1 else 'steps'} and all successful batches.")
+        if blocked:
+            st.caption(f"Continue {blocked:,} blocked {'step' if blocked == 1 else 'steps'} after the retry succeeds.")
+        st.caption("Studio verifies saved files and checks that old jobs have stopped before queuing work.")
+        try:
+            require_local(user_id)
+        except PermissionError:
+            can_submit = False
+            st.warning("This workstation is paused or unavailable to your account.")
+        else:
+            if not can_submit or not submit_api:
+                st.warning("Submission is unavailable. Check your project access and scheduler status.")
+        can_submit = bool(can_submit and submit_api)
+        label = "Retry failed batches" if plan["batches"] else "Resume from failed step"
+        if st.button(label, key="pipeline-resume-" + row["run_id"], type="primary", disabled=not can_submit):
+            reference = "local:campaign:" + row["run_id"]
+            try:
+                reply = submit_api(f"/api/v1/executions/{reference}/pipeline-recovery", {"version": plan["version"]})
+                if reply.get("status") != "accepted":
+                    raise ValueError("The controller did not acknowledge the request. Refresh the run before retrying.")
+            except (OSError, ValueError, RuntimeError) as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["pipeline-recovery-notice"] = row["run_id"]
+                st.rerun(scope="app")
+
+
+def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None, can_submit=True):
     """Refresh only this saved execution, never the editable canvas or its draft."""
     from pathlib import Path
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
@@ -467,7 +522,8 @@ def render_monitor(row, graph, component, diagnostics, user_id):
     directory = Path(row["run_dir"])
     reference = _job_details_reference(row)
     key = "run-monitor-" + reference
-    live = row.get("status") not in TERMINAL and read_json_raw(directory / "metadata.json").get("status") not in TERMINAL
+    observed = read_json_raw(directory / "metadata.json").get("status") or row.get("status")
+    live = observed not in TERMINAL
     linked = row.get("children") or []
 
     @st.dialog("Step details", width="large")
@@ -490,6 +546,10 @@ def render_monitor(row, graph, component, diagnostics, user_id):
         if live and current in TERMINAL:
             st.rerun(scope="app")
         monitor = monitor_graph(reference, {**row, "status": current}, graph, execution, linked)
+        if st.session_state.get("pipeline-recovery-notice") == row.get("run_id") and row.get("run_id"):
+            st.session_state.pop("pipeline-recovery-notice")
+            st.success("Recovery queued. Successful work stays with this run.")
+        recovery_controls({**row, "status": current}, graph, execution, user_id, submit_api, can_submit=can_submit)
         if not monitor["cards"]:
             st.info("Waiting for the controller to record the submitted steps.")
             return

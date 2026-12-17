@@ -1738,7 +1738,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                                 database_user=database_user, project_id=project_id, drafts=definitions)
             return
         if section == "Runs":
-            _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, user_id=owner_id)
+            _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, user_id=owner_id,
+                                  submit_api=submit_api)
             return
         if section == "Trash":
             st.subheader("Trashed pipelines")
@@ -2148,7 +2149,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                  submit_api, search_jobs, search_cluster_runs, can_edit_templates=can_edit_templates, database_user=database_user, preset=preset)
         return
     if view == "runs":
-        _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph, user_id=owner_id)
+        _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph,
+                              user_id=owner_id, submit_api=submit_api, can_submit=execution_available)
         return
     if not opened_template:
         from mn_molecular_design_studio.pipeline_graph import upgrade_benchmark_refold_selection
@@ -2486,7 +2488,8 @@ def _merge_pipeline_runs(rows, local_node_id):
     return merged
 
 
-def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None, user_id=None):
+def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None, user_id=None,
+                          submit_api=None, can_submit=True):
     from mn_molecular_design_studio.cluster import config
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
 
@@ -2526,7 +2529,11 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
     rows = local_rows + remote_rows
     last_job = st.session_state.get(prefix + "-last-job")
     if last_job and (not graph or st.session_state.get(prefix + "-last-job-graph") == graph["id"]):
-        rows.append({**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")})
+        submitted_row = {**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")}
+        if submitted_row.get("cluster_job_id"):
+            # Only the local catalog can establish that a shared run has files here.
+            submitted_row.pop("run_dir", None)
+        rows.append(submitted_row)
     from mn_molecular_design_studio.pipeline_run_results import group_controllers
 
     local_node = config.identity()
@@ -2548,13 +2555,14 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         stamp = str(row.get("created_at") or "")[:16].replace("T", " ")
         return " · ".join(filter(None, (code, stamp, row.get("node_name"))))
 
+    def return_link(row, root):
+        return {"reference": _job_details_reference(row), "project": project_id,
+                "root": _job_details_reference(root), "graph": (graph or {}).get("id")}
+
     def open_results(row, root, *, child=False):
         reference = _job_details_reference(row)
         if st.button("Child results" if child else "Open results", key=prefix + "-results-" + reference):
-            st.session_state["pipeline-history-return"] = {
-                "reference": reference, "project": project_id, "root": _job_details_reference(root),
-                "graph": (graph or {}).get("id"),
-            }
+            st.session_state["pipeline-history-return"] = return_link(row, root)
             snapshot = _pipeline_run_graph(row)
             _navigate_to_job_details(reference, final_results=(snapshot or graph or {}).get("template_id") == "unidock_active_learning")
 
@@ -2571,23 +2579,32 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         preferred = st.session_state.get(selected_key)
         if submitted and last_job:
             preferred = _job_details_reference(last_job)
-        if preferred not in inspectable:
+        # Do not show an older local graph under a new shared submission's confirmation.
+        remote = next((r for r in rows if not r.get("run_dir") and _job_details_reference(r) == preferred), None)
+        if remote:
+            st.session_state[selected_key] = preferred
+            preferred = None
+        elif preferred not in inspectable:
             preferred = next(iter(inspectable))
         if submitted or st.session_state.get(widget_key) not in inspectable:
             st.session_state[widget_key] = preferred
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
-            ref = st.selectbox("Monitor run", list(inspectable), key=widget_key,
+            ref = st.selectbox("Monitor run", list(inspectable), key=widget_key, index=None,
+                               placeholder="Monitor a local run",
                                format_func=lambda value: label(inspectable[value]) +
                                (" · " + describe(inspectable[value]) if not graph else ""),
                                label_visibility="collapsed")
-            selected = inspectable[ref]
-            st.session_state[selected_key] = ref
-            status(selected)
-            open_results(selected, selected)
-        if selected.get("node_name"):
+            selected = inspectable.get(ref)
+            if selected:
+                st.session_state[selected_key] = ref
+                status(selected)
+                open_results(selected, selected)
+        if remote and not selected:
+            st.info(f"Use Open results in Run history to follow {label(remote)} on its workstation.")
+        if selected and selected.get("node_name"):
             st.caption("Controller · " + config.display_name(selected["node_name"]))
-        if selected["children"]:
+        if selected and selected["children"]:
             with st.expander(f"Child pipelines · {len(selected['children'])}"):
                 for child in selected["children"]:
                     with st.container(horizontal=True, vertical_alignment="center"):
@@ -2598,13 +2615,14 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
 
     if selected:
         from mn_molecular_design_studio.pipeline_run_results_ui import render_monitor
-        render_monitor(selected, _pipeline_run_graph(selected), _component(), _render_pipeline_run_progress, user_id)
-
+        st.session_state["pipeline-history-return"] = return_link(selected, selected)
+        render_monitor(selected, _pipeline_run_graph(selected), _component(), _render_pipeline_run_progress,
+                       user_id, submit_api, can_submit)
 
     others = [row for row in rows if row is not selected]
     if others:
-        with st.expander("Run history", expanded=not selected or bool(submitted and last_job and
-                         _job_details_reference(last_job) not in inspectable)):
+        others.sort(key=lambda row: _job_details_reference(row) != st.session_state.get(selected_key))
+        with st.expander("Run history", expanded=not selected):
             page_size = 15
             page_count = (len(others) + page_size - 1) // page_size
             page = 1
@@ -2666,10 +2684,10 @@ def _render_pipeline_run_progress(run_dir, snapshot):
     for node_id, step in execution.get('nodes', {}).items():
         for batch in step.get('batches', []):
             attempt = (batch.get('attempts') or [{}])[-1]
-            batch_rows.append({'Step': node_id, 'Batch': batch['batch_id'], 'Status': batch['status'],
+            batch_rows.append({'Step': node_id, 'Batch': batch.get('batch_id'), 'Status': batch.get('status'),
                 'Worker': attempt.get('worker', batch.get('worker', '')),
                 'GPU': str((attempt.get('allocation') or {}).get('gpu_device', '')),
-                'Completed inputs': batch.get('completed_units', 0), 'Total inputs': batch['unit_count'],
+                'Completed inputs': batch.get('completed_units') or 0, 'Total inputs': batch.get('unit_count') or 0,
                 'Retries': max(0, len(batch.get('attempts', []))-1), 'Detail': batch.get('error') or batch.get('wait_reason', '')})
     queued_steps = sum(step.get('status') in {'queued', 'pending'} for step in execution.get('nodes', {}).values())
     queued_chunks = sum(batch['Status'] in {'queued', 'pending', 'retrying', 'submitting'} for batch in batch_rows)
@@ -2677,7 +2695,7 @@ def _render_pipeline_run_progress(run_dir, snapshot):
     if batch_rows:
         completed = sum(b['Completed inputs'] for b in batch_rows)
         total = sum(b['Total inputs'] for b in batch_rows)
-        st.progress(completed / total if total else 0, text=f'{completed}/{total} batch inputs completed')
+        st.progress(min(1.0, max(0.0, completed / total)) if total else 0, text=f'{completed}/{total} batch inputs completed')
         st.dataframe(batch_rows, hide_index=True, width="stretch")
     if execution.get("nodes"):
         st.dataframe([{"Step": next((n["data"]["label"] for n in snapshot.get("nodes", []) if n["id"]==nid),nid), "Status": state.get("status"), "Job":state.get("job_code", ""), "Candidates":state.get("candidate_count"),

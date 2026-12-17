@@ -1583,6 +1583,14 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     screening = connected_ligand_screen.screen_execution_plan(plan)
     state = read_json(parent / "graph_execution.json") or {"nodes": {}, "graph_id": graph["id"]}
     node_states, outputs = state["nodes"], {}
+    if history := state.get("recovery_history"):
+        from mn_molecular_design_studio.pipeline_recovery import preserved_outputs
+
+        outputs = preserved_outputs(state, history[-1]["kept"])
+        for key in history[-1]["previous"]:
+            if node_states[key].get("batches") and node_states[key].get("status") == "pending":
+                node_states[key]["status"] = "running"
+        state["status"] = "running"
     nodes = {n["id"]: n for n in graph["nodes"]}
     cache_root = scope_root(owner_id, project_id) / "cache"
     cache_root.mkdir(parents=True, exist_ok=True)
