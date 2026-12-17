@@ -1,0 +1,151 @@
+"""Read-only, per-step work estimates for the pipeline review."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from mn_molecular_design_studio import candidate_execution
+from mn_molecular_design_studio.batching import batch_plan
+from mn_molecular_design_studio.pipeline_blocks import block_action
+from mn_molecular_design_studio.pipeline_canvas_preview import preview_facts
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_run_preview import Selection, run_input_preview
+
+
+@dataclass(frozen=True)
+class ReviewRow:
+    node_id: str
+    data: dict
+    step: dict
+    selection: Selection | None
+    connections: list
+    settings: tuple
+    main: bool
+    inputs: str
+    batch: str
+    work: str
+    note: str = ""
+
+
+def quantity(n, noun, plural=None):
+    return f"{n:,} {noun if n == 1 else plural or noun + 's'}"
+
+
+def _sources(step, handle=None):
+    return [s["id"] for key, route in step["inputs"].items() if handle is None or key == handle
+            for s in route["sources"] if s["enabled"] and not s["feedback"]]
+
+
+def overview(rows):
+    """Count terminal work branches, excluding feedback and the final Results merge."""
+    active = {r.node_id for r in rows if r.step["status"] != "Disabled"}
+    terminals = {r.node_id for r in rows if r.main and r.node_id in active}
+    ancestors = set()
+    for row in reversed(rows):
+        if row.node_id in terminals or row.node_id in ancestors:
+            ancestors.update(_sources(row.step))
+    pieces = [quantity(len(rows), "step")]
+    if branches := len(terminals - ancestors):
+        pieces.append(quantity(branches, "branch", "branches"))
+    shared = [r for r in rows if r.node_id in active and r.data["kind"] in {"target", "structure_set_input", "active_target"}
+              and sum(r.node_id in _sources(child.step) for child in rows if child.node_id in active) > 1]
+    if shared:
+        pieces.append(quantity(len(shared), "shared structure input"))
+    return " · ".join(pieces)
+
+
+def _batch(step, data, settings, inherited):
+    if step["editor"] and settings["mode"] == "sharded":
+        suffix = " inherited" if inherited else ""
+        return f"{settings['batch_size']:,}{suffix}"
+    if step["native"]:
+        label, value = step["native"][0]
+        if value is not None:
+            return f"{value:,}" if data["kind"] == "active_docking" else f"{value:,} · tool"
+    return "Native" if NODE_CATALOG[data["kind"]]["workflow"] else "—"
+
+
+def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited):
+    kind, params = data["kind"], data["params"]
+    sources = _sources(step)
+    source = quantity(len(sources), "source") if sources else "—"
+    if len(sources) == 1:
+        source = nodes[sources[0]]["label"]
+    if step["status"] in {"Disabled", "Reusing results"}:
+        return "—", "—", "Disabled" if step["status"] == "Disabled" else "Reuse saved run", ""
+    if step["issues"]:
+        return source, "—", "Needs attention", ""
+    if selection and selection.unavailable:
+        return source, "—", "Preview unavailable", ""
+    card = facts.get(node_id, {})
+    batch = _batch(step, data, policy, inherited)
+    if kind == "active_docking":
+        seeds = _sources(step, "seed")
+        size = params.get("worker_batch_size")
+        count = nodes[seeds[0]]["params"].get("sample_size") if len(seeds) == 1 else None
+        if count and size:
+            jobs = batch_plan(count, size)["batch_count"]
+            return (quantity(count, "compound"), batch, quantity(jobs, "batch", "batches") + " · round 1",
+                    "First round at the requested sample size. Later rounds depend on selection and stopping rules.")
+    if kind in {"results", "active_results"}:
+        return quantity(len(sources), "source"), "—", "Collect results", ""
+    if block_action(kind)[1] == "source":
+        inputs = card.get("selection") or (selection.summary if selection else card.get("name")) or "Saved input"
+        if kind == "active_seed":
+            inputs = quantity(params["sample_size"], "centroid")
+        return inputs, "—", "Assemble inputs" if kind == "cofold_input" else "Load input", ""
+    if selection and selection.expected_samples is not None:
+        return (selection.summary.partition(" · ")[0], batch,
+                quantity(selection.expected_samples, "sample") + " requested", "")
+    plan = forecast.get(node_id, {})
+    inputs = source
+    if card.get("counts") and card["counts"][0].endswith(" in"):
+        inputs = card["counts"][0].removesuffix(" in")
+    jobs = plan.get("expected_jobs")
+    if jobs:
+        work = quantity(jobs, "batch", "batches") if plan.get("items_per_batch") else quantity(jobs, "job")
+        if plan.get("prediction_outputs"):
+            work = quantity(plan["prediction_outputs"], "prediction")
+        return inputs, batch, work, ""
+    # Only a direct assessment -> evaluation can use this estimate. A filter,
+    # merge or a different producer could change cardinality arbitrarily.
+    if len(sources) == 1 and step["editor"] and policy["mode"] == "sharded":
+        parent = sources[0]
+        count = forecast.get(parent, {}).get("candidates")
+        if (count and nodes[parent]["kind"] in candidate_execution.COMPOUND_ASSESSMENT_KINDS
+                and NODE_CATALOG[kind]["category"] == "Analysis"):
+            estimate = batch_plan(count, policy["batch_size"])["batch_count"]
+            return (source, batch, "≈ " + quantity(estimate, "batch", "batches"),
+                    f"Estimate assumes one eligible candidate per compound from {nodes[parent]['label']}. "
+                    "The actual batch count depends on the results.")
+    if kind in {"active_train", "active_predict"}:
+        return inputs, batch, "Per round", ""
+    if block_action(kind)[1] == "control":
+        return inputs, batch, "Apply rules", ""
+    return inputs, batch, "After upstream steps" if sources else "At run time", ""
+
+
+def execution_rows(review, *, read_path, names):
+    if not review.plan:
+        return []
+    graph = review.plan["graph"]
+    nodes = {node["id"]: node["data"] for node in graph["nodes"]}
+    facts, forecast = preview_facts(review, read_path=read_path, names=names)
+
+    def checked_path(value, formats):
+        path = read_path(value, formats)
+        if path is None:
+            raise ValueError("File is unavailable to this account on this workstation.")
+        return path
+
+    rows = []
+    for node_id, data, selection, connections, _ in run_input_preview(
+            review.plan, read_path=checked_path, expand_predictions=True, steps=review.steps, names=names):
+        step = review.steps[node_id]
+        kind = data["kind"]
+        main = bool(NODE_CATALOG[kind]["workflow"] or kind == "active_docking")
+        policy = candidate_execution.node_policy(graph, {"kind": kind} if step["editor"] == "pipeline" else data)
+        inherited = candidate_execution.evaluation_batch_source(graph, data)
+        values = _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited)
+        rows.append(ReviewRow(node_id, data, step, selection, connections,
+                              tuple(facts.get(node_id, {}).get("settings", ())), main, *values))
+    return rows

@@ -1899,79 +1899,6 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
     dialog()
 
 
-def _show_run_inputs(prefix, review, project_id=""):
-    from mn_molecular_design_studio.dataset_structure_input import readable_input_path
-    from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
-    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview, run_step_summary
-
-    def read_path(value, formats):
-        path = readable_input_path(value, formats)
-        if path is None:
-            raise ValueError("File is unavailable to this account on this workstation.")
-        return path
-
-    def plain(text):
-        # File, step and item names are text, even when they contain Markdown syntax.
-        return re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", text)
-
-    def caption(text):
-        st.caption(plain(text))
-
-    def show_selection(selection):
-        caption(selection.summary)
-        if selection.labels:
-            limit = 12
-            names = " · ".join(selection.labels[:limit])
-            extra = len(selection.labels) - limit
-            caption(f"{names} · +{extra:,} more" if extra > 0 else names)
-
-    plan = review.plan
-    graph = plan["graph"]
-    scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
-    from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
-    names = graph_structure_names(graph, project_id)
-    facts = canvas_facts(review, read_path=readable_input_path, names=names)
-    screening = {key: (label, detail) for label, key, detail, missing in review.screening if not missing}
-    rows = run_input_preview(plan, read_path=read_path, expand_predictions=True, steps=review.steps, names=names)
-    for index, (node_id, data, selection, connections, _) in enumerate(rows, start=1):
-        step = review.steps[node_id]
-        summary = run_step_summary(step, selection, facts.get(node_id, {}))
-        heading = f"**{index} · {plain(data['label'])}**"
-        if summary:
-            heading += f"  ·  {plain(summary)}"
-        with st.expander(heading, expanded=bool(step["issues"] or (selection and selection.unavailable))):
-            caption(" · ".join([step["status"], *step["outputs"]]))
-            if node_id in screening and not step["issues"]:
-                label, detail = screening[node_id]
-                caption(f"{label} · {detail}")
-                st.button("Configure", key=prefix + "-run-input-" + node_id,
-                          help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
-            if selection:
-                show_selection(selection)
-                if selection.expected_samples is not None:
-                    caption(f"Requested prediction samples · {selection.expected_samples:,}")
-            for origin, source_selection in connections:
-                st.text(origin)
-                if source_selection:
-                    show_selection(source_selection)
-                else:
-                    st.caption("Input details resolve when the source step runs.")
-            if not data.get("enabled", True) or data.get("retained_run_dir"):
-                continue
-            native, scheduler, editor = step["native"], step["scheduler"], step["editor"]
-            for label, value in native:
-                st.caption(f"{label} · {value:,}" if value is not None else f"{label} · Tool default")
-            if native:
-                st.button("Edit tool batching", key=f"{prefix}-run-tool-batch-{node_id}",
-                          on_click=_open_node_editor, args=(prefix, node_id))
-            if scheduler:
-                st.caption(scheduler)
-            if editor:
-                st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
-                          on_click=st.session_state.update, args=({prefix + "-resources-open": True,
-                              scheduler_key: node_id if editor == "step" else None},))
-
-
 def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None):
     from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     graph = automatic_graph(graph)
@@ -1979,10 +1906,12 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
 
     view_key = prefix + "-view"
-    st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
-              on_click=st.session_state.update, args=({view_key: "editor"},))
-    st.title("Run pipeline")
-    st.caption(graph["name"])
+    from mn_molecular_design_studio.pipeline_run_review_ui import show_review
+
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
+                  on_click=st.session_state.update, args=({view_key: "editor"},))
+        st.text(graph["name"])
     save_error = st.session_state.get(prefix + "-save-error")
     if save_error and save_error[0] == graph["id"]:
         st.warning(f"Could not save this draft. Run setup shows your current edits. {save_error[1]}")
@@ -1998,6 +1927,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
     review = review_pipeline(graph)
+    show_review(prefix, project_id, graph, review, _open_node_editor)
     blocked = not review.ready
     labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
     inputs = [row for row in review.screening if row[3]]
@@ -2102,13 +2032,6 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 st.rerun()
             except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
                 st.error(str(exc))
-    if review.plan:
-        count = len(review.steps)
-        links = len(graph["edges"])
-        with st.container(horizontal=True, vertical_alignment="center"):
-            st.subheader("Review steps")
-            st.caption(f"{count} step{'s' if count != 1 else ''} · {links} connection{'s' if links != 1 else ''}")
-        _show_run_inputs(prefix, review, project_id)
 
 
 def _decision_event(event, owner_id, graph, execution):

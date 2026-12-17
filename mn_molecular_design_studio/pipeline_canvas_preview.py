@@ -103,11 +103,16 @@ def _settings(kind, params):
 
 
 def canvas_facts(review, *, read_path, names=None):
-    """Propagate known record counts only across deterministic input assembly."""
+    facts, _ = preview_facts(review, read_path=read_path, names=names)
+    return facts
+
+
+def preview_facts(review, *, read_path, names=None):
+    """Share the canvas counts and the underlying plan with Run setup."""
     from mn_molecular_design_studio.candidate_pipeline import execution_plan
 
     if not review.plan:
-        return {}
+        return {}, {}
     graph = review.plan["graph"]
     nodes = {node["id"]: node["data"] for node in graph["nodes"]}
     outputs, counts, facts = {}, {}, {}
@@ -165,12 +170,12 @@ def canvas_facts(review, *, read_path, names=None):
         elif len(primary) > 1 and kind == "results":
             card["counts"].append(_quantity(len(primary), "source"))
     if not review.ready:
-        return facts
+        return facts, {}
     try:
         forecast = execution_plan(graph, counts)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError):
         # Some forecasts require saved files on the owning workstation.
-        return facts
+        return facts, {}
     for row in forecast:
         key = row["node"]
         if key not in facts or not NODE_CATALOG[nodes[key]["kind"]]["workflow"]:
@@ -180,4 +185,4 @@ def canvas_facts(review, *, read_path, names=None):
             detail.append(_quantity(row["prediction_outputs"], "prediction") + " requested")
         if row.get("expected_jobs") and (key in counts or row.get("requested_generator_attempts")):
             detail.append(_quantity(row["expected_jobs"], "planned job"))
-    return facts
+    return facts, {row["node"]: row for row in forecast}

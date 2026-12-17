@@ -260,32 +260,6 @@ def batch_labels(step):
     return labels
 
 
-def run_step_summary(step, selection, facts):
-    """Keep unknown outputs out of the scan view. The open row shows exact selections."""
-    if step["issues"] or step["status"] in {"Disabled", "Reusing results"}:
-        return step["status"]
-    if selection and selection.unavailable:
-        return "Preview unavailable"
-    counts = facts.get("counts", [])
-    if selection and selection.expected_samples is not None:
-        # The expanded preview has resolved the actual selected records.
-        total = selection.expected_samples
-        counts = [selection.summary.partition(" · ")[0], f"{total:,} sample{'' if total == 1 else 's'} requested"]
-    elif not counts and selection and selection.labels:
-        counts = [selection.summary.partition(" · ")[0]]
-    details = list(counts)
-    batches = batch_labels(step)
-    if not details and not batches and facts.get("settings"):
-        details.append(facts["settings"][0])
-    for batch in batches:
-        size, _, scope = batch.partition(" · ")
-        if "per scheduler batch" in size:
-            details.append(size.replace("scheduler ", "") + (" (inherited)" if scope.startswith("Inherited") else ""))
-        else:
-            details.append(batch)
-    return " · ".join(details)
-
-
 def _selection(labels, unit, *, source=""):
     labels = tuple(labels)
     count = len(labels)
