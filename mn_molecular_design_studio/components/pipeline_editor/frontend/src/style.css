@@ -131,9 +131,9 @@ button.palette-card-content[draggable=true]{cursor:grab}
 .socket-branch{flex-shrink:0;min-width:17px;height:17px;padding:0;background:#fff;border:1px solid #b8d2c2;color:#33674a;font-size:12px;font-weight:600;line-height:14px}
 .socket-branch:hover,.socket-branch:focus-visible{background:#bee0cb}
 button.wire-disconnect{position:absolute;pointer-events:auto;display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--studio-muted);font-size:13px;line-height:1}
-.wire-disconnect span{display:grid;place-items:center;width:14px;height:14px;border:1px solid var(--studio-border);border-radius:50%;background:var(--studio-surface)}
+.wire-disconnect span{display:grid;place-items:center;width:16px;height:16px;border:1px solid var(--studio-border);border-radius:50%;background:var(--studio-surface)}
 button.wire-disconnect:hover,button.wire-disconnect:focus-visible,button.wire-disconnect[data-selected="true"]{z-index:1;background:transparent;color:var(--studio-accent)}
-.wire-disconnect:hover span,.wire-disconnect:focus-visible span{border-color:var(--studio-accent)}
+.wire-disconnect:is(:hover,:focus-visible) span { color:var(--studio-accent-ink); background:var(--studio-accent); border-color:var(--studio-accent); }
 .schema-dialog{width:min(780px,calc(100% - 32px));padding:16px;border:1px solid var(--studio-border);border-radius:var(--studio-radius);background:var(--studio-surface);color:var(--studio-ink)}
 .schema-dialog::backdrop{background:#10271d67}
 .schema-dialog header,.schema-dialog footer{display:flex;align-items:center;gap:8px}
@@ -464,7 +464,13 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
   }
 }
 
-/* Keep output actions available even when the overview hides port labels. */
+/* Keep both actions in the overview, without changing node or port geometry. */
+.flow-card.overview-card .configure-icon {
+  visibility:visible; position:absolute; top:12px; right:8px; z-index:3; border-radius:9px;
+  width:42px; height:42px; padding:7px; align-items:center; justify-content:center;
+}
+.flow-card.overview-card .configure-icon svg { width:26px; height:26px; }
+.overview-card:has(.configure-icon) .overview-title span { margin-right:40px; }
 .flow-card.overview-card .socket-branch {
   visibility:visible; position:absolute; bottom:-28px; left:calc(50% + 13px);
   width:36px; height:36px; border-radius:50%; font-size:26px; z-index:3;

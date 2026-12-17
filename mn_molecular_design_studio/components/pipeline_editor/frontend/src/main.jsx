@@ -99,16 +99,17 @@ const nodeTypes={studio:StudioNode, collapsedGroup:CollapsedGroup, frame:Frame};
 function PipelineWire({id, data, selected, label, style, interactionWidth, ...geometry}) {
   const obstacles = data.boxes.filter(box => box.id !== geometry.source && box.id !== geometry.target);
   const [path, x, y] = downwardWire(geometry, obstacles) ?? getSmoothStepPath({...geometry, borderRadius: 0});
-  const action = data.disconnect && selected && wireActionAnchor(path);
+  const scale = useStore(state=>Math.max(1,Math.min(2.6,1/state.transform[2])));
+  const action = data.disconnect && wireActionAnchor(path);
   const nearLabel = action && Math.abs(action.x - x) < 40 && Math.abs(action.y - y) < 16;
   return <>
     <BaseEdge id={id} path={path} label={label} labelX={x} labelY={y - (nearLabel ? 18 : 0)}
       style={style} interactionWidth={interactionWidth}/>
     {action && <EdgeLabelRenderer>
       <button type="button" className="wire-disconnect nodrag nopan" data-selected={Boolean(selected)}
-        aria-label="Remove connection" title="Remove connection"
-        style={{transform: `translate(-50%, -50%) translate(${action.x}px, ${action.y}px)`}}
-        onClick={() => data.disconnect(id)}><span aria-hidden="true">×</span></button>
+        aria-label={data.removeLabel} title={data.removeLabel}
+        style={{transform: `translate(-50%, -50%) translate(${action.x}px, ${action.y}px) scale(${scale})`}}
+        onClick={event=>{event.stopPropagation();data.disconnect(id);}}><span aria-hidden="true">×</span></button>
     </EdgeLabelRenderer>}
   </>;
 }
@@ -614,12 +615,14 @@ function Editor({args}){
   const usedStages = new Set(nodes.filter(node=>catalog[node.data.kind].screening_stage).map(node=>node.data.kind));
   const inspected=panel==='connections' && !canvasOnly && nodes.find(node=>node.id===selection);
   const context=inspected ? stepContext(inspected.id,edges) : null;
+  const labels=new Map(nodes.map(node=>[node.id,node.data.label]));
   const displayEdges=edges.map(edge => {
     const linked=context?.wires.has(edge.id);
     const style=edge.loop_back ? {stroke:'#ab641f',strokeWidth:2.5,strokeDasharray:'6 4'} : {};
     if(linked)Object.assign(style,{stroke:'var(--studio-accent)',strokeWidth:3.5});
     else if(context&&!edge.selected)style.opacity=.27;
-    return {...edge,style,...(edge.loop_back?{label:'Next round'}:{})};
+    const removeLabel='Remove connection from '+labels.get(edge.source)+' to '+labels.get(edge.target);
+    return {...edge,style,data:{removeLabel},...(edge.loop_back?{label:'Next round'}:{})};
   });
   const inputCounts = Object.create(null), outputCounts = Object.create(null);
   for (const edge of edges) {
@@ -774,6 +777,19 @@ function Editor({args}){
   const rememberSelection=()=>{
     beforeClick.current=new Set(state.current.nodes.filter(node=>node.selected).map(node=>node.id));
   };
+  // Opening the inspector moves the card, especially in overview. Give a
+  // second click the same target before changing the viewport or panel.
+  const inspectTimer=useRef(null);
+  const cancelInspect=useCallback(()=>clearTimeout(inspectTimer.current),[]);
+  useEffect(()=>{
+    document.addEventListener('pointerdown',cancelInspect,true);
+    document.addEventListener('keydown',cancelInspect,true);
+    return ()=>{
+      cancelInspect();
+      document.removeEventListener('pointerdown',cancelInspect,true);
+      document.removeEventListener('keydown',cancelInspect,true);
+    };
+  },[cancelInspect,args.reset_token]);
   const clickNode=(event,node)=>{
     if(event.target.closest('.react-flow__handle,button'))return;
     setHelpOpen(false);
@@ -788,9 +804,13 @@ function Editor({args}){
       showPanel('');
       return;
     }
-    setSelection(id);
-    showPanel('connections');
-    if(rf.getZoom()<.54 && event.detail===1)locate(id);
+    const inspect=()=>{
+      setSelection(id);
+      showPanel('connections');
+      if(rf.getZoom()<.54)locate(id);
+    };
+    if(readOnly || !event.detail)inspect();
+    else if(event.detail===1)inspectTimer.current=setTimeout(inspect,400);
   };
   const showPanel=next=>{
     setPanel(next);
@@ -934,7 +954,7 @@ function Editor({args}){
           draggedTool.current=null;
         }}>
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
-          edges={projection.edges.map(edge => ({...edge, data: {boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
+          edges={projection.edges.map(edge => ({...edge, data: {...edge.data, boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
           nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={!readOnly}
           onNodesChange={changeCanvasNodes}
           onBeforeDelete={async ({nodes:removed,edges:wires})=>{
@@ -950,7 +970,8 @@ function Editor({args}){
           onConnect={readOnly?undefined:onConnect} isValidConnection={compatible} onConnectEnd={readOnly?undefined:explainDrop}
           onNodeClick={clickNode}
           onNodeDoubleClick={(event,node)=>{
-            if(!readOnly && panel==='connections' && node.type==='studio' && !event.target.closest('.react-flow__handle'))openSettings(node.id);
+            cancelInspect();
+            if(!readOnly && node.type==='studio' && !event.target.closest('.react-flow__handle,button'))openSettings(node.id);
           }}
           onPaneClick={()=>{setSelection(null);if(panel==='group'||panel==='connections')setPanel('');}}
           onMoveEnd={(_,v)=>{viewport.current=v;}} minZoom={.18} maxZoom={2} defaultViewport={initial.viewport} snapToGrid snapGrid={[12,12]} selectionKeyCode="Shift" multiSelectionKeyCode="Shift" panOnDrag={[0,1,2]} deleteKeyCode={readOnly?null:['Backspace','Delete']} connectionRadius={28}
@@ -1006,7 +1027,8 @@ function Editor({args}){
         <div className="inspector-welcome">
           <h2>Build a pipeline</h2>
           <p>Use <strong>Add step</strong> to find a tool. Choose <strong>Inputs</strong> to start with data.</p>
-          <p>Click a card to trace its wires. Choose <strong>Add new source</strong> for an open input or
+          <p>Click a card to trace its wires. Click the × on a wire to disconnect it. Use Undo to restore it.</p>
+          <p>Choose <strong>Add new source</strong> for an open input or
             <strong> Add next step</strong> for an output. You can also drag between sockets.</p>
           <p>Use an output’s <strong>+</strong> to choose an activity. Choose <strong>Compare</strong> where available
             to connect several methods to shared inputs and one Results step.</p>
