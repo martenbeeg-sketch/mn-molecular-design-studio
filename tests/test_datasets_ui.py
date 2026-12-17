@@ -272,6 +272,7 @@ def test_pose_analysis_accepts_saved_result_dataset_members(database, monkeypatc
     monkeypatch.setattr(auth, "require_project_access", lambda user, project: None)
     project = workspace.create_project("Ligand pose analysis", owner_id=USER["id"])
     source = freeze_ligand_selection(view, USER, original["molecule_ids"], project["id"])
+    assert source.is_relative_to(database.root.parent / "results")
     candidate, = read_candidates(source)
     assert candidate["raw_metadata"]["ligand_smiles"] == "CC"
     assert candidate["raw_metadata"]["saved_pose"]["group_id"] == original["group_id"]
