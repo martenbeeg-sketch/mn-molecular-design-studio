@@ -214,11 +214,26 @@ def _substitution_options(chains, key):
 
 def _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_coverage):
     if operation == REPAIR:
+        st.caption("PDBFixer checks for missing atoms in existing residues and attempts to add them. "
+                   "This repair leaves missing sequence segments unbuilt.")
         refine = st.checkbox("Refine rebuilt atoms with OpenMM", value=True, key=key + "-openmm",
                              help="Relaxes rebuilt atoms while holding the observed protein backbone fixed.")
         map_modified = st.checkbox("Map supported modified residues", value=True, key=key + "-map-modified")
+        if refine:
+            st.caption("OpenMM relaxes rebuilt positions while keeping the observed protein backbone fixed.")
+        if map_modified:
+            cas = [f"{chain} {number}{ins}" for (chain, number, ins), name in
+                   coordinate_coverage.get("sites", {}).items() if name == "CAS"]
+            st.caption("Mapping can change residue identity and remove extra atoms." +
+                       (" CAS → CYS at " + ", ".join(cas) + "." if cas else ""))
         return {"repair": True, "refine_rebuilt_positions": refine, "preserve_original_backbone": True,
                 "map_modified_residues": map_modified, "max_internal_gap": 0}, True, []
+    st.caption({
+        EXTEND: "MODELLER builds an extension after the selected terminus.",
+        SUBSTITUTE: "MODELLER changes the selected amino acids to the identities you choose.",
+        REBUILD: "MODELLER builds coordinates for confirmed internal gaps. The new positions are predictions.",
+        REMODEL: "MODELLER predicts alternative coordinates for the selected existing loop.",
+    }[operation] + " This operation runs separately from PDBFixer repair.")
     if not chains:
         st.info("Keep a protein chain in the preview to use MODELLER.")
         return {}, False, []

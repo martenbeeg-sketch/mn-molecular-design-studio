@@ -8,7 +8,8 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio import datasets, molecule_imports
-from mn_molecular_design_studio.coordinate_coverage import expected_sequence_coverage, inspect_coordinate_coverage
+from mn_molecular_design_studio.coordinate_coverage import expected_sequence_coverage
+from mn_molecular_design_studio.dataset_health_ui import health_report, render_health
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.molecular_preparation import (
@@ -57,28 +58,6 @@ def _coverage_ranges(chosen, observed, history):
     return scope
 
 
-@st.cache_data(max_entries=16, show_spinner=False)
-def _selected_coverage(data, filename, annotation_source, ranges):
-    return inspect_coordinate_coverage(data, filename, annotation_source=annotation_source, ranges=ranges)
-
-
-def _render_missing_coordinates(report):
-    if not report["segments"]:
-        return
-    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP
-
-    st.warning("Missing or uncertain residue coordinates in the selected structure.")
-    positions = {"internal": "Internal", "before_observed": "Before observed region",
-                 "after_observed": "After observed region", "undetermined": "Undetermined"}
-    kinds = {"unobserved": "Unobserved", "zero_occupancy": "Zero occupancy", "numbering_jump": "Numbering jump"}
-    st.dataframe([{"Chain": gap["chain"], "Author residues": gap["first"] if gap["first"] == gap["last"]
-                   else f"{gap['first']}–{gap['last']}", "Location": positions[gap["position"]],
-                   "Finding": kinds[gap["kind"]], "Missing sequence": gap.get("sequence") or "",
-                   "Evidence": gap["source"]} for gap in report["segments"]], hide_index=True)
-    if any(gap["position"] == "internal" and (gap["count"] or 0) > MAX_MODELED_GAP for gap in report["segments"]):
-        st.caption(f"The MODELLER gap tool handles internal gaps of up to {MAX_MODELED_GAP} residues.")
-
-
 def _render_expected_sequence_check(data, filename, components, chosen, metadata, key):
     chains = [row["chain"] for row in components if row["type"] == "protein" and row["chain"] in chosen]
     if not chains:
@@ -95,7 +74,10 @@ def _render_expected_sequence_check(data, filename, components, chosen, metadata
             missing = result["expected"] - result["mapped"]
             message = (f"Chain {result['chain']} · {result['mapped']}/{result['expected']} sequence positions mapped"
                        f" · {missing} without coordinates")
-            if missing:
+            substitutions = result["mapped"] - result["identical"]
+            if substitutions:
+                message += f" · {substitutions} different amino acids"
+            if missing or substitutions:
                 st.warning(message)
             else:
                 st.caption(message)
@@ -187,16 +169,18 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
         remove_waters = st.checkbox("Remove waters", value=True, key=key + "-waters")
         remove_nonpolymer = st.checkbox("Remove ligands and other non-polymer residues", key=key + "-ligands")
         has_polymer = any(bounds is not None for bounds in chosen.values())
-        save = st.button("Save prepared variant", disabled=not has_polymer, key=key + "-save")
         changed = prepare_coordinate_subset(data, path.name, chosen, remove_waters=remove_waters,
                                             remove_nonpolymer=remove_nonpolymer) if has_polymer else b""
         coordinate_report = {"segments": []}
         annotations = None
         if has_polymer and len(changed) <= MAX_INLINE_COORDINATE_BYTES:
             annotations = _annotation_source(view, user, selected, parent_history) or (data, path.name)
-            coordinate_report = _selected_coverage(changed, path.name, annotations, _coverage_ranges(chosen, ranges, parent_history))
-            _render_missing_coordinates(coordinate_report)
+            coordinate_report = health_report(changed, path.name, annotations, _coverage_ranges(chosen, ranges, parent_history))
+            render_health(coordinate_report, preparing=True)
             _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key)
+        st.caption("Save a separate copy with these chains, ranges and component choices. "
+                   "The source stays unchanged. No repair or modelling runs on save.")
+        save = st.button("Save prepared variant", disabled=not has_polymer, key=key + "-save")
         run_tools = submit and has_polymer and any(
             component["type"] == "protein" and component["chain"] in chosen for component in record["components"])
         if save or run_tools:

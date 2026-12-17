@@ -185,7 +185,7 @@ def _inspect(user, instance, kind):
     if not coordinates and (records or audit):
         _sample(records, audit, issues)
     elif coordinates and records:
-        st.caption(ui._count(len(records), "entry", "entries") + " · " + ui._count(len(issues), "issue", "issues"))
+        st.caption(ui._count(len(records), "readable entry", "readable entries") + " · " + ui._count(len(issues), "read error", "read errors"))
     if issues and not records:
         st.warning("No valid entries yet. Go back to edit the input or replace the files.")
         st.dataframe(issues, hide_index=True, width="stretch")
@@ -207,7 +207,10 @@ def _review(database, user, instance):
         if not records:
             st.warning("There are no valid compounds. Correct the rows or save just the validation report.")
     else:
-        if not issues:
+        if selected is not None:
+            st.caption("Structure health is shown for each preview in Inspect data. Saving keeps your selected components. "
+                       "Use Prepare structure after import to review changes.")
+        elif not issues:
             st.success("All entries could be read.")
         ui._preview_members(records, database, user, None, coordinate_preview=selected is not None,
                             before_destination=True)

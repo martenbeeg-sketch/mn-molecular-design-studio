@@ -76,6 +76,13 @@ def inspect_coordinate_coverage(data: bytes, filename: str, *, annotation_source
     from mn_molecular_design_studio.molecule_imports import read_coordinate_file
 
     structure, metadata = read_coordinate_file(data, filename)
+    return model_coverage(structure, metadata, filename, annotation_source=annotation_source, ranges=ranges)
+
+
+def model_coverage(structure, metadata, filename, *, annotation_source=None, ranges=None):
+    """Reuse an already parsed model for the more detailed Datasets inspection."""
+    from mn_molecular_design_studio.molecule_imports import read_coordinate_file
+
     model = next(structure.get_models(), None)
     if model is None:
         raise ValueError("No coordinate models were found.")
@@ -118,6 +125,10 @@ def inspect_coordinate_coverage(data: bytes, filename: str, *, annotation_source
         result["segments"].extend(_annotated_segments(chain, annotated_sites, observed_sites))
         annotated_numbers = sorted({site[0] for site in annotated_sites})
         for left, right in pairwise(sorted({site[0] for site in observed_sites})):
+            # A user-requested cut between separate retained spans is intentional.
+            intervals = ranges.get(chain) if ranges else None
+            if intervals and not any(first <= left and right <= last for first, last in intervals):
+                continue
             if right <= left + 1:
                 continue
             index = bisect_right(annotated_numbers, left)
