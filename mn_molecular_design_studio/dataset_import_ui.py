@@ -1,13 +1,14 @@
 """Source-first Datasets import. Only the last page may write to the library."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import NamedTuple
 import uuid
 
 import streamlit as st
 
-from mn_molecular_design_studio import database_ui as ui, molecule_imports as imports
+from mn_molecular_design_studio import database_ui as ui, dataset_import_formats as formats, molecule_imports as imports
 from mn_molecular_design_studio.database_actions_ui import ERRORS
 from mn_molecular_design_studio.navigation import discard_import
 
@@ -54,6 +55,20 @@ def _upload():
     return [SourceFile(f.name, f.getvalue()) for f in files]
 
 
+def _text_method(text, *, uploaded=False):
+    if not text.strip():
+        return None
+    detected = formats.text_format(text)
+    choices = list(FORMATS)
+    token = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    if not detected:
+        st.info("Several formats are possible. Choose how to read this text.")
+    value = st.selectbox("Read as", choices, index=choices.index(detected) if detected else None,
+                         placeholder="Choose a format", format_func=FORMATS.get, persist_state="session",
+                         key=f"molecular-import-format-{uploaded}-{token}")
+    return "FASTA" if uploaded and value == "Paste sequences" else value
+
+
 def _files_method(files):
     extensions = {Path(file.name).suffix.lower() for file in files}
     if extensions <= {".pdb", ".ent", ".cif", ".mmcif", ".gz", ".zip", ".mol", ".mol2", ".sdf"}:
@@ -67,8 +82,10 @@ def _files_method(files):
     if ext in {".smi", ".smiles"}:
         return "SMILES"
     if ext == ".txt":
-        return st.selectbox("Text format", ["FASTA", "SMILES", "Table"], index=None,
-                            key="molecular-import-text-format", persist_state="session")
+        text = files[0].content.decode("utf-8-sig")
+        if not text.strip():
+            st.warning("The uploaded text file is empty. Choose another file.")
+        return _text_method(text, uploaded=True)
     return "Table"
 
 
@@ -84,29 +101,34 @@ def _choose_source(kind):
             if method == "Structure files" and kind == "protein":
                 method = "Protein files"
     elif source == "Paste data":
-        method = st.selectbox("Format", [*FORMATS, "Draw molecule"],
-            index=1 if kind == "compound" else 0, format_func=lambda value: FORMATS.get(value, value),
-            key="molecular-import-format", persist_state="session")
-        if method != "Draw molecule":
-            text = st.text_area("Paste data", placeholder="Paste your data here", height=150,
-                                key="molecular-import-paste", persist_state="session")
-            if not text.strip():
-                method = None
-            elif method == "Table":
+        if st.toggle("Draw a molecule instead", key="molecular-import-draw", persist_state="session"):
+            method = "Draw molecule"
+            action = "Open drawing editor"
+        else:
+            text = st.text_area("Sequences, SMILES or a table with headers",
+                                placeholder="Paste FASTA, one entry per line, or cells copied from a spreadsheet",
+                                height=145, key="molecular-import-paste", persist_state="session")
+            method = _text_method(text)
+            if method == "Table":
                 files = [SourceFile("pasted-table.csv", text.encode("utf-8"))]
     elif source == "From identifier":
-        cols = st.columns([1, 2])
-        provider = cols[0].selectbox("Database", ["PDB", "UniProt"], key="molecular-import-identifier-source",
-                                     persist_state="session")
-        identifier = cols[1].text_input("Accession", placeholder="1CRN" if provider == "PDB" else "P04637",
-                                        key="molecular-import-identifier", persist_state="session").strip()
+        identifier = st.text_input("PDB or UniProt accession", placeholder="For example, 1CRN or P04637",
+                                   key="molecular-import-identifier", persist_state="session").strip()
+        provider = formats.identifier_provider(identifier)
         coordinate_format = "cif"
         if provider == "PDB":
-            coordinate_format = st.radio("Coordinate format", ["pdb", "cif"], horizontal=True,
-                format_func={"pdb": "PDB", "cif": "mmCIF"}.get, key="molecular-import-pdb-format", persist_state="session")
-        action = "Fetch and inspect"
-        if identifier:
-            method = "FASTA" if provider == "UniProt" else "Protein files" if kind == "protein" else "Structure files"
+            st.caption("PDB · Structure with coordinates")
+            with st.expander("Coordinate format"):
+                coordinate_format = st.radio("Coordinate format", ["pdb", "cif"], horizontal=True,
+                    label_visibility="collapsed", format_func={"pdb": "PDB", "cif": "mmCIF"}.get,
+                    key="molecular-import-pdb-format", persist_state="session")
+            method = "Protein files" if kind == "protein" else "Structure files"
+        elif provider == "UniProt":
+            st.caption("UniProt · Protein sequence")
+            method = "FASTA"
+        elif identifier:
+            st.warning("Check the accession. Use a four-character PDB ID or a UniProt accession.")
+        action = f"Fetch from {provider}" if provider else "Fetch and inspect"
     else:
         st.write("Select molecules in Results and use **Data actions → Save result selection**.")
         if _footer(0).button("Browse results", key="molecular-import-results", type="primary"):
@@ -116,11 +138,18 @@ def _choose_source(kind):
         return
     if _footer(0).button(action, key="molecular-import-inspect", type="primary", disabled=not method):
         if source == "From identifier":
-            fetched = imports.fetch_identifier(identifier, provider, structure_format=coordinate_format)
+            try:
+                fetched = imports.fetch_identifier(identifier, provider, structure_format=coordinate_format)
+            except (OSError, ValueError) as exc:
+                st.error(f"Could not retrieve {identifier} from {provider}. Check the accession or retry the download.")
+                st.caption(str(exc))
+                return
             files = [SourceFile(*fetched)]
         if source == "Upload files":
             st.session_state["molecular-import-files"] = files
         st.session_state["molecular-import-source-data"] = {"method": method, "uploads": files, "text": text}
+        if source == "From identifier" and provider == "UniProt":
+            st.session_state["molecular-import-source-data"]["sequence_hint"] = "protein"
         st.session_state.pop("molecular-import-reviewed-data", None)
         st.session_state.pop("molecular-import-preview", None)
         _go(1)
@@ -143,6 +172,15 @@ def _sample(records, audit, issues):
             c.get("sequence") or c.get("smiles") or c.get("ccd", "") for c in row["components"])}
             for row in records[:5]]
     if rows:
+        preview = next((c["smiles"] for row in records[:5] for c in row["components"] if c.get("smiles")), "")
+        if preview:
+            from mn_molecular_design_studio.cofolding_input import _smiles_preview
+            picture = _smiles_preview(preview)
+            if picture:
+                table, drawing = st.columns([3, 1])
+                table.dataframe(rows, hide_index=True, width="stretch")
+                drawing.image(picture, caption="First valid compound", width="stretch")
+                return
         st.dataframe(rows, hide_index=True, width="stretch")
 
 
@@ -150,6 +188,8 @@ def _inspect(user, instance, kind):
     source = st.session_state["molecular-import-source-data"]
     method = source["method"]
     issues = []
+    if files := source.get("uploads"):
+        st.text(files[0].name if len(files) == 1 else f"{len(files):,} files · {files[0].name} and {len(files)-1:,} more")
     records, audit, content = ui._import_content(**source, issues=issues, recover_preparation=user.get("role") == "admin")
     records, selected, coordinates = ui._review_structure_chains(records, f"import-structure-{instance}-{method}")
     if not coordinates and (records or audit):
@@ -229,7 +269,7 @@ def render_wizard(database, user, projects, project):
     if kind == "prepared" and not step:
         st.session_state["molecular-import-source-data"] = {"method": "Prepared structure"}
         step = st.session_state["molecular-import-step"] = 1
-    st.markdown("　 ›　 ".join(f"**{i+1} {title}**" if i == step else f":gray[{i+1} {title}]"
+    st.markdown("  ›  ".join(f"**{i+1} {title}**" if i == step else f":gray[{i+1} {title}]"
                               for i, title in enumerate(STEPS)))
     try:
         if step == 0:
@@ -241,8 +281,13 @@ def render_wizard(database, user, projects, project):
         else:
             _save(database, user, projects, project, instance)
     except (*ERRORS, EOFError) as exc:
-        st.error(str(exc))
-        if step:
+        if isinstance(exc, UnicodeDecodeError):
+            st.error("This file is not UTF-8 text. Save it as UTF-8 or upload the original spreadsheet.")
+        else:
+            st.error(str(exc))
+        if step == 0:
+            _footer(0)
+        else:
             _footer(step, back=kind != "prepared" or step > 1)
         if "Library preparation" in str(exc) and st.button("Open Library preparation", key="molecular-import-large-library"):
             from mn_molecular_design_studio.navigation import open_workflow_tool

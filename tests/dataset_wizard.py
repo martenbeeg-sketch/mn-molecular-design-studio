@@ -13,10 +13,15 @@ def source(app, value, *, opening=True):
 def paste(app, text, method="SMILES", *, opening=True):
     if opening:
         source(app, "Paste data")
-    app.selectbox(key="molecular-import-format").select(method).run()
     app.text_area(key="molecular-import-paste").set_value(text).run()
+    detected = next(item for item in app.selectbox if item.label == "Read as")
+    if detected.value != method:
+        detected.select(method).run()
     app.button(key="molecular-import-inspect").click().run()
     assert not app.exception
+    for field in app.selectbox:
+        if field.label == "Sequence type" and field.value is None:
+            field.select("protein").run()
     app.button(key="molecular-import-review").click().run()
     assert not app.exception
 

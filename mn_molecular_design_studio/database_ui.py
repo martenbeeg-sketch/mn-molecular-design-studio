@@ -257,7 +257,8 @@ def _structure_input(content, filename, include_ligands=True, *, history=None):
         choose_model=partial(_choose_model, ""), history=history)
 
 
-def _import_content(method, *, issues, recover_preparation=False, uploads=None, text=None):
+def _import_content(method, *, issues, recover_preparation=False, uploads=None, text=None, sequence_hint=None):
+    from mn_molecular_design_studio import dataset_import_formats as formats
     records = []
     audit = None
     source_content = None
@@ -271,8 +272,6 @@ def _import_content(method, *, issues, recover_preparation=False, uploads=None, 
             record["files"][0].update(label="Prepared structure", preparation_run_id=source["run_id"])
     elif method in {"Table", "Compound table"}:
         compounds = method == "Compound table"
-        if not compounds:
-            st.caption("Map protein, ligand, DNA or RNA columns to chains.")
         upload = uploads[0] if uploads else st.file_uploader("CSV, TSV, or Excel file", type=["csv", "tsv", "xlsx", "xlsm", "xls", "txt"], key="molecular-import-table")
         if upload is None:
             return [], None, None
@@ -285,81 +284,100 @@ def _import_content(method, *, issues, recover_preparation=False, uploads=None, 
         signature += "-" + hashlib.sha256(sheet_name.encode()).hexdigest()[:12]
         table = _table_preview(upload_content, upload.name, sheet_name, compounds)
         columns = list(table.columns)
-        id_guess = _guess(columns, {"compound_id", "pubchem_cid", "catalog_id", "catalog_number", "catalog_no", "vendor_id", "zinc_id", "candidate_id", "design_id", "id"})
+        id_guess = _guess(columns, {"compound_id", "pubchem_cid", "catalog_id", "catalog_number", "catalog_no", "vendor_id", "zinc_id", "candidate_id", "design_id", "molecule_id", "id"})
         name_guess = _guess(columns, {"compound_name", "preferred_name", "common_name", "molecule_name", "name", "molecule"})
-        identity_columns = st.columns(2)
-        id_options = ["", *columns]
-        name_options = ["", *columns]
-        id_column = identity_columns[0].selectbox(
-            "Molecule ID / compound ID column",
-            id_options,
-            index=id_options.index(id_guess) if id_guess in id_options else 0,
-            format_func=lambda value: value or "No separate ID",
-            persist_state="session", key="molecular-import-id-column-" + signature,
-        )
-        name_column = identity_columns[1].selectbox(
-            "Display name column",
-            name_options,
-            index=name_options.index(name_guess) if name_guess in name_options else 0,
-            format_func=lambda value: value or "Use ID as name, or generate a name",
-            persist_state="session", key="molecular-import-name-column-" + signature,
-        )
-        if compounds:
-            guessed = _guess(columns, {"smiles", "canonical_smiles", "isomeric_smiles", "structure"})
-            smiles_column = st.selectbox("SMILES column", ["", *columns], index=columns.index(guessed) + 1 if guessed else 0,
-                format_func=lambda value: value or "Choose a column", persist_state="session", key="molecular-import-smiles-column-" + signature)
-            if not smiles_column:
+        defaults = formats.molecular_columns(columns)
+        if not defaults:
+            st.info("Select the columns containing molecules. Check the first row is a header.")
+        ambiguous = any(column.strip().casefold() in {"seq", "sequence"}
+                        and not formats.sequence_kind("\n".join(str(v) for v in table[column])) for column in defaults)
+        with st.expander("Column mapping", expanded=not defaults or ambiguous):
+            pair = st.columns(2)
+            options = ["", *columns]
+            id_column = pair[0].selectbox("Molecule ID / compound ID column", options, index=options.index(id_guess),
+                format_func=lambda value: value or "No separate ID",
+                persist_state="session", key="molecular-import-id-column-" + signature)
+            name_column = pair[1].selectbox("Display name column", options, index=options.index(name_guess),
+                format_func=lambda value: value or "Use ID as name, or generate a name",
+                persist_state="session", key="molecular-import-name-column-" + signature)
+            chain_columns = st.multiselect("Molecular chain columns", columns, default=defaults,
+                persist_state="session", key="molecular-import-chains-" + signature)
+            mapping = {}
+            for index, column in enumerate(chain_columns):
+                guessed = formats.column_kind(column)
+                if guessed == "protein" and column.strip().casefold() in {"seq", "sequence"}:
+                    guessed = formats.sequence_kind("\n".join(str(v) for v in table[column]))
+                kinds = list(imports.KINDS)
+                cols = st.columns([3, 2, 1, 2], vertical_alignment="center")
+                cols[0].text(column)
+                kind = cols[1].selectbox("Type", kinds, index=kinds.index(guessed) if guessed else None,
+                    format_func=TYPE_LABELS.get, persist_state="session", key=f"molecular-import-type-{signature}-{column}")
+                chain = cols[2].text_input("Chain", value=chr(65+index) if index < 26 else f"C{index+1}",
+                    persist_state="session", key=f"molecular-import-chain-{signature}-{column}")
+                role = cols[3].selectbox("Role", ["", "lead", "target", "heavy", "light", "cofactor"],
+                    persist_state="session", key=f"molecular-import-role-{signature}-{column}")
+                mapping[column] = {"type": kind, "chain": chain, "role": role}
+            if defaults:
                 st.dataframe(table, hide_index=True, width="stretch")
-                return [], None, None
-            audit = _compound_preview(upload_content, upload.name, smiles_column=smiles_column,
-                name_column=name_column, id_column=id_column, sheet_name=sheet_name)
-            return audit.pop("records"), audit, upload_content
-        defaults = [column for column in columns if column.lower().replace(" ", "_") in {"sequence", "protein_sequence", "binder_sequence", "target_sequence", "smiles", "canonical_smiles", "isomeric_smiles", "dna", "rna", "heavy", "light", "vh", "vl"}]
-        chain_columns = st.multiselect("Molecular chain columns", columns, default=defaults, persist_state="session", key="molecular-import-chains-" + signature)
-        mapping = {}
-        for index, column in enumerate(chain_columns):
-            kind_guess = "small_molecule" if "smiles" in column.lower() else "dna" if "dna" in column.lower() else "rna" if "rna" in column.lower() else "protein"
-            cols = st.columns([3, 2, 1, 2])
-            cols[0].markdown(f"**{html.escape(column)}**")
-            kind = cols[1].selectbox("Type", imports.KINDS, index=imports.KINDS.index(kind_guess), format_func=TYPE_LABELS.get, persist_state="session", key=f"molecular-import-type-{signature}-{column}")
-            chain = cols[2].text_input("Chain", value=chr(65+index) if index < 26 else f"C{index+1}", persist_state="session", key=f"molecular-import-chain-{signature}-{column}")
-            role = cols[3].selectbox("Role", ["", "lead", "target", "heavy", "light", "cofactor"], persist_state="session", key=f"molecular-import-role-{signature}-{column}")
-            mapping[column] = {"type": kind, "chain": chain, "role": role}
-        st.dataframe(table.head(5), hide_index=True, width="stretch")
-        if mapping:
-            if len(mapping) == 1 and next(iter(mapping.values())).get("type") == "small_molecule":
-                smiles_column = next(iter(mapping))
-                analysis = _compound_preview(
-                    upload_content, upload.name, smiles_column=smiles_column,
-                    name_column=name_column, id_column=id_column, sheet_name=sheet_name,
-                )
-                records = analysis.pop("records")
-                audit = analysis
-                source_content = upload_content
-            else:
-                records = imports.parse_table(
-                    upload_content, upload.name, name_column=name_column,
-                    id_column=id_column, chain_columns=mapping, sheet_name=sheet_name, issues=issues,
-                )
+        if not defaults:
+            st.dataframe(table, hide_index=True, width="stretch")
+        if not chain_columns or any(not item["type"] for item in mapping.values()):
+            st.caption("Choose a molecular column and its type under Column mapping to continue.")
+            return [], None, None
+        if not all(item["chain"].strip() for item in mapping.values()):
+            raise ValueError("Give each molecular column a chain name under Column mapping.")
+        st.caption("Reading " + ", ".join(f"{col} ({TYPE_LABELS[item['type']]})" for col, item in mapping.items()))
+        if len(mapping) == 1 and next(iter(mapping.values())).get("type") == "small_molecule":
+            smiles_column = next(iter(mapping))
+            analysis = _compound_preview(
+                upload_content, upload.name, smiles_column=smiles_column,
+                name_column=name_column, id_column=id_column, sheet_name=sheet_name,
+            )
+            records = analysis.pop("records")
+            audit = analysis
+            source_content = upload_content
+        else:
+            records = imports.parse_table(
+                upload_content, upload.name, name_column=name_column,
+                id_column=id_column, chain_columns=mapping, sheet_name=sheet_name, issues=issues,
+            )
     elif method in {"FASTA", "Paste sequences"}:
-        kind = st.selectbox("Sequence type", ["protein", "dna", "rna"], format_func=TYPE_LABELS.get, key="molecular-import-sequence-type", persist_state="session")
         if method == "FASTA":
             upload = uploads[0] if uploads else st.file_uploader("FASTA file", type=["fasta", "fa", "faa", "fna", "txt"], key="molecular-import-fasta")
             text = upload.getvalue().decode("utf-8-sig") if upload else ""
         elif text is None:
             text = st.text_area("Sequences", placeholder=">molecule_1\nM...\n>complex_2\nM...:M...", height=180, key="molecular-import-sequences")
+        choices = ["protein", "dna", "rna"]
+        if uploads is not None:
+            if not text.strip():
+                raise ValueError("This file is empty. Choose another sequence file.")
+            filename = upload.name if method == "FASTA" else ""
+            guess = sequence_hint or formats.sequence_kind(text, filename)
+            token = hashlib.sha256((filename + text).encode()).hexdigest()[:16]
+            kind = st.selectbox("Sequence type", choices, index=choices.index(guess) if guess else None,
+                placeholder="Choose protein, DNA or RNA", format_func=TYPE_LABELS.get,
+                key="molecular-import-sequence-type-" + token, persist_state="session")
+            if not kind:
+                st.info("The letters alone do not identify the sequence type. Select it to continue.")
+                st.code(text[:300], language=None, wrap_lines=True)
+                return [], None, None
+        else:
+            kind = st.selectbox("Sequence type", choices, format_func=TYPE_LABELS.get, key="molecular-import-sequence-type")
         st.caption("Each FASTA record or plain-text line becomes a molecule. Separate chains of one molecule with colons.")
         if text.strip():
             records = imports.parse_sequences(text, kind=kind, issues=issues,
                                                source_name=upload.name if method == "FASTA" else "Pasted sequences")
     elif method in {"Structure files", "Protein files"}:
         protein = method == "Protein files"
-        formats = ["pdb", "ent", "cif", "mmcif", "gz", "zip"]
+        extensions = ["pdb", "ent", "cif", "mmcif", "gz", "zip"]
         if not protein:
-            formats.extend(["sdf", "mol", "mol2"])
+            extensions.extend(["sdf", "mol", "mol2"])
         uploads = uploads if uploads is not None else st.file_uploader("PDB, mmCIF, or preparation ZIP" if protein else "PDB, mmCIF, SDF, MOL, MOL2, or ZIP",
-            type=formats, accept_multiple_files=True, key="molecular-import-structures-" + method)
-        include_ligands = st.checkbox("Include bound ligands", value=True, key="molecular-import-include-ligands-" + method, persist_state="session")
+            type=extensions, accept_multiple_files=True, key="molecular-import-structures-" + method)
+        include_ligands = True
+        if any(Path(f.name).suffix.lower() not in {".mol", ".sdf", ".mol2"} for f in uploads):
+            include_ligands = st.checkbox("Include bound ligands", value=True,
+                key="molecular-import-include-ligands-" + method, persist_state="session")
         records = dataset_imports.review_uploads(((file.name, file.getvalue()) for file in uploads),
             include_ligands=include_ligands, protein=protein, choose_model=_choose_model, issues=issues)
         if records and recover_preparation:
@@ -699,8 +717,8 @@ def _review_compounds(database, user, destination_group, records, audit, source_
     summary = audit["summary"]
     mapping = audit.get("mapping") or {}
     if method != "SMILES":
-        st.caption(" · ".join(filter(None, (mapping.get("sheet_name"), mapping.get("smiles_column"),
-                                         mapping.get("id_column")))))
+        st.caption(" · ".join(filter(None, (mapping.get("sheet_name"), "SMILES from " + mapping["smiles_column"],
+                                           "IDs from " + mapping["id_column"] if mapping.get("id_column") else ""))))
     totals = st.columns(4)
     totals[0].metric("Source rows", f"{summary['rows']:,}")
     totals[1].metric("Unique structures", f"{summary['unique_structures']:,}")
