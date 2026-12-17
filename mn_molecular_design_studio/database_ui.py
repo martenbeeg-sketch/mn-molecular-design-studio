@@ -630,7 +630,11 @@ def _report_csv(rows):
     return output.getvalue().encode("utf-8-sig")
 
 
-def _preview_members(records, database, user, group_id, *, coordinate_preview):
+def _count(count, one, many):
+    return f"{count:,} {one if count == 1 else many}"
+
+
+def _preview_members(records, database, user, group_id, *, coordinate_preview, before_destination=False):
     """Show identity matches without conflating different representations of a molecule."""
     identities = [imports.canonical_components(row["components"])[1:] for row in records]
     unique = {fingerprint for fingerprint, _ in identities}
@@ -640,7 +644,8 @@ def _preview_members(records, database, user, group_id, *, coordinate_preview):
     for index, (row, (fingerprint, kind)) in enumerate(zip(records, identities), 1):
         previous = first.setdefault(fingerprint, index)
         status = (f"Same molecule as entry {previous}" if previous != index else
-                  "Already saved · " + existing[fingerprint]["name"] if fingerprint in existing else "New")
+                  "Already saved · " + existing[fingerprint]["name"] if fingerprint in existing else
+                  "Ready" if before_destination else "New")
         source = row.get("import_source", {})
         location = source.get("archive_member") or source.get("source_name", "")
         if line := source.get("source_line"):
@@ -651,8 +656,12 @@ def _preview_members(records, database, user, group_id, *, coordinate_preview):
                         "Source": location, "Type": TYPE_LABELS[kind],
                         "Chains": ", ".join(component["chain"] for component in row["components"])})
     duplicates = len(records) - len(unique)
-    st.markdown(f"**{len(unique) - len(existing):,} new** · {len(existing):,} already saved · "
-                f"{duplicates:,} repeated in this import")
+    if before_destination:
+        st.markdown("**" + _count(len(unique), "unique molecule", "unique molecules") + "**"
+                    + (f" · {duplicates:,} repeated in this import" if duplicates else ""))
+    else:
+        st.markdown(f"**{len(unique) - len(existing):,} new** · {len(existing):,} already saved · "
+                    f"{duplicates:,} repeated in this import")
     if existing or duplicates:
         st.caption("Each molecule appears once. Existing names and filled properties are kept. "
                    "Distinct coordinate files remain available as separate versions.")
@@ -728,7 +737,7 @@ def _review_compounds(database, user, destination_group, records, audit, source_
     totals[2].metric("Duplicates", f"{summary['duplicate_rows']:,}")
     totals[3].metric("Invalid or blank", f"{summary['invalid_rows'] + summary['empty_rows']:,}")
     if summary["invalid_rows"] or summary["empty_rows"]:
-        st.caption(f"{summary['invalid_rows']:,} invalid and {summary['empty_rows']:,} blank rows will stay in the report only.")
+        st.caption("Correct invalid or blank rows below, or keep them in the report only.")
     if summary.get("numeric_columns"):
         with st.expander("Check numeric source columns"):
             st.caption("Across all source rows, including duplicates. Blank and nonnumeric cells are excluded from the ranges.")
@@ -753,14 +762,15 @@ def _review_compounds(database, user, destination_group, records, audit, source_
     )
 
     review_confirmed = st.checkbox(
-        "I reviewed the report. Save only valid unique structures and keep every source row in the history.",
-        key="molecular-import-reviewed-" + import_instance + source_key + audit["batch_id"],
+        ("I reviewed the report. Save only valid unique structures and keep every source row in the history."
+         if records else "I reviewed the report. Save the validation report only."),
+        key="molecular-import-reviewed-" + import_instance + source_key + audit["batch_id"], persist_state="session",
     )
     block_duplicates = bool(summary["duplicate_rows"]) and st.checkbox(
         "Require a duplicate-free source file",
         value=False,
         disabled=not summary["duplicate_rows"],
-        key="molecular-import-block-duplicates-" + import_instance + source_key + audit["batch_id"],
+        key="molecular-import-block-duplicates-" + import_instance + source_key + audit["batch_id"], persist_state="session",
     )
     return records, audit, matched_ids, review_confirmed and (not block_duplicates or not records)
 
@@ -777,7 +787,7 @@ def _review_issues(issues, records, import_instance):
             token = hashlib.sha256(json.dumps([issues, [(r.get("import_source"), r["components"]) for r in records]],
                                               sort_keys=True).encode()).hexdigest()
             review_confirmed = st.checkbox(f"Skip the listed issues and import only {valid}",
-                                          key=f"molecular-import-skip-{import_instance}-{token}")
+                                          key=f"molecular-import-skip-{import_instance}-{token}", persist_state="session")
     return review_confirmed
 
 
@@ -795,17 +805,20 @@ def _save_import(database, user, destination, records, audit, source_content, im
                                          request_id=import_instance, expected_matches=matched_ids)
         st.session_state["molecular-preselect-group"] = result["group_id"]
         st.session_state["molecular-preselect-collection"] = "library"
-        if audit:
+        saved = _count(result["unique_count"], "unique molecule", "unique molecules")
+        if audit and records:
             summary = audit["summary"]
-            if records:
-                st.session_state["molecular-database-flash"] = (
-                    f"Imported {summary['valid_rows']:,} valid rows as {result['unique_count']:,} unique molecules. "
-                    f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank rows were retained in the validation report."
-                )
-            else:
-                st.session_state["molecular-database-flash"] = "Saved the validation report. No molecules were imported."
+            rows = _count(summary["valid_rows"], "valid row", "valid rows")
+            message = f"Imported {rows} as {saved}."
+            excluded = summary["invalid_rows"] + summary["empty_rows"]
+            if excluded:
+                message += " The report includes " + _count(excluded, "invalid or blank row", "invalid or blank rows") + "."
+        elif audit:
+            message = "Saved the validation report. No molecules were imported."
         else:
-            st.session_state["molecular-database-flash"] = f"Imported {result['imported_count']:,} rows as {result['unique_count']:,} unique molecules."
+            rows = _count(result["imported_count"], "row", "rows")
+            message = f"Imported {rows} as {saved}."
+        st.session_state["molecular-database-flash"] = message
         st.session_state["database-selection"] = []
         if dataset_mode:
             from mn_molecular_design_studio.navigation import open_datasets
@@ -821,7 +834,7 @@ def _save_import(database, user, destination, records, audit, source_content, im
             st.session_state.pop("molecular-preselect-group", None)
             st.session_state.pop("molecular-preselect-collection", None)
         _reset_import()
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (ValueError, OSError, sqlite3.Error, RuntimeError) as exc:
         st.error(str(exc))
         st.caption("Your review is still here. Check the destination and try saving again.")
 

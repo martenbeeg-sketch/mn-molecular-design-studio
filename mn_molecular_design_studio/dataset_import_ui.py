@@ -146,22 +146,18 @@ def _choose_source(kind, source):
         _go(1)
 
 
-def _count(count, one, many):
-    return f"{count:,} {one if count == 1 else many}"
-
-
 def _sample(records, audit, issues):
     if audit:
         summary = audit["summary"]
         st.caption(" · ".join([
-            _count(summary["rows"], "source row", "source rows"),
-            _count(summary["unique_structures"], "unique compound", "unique compounds"),
+            ui._count(summary["rows"], "source row", "source rows"),
+            ui._count(summary["unique_structures"], "unique compound", "unique compounds"),
             f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank",
         ]))
         rows = [{"Row": item["row_number"], "Name": item["name"], "SMILES": item["raw_smiles"],
                  "Status": item["status"]} for item in audit["rows"][:5]]
     else:
-        st.caption(_count(len(records), "valid entry", "valid entries") + " · " + _count(len(issues), "issue", "issues"))
+        st.caption(ui._count(len(records), "valid entry", "valid entries") + " · " + ui._count(len(issues), "issue", "issues"))
         rows = [{"Name": row["name"], "Sequence / SMILES": " : ".join(
             c.get("sequence") or c.get("smiles") or c.get("ccd", "") for c in row["components"])}
             for row in records[:5]]
@@ -189,7 +185,7 @@ def _inspect(user, instance, kind):
     if not coordinates and (records or audit):
         _sample(records, audit, issues)
     elif coordinates and records:
-        st.caption(_count(len(records), "entry", "entries") + " · " + _count(len(issues), "issue", "issues"))
+        st.caption(ui._count(len(records), "entry", "entries") + " · " + ui._count(len(issues), "issue", "issues"))
     if issues and not records:
         st.warning("No valid entries yet. Go back to edit the input or replace the files.")
         st.dataframe(issues, hide_index=True, width="stretch")
@@ -213,7 +209,8 @@ def _review(database, user, instance):
     else:
         if not issues:
             st.success("All entries could be read.")
-        ui._preview_members(records, database, user, None, coordinate_preview=selected is not None)
+        ui._preview_members(records, database, user, None, coordinate_preview=selected is not None,
+                            before_destination=True)
     if _footer(2).button("Choose destination", key="molecular-import-next", type="primary", disabled=not ready):
         st.session_state["molecular-import-reviewed-data"] = (records, audit, content, selected)
         st.session_state.pop("molecular-import-matches", None)
@@ -226,11 +223,16 @@ def _save(database, user, projects, project, instance):
     group = destination["group_id"]
     if audit:
         matched = ui._compound_matches(database, user, group, records, audit)
-        st.markdown(f"**{len(records)-len(matched):,} new** · {len(matched):,} already saved · "
-                    f"{audit['summary']['rows']:,} rows in the validation report")
+        rows = ui._count(audit["summary"]["rows"], "row", "rows")
+        if records:
+            st.markdown(f"**{len(records)-len(matched):,} new** · {len(matched):,} already saved · "
+                        f"{rows} in the validation report")
+        else:
+            st.markdown(f"**Validation report only** · {rows}. No molecules will be added.")
         if matched:
-            st.caption(f"{len(matched):,} unique structure(s) are already in this destination. "
-                       "Existing names and properties are kept. Missing properties can be filled.")
+            existing = ui._count(len(matched), "unique structure is", "unique structures are")
+            st.caption(f"{existing} already in this destination. Existing names and properties are kept. "
+                       "Missing properties can be filled.")
             with st.expander("Already saved"):
                 st.dataframe([{"Name": row["name"], "SMILES": row["canonical_smiles"]}
                               for row in audit["rows"] if row["matched_existing"]], hide_index=True, width="stretch")

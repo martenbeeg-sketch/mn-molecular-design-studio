@@ -73,8 +73,14 @@ def test_pasted_table_maps_columns_and_preserves_ids_and_reports(database, monke
     assert app.button(key="molecular-import-next").disabled
     next(field for field in app.checkbox if field.label.startswith("I reviewed")).check().run()
     destination(app, "Saved table")
+    app.button(key="molecular-import-back").click().run()
+    assert not app.button(key="molecular-import-next").disabled
+    destination(app)
+    assert app.text_input(key="molecular-import-group-name").value == "Saved table"
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
+    assert any("Imported 2 valid rows as 1 unique molecule. The report includes 1 invalid or blank row." in item.value
+               for item in app.success)
     row, = database.list_molecules(USER)["items"]
     assert row["metadata"]["compound_id"] == "001"
     batch, = database.import_batches(USER, database.groups(USER)[0]["id"])
@@ -157,3 +163,21 @@ def test_multi_file_upload_keeps_good_file_and_requires_explicit_skip(database, 
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
     assert len(database.list_molecules(USER)["items"]) == 1
+
+
+def test_report_only_save_is_explicit_and_does_not_create_members(database, monkeypatch):
+    from dataset_wizard import paste
+
+    app = _app(database, monkeypatch, inputs=True)
+    paste(app, "C( broken")
+    assert app.button(key="molecular-import-next").disabled
+    next(field for field in app.checkbox if field.label.startswith("I reviewed")).check().run()
+    destination(app, "Failed entries")
+    assert app.button(key="molecular-import-commit").label == "Save validation report"
+    assert any("No molecules will be added" in item.value for item in app.markdown)
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+    assert any("No molecules were imported" in item.value for item in app.success)
+    assert not database.list_molecules(USER)["items"]
+    group, = database.groups(USER)
+    assert len(database.import_batches(USER, group["id"])) == 1

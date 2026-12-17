@@ -16,6 +16,9 @@ def _inspect(database, monkeypatch, design):
     app.button(key="molecular-import-inspect").click().run()
     assert not app.exception and not app.error
     assert app.button(key="molecular-import-review").disabled
+    table = next(frame.value for frame in app.dataframe if "molecular-import-result-table-" in frame.proto.id)
+    assert table["Name"][0] == design["record"]["name"]
+    assert "Run" not in table.columns
     _select_rows(app, "molecular-import-result-table-", [0])
     assert not app.error, [item.value for item in app.error]
     app.button(key="molecular-import-review").click().run()
@@ -104,3 +107,26 @@ def test_other_users_results_and_unreviewed_outputs_are_excluded(database, monke
     source(app, "From Results")
     assert not app.exception and not app.error
     assert any("No saved run outputs" in item.value for item in app.info)
+
+
+def test_same_named_runs_keep_members_and_selections_separate(database, monkeypatch, design):
+    _pass_design(database, design)
+    _second_member(database, design, run_id="run-2")
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    picker = app.selectbox(key="molecular-import-result-run")
+    assert len(picker.options) == len(set(picker.options)) == 2
+    first = picker.value
+    app.button(key="molecular-import-inspect").click().run()
+    _select_rows(app, "molecular-import-result-table-", [0])
+    rows = app.session_state["molecular-import-result-ids"]
+    assert len(rows) == 1
+    app.button(key="molecular-import-back").click().run()
+    picker = app.selectbox(key="molecular-import-result-run")
+    assert picker.value == first
+    picker.select_index(1).run()
+    assert app.selectbox(key="molecular-import-result-run").value != first
+    app.button(key="molecular-import-inspect").click().run()
+    assert app.button(key="molecular-import-review").disabled
+    _select_rows(app, "molecular-import-result-table-", [0])
+    assert app.session_state["molecular-import-result-ids"][0][3] != rows[0][3]

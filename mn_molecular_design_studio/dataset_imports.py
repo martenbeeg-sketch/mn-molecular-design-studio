@@ -88,7 +88,7 @@ def review_uploads(uploads, *, include_ligands, protein, choose_model, issues):
                         choose_model=lambda _, digest, serials: choose_model((index, member), label, digest, serials),
                         issues=failures)
                     if protein and any(not any(c["type"] == "protein" for c in row["components"]) for row in parsed):
-                        raise ValueError("No protein chain. Choose Import → Structure files for other molecule types.")
+                        raise ValueError("No protein chain. For other molecule types, open Datasets → Import → Upload files.")
                     issues.extend({**problem, "Source": label} for problem in failures)
                     records.extend(record_source(parsed, filename, member=name if archive else None))
                 except (ValueError, RuntimeError, OSError, EOFError) as exc:

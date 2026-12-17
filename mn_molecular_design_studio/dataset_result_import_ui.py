@@ -27,7 +27,7 @@ def _runs(database, user, projects):
     subject = data_browser._subject(index, groups)
     outcomes = [o for o in cache.get_saved_results(database, index, subject)
                 if o["outcome_kind"] not in {"Imported molecule", "Reference molecule"}]
-    available = {r["run_key"]: r for o in outcomes for r in o["originals"]}
+    available = {r["run_key"]: r for o in outcomes for r in o["originals"] if r["run_key"]}
     runs = {}
     families = cache.get_subjects(index, combine_campaigns=True)
     for family in sorted(families, key=lambda f: f["updated_at"], reverse=True):
@@ -63,7 +63,7 @@ def _entries(outcomes, keys):
             for e in rows}
 
 
-def _rows(entries):
+def _rows(entries, *, show_run=True):
     rows = []
     for entry in entries:
         result = entry["result"]
@@ -73,13 +73,13 @@ def _rows(entries):
         label = {"generated_design": "Generated", "refolded_validation": "Refolded"}.get(role)
         if not label:
             label = f"Model {model}" if model is not None and str(model) else "Structure"
-        rows.append({"Name": entry["label"], "Result": entry["outcome"]["outcome_kind"],
+        rows.append({"Name": result["name"], "Result": entry["outcome"]["outcome_kind"],
                      "Tool": tool_label(result["tool"]), "Structure": f"{label} · {sid[-6:]}" if sid else "No coordinates",
-                     "Run": run_label(result["run_id"])})
+                     **({"Run": run_label(result["run_id"])} if show_run else {})})
     return rows
 
 
-def _inspect(database, user, entries):
+def _inspect(database, user, entries, *, show_run):
     from mn_molecular_design_studio.datasets_ui import render_components
 
     if not entries:
@@ -88,7 +88,7 @@ def _inspect(database, user, entries):
     signature = hashlib.sha256(repr(ids).encode()).hexdigest()[:16]
     previous = set(st.session_state.get("molecular-import-result-ids", []))
     st.caption("Select one or more rows. Each structure is listed separately.")
-    table = st.dataframe(_rows(entries.values()), hide_index=True, width="stretch",
+    table = st.dataframe(_rows(entries.values(), show_run=show_run), hide_index=True, width="stretch",
         height=min(286, 40 + 36 * len(entries)), selection_mode="multi-row", on_select="rerun",
         selection_default={"selection": {"rows": [i for i, key in enumerate(ids) if key in previous]}},
         key="molecular-import-result-table-" + signature)
@@ -100,7 +100,7 @@ def _inspect(database, user, entries):
         sid = entry["structure_id"]
         if not record or (sid and sid not in {s["id"] for s in record["structures"]}):
             raise ValueError("This result is no longer available. Go back and choose a run again.")
-        st.caption(f"{len(selected):,} selected · Previewing {entry['label']}")
+        st.caption(f"{len(selected):,} selected · Previewing {entry['result']['name']}")
         if sid:
             data_browser_ui._render_structure(database, user, record, sid, select_structure=False,
                                               preview_key="molecular-import-result-view-")
@@ -153,10 +153,11 @@ def render_result_import(database, user, projects, project, step):
     if run not in runs:
         raise ValueError("This run is no longer available. Go back and choose another source.")
     name, keys = runs[run]
-    st.text(name)
     entries = _entries(outcomes, keys)
+    run_ids = {run_label(e["result"]["run_id"]) for e in entries.values()}
+    st.text(f"{name} · {next(iter(run_ids))}" if len(run_ids) == 1 and name not in run_ids else name)
     if step == 1:
-        _inspect(database, user, entries)
+        _inspect(database, user, entries, show_run=len(run_ids) > 1)
         return
     ids = st.session_state["molecular-import-result-ids"]
     if not ids or not all(key in entries for key in ids):
@@ -173,7 +174,8 @@ def render_result_import(database, user, projects, project, step):
             st.info("Repeated molecules are saved once with the first selected name and all selected structures.")
         if not files:
             st.info("No coordinates are attached. Only the molecular identities will be saved.")
-        st.dataframe(_rows(selected), hide_index=True, width="stretch", height=min(286, 40 + 36 * len(selected)))
+        st.dataframe(_rows(selected, show_run=len(run_ids) > 1), hide_index=True, width="stretch",
+                     height=min(286, 40 + 36 * len(selected)))
         st.caption("Scores and analyses stay with the original results.")
         if _footer(2).button("Choose destination", type="primary", key="molecular-import-next"):
             _go(3)

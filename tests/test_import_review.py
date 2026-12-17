@@ -96,8 +96,8 @@ def test_append_preview_reuses_source_fingerprints_and_refreshes_dataset_matches
     next(item for item in app.checkbox if item.label.startswith("I reviewed")).check().run()
     destination(app, group=group_id)
     assert not app.exception
-    assert any("1 unique structure(s) are already" in item.value for item in app.caption)
+    assert any("1 unique structure is already" in item.value for item in app.caption)
     database.remove_from_group(USER, group_id, [matches[fingerprint]["id"]])
     app.run()
     assert not app.exception
-    assert not any("unique structure(s) are already" in item.value for item in app.caption)
+    assert not any("already in this destination" in item.value for item in app.caption)

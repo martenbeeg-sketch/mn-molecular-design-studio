@@ -22,7 +22,9 @@ molecule sets imported or created through Molecular Design Studio.
 ### Datasets: reusable inputs
 
 **Datasets** is the home for small-molecule libraries, sequence collections and
-reference structures. Use **Import** in the header to choose the input type.
+reference structures. Use **Import** to upload files, paste data, fetch an
+identifier or select saved results. [Inspect the data and review any issues](docs/manual-workflows.md#import-data)
+before choosing where to save.
 New datasets belong to their owner. You can reference the same dataset from
 several projects. A Projects shortcut preselects a project reference.
 

@@ -29,22 +29,51 @@ Use **Details** beside the dataset name for project references and linked
 results. **Manage** contains **New dataset**, **Manage datasets** and
 **Column widths**. Use **From results** to reopen a saved selection.
 
+## Import data
+
+Open **Datasets → Import** and choose a source.
+
+- **Upload files** accepts one spreadsheet, SMILES file or sequence file,
+  or several structure files together. For a workbook, choose a worksheet.
+- **Paste data** accepts sequences, FASTA, SMILES and tables with headers.
+  Check **Read as** when Studio suggests a format. If the text could be
+  either SMILES or a sequence, choose the intended format. You can also
+  open the drawing editor here.
+- **From identifier** recognises PDB IDs and UniProt accessions. Check the
+  provider before choosing **Fetch**. If the download fails, correct the
+  identifier or retry without leaving the dialog.
+- **From Results** lists accessible saved run and pipeline outputs. Choose
+  a run and select one or more rows. Each structure has its own row.
+  Scores and analyses stay with their original results. Saved selections
+  open under **Datasets → From results**.
+
+Use **Inspect data** to check the preview and any suggested column mappings.
+For structures, inspect the model and choose which chains and ligands to keep.
+**Review issues** shows what will be included. If some entries failed, go
+**Back** to edit the input or replace files, or explicitly confirm which
+entries will be skipped. **Choose destination** opens the last step. Name a
+new dataset or add to a writable dataset for uploaded, pasted or fetched
+data. Results always create a new selection. **Cancel** discards the draft.
+
 ## Review a compound import
 
-1. Open **Datasets → Import → Compounds**. Choose a destination and continue.
-2. Upload a table or paste SMILES. For a workbook, choose the worksheet. Check
-   the ID, display name and SMILES mappings. Use a text column in the source
-   spreadsheet if leading zeros carry meaning.
+1. Open **Datasets → Import**. Use **Upload files** for a table or **Paste
+   data** for SMILES.
+2. Choose **Inspect data**. Check **Column mapping** for the ID, display
+   name and SMILES columns. Use a text column in the source spreadsheet if
+   leading zeros carry meaning. Choose **Review issues**.
 3. Compare **Source rows** with **Unique structures**, **Duplicates** and
    **Invalid or blank**. Use **Check numeric source columns** to spot missing
    values, unexpected ranges or text in a measurement column.
 4. Choose **Rows to correct** to review invalid rows. Search for a name, an
    identifier or a row such as `#4`. Look under **Duplicates** for the first
    matching row. Change to **All rows** to search outside the current filter.
-5. Download the validation report. Review the proposed changes, then confirm
-   and choose **Import molecules**. The report retains the original source
-   IDs and excluded rows. Use **Require a duplicate-free source file** when
-   you want to resolve duplicates in the original file first.
+5. Download the validation report. It retains the original IDs and excluded
+   rows. Use **Require a duplicate-free source file** to resolve duplicates
+   in the original file first.
+6. Confirm any exclusions and click **Choose destination**. Check the counts
+   of new and already saved molecules before **Create dataset** or **Add to
+   dataset**. If no rows are valid, you can still **Save validation report**.
 
 To try the review without using research data, save this example as
 `review.csv` and choose a new dataset.
