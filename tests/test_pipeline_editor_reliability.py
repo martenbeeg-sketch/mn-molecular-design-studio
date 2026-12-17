@@ -199,6 +199,8 @@ def test_canvas_uses_compact_catalog_without_losing_ports_or_field_defaults():
     assert set(current) == {key for key, spec in full.items() if not spec.get("hidden")}
     assert len(json.dumps(current)) < len(json.dumps(full)) * .5
     for kind, spec in current.items():
+        for key in ("molecule_tasks", "ligand_input_formats"):
+            assert spec.get(key) == full[kind].get(key)
         for side in ("inputs", "outputs"):
             assert spec["capabilities"][side] == [
                 {key: value for key, value in port.items() if key != "metrics"}

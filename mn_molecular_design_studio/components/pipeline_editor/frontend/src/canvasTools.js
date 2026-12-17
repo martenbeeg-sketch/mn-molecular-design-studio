@@ -224,15 +224,28 @@ export function pendingSteps(nodes, missing, readiness) {
   return pending;
 }
 
-export function matchesStep(node, query, catalog, pending) {
-  const normalize = value => value.toLowerCase().replaceAll('_', ' ');
-  const spec = catalog[node.data.kind];
-  const text = normalize([node.data.label, spec?.label, node.data.kind, node.id,
-    ...(spec?.tile_labels || []), ...(spec?.capabilities?.inputs || []).map(port => port.label),
-    ...(pending.get(node.id) || [])].join(' '));
-  return normalize(query).trim().split(/\s+/).every(word => text.includes(word));
+// Index displayed names, tile labels and internal keys consistently. Keep word
+// boundaries so short aliases cannot match across unrelated metadata fields.
+export function searchText(value) {
+  return String(value || '').toLowerCase().replace(/[_·\-–—]+/g,' ')
+    .replace(/\b(?:alpha\s*fold|af)\s*3\b/g,'af3')
+    .replace(/\brf\s*d?\s*4\b/g,'rfd4')
+    .replace(/\buni\s*dock\b/g,'unidock')
+    .replace(/\brosetta\s*ligand\b/g,'rosettaligand')
+    .replace(/\s+/g,' ').trim();
 }
 
+export function searchMatches(fields, query) {
+  const text = fields.filter(Boolean).map(searchText).join(' ');
+  return searchText(query).split(' ').every(word => text.includes(word));
+}
+
+export function matchesStep(node, query, catalog, pending) {
+  const spec = catalog[node.data.kind];
+  return searchMatches([node.data.label, spec?.label, node.data.kind, node.id,
+    ...(spec?.tile_labels || []), ...(spec?.capabilities?.inputs || []).map(port => port.label),
+    ...(pending.get(node.id) || [])], query);
+}
 
 // Scope only discovery. Existing steps keep their ports, settings and connections.
 export function canAddTool(spec, preset) {
@@ -252,11 +265,11 @@ export function compatibleSources(catalog, wires, targetKind, input) {
 }
 
 export function toolRank(spec, query) {
-  const term = query.trim().toLowerCase();
-  const names = [spec.label, spec.key].map(value => value.toLowerCase());
+  const term = searchText(query);
+  const names = [spec.label, ...(spec.tile_labels || [])].map(searchText);
   if (names.includes(term)) return 0;
   if (names.some(name => name.startsWith(term))) return 1;
-  if (names.some(name => name.includes(term))) return 2;
+  if (names.some(name => name.includes(term)) || searchText(spec.key) === term) return 2;
   return 3;
 }
 
@@ -270,16 +283,38 @@ export function acceptsTarget(source, kind, matrix) {
     || matrix.sequence_target_steps.includes(kind);
 }
 
+export function taskProblem(params, spec, hasCompounds=false) {
+  const task = params?.task_type;
+  if (!task || !spec?.molecule_tasks?.length) return '';
+  if (!spec.molecule_tasks.includes(task)) {
+    return spec.label+' does not support '+task.replaceAll('_','–')+'. Choose another model or edit Molecular inputs.';
+  }
+  const format = hasCompounds || params.compound_set_file ? 'smiles' : params.ligand_input_type || 'smiles';
+  if (task==='protein_ligand' && spec.ligand_input_formats?.length && !spec.ligand_input_formats.includes(format)) {
+    return spec.label+' does not accept '+format.toUpperCase()+' inputs. Choose another model.';
+  }
+  return '';
+}
+
 export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTypes) {
   const {source, target, sourceHandle, targetHandle} = wire;
   const from = nodes.find(node => node.id === source), to = nodes.find(node => node.id === target);
   if (!from || !to || source === target) return 'Connect two different steps.';
   const a = from.data.kind, b = to.data.kind;
   if (!acceptsTarget(from, b, matrix)) return to.data.label + ' needs a structure instead of a target sequence.';
+  if (a === 'cofold_input') {
+    const reason = taskProblem(from.data.params, catalog[b], edges.some(e=>e.target===source && e.targetHandle==='compounds'));
+    if (reason) return reason;
+  }
   const input = catalog[b].capabilities.inputs.find(port => port.id === targetHandle);
   if (!input || !matrix.wires[a]?.[sourceHandle]?.[b]?.[targetHandle] ||
       !emittedTypes(from, sourceHandle, edges, nodes).some(type => input.artifact_types.includes(type))) {
-    return from.data.label + ' cannot supply ' + (input?.label || 'this input') + ' on ' + to.data.label + '.';
+    const output = catalog[a]?.capabilities?.outputs?.find(port=>port.id===sourceHandle);
+    const needsAssembly = input?.artifact_types.includes('molecule_task') &&
+      ['sequence_set_input','compound_set_input','target'].includes(a);
+    const hint = needsAssembly ? ' Add Molecular inputs between these steps.' :
+      input ? ' Accepts '+input.artifact_types.map(type=>type.replaceAll('_',' ')).join(', ')+'.' : '';
+    return (output?.label || from.data.label) + ' cannot supply ' + (input?.label || 'this input') + ' on ' + to.data.label + '.' + hint;
   }
   const occupied = edges.filter(e => e.target === target && (e.targetHandle || 'in') === targetHandle);
   if (occupied.some(e => e.source === source && (e.sourceHandle || 'out') === sourceHandle))

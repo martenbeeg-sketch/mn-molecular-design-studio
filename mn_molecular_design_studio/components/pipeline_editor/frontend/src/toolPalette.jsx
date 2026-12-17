@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {libraryTools, toolRank} from './canvasTools.js';
+import {libraryTools, searchMatches, toolRank} from './canvasTools.js';
 
 const artifactNames = {
   target: 'Target structure', molecule_task: 'Molecular inputs', candidates: 'Candidates',
@@ -81,16 +81,16 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
   const [advanced, setAdvanced] = useState(false);
   const [openGroups, setOpenGroups] = useState({});
   const available = useMemo(() => libraryTools(catalog, preset, branch), [catalog, preset, branch?.inlets]);
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const searching = Boolean(query.trim());
   const index = useMemo(() => available.map(spec => {
     const haystack = [spec.label, spec.key, spec.description, spec.palette?.description, spec.category,
       ...(spec.tile_labels || []), ...(spec.palette?.functions || []), ...(spec.palette?.modalities || []).map(modalityLabel),
       ...portsFor(spec, 'inputs').map(port => port.label),
-      ...portsFor(spec, 'outputs').map(port => port.label)].filter(Boolean).join(' ').toLowerCase();
+      ...portsFor(spec, 'outputs').map(port => port.label) ];
     return {spec, haystack};
   }), [available]);
-  const searched = words.length
-    ? index.filter(item => words.every(word => item.haystack.includes(word))).map(item => item.spec)
+  const searched = searching
+    ? index.filter(item => searchMatches(item.haystack,query)).map(item => item.spec)
     : available;
   const matches = (spec, except) => filterFields.every(([key, , get]) =>
     key === except || !filters[key] || get(spec).includes(filters[key]));
@@ -100,19 +100,22 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
   const existing = (branch?.existing || []).filter(option => {
     const spec = catalog[option.kind];
     return matching.includes(spec) || (matches(spec)
-      && words.every(word => [option.label, spec.label, spec.key].join(' ').toLowerCase().includes(word)));
+      && searchMatches([option.label,spec.label,spec.key],query));
   });
+  const unavailable = branch && searching && !shown.length && !existing.length
+    ? libraryTools(catalog,preset,null).filter(spec=>searchMatches([spec.label,spec.key,...(spec.tile_labels||[])],query)
+      && !available.includes(spec)).sort((a,b)=>toolRank(a,query)-toolRank(b,query))[0] : null;
   const grouped = new Map();
   for (const spec of shown) {
     if (!grouped.has(spec.category)) grouped.set(spec.category, []);
     grouped.get(spec.category).push(spec);
   }
-  const rank = spec => words.length ? toolRank(spec, query) : 0;
+  const rank = spec => searching ? toolRank(spec, query) : 0;
   for (const group of grouped.values()) group.sort((a,b)=>rank(a)-rank(b)||a.label.localeCompare(b.label));
   const groups = [...grouped.keys()].sort((a, b) => rank(grouped.get(a)[0])-rank(grouped.get(b)[0]) ||
     groupRank(a) - groupRank(b) || a.localeCompare(b));
   const filterCount = Object.values(filters).filter(Boolean).length;
-  const revealGroups = Boolean(words.length || filterCount || branch || inputsOnly);
+  const revealGroups = Boolean(searching || filterCount || branch || inputsOnly);
   return <aside className={'node-library tool-palette' + (compact ? ' is-compact' : '')} aria-label="Tool library">
     <div className="palette-controls">
       <div className="panel-heading">
@@ -151,7 +154,7 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
         </button>
         <button type="button" aria-pressed={!compact}
           title="Toggle tool descriptions and sockets" onClick={() => setCompact(!compact)}>Details</button>
-        {(filterCount > 0 || words.length > 0) && <button type="button"
+        {(filterCount > 0 || searching) && <button type="button"
           onClick={() => {setQuery('');setFilters({});}}>Clear</button>}
         <span role="status">{shown.length} {shown.length === 1 ? 'tool' : 'tools'}
           {existing.length > 0 && ' · ' + existing.length + ' existing'}</span>
@@ -175,7 +178,13 @@ export function ToolPalette({catalog, preset, startWithInput, branch, usedStages
       {existing.map(({wire, label, port}) => <button key={wire.target + '/' + wire.targetHandle}
         onClick={() => onConnect(wire)}>Connect to {label} · {port}</button>)}
     </section>}
-    {!groups.length && !existing.length && <p className="palette-empty">{preset && !available.length
+    {unavailable && <p className="palette-empty" role="status">{branch.blocked?.[unavailable.key] ||
+      (branch.upstream
+        ? unavailable.label+' has no compatible output for '+branch.input.label+'.'
+        : unavailable.label+' cannot use this output directly. '+(portsFor(unavailable,'inputs').length
+          ? 'Accepted inputs include '+artifactsFor(unavailable,'inputs').slice(0,4).map(artifactLabel).join(', ')+'.'
+          : 'This is a source step.'))}</p>}
+    {!unavailable && !groups.length && !existing.length && <p className="palette-empty">{preset && !available.length
       ? 'No matching nodes in this view. Try a different preset or experience level above the editor.'
       : branch && !available.length ? 'No available tools can connect here.' : 'No tools match these filters.'}
       {inputsOnly && <button onClick={()=>setInputsOnly(false)}>Search all tools</button>}</p>}

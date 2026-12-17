@@ -136,7 +136,7 @@ def _canvas_specs():
             **{key: spec[key] for key in (
                 "key", "label", "category", "description", "palette", "color", "workflow", "workflow_aliases",
                 "inputs", "outputs", "hidden", "screening_stage", "coldspot_support", "hotspot_support",
-                "target_context_support",
+                "target_context_support", "molecule_tasks", "ligand_input_formats",
             ) if key in spec},
             "fields": [{key: field[key] for key in ("name", "label", "default") if key in field}
                        for field in spec["fields"]],

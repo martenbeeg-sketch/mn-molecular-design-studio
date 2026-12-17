@@ -2,7 +2,7 @@ import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, Controls, EdgeLabelRenderer, MiniMap, Handle, Position, getSmoothStepPath, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useStore, useNodesInitialized, useUpdateNodeInternals} from '@xyflow/react';
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
-import {acceptsTarget, compatibleSources, connectionProblem, arrangeNodes, canAddTool, cardsOverlap, downwardWire, fitsCanvas, freePosition, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
+import {acceptsTarget, taskProblem, compatibleSources, connectionProblem, arrangeNodes, canAddTool, cardsOverlap, downwardWire, fitsCanvas, freePosition, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
@@ -603,14 +603,18 @@ function Editor({args}){
   }else if(source && portsFor(catalog[source.data.kind], 'outputs').some(port => port.id === branch.port)){
     const inlets=compatibleInlets(catalog,matrix.wires,source.data.kind,branch.port,
       emittedTypes(source,branch.port,edges,nodes));
-    if(source.data.kind==='target' && source.data.params?.target_input==='idr'){
-      for(const kind of Object.keys(inlets)) if(!acceptsTarget(source,kind,matrix)) delete inlets[kind];
+    const blocked={};
+    const compounds=edges.some(e=>e.target===source.id && e.targetHandle==='compounds');
+    for(const kind of Object.keys(inlets)){
+      if(!acceptsTarget(source,kind,matrix))blocked[kind]=catalog[kind].label+' needs a structure, but the selected target is a sequence.';
+      else if(source.data.kind==='cofold_input')blocked[kind]=taskProblem(source.data.params,catalog[kind],compounds);
+      if(blocked[kind])delete inlets[kind];
     }
     const existing=nodes.flatMap(target => (inlets[target.data.kind] || []).flatMap(port => {
       const wire={source:source.id,sourceHandle:branch.port,target:target.id,targetHandle:port.id};
       return compatible(wire) ? [{wire,label:target.data.label,kind:target.data.kind,port:port.label}] : [];
     }));
-    branchData={...branch,node:source,inlets,existing};
+    branchData={...branch,node:source,inlets,existing,blocked};
   }
   const usedStages = new Set(nodes.filter(node=>catalog[node.data.kind].screening_stage).map(node=>node.data.kind));
   const inspected=panel==='connections' && !canvasOnly && nodes.find(node=>node.id===selection);

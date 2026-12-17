@@ -233,3 +233,19 @@ test('overlap guidance ignores group frames, hidden steps and cards sharing an e
   nodes[1].position.x += 278;
   assert.equal(cardsOverlap(nodes),false);
 });
+
+test('tool and placed step searches share aliases and rank public engine names above internal keys',async()=>{
+  const {searchMatches,toolRank,taskProblem}=await import('../src/canvasTools.js');
+  const spec={label:'AlphaFold3 JAX · OpenFold3 P2 weights',key:'prediction_openfold3_jax'};
+  for(const [name,alias] of [[spec.label,'AF3 JAX'],['RFD4-Proteina','RF4'],['RF4','RFD4'],
+    ['Rosetta Ligand','RosettaLigand'],['Uni-Dock Pro','UniDock'],['AlphaFold 3 (CUDA)','af3 cuda']]){
+    assert.ok(searchMatches([name],alias));
+    assert.ok(matchesStep({id:'s',data:{kind:'model',label:'Renamed'}},alias,{model:{label:name}},new Map()));
+  }
+  assert.ok(toolRank(spec,'AF3 JAX') < toolRank({key:'tile_af3_jax',label:'ColabFold'},'AF3 JAX'));
+  const model={label:'Model',molecule_tasks:['protein_ligand'],ligand_input_formats:['ccd']};
+  assert.match(taskProblem({task_type:'protein'},model),/does not support/);
+  const params={task_type:'protein_ligand',ligand_input_type:'ccd'};
+  assert.equal(taskProblem(params,model),'');
+  assert.match(taskProblem(params,model,true),/SMILES/);
+});
