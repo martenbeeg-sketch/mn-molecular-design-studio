@@ -1768,6 +1768,10 @@ _render_pipeline_run_setup("test", "project", st.session_state["graph"], submit,
     assert not app.exception
     assert not app.button(key="test-submit-run").disabled
     captions = [item.value for item in app.caption]
+    titles = [item.label for item in app.expander]
+    assert len(titles) == len(draft["nodes"])
+    assert any("4 sequence–compound pairs · 20 samples requested" in title for title in titles)
+    assert sum("2 structures in" in title for title in titles) == 2
     assert "4 sequence–compound pairs · 5 samples per input" in captions
     assert "Target sequence source · connected sequence collection" in captions
     assert "Requested prediction samples · 20" in captions
@@ -1823,6 +1827,9 @@ _show_pipeline_resources("test", "owner", None, submit)
     assert not app.exception
     evaluation_data = next(item["data"] for item in app.session_state["test-graph"]["nodes"] if item["id"] == evaluation)
     assert not evaluation_data.get("execution")
+    titles = [item.label for item in app.expander]
+    assert any("10,000 candidates per batch (inherited)" in title for title in titles)
+    assert any("50 candidates per batch" in title for title in titles)
     assert {item.value for item in app.caption} >= {
         "10,000 candidates per scheduler batch · Step override",
         "50 candidates per scheduler batch · Step override",

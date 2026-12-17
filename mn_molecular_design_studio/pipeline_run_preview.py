@@ -16,6 +16,7 @@ class Selection:
     summary: str
     labels: tuple[str, ...] = ()
     expected_samples: int | None = None
+    unavailable: bool = False
 
 
 def _screen_run_requirements(graph):
@@ -183,6 +184,42 @@ def step_batching(graph, data, source_types):
     return native, detail, "pipeline" if unit == "trajectory" else "step"
 
 
+def batch_labels(step):
+    """Use the same effective batch values on the canvas and in Run setup."""
+    if step["status"] in {"Disabled", "Reusing results"}:
+        return []
+    labels = [f"{label} · {value:,}" for label, value in step["native"] if value is not None]
+    if step["editor"] and "per scheduler batch" in step["scheduler"]:
+        labels.append(step["scheduler"])
+    return labels
+
+
+def run_step_summary(step, selection, facts):
+    """Keep unknown outputs out of the scan view. The open row shows exact selections."""
+    if step["issues"] or step["status"] in {"Disabled", "Reusing results"}:
+        return step["status"]
+    if selection and selection.unavailable:
+        return "Preview unavailable"
+    counts = facts.get("counts", [])
+    if selection and selection.expected_samples is not None:
+        # The expanded preview has resolved the actual selected records.
+        total = selection.expected_samples
+        counts = [selection.summary.partition(" · ")[0], f"{total:,} sample{'' if total == 1 else 's'} requested"]
+    elif not counts and selection and selection.labels:
+        counts = [selection.summary.partition(" · ")[0]]
+    details = list(counts)
+    batches = batch_labels(step)
+    if not details and not batches and facts.get("settings"):
+        details.append(facts["settings"][0])
+    for batch in batches:
+        size, _, scope = batch.partition(" · ")
+        if "per scheduler batch" in size:
+            details.append(size.replace("scheduler ", "") + (" (inherited)" if scope.startswith("Inherited") else ""))
+        else:
+            details.append(batch)
+    return " · ".join(details)
+
+
 def _selection(labels, unit, *, source=""):
     labels = tuple(labels)
     count = len(labels)
@@ -326,7 +363,8 @@ def run_input_preview(plan, *, read_path, expand_predictions, steps=None):
             else:
                 output, selection = _saved_input(kind, params, read_path)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, StopIteration, PDBConstructionException):
-            selection = Selection("Input details are unavailable in this preview. Check the source or step settings.")
+            selection = Selection("Input details are unavailable in this preview. Check the source or step settings.",
+                                  unavailable=True)
 
         if selection and len(spec["outputs"]) == 1 and (output or not connections or data.get("retained_run_dir")):
             outputs[node_id] = {spec["outputs"][0]["id"]: (output, selection)}

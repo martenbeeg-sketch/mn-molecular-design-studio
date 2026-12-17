@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from collections import Counter
@@ -1914,7 +1915,8 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
 
 def _show_run_inputs(prefix, review):
     from mn_molecular_design_studio.dataset_structure_input import readable_input_path
-    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview
+    from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
+    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview, run_step_summary
 
     def read_path(value, formats):
         path = readable_input_path(value, formats)
@@ -1922,10 +1924,12 @@ def _show_run_inputs(prefix, review):
             raise ValueError("File is unavailable to this account on this workstation.")
         return path
 
+    def plain(text):
+        # File, step and item names are text, even when they contain Markdown syntax.
+        return re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", text)
+
     def caption(text):
-        # File and item names are text, even when they contain Markdown syntax.
-        safe = text.replace("\\", "\\\\").replace("[", "\\[").replace("<", "\\<")
-        st.caption(safe)
+        st.caption(plain(text))
 
     def show_selection(selection):
         caption(selection.summary)
@@ -1938,13 +1942,22 @@ def _show_run_inputs(prefix, review):
     plan = review.plan
     graph = plan["graph"]
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
-    for node_id, data, selection, connections, _ in run_input_preview(
-        plan, read_path=read_path, expand_predictions=True, steps=review.steps,
-    ):
-        with st.container(border=True):
-            step = review.steps[node_id]
-            st.write(data["label"])
+    facts = canvas_facts(review, read_path=readable_input_path)
+    screening = {key: (label, detail) for label, key, detail, missing in review.screening if not missing}
+    rows = run_input_preview(plan, read_path=read_path, expand_predictions=True, steps=review.steps)
+    for index, (node_id, data, selection, connections, _) in enumerate(rows, start=1):
+        step = review.steps[node_id]
+        summary = run_step_summary(step, selection, facts.get(node_id, {}))
+        heading = f"**{index} · {plain(data['label'])}**"
+        if summary:
+            heading += f"  ·  {plain(summary)}"
+        with st.expander(heading, expanded=bool(step["issues"] or (selection and selection.unavailable))):
             caption(" · ".join([step["status"], *step["outputs"]]))
+            if node_id in screening and not step["issues"]:
+                label, detail = screening[node_id]
+                caption(f"{label} · {detail}")
+                st.button("Configure", key=prefix + "-run-input-" + node_id,
+                          help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
             if selection:
                 show_selection(selection)
                 if selection.expected_samples is not None:
@@ -1999,36 +2012,29 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     review = review_pipeline(graph)
     blocked = not review.ready
     labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
-    inputs = list(review.screening)
-    shown = {row[1] for row in inputs if row[3]}
+    inputs = [row for row in review.screening if row[3]]
+    shown = {row[1] for row in inputs}
     for issue in review.issues:
         if issue.node_id in shown or issue.action == "connections":
             continue
         if issue.node_id:
             inputs.append((labels[issue.node_id], issue.node_id, issue.message, True))
             shown.add(issue.node_id)
-    input_column, execution_column = st.columns([1.5, 1], gap="large")
-    with input_column, st.container(border=True):
-        st.subheader("Inputs")
+    if blocked:
+        st.subheader("Needs attention")
         for index, issue in enumerate(review.issues):
             if issue.action == "connections" or not issue.node_id:
                 st.warning(issue.message)
                 st.button("Show connections" if issue.node_id else "Return to canvas",
                           key=f"{prefix}-run-locate-{index}", on_click=_locate_connections,
                           args=(prefix, issue.node_id))
-        if not blocked and not inputs:
-            st.write(f"{len(review.steps)} steps configured")
-        for label, node_id, detail, missing in inputs:
-            text, action = st.columns([3, 1], vertical_alignment="center")
-            text.write(label)
-            (text.warning if missing else text.caption)(detail)
+        for label, node_id, detail, _ in inputs:
+            st.write(label)
+            st.warning(detail)
             if node_id:
-                action.button("Configure", key=prefix + "-run-input-" + node_id,
-                              help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
-        if review.plan:
-            _show_run_inputs(prefix, review)
-    with execution_column, st.container(border=True):
-        st.subheader("Execution")
+                st.button("Configure", key=prefix + "-run-input-" + node_id,
+                          help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
+    with st.container(border=True):
         if screen:
             reuse = False
             st.write("Start a new screening campaign")
@@ -2056,8 +2062,6 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                                 key=prefix + "-run-reuse-" + graph["id"],
                                 help="Clear this option to compute every step fresh.")
             st.session_state[prefix + "-reuse"] = reuse
-            st.button("Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
-                      args=({prefix + "-resources-open": True},))
             if saved_docking_input:
                 st.caption("The controller reads the saved docking poses on this workstation. "
                            "Studio assigns assessment batches automatically.")
@@ -2066,7 +2070,6 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         if not execution_available:
             st.info("Job submission is unavailable in this development preview.")
 
-    with execution_column:
         request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "auto"}
         if saved_docking_input:
             request["execution"] = {"placement": "local"}
@@ -2075,11 +2078,12 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         saved_check = st.session_state.get(check_key) or {}
         check = saved_check.get("result", {}) if saved_check.get("signature") == signature else {}
         available = bool(project_id and execution_available and not blocked and not st.session_state.get(prefix + "-draft-conflict"))
-        checks, queue = st.columns([1, 1])
-        check_requested = checks.button("Check readiness", key=prefix + "-preflight", disabled=not available,
-                                        width="stretch")
-        run_requested = queue.button("Run pipeline", key=prefix + "-submit-run", type="primary",
-                                     disabled=not available, width="stretch")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if not screen:
+                st.button("Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
+                          args=({prefix + "-resources-open": True},))
+            check_requested = st.button("Check readiness", key=prefix + "-preflight", disabled=not available)
+            run_requested = st.button("Run pipeline", key=prefix + "-submit-run", type="primary", disabled=not available)
         if check_requested or (run_requested and not check.get("valid")):
             st.session_state.pop(check_key, None)
             check = {}
@@ -2110,6 +2114,13 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 st.rerun()
             except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
                 st.error(str(exc))
+    if review.plan:
+        count = len(review.steps)
+        links = len(graph["edges"])
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.subheader("Review steps")
+            st.caption(f"{count} step{'s' if count != 1 else ''} · {links} connection{'s' if links != 1 else ''}")
+        _show_run_inputs(prefix, review)
 
 
 def _decision_event(event, owner_id, graph, execution):
@@ -2350,24 +2361,14 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         except (ValueError, OSError, RecursionError):
             st.warning("The saved decision nodes are unavailable. The pipeline can still be edited.")
     from mn_molecular_design_studio.tool_presets_ui import canvas_rows
-    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
-
+    from mn_molecular_design_studio.pipeline_run_preview import batch_labels, review_pipeline
     from mn_molecular_design_studio.dataset_structure_input import readable_input_path
     from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
 
     review = review_pipeline(graph)
     facts = canvas_facts(review, read_path=readable_input_path)
     readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
-    step_batches = {}
-    for node_id, step in review.steps.items():
-        if step["status"] in {"Disabled", "Reusing results"}:
-            continue
-        native, scheduler, editor = step["native"], step["scheduler"], step["editor"]
-        summaries = [f"{label} · {value:,}" for label, value in native if value is not None]
-        if editor and "per scheduler batch" in scheduler:
-            summaries.append(scheduler)
-        if summaries:
-            step_batches[node_id] = summaries
+    step_batches = {node_id: labels for node_id, step in review.steps.items() if (labels := batch_labels(step))}
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
                          routing=routing, decision_response=st.session_state.get(response_key),
