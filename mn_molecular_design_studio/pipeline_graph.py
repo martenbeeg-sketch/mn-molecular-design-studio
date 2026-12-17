@@ -8,6 +8,7 @@ import json
 import math
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -2714,7 +2715,36 @@ class PipelineInputError(ValueError):
         self.node_id = node_id
 
 
+@dataclass(frozen=True)
+class PipelineIssue:
+    node_id: str | None
+    message: str
+    action: str = "configure"
+    invalid: bool = False
+
+
+def inspect_graph(graph):
+    """Return a draft plan and diagnostics. Submission still requires strict validation."""
+    problems = []
+    try:
+        plan = _validate_graph(graph, require_inputs=True, require_files=False, problems=problems)
+    except ValueError as exc:
+        problems.append(PipelineIssue(getattr(exc, "node_id", None), str(exc), invalid=True))
+        plan = None
+    return plan, list(dict.fromkeys(problems))
+
+
 def validate_graph(graph: dict, *, require_inputs=False, require_files=True, allow_incomplete=False, execution_graph=False) -> dict:
+    return _validate_graph(graph, require_inputs=require_inputs, require_files=require_files,
+                           allow_incomplete=allow_incomplete, execution_graph=execution_graph)
+
+
+def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=False, execution_graph=False, problems=None):
+    def report(issue):
+        if problems is None:
+            raise ValueError(issue.message)
+        problems.append(issue)
+
     allow_incomplete = allow_incomplete and not require_inputs
     graph = clean_graph(migrate_template_graph(graph), execution_graph=execution_graph)
     from mn_molecular_design_studio.grouped_dataset_inputs import graph_inputs
@@ -2747,7 +2777,10 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             source_handle=source_handle, target_handle=target_handle,
         )
         if not compatibility["compatible"]:
-            raise ValueError(compatibility["reason"])
+            if problems is None:
+                raise ValueError(compatibility["reason"])
+            problems.append(PipelineIssue(target, compatibility["reason"], "connections", invalid=True))
+            continue
         if edge.get("loop_back") is True:
             continue
         incoming[target].append(source)
@@ -2756,10 +2789,11 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         outgoing_edges[source].append(edge)
         input_port = next(port for port in b["inputs"] if port.get("id", "in") == target_handle)
         if sum(1 for item in incoming_edges[target] if item.get("targetHandle", "in") == target_handle) > 1 and not input_port.get("multiple"):
-            raise ValueError(f"{b['label']} accepts one upstream connection on {input_port['label']}. Branch after its output instead.")
+            report(PipelineIssue(target, f"{b['label']} accepts one upstream connection on {input_port['label']}. Branch after its output instead.",
+                                 "connections", invalid=True))
     if not allow_incomplete and is_screening_graph(graph):
         if issues := screening_graph_issues(graph):
-            raise ValueError("Restore the screening recipe connections. " + " ".join(issues))
+            report(PipelineIssue(None, "Restore the screening recipe connections. " + " ".join(issues), "connections"))
         if all(node["data"]["kind"] in SCREENING_STAGES for node in nodes.values()):
             graph.update(template_id="unidock_active_learning", template_version=ACTIVE_LEARNING_TEMPLATE_VERSION)
         else:
@@ -2781,7 +2815,8 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         if allow_incomplete and not incoming[node_id]:
             continue
         if len(incoming[node_id]) != 1:
-            raise ValueError("Scientific filters and Complex Analysis need one connected CandidateSet input.")
+            report(PipelineIssue(node_id, "Scientific filters and Complex Analysis need one connected CandidateSet input.", "connections"))
+            continue
         pending, ancestors = list(incoming[node_id]), set()
         while pending:
             ancestor = pending.pop()
@@ -2792,16 +2827,15 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         collection_kinds = {"candidate_merge", "run_source", "design_source", "generation_source",
                             "backbone_source", "project_design_source", "molecule_source"}
         if not any(nodes[ancestor]["data"]["kind"] in collection_kinds for ancestor in ancestors):
-            raise ValueError("Connect a Candidate collection or saved Run source before Shared scientific filters so every candidate has a validated identity and provenance.")
+            report(PipelineIssue(node_id, "Connect a Candidate collection or saved Run source before Shared scientific filters so every candidate has a validated identity and provenance.", "connections"))
     output_types = {}
     output_formats = {}
     ligand_context = {}
     cofold_task_context = {}
     cofold_source_context = {}
-    for node_id in order:
-        kind = nodes[node_id]["data"]["kind"]
-        spec = NODE_CATALOG[kind]
-        from mn_molecular_design_studio.candidate_sets import KINDS, validate_settings
+    from mn_molecular_design_studio.candidate_sets import KINDS, validate_settings
+
+    def validate_options_for_step(node_id, kind):
         if kind in KINDS:
             validate_settings(kind, nodes[node_id]["data"]["params"])
         if kind == "ligand_pose_assessment":
@@ -2810,6 +2844,16 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
         if kind == "filter":
             from mn_molecular_design_studio.candidate_selection import selection_policy
             selection_policy(nodes[node_id]["data"]["params"])
+
+    for node_id in order:
+        kind = nodes[node_id]["data"]["kind"]
+        spec = NODE_CATALOG[kind]
+        try:
+            validate_options_for_step(node_id, kind)
+        except ValueError as exc:
+            if problems is None:
+                raise
+            problems.append(PipelineIssue(node_id, str(exc), invalid=True))
         inherited_tasks = {cofold_task_context[source] for source in incoming[node_id] if source in cofold_task_context}
         inherited_sources = {cofold_source_context[source] for source in incoming[node_id] if source in cofold_source_context}
         cofold_task_context[node_id] = (
@@ -2826,7 +2870,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                                    if kind == 'complexa_generator'
                                    else any(ligand_context[source] for source in incoming[node_id]))
         if kind == 'af2' and ligand_context[node_id]:
-            raise ValueError('AlphaFold2 does not predict ligand complexes. Use RosettaFold3, or ESMFold for the binder alone.')
+            report(PipelineIssue(node_id, 'AlphaFold2 does not predict ligand complexes. Use RosettaFold3, or ESMFold for the binder alone.', "connections", invalid=True))
         inherited_types = set()
         for edge in incoming_edges[node_id]:
             source = edge["source"]
@@ -2834,7 +2878,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                     and nodes[source]["data"]["params"].get("selected_docking_poses") is not None):
                 from mn_molecular_design_studio.run_graph import compatible_docking_pose_analysis
                 if not compatible_docking_pose_analysis(kind):
-                    raise ValueError("Explicit docking-pose selections connect only to registered protein–ligand analysis tools such as PLIP.")
+                    report(PipelineIssue(node_id, "Explicit docking-pose selections connect only to registered protein–ligand analysis tools such as PLIP.", "connections", invalid=True))
             input_port = next(port for port in spec["inputs"] if port.get("id", "in") == edge.get("targetHandle", "in"))
             # A node can publish different artifacts on different sockets.
             # Filters preserve their input type across their output branches.
@@ -2846,9 +2890,12 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                                      if port["id"] == edge.get("sourceHandle", "out"))
             inherited_types.add(upstream_type)
             if upstream_type != "candidates" and upstream_type not in input_port.get("accepts", []):
-                raise ValueError(f"{nodes[source]['data']['label']} does not supply {upstream_type} artifacts required by {input_port['label']} on {spec['label']}.")
+                report(PipelineIssue(node_id, f"{nodes[source]['data']['label']} does not supply {upstream_type} artifacts required by {input_port['label']} on {spec['label']}.", "connections", invalid=True))
         if kind in {"ligandmpnn", "foundry_mpnn", "abmpnn"} and "target" in inherited_types and len(incoming[node_id]) != 1:
-            raise PipelineInputError(node_id, "Connect a single structure or one or more candidate collections.")
+            message = "Connect a single structure or one or more candidate collections."
+            if problems is None:
+                raise PipelineInputError(node_id, message)
+            problems.append(PipelineIssue(node_id, message, "connections", invalid=True))
         output_types[node_id] = (next(iter(inherited_types)) if kind == "filter" and len(inherited_types) == 1
                                  else "candidates" if kind == "filter" and inherited_types
                                  else spec["outputs"][0]["type"] if spec["outputs"] else "results")
@@ -2861,7 +2908,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                       and executions[node_id].get("workstation_batches")]
         if len(inheriting) != 1:
             raise ValueError("Initial workstation batch counts in Pipeline settings need exactly one enabled generator using those settings.")
-    for node_id, node in nodes.items():
+    def validate_step(node_id, node):
         kind = node["data"]["kind"]
         execution = executions[node_id]
         if (execution["mode"] == "sharded" and "execution" in node["data"]
@@ -2869,7 +2916,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 and kind not in {"target", "binder_context", "results"}):
             raise ValueError(f"{node['data']['label']} has no collection-sharding adapter; use native execution.")
         if node["data"].get("enabled") is False:
-            continue
+            return
         if execution.get("workstation_batches"):
             from mn_molecular_design_studio.workflow_modes import capability
 
@@ -2883,9 +2930,9 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 raise PipelineInputError(node_id, str(exc)) from exc
         for input_port in NODE_CATALOG[kind]["inputs"]:
             if kind not in SCREENING_STAGES and not allow_incomplete and not input_port.get("optional") and not any(edge.get("targetHandle", "in") == input_port.get("id", "in") for edge in incoming_edges[node_id]):
-                raise ValueError(f"Connect {input_port.get('label', 'an input')} to {node['data']['label']}.")
+                report(PipelineIssue(node_id, f"Connect {input_port.get('label', 'an input')} to {node['data']['label']}.", "connections"))
         if not allow_incomplete and kind not in {"results", "active_results"} and not any(e["source"] == node_id for e in graph["edges"]):
-            raise ValueError(f"Connect {node['data']['label']} to a downstream step or Results node.")
+            report(PipelineIssue(node_id, f"Connect {node['data']['label']} to a downstream step or Results node.", "connections"))
         if kind == "target":
             params = node["data"]["params"]
             if params.get("target_input") == "idr":
@@ -3087,6 +3134,8 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
             if cofold_task_context.get(node_id):
                 source_id = cofold_source_context.get(node_id)
                 source_input = nodes[source_id]['data']['params'] if source_id in nodes else None
+                if source_input is None:
+                    raise PipelineInputError(node_id, "Connect a single Molecular inputs step with a fixed target structure.")
                 ports = {edge["targetHandle"]: edge["source"] for edge in incoming_edges[source_id]}
                 target_node = nodes[ports["target"]]["data"]["params"] if "target" in ports else source_input
                 path = str((target_node or {}).get("target_pdb") or "").strip()
@@ -3104,7 +3153,7 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 source_id = cofold_source_context.get(node_id)
                 inputs = nodes[source_id]["data"]["params"] if source_id in nodes else {}
                 compound_set = inputs.get("compound_set_file") or any(
-                    edge["targetHandle"] == "compounds" for edge in incoming_edges[source_id])
+                    edge["targetHandle"] == "compounds" for edge in incoming_edges.get(source_id, ()))
                 ligand_format = "smiles" if compound_set else inputs.get("ligand_input_type", "smiles")
                 if ligand_format not in NODE_CATALOG[kind]['ligand_input_formats']:
                     raise ValueError(f"{node['data']['label']} does not accept {ligand_format.upper()} ligand inputs.")
@@ -3180,8 +3229,16 @@ def validate_graph(graph: dict, *, require_inputs=False, require_files=True, all
                 raise ValueError("Load a PDB target in RFdiffusion β-pairing or connect a Target block.")
             if not str(p.get("target_beta_strands") or "").strip():
                 raise ValueError("Select target β-strand residue ranges for RFdiffusion β-pairing.")
+    for node_id, node in nodes.items():
+        try:
+            validate_step(node_id, node)
+        except ValueError as exc:
+            if problems is None:
+                raise
+            problems.append(PipelineIssue(getattr(exc, "node_id", node_id), str(exc),
+                                          invalid=not isinstance(exc, PipelineInputError)))
     if not allow_incomplete and not any(n["data"]["kind"] in {"results", "active_results"} for n in nodes.values()):
-        raise ValueError("Add a Results node to collect the pipeline outputs.")
+        report(PipelineIssue(None, "Add a Results node to collect the pipeline outputs.", "connections"))
     shared_campaign = _validate_shared_campaign(graph, nodes, incoming) if not allow_incomplete else None
     if shared_campaign:
         graph["shared_campaign"] = shared_campaign

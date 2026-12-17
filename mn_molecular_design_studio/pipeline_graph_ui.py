@@ -1864,41 +1864,9 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
     dialog()
 
 
-def _screen_run_requirements(graph):
-    fields = {
-        "active_library": ("Screening library", ("library_id", "feature_manifest"),
-                           "Choose a prepared compound library and fingerprint dataset."),
-        "active_seed": ("Initial centroids", ("library_id", "centroid_manifest"),
-                        "Choose a registered centroid dataset."),
-        "active_target": ("Receptor", ("target_pdb",), "Choose a receptor structure and review its docking box."),
-        "active_docking": ("Docking resources", ("worker_nodes",), "Open this step to refresh available computers."),
-    }
-    nodes = {node["data"]["kind"]: node for node in graph["nodes"]}
-    for kind, (label, required, missing) in fields.items():
-        node = nodes.get(kind)
-        if node is None:
-            yield label, None, "Restore the " + label.lower() + " step.", True
-            continue
-        params = node["data"]["params"]
-        port = {"active_library": "features", "active_seed": "centroids"}.get(kind)
-        if port and any(edge["target"] == node["id"] and edge.get("targetHandle") == port for edge in graph["edges"]):
-            yield label, node["id"], "From the connected preparation step", False
-            continue
-        if not all(params.get(field) for field in required):
-            yield label, node["id"], missing, True
-            continue
-        detail = str(params.get("target_name") or "") if kind == "active_target" else ""
-        if kind == "active_docking":
-            count = len(params["worker_nodes"])
-            detail = f"{params['engine']} · {count} {'workstation' if count == 1 else 'workstations'}"
-        if not detail:
-            detail = Path(params[required[-1]]).name
-        yield label, node["id"], detail, False
-
-
-def _show_run_inputs(prefix, plan, *, expand_predictions):
+def _show_run_inputs(prefix, review):
     from mn_molecular_design_studio.dataset_structure_input import readable_input_path
-    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview, step_batching
+    from mn_molecular_design_studio.pipeline_run_preview import run_input_preview
 
     def read_path(value, formats):
         path = readable_input_path(value, formats)
@@ -1919,13 +1887,16 @@ def _show_run_inputs(prefix, plan, *, expand_predictions):
             extra = len(selection.labels) - limit
             caption(f"{names} · +{extra:,} more" if extra > 0 else names)
 
+    plan = review.plan
     graph = plan["graph"]
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
-    for node_id, data, selection, connections, source_types in run_input_preview(
-        plan, read_path=read_path, expand_predictions=expand_predictions,
+    for node_id, data, selection, connections, _ in run_input_preview(
+        plan, read_path=read_path, expand_predictions=True,
     ):
         with st.container(border=True):
+            step = review.steps[node_id]
             st.write(data["label"])
+            caption(" · ".join([step["status"], *step["outputs"]]))
             if selection:
                 show_selection(selection)
             for origin, source_selection in connections:
@@ -1936,7 +1907,7 @@ def _show_run_inputs(prefix, plan, *, expand_predictions):
                     st.caption("Input details resolve when the source step runs.")
             if not data.get("enabled", True) or data.get("retained_run_dir"):
                 continue
-            native, scheduler, editor = step_batching(graph, data, source_types)
+            native, scheduler, editor = step["native"], step["scheduler"], step["editor"]
             for label, value in native:
                 st.caption(f"{label} · {value:,}" if value is not None else f"{label} · Tool default")
             if native:
@@ -1973,34 +1944,27 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     screen = is_screening_graph(graph) and all(node["data"]["kind"] in SCREENING_STAGES for node in graph["nodes"])
     saved_docking_input = any(node["data"]["kind"] == "docked_pose_source"
                                  and node["data"].get("enabled", True) for node in graph["nodes"])
-    inputs = list(_screen_run_requirements(graph)) if screen else []
-    blocked = any(row[3] for row in inputs)
-    graph_problem = ""
-    plan = None
-    try:
-        plan = validate_graph(graph, require_inputs=True, require_files=False)
-    except PipelineInputError as exc:
-        blocked = True
-        if exc.node_id not in {row[1] for row in inputs if row[3]}:
-            node = next((node for node in graph["nodes"] if node["id"] == exc.node_id), None)
-            inputs.append((node["data"]["label"] if node else "Input", exc.node_id, str(exc), True))
-    except ValueError as exc:
-        blocked = True
-        graph_problem = str(exc)
-    review_plan = plan
-    if review_plan is None:
-        try:
-            review_plan = validate_graph(graph, require_files=False, allow_incomplete=True)
-        except ValueError:
-            pass
+    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
+    review = review_pipeline(graph)
+    blocked = not review.ready
+    labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+    inputs = list(review.screening)
+    shown = {row[1] for row in inputs if row[3]}
+    for issue in review.issues:
+        if issue.node_id in shown or issue.action == "connections":
+            continue
+        if issue.node_id:
+            inputs.append((labels[issue.node_id], issue.node_id, issue.message, True))
+            shown.add(issue.node_id)
     input_column, execution_column = st.columns([1.5, 1], gap="large")
     with input_column, st.container(border=True):
         st.subheader("Inputs")
-        if graph_problem:
-            st.warning(graph_problem)
+        for issue in review.issues:
+            if issue.action == "connections" or not issue.node_id:
+                st.warning(issue.message)
         if not blocked and not inputs:
-            st.write(f"{len(plan['order'])} steps configured")
+            st.write(f"{len(review.steps)} steps configured")
         for label, node_id, detail, missing in inputs:
             text, action = st.columns([3, 1], vertical_alignment="center")
             text.write(label)
@@ -2008,8 +1972,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             if node_id:
                 action.button("Configure", key=prefix + "-run-input-" + node_id,
                               help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
-        if review_plan:
-            _show_run_inputs(prefix, review_plan, expand_predictions=plan is not None)
+        if review.plan:
+            _show_run_inputs(prefix, review)
     with execution_column, st.container(border=True):
         st.subheader("Execution")
         if screen:

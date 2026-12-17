@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, PipelineIssue, inspect_graph, is_screening_graph
 from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task, sequence_collection, structure_collection
 
 
@@ -13,6 +13,99 @@ from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task, 
 class Selection:
     summary: str
     labels: tuple[str, ...] = ()
+
+
+def _screen_run_requirements(graph):
+    fields = {
+        "active_library": ("Screening library", ("library_id", "feature_manifest"),
+                           "Choose a prepared compound library and fingerprint dataset."),
+        "active_seed": ("Initial centroids", ("library_id", "centroid_manifest"),
+                        "Choose a registered centroid dataset."),
+        "active_target": ("Receptor", ("target_pdb",), "Choose a receptor structure and review its docking box."),
+        "active_docking": ("Docking resources", ("worker_nodes",), "Open this step to refresh available computers."),
+    }
+    nodes = {node["data"]["kind"]: node for node in graph["nodes"]}
+    for kind, (label, required, missing) in fields.items():
+        node = nodes.get(kind)
+        if node is None:
+            yield label, None, "Restore the " + label.lower() + " step.", True
+            continue
+        params = node["data"]["params"]
+        port = {"active_library": "features", "active_seed": "centroids"}.get(kind)
+        if port and any(edge["target"] == node["id"] and edge.get("targetHandle") == port for edge in graph["edges"]):
+            yield label, node["id"], "From the connected preparation step", False
+            continue
+        if not all(params.get(field) for field in required):
+            yield label, node["id"], missing, True
+            continue
+        detail = str(params.get("target_name") or "") if kind == "active_target" else ""
+        if kind == "active_docking":
+            count = len(params["worker_nodes"])
+            detail = f"{params['engine']} · {count} {'workstation' if count == 1 else 'workstations'}"
+        if not detail:
+            detail = Path(params[required[-1]]).name
+        yield label, node["id"], detail, False
+
+
+@dataclass(frozen=True)
+class PipelineReview:
+    plan: dict | None
+    issues: list[PipelineIssue]
+    steps: dict
+    screening: list
+
+    @property
+    def ready(self):
+        return self.plan is not None and not self.issues
+
+
+def review_pipeline(graph):
+    """Describe the draft using the submission checks, without fetching results or starting work."""
+    from mn_molecular_design_studio import candidate_execution
+    from mn_molecular_design_studio.pipeline_blocks import block_action
+
+    plan, issues = inspect_graph(graph)
+    nodes = {node["id"]: node["data"] for node in graph["nodes"]}
+    screening = list(_screen_run_requirements(graph)) if is_screening_graph(graph) else []
+    for _, node_id, message, missing in screening:
+        if missing and node_id:
+            issues = [issue for issue in issues if issue.node_id != node_id or issue.invalid or issue.action != "configure"]
+            issues.append(PipelineIssue(node_id, message))
+    by_node = defaultdict(list)
+    for issue in issues:
+        by_node[issue.node_id].append(issue)
+    sources = candidate_execution.batch_source_types(graph)
+    steps = {}
+    pending = set()
+    for node_id in plan["order"] if plan else nodes:
+        data = nodes[node_id]
+        kind = data["kind"]
+        spec = NODE_CATALOG[kind]
+        problems = by_node[node_id]
+        parents = plan["incoming"][node_id] if plan else []
+        active = [source for source in parents if nodes[source].get("enabled", True)]
+        if not data.get("enabled", True):
+            status = "Disabled"
+        elif problems:
+            status = "Invalid" if any(item.invalid for item in problems) else "Needs attention"
+        elif not plan:
+            status = "Unchecked"
+        elif data.get("retained_run_dir"):
+            status = "Reusing results"
+        elif (parents and not active) or any(source in pending for source in active):
+            status = "Waiting for upstream"
+        else:
+            status = "Ready"
+        if status != "Ready" or block_action(kind)[1] != "source":
+            pending.add(node_id)
+        native, scheduler, editor = step_batching(graph, data, sources[node_id])
+        steps[node_id] = {
+            "status": status,
+            "issues": [item.message for item in problems],
+            "outputs": [port["label"] for port in spec["outputs"]],
+            "native": native, "scheduler": scheduler, "editor": editor,
+        }
+    return PipelineReview(plan, issues, steps, screening)
 
 
 def native_batch_fields(kind):
@@ -164,16 +257,16 @@ def run_input_preview(plan, *, read_path, expand_predictions):
         spec = NODE_CATALOG[kind]
         inputs, connections, source_types = {}, [], set()
         for edge in (*plan["incoming_edges"][node_id], *feedback[node_id]):
-            source_id, handle = edge["source"], edge["targetHandle"]
+            source_id, handle = edge["source"], edge.get("targetHandle", "in")
             upstream = nodes[source_id]
             source_port = next(port for port in NODE_CATALOG[upstream["kind"]]["outputs"]
-                               if port["id"] == edge["sourceHandle"])
+                               if port["id"] == edge.get("sourceHandle", "out"))
             if upstream.get("enabled", True):
                 source_types.add(source_port["type"])
                 if upstream["kind"] == "run_source":
                     source_types.add("saved result")
             target_port = next(port for port in spec["inputs"] if port.get("id", "in") == handle)
-            output, selection = outputs.get(source_id, {}).get(edge["sourceHandle"], ({}, None))
+            output, selection = outputs.get(source_id, {}).get(edge.get("sourceHandle", "out"), ({}, None))
             inputs[handle] = output
             origin = f"{target_port['label']} ← {upstream['label']} · {source_port['label']}"
             if not upstream.get("enabled", True):
