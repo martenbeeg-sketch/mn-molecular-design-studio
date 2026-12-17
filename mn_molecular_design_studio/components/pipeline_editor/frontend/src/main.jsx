@@ -200,8 +200,16 @@ function Editor({args}){
     restoring.current=false;
     post('streamlit:setComponentValue',{value:{graph,restore_settings,...(action?{action:{...(typeof action==='string'?{type:action}:action),id:uid()}}:{})}});
   },[rf,snapshot]);
-  const pushHistory=useCallback((snap=null)=>{const h=history.current;h.past.push(snap||snapshot());if(h.past.length>60)h.past.shift();h.future=[];setHistoryTick(x=>x+1);},[snapshot]);
-  const restore=useCallback((g, syncBack=true)=>{restoring.current=syncBack;setSelection(null);setBranch(null);setPanel('');base.current={...base.current,name:g.name};setPipelineName(g.name||'Untitled pipeline');setNodes(copy(g.nodes));setEdges(copy(g.edges));setGroups(copy(g.layout_groups||[]));if(g.viewport){viewport.current=g.viewport;rf.setViewport(g.viewport);}},[rf]);
+  const editingName=useRef(false);
+  const pushHistory=useCallback((snap=null)=>{
+    const h=history.current;
+    h.past.push(snap||snapshot());
+    if(h.past.length>60)h.past.shift();
+    h.future=[];
+    setNotice(current=>current?.undo?'':current);
+    setHistoryTick(x=>x+1);
+  },[snapshot]);
+  const restore=useCallback((g, syncBack=true)=>{restoring.current=syncBack;setSelection(null);setBranch(null);setPanel('');setNotice('');base.current={...base.current,name:g.name,candidate_execution:g.candidate_execution};setPipelineName(g.name||'Untitled pipeline');setNodes(copy(g.nodes));setEdges(copy(g.edges));setGroups(copy(g.layout_groups||[]));if(g.viewport){viewport.current=g.viewport;rf.setViewport(g.viewport);}},[rf]);
   const undo=useCallback(()=>{const h=history.current;if(!h.past.length)return;h.future.push(snapshot());restore(h.past.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   const redo=useCallback(()=>{const h=history.current;if(!h.future.length)return;h.past.push(snapshot());restore(h.future.pop());setHistoryTick(x=>x+1);},[snapshot,restore]);
   const applySchema = text => {
@@ -237,6 +245,7 @@ function Editor({args}){
     if(!change||settingsApplied.current===change.id)return;
     settingsApplied.current=change.id;
     if(change.nodes){
+      pushHistory();
       base.current={...base.current,candidate_execution:change.candidate_execution};
       setNodes(prev=>prev.map(n=>change.nodes[n.id]?{...n,data:copy(change.nodes[n.id])}:n));
       return;
@@ -607,7 +616,7 @@ function Editor({args}){
     if(readOnly)return;
     pushHistory();
     setEdges(prev=>prev.filter(edge=>edge.id!==id));
-    setNotice('Wire removed. Undo restores the connection.');
+    setNotice({message:'Connection removed.',undo:true});
   };
   // The inspector changes the available width after the click. Only move
   // the canvas when the selected step would fall outside the new bounds.
@@ -658,8 +667,12 @@ function Editor({args}){
         <div className="toolbar-title">
           <button className="library-back" onClick={()=>emit('library')}>← Pipeline library</button>
           <input className="pipeline-name-input" aria-label={args.shared_template?'Template name':'Pipeline name'} value={pipelineName} readOnly={readOnly}
-            onChange={event=>setPipelineName(event.target.value)}
-            onBlur={()=>setPipelineName(name=>name.trim()||'Untitled pipeline')} title={args.shared_template?'Template name':'Pipeline name'}/>
+            onChange={event=>{
+              if(!editingName.current)pushHistory();
+              editingName.current=true;
+              setPipelineName(event.target.value);
+            }}
+            onBlur={()=>{editingName.current=false;setPipelineName(name=>name.trim()||'Untitled pipeline');}} title={args.shared_template?'Template name':'Pipeline name'}/>
           <span className={'draft-chip'+(args.save_warning?' save-warning':'')}>{args.shared_template?'Shared template':args.save_warning?'Unsaved changes':args.autosave?'Autosave on':'Unsaved pipeline'}</span>
         </div>
         <div className="toolbar-actions primary-actions">
@@ -695,8 +708,8 @@ function Editor({args}){
       </div>}
       <div className="toolbar-actions canvas-actions">
         {!readOnly && <>
-        <button title="Undo canvas edit (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}>↶</button>
-        <button title="Redo canvas edit (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}>↷</button>
+        <button aria-label="Undo canvas edit" title="Undo canvas edit (Ctrl+Z)" disabled={!history.current.past.length} onClick={undo}>↶</button>
+        <button aria-label="Redo canvas edit" title="Redo canvas edit (Ctrl+Shift+Z)" disabled={!history.current.future.length} onClick={redo}>↷</button>
         <span className="toolbar-divider"/>
         <button onClick={layout} disabled={!nodes.length} title="Arrange steps from top to bottom">Arrange</button>
         <button disabled={selectionMembers.length<2} onClick={groupSelection} title="Group selected steps">Group</button>
@@ -737,7 +750,10 @@ function Editor({args}){
           onNodesChange={changeCanvasNodes}
           onBeforeDelete={async ({nodes:removed,edges:wires})=>{
             if(readOnly)return false;
-            if(removed.length||wires.length)pushHistory();
+            if(removed.length||wires.length){
+              pushHistory();
+              setNotice({message:removed.length?'Selection removed.':'Connection removed.',undo:true});
+            }
             return true;
           }}
           onEdgesChange={changes=>setEdges(prev=>applyEdgeChanges(changes,prev))}
@@ -761,7 +777,10 @@ function Editor({args}){
           {!palette&&<button onClick={()=>setPalette(true)}>Show tools</button>}
           {args.guided_setup&&<button onClick={()=>openCanvasDialog('guided_setup')}>Guided setup</button>}
         </div>}
-        {notice&&<div className="canvas-notice" role="status">{notice}</div>}
+        {notice&&<div className="canvas-notice" role="status">
+          {notice.message || notice}
+          {notice.undo && <button type="button" onClick={undo}>Undo</button>}
+        </div>}
       </main>
       {!canvasOnly&&panel==='connections'&&<ConnectionPanel key={focusedNode?.id||'empty'}
         node={focusedNode} nodes={nodes} edges={edges} missing={missing} locate={locate} readiness={args.readiness || {}}

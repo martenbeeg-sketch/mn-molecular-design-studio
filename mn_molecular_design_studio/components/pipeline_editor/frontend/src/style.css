@@ -346,3 +346,5 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .flow-card .step-readiness { font-size:11px; font-weight:600; line-height:1.4; color:var(--studio-muted); margin-bottom:3px; }
 .flow-card .step-readiness[data-status="Ready"] { color:var(--studio-accent); }
 .flow-card .step-readiness:is([data-status="Needs attention"],[data-status="Invalid"]) { color:light-dark(#a33a0b,#ffb184); }
+
+.canvas-notice button { margin-left:12px; color:inherit; border:0; background:transparent; font:inherit; font-weight:700; text-decoration:underline; cursor:pointer; }

@@ -73,10 +73,27 @@ def _publish_node_edit(prefix, previous, updated, node_id):
     }
 
 
+def _scheduler_digest(graph):
+    # The reserved id cannot collide with a valid node id.
+    return _settings_digest(graph["id"], {"id": ":scheduler:", "data": graph.get("candidate_execution", {})})
+
+
+def _remember_bulk_edit(prefix, previous, updated):
+    history = st.session_state.setdefault(prefix + "-schema-history", [])
+    history.append({_settings_digest(previous["id"], node) for node in (*previous["nodes"], *updated["nodes"])}
+                   | {_scheduler_digest(previous), _scheduler_digest(updated)})
+    del history[:-60]
+
+
 def _restore_component_parameters(component_graph, previous_graph, *, form_history=()):
     """Keep settings server-owned, including undo/redo of already accepted forms."""
     trusted = clean_graph(previous_graph)
     updated = clean_graph(component_graph)
+    if not form_history or _scheduler_digest(updated) not in form_history:
+        if "candidate_execution" in trusted:
+            updated["candidate_execution"] = trusted["candidate_execution"]
+        else:
+            updated.pop("candidate_execution", None)
     known = {node["id"]: node for node in trusted.get("nodes", [])}
     for node in updated.get("nodes", []):
         previous = known.get(node["id"])
@@ -96,6 +113,8 @@ def _restore_component_parameters(component_graph, previous_graph, *, form_histo
         for option in ("execution", "enabled", "retained_run_dir", "evidence_namespace"):
             if option in data:
                 node["data"][option] = copy.deepcopy(data[option])
+            else:
+                node["data"].pop(option, None)
     return updated
 
 
@@ -919,9 +938,7 @@ def _apply_canvas_schema(prefix, event, graph, *, project_id, submit_api, read_o
         if updated != graph:
             if project_id:
                 _save_draft(prefix, project_id, updated, submit_api, from_canvas=True, keep_failed_edits=False)
-            history = st.session_state.setdefault(prefix + "-schema-history", [])
-            history.append({_settings_digest(graph["id"], node) for node in (*graph["nodes"], *updated["nodes"])})
-            del history[:-60]
+            _remember_bulk_edit(prefix, graph, updated)
             st.session_state[prefix + "-graph"] = updated
         response["applied"] = updated != graph
     except (ValueError, OSError, RuntimeError, TypeError, KeyError, OverflowError) as exc:
@@ -1325,12 +1342,15 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
                 normalized = clean_graph(graph)
                 if project_id:
                     _save_draft(prefix, project_id, normalized, submit_api)
-                before = {node["id"]: node["data"] for node in st.session_state[state_key]["nodes"]}
+                previous = st.session_state[state_key]
+                before = {node["id"]: node["data"] for node in previous["nodes"]}
                 changed = {node["id"]: node["data"] for node in normalized["nodes"] if before[node["id"]] != node["data"]}
+                if changed or previous.get("candidate_execution") != normalized["candidate_execution"]:
+                    _remember_bulk_edit(prefix, previous, normalized)
+                    st.session_state[prefix + "-settings-update"] = {
+                        "id": uuid.uuid4().hex, "nodes": changed, "candidate_execution": normalized["candidate_execution"],
+                    }
                 st.session_state[state_key] = normalized
-                st.session_state[prefix + "-settings-update"] = {
-                    "id": uuid.uuid4().hex, "nodes": changed, "candidate_execution": normalized["candidate_execution"],
-                }
                 close_settings()
                 if not project_id:
                     st.info("Select a project to save these pipeline settings.")
@@ -2363,7 +2383,6 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix+"-last-value"] = signature
             try:
                 component_graph = copy.deepcopy(graph if template_read_only else value["graph"])
-                component_graph["candidate_execution"] = copy.deepcopy(graph["candidate_execution"])
                 for field_name in ("template_id", "workflow_mode", "task_configuration", "shared_campaign"):
                     if field_name in graph:
                         component_graph[field_name] = copy.deepcopy(graph[field_name])

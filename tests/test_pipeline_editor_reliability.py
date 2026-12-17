@@ -199,3 +199,28 @@ def test_canvas_uses_compact_catalog_without_losing_ports_or_field_defaults():
             field["name"]: field["default"] for field in full[kind]["fields"]}
     hidden = next(key for key in full if key not in current)
     assert canvas_catalog([{"data": {"kind": hidden}}])[hidden]["hidden"]
+
+
+def test_bulk_settings_undo_redo_is_bound_to_the_saved_graph_and_verified_values(monkeypatch):
+    from copy import deepcopy
+    from mn_molecular_design_studio import candidate_execution
+
+    state = {}
+    monkeypatch.setattr(ui.st, "session_state", state)
+    before = graph.new_graph("cofold_protein_protein")
+    before["candidate_execution"] = candidate_execution.policy({"cpu_cores": 4})
+    before = graph.clean_graph(before)
+    after = deepcopy(before)
+    after["candidate_execution"]["cpu_cores"] = 8
+    step = next(n for n in after["nodes"] if n["data"]["kind"] == "boltz2")
+    step["data"]["execution"] = candidate_execution.policy({"cpu_cores": 6})
+    ui._remember_bulk_edit("demo", before, after)
+    history = set().union(*state["demo-schema-history"])
+    assert ui._restore_component_parameters(before, after, form_history=history) == before
+    assert ui._restore_component_parameters(after, before, form_history=history) == after
+    assert ui._restore_component_parameters(after, before) == before
+    after["candidate_execution"]["cpu_cores"] = 17
+    step["data"]["execution"]["cpu_cores"] = 15
+    assert ui._restore_component_parameters(after, before, form_history=history) == before
+    ui._activate_graph("demo", before)
+    assert "demo-schema-history" not in state
