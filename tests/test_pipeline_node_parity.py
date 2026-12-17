@@ -133,3 +133,70 @@ st.session_state["form"] = render_node_form(node, {"nodes": [node], "edges": []}
     assert not app.exception and not app.error
     params, _, action, _ = app.session_state["form"]
     assert action == "apply" and params["num_recycles"] == 0
+
+
+def test_active_docking_can_save_settings_with_no_workers_without_losing_wires(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_node_ui
+
+    monkeypatch.setattr(pipeline_node_ui, "_available_docking_machines", lambda *args: [])
+    seen = []
+    monkeypatch.setattr(pipeline_node_ui, "_input_coordinates", lambda path: path)
+    monkeypatch.setattr(pipeline_node_ui, "_render_docking_receptor",
+                        lambda coordinates, box, **kwargs: seen.append((coordinates, box["center_x"])))
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "tool", "data": {"kind": "active_docking", "label": "Docking",
+                                "params": {"worker_nodes": [{"node_id": "previous"}], "worker_batch_size": 10000}}}
+target = {"id": "target", "data": {"kind": "active_target", "label": "Receptor",
+                                     "params": {"target_pdb": "input.pdb", "center_x": 2.5}}}
+edge = {"source": "target", "target": "tool", "targetHandle": "receptor"}
+st.session_state["form"] = render_node_form(node, {"nodes": [target, node], "edges": [edge]},
+                                            key="step", render_input=dict, owner_id="qa")
+""").run()
+    assert not app.exception
+    assert seen == [("input.pdb", 2.5)]
+    assert not app.button(key="step-apply").disabled
+    app.number_input(key="step-worker_batch_size").set_value(50).run()
+    app.button(key="step-apply").click().run()
+    params, _, action, _ = app.session_state["form"]
+    assert action == "apply" and params["worker_batch_size"] == 50
+    assert params["worker_nodes"] == [{"node_id": "previous"}]
+    assert "target_pdb" not in params
+    assert any("Compounds per distributed batch · 50" in item.value for item in app.caption)
+
+
+def test_docking_controls_match_standalone_with_connected_receptor_and_compounds():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio import docking_settings_ui as ui
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings, node_form_defaults
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+for kind, tile in TILES.items():
+    if tile.workflow not in ui.DOCKING_WORKFLOWS:
+        continue
+    initial = node_form_defaults(kind)["workflow_parameters"]
+    nodes = [{"id": name, "data": {"kind": kind_id, "label": name, "params": {}}}
+             for name, kind_id in [("target", "target"), ("compounds", "compound_set_input")]]
+    node = {"id": "tool", "data": {"kind": kind, "label": tile.label}}
+    graph = {"nodes": [*nodes, node], "edges": [
+        {"source": name, "target": "tool", "targetHandle": name} for name in ("target", "compounds")
+    ]}
+    _render_tile_workflow_settings(tile, initial, node, graph, kind)
+    ui.render_search_settings(tile.workflow, {}, key="standalone-" + kind, standalone=True,
+                              max_compounds=ui.compound_limit_max(tile.workflow))
+""").run()
+    assert not app.exception
+    for widgets in (app.selectbox, app.number_input, app.checkbox, app.text_input):
+        for widget in widgets:
+            if not widget.key.startswith("standalone-") or widget.label in {"CPU cores", "CPU workers"}:
+                continue
+            other = widgets(key=widget.key.removeprefix("standalone-"))
+            assert (other.label, other.value) == (widget.label, widget.value)
+            if widget.type == "number_input":
+                assert (other.min, other.max) == (widget.min, widget.max)

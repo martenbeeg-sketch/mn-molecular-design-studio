@@ -1542,8 +1542,6 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.expander("Nesso settings"):
             shared.update(render_nesso_settings(values, key=key))
     if tile.workflow in docking_settings_ui.DOCKING_WORKFLOWS:
-        from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import MAX_COMPOUNDS_PER_LAUNCH
-
         rosetta = tile.workflow == "ligand.docking.rosetta_ligand"
         cpu_workers = default_cpu_workers(tile.workflow)
         initial = {"cpu_cores": min(128, cpu_workers) if rosetta else cpu_workers, **values}
@@ -1553,7 +1551,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 shared.update(docking_settings_ui.render_scrub_settings(initial, key=key))
             st.markdown("**Search settings**")
             shared.update(docking_settings_ui.render_search_settings(
-                tile.workflow, initial, key=key, max_compounds=MAX_COMPOUNDS_PER_LAUNCH,
+                tile.workflow, initial, key=key, max_compounds=docking_settings_ui.compound_limit_max(tile.workflow, initial),
             ))
             shared["import_to_database"] = docking_settings_ui.render_results_import(
                 initial.get("import_to_database", False), key=key,
@@ -1775,7 +1773,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 _render_target_preview(target, key=key, chains=[] if values.get("task") in {
                     "antibody", "tcr", "cyclic_peptide_binder", "small_molecule_binder",
                 } else None)
-        if spec["workflow"] or shared_prediction:
+        if kind == "active_docking":
+            receptors = {edge["source"] for edge in graph["edges"]
+                         if edge["target"] == node["id"] and edge.get("targetHandle") == "receptor"}
+            receptor = next((item["data"]["params"] for item in graph["nodes"] if item["id"] in receptors
+                             and item["data"]["kind"] == "active_target" and item["data"].get("enabled", True)), {})
+            if receptor.get("target_pdb"):
+                _render_docking_receptor(_input_coordinates(receptor["target_pdb"]), receptor, key=key)
+        if spec["workflow"] or shared_prediction or kind == "active_docking":
             st.markdown("### Tool settings")
         ready = True
         if native_rfd4_form:
@@ -1867,12 +1872,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             if not values.get("reference_ligand_sdf"):
                 values["reference_ligand_sdf"] = values.get("alignment_ligand_sdf") or ""
             values["reference_ligand_sdf"] = _render_field(reference_field, values, key)
+            from mn_molecular_design_studio.docking_settings_ui import render_box_coordinates
+
             st.markdown("**Docking box**")
-            columns = st.columns(3)
-            for index, name in enumerate(("center_x", "center_y", "center_z", "size_x", "size_y", "size_z")):
-                field_spec = next(field for field in spec["fields"] if field["name"] == name)
-                with columns[index % 3]:
-                    values[name] = _render_field(field_spec, values, key)
+            values.update(render_box_coordinates(values, key=key))
+            _render_docking_receptor(_input_coordinates(values.get("target_pdb")), values, key=key)
         elif kind == "active_docking":
             st.info("Intermediate compounds and scores stay in external job files. Database import is disabled for every active-learning batch on every computer. Set the optional final shortlist in Final results.")
             engine_field = next(field for field in spec["fields"] if field["name"] == "engine")
@@ -1888,42 +1892,42 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 machines = _available_docking_machines(gpu_engine, owner_id)
             except (OSError, ValueError, KeyError, TypeError):
                 machines = []
-            if not machines:
-                st.warning("No registered Studio computer with compatible resources is available for this docking engine.")
-                ready = False
-            else:
-                current_workers = values.get("worker_nodes") if isinstance(values.get("worker_nodes"), list) else []
-                worker_specs = []
-                for machine in machines:
-                    machine_id = machine["id"]
-                    gpu_ids = [str(gpu.get("gpu_id", index)) for index, gpu in enumerate(machine["gpus"])]
-                    old = next((item for item in current_workers if isinstance(item, dict) and item.get("node_id") == machine_id), {})
-                    cpu_available = int(machine["cpu_free"])
-                    if machine["local"]:
-                        # The campaign coordinator holds one scheduled CPU slot while it queues the docking shard.
-                        cpu_available = max(0, cpu_available - 1)
-                    if cpu_available < 1:
-                        continue
-                    selected_cpus = min(cpu_available, max(1, int(old.get("cpu_cores") or cpu_available)))
-                    selected_gpus = gpu_ids[:1] if gpu_engine else []
-                    batch_share = min(100, max(1, int(old.get("batch_share") or 1)))
-                    worker_specs.append({"node_id": machine_id, "gpu_devices": selected_gpus,
-                                         "gpu_device": selected_gpus[0] if selected_gpus else "none",
-                                         "cpu_cores": int(selected_cpus), "name": machine["name"],
-                                         "local": machine["local"], "batch_share": batch_share})
+            current_workers = values.get("worker_nodes") if isinstance(values.get("worker_nodes"), list) else []
+            worker_specs = []
+            for machine in machines:
+                machine_id = machine["id"]
+                gpu_ids = [str(gpu.get("gpu_id", index)) for index, gpu in enumerate(machine["gpus"])]
+                old = next((item for item in current_workers if isinstance(item, dict) and item.get("node_id") == machine_id), {})
+                cpu_available = int(machine["cpu_free"])
+                if machine["local"]:
+                    # The campaign coordinator holds one scheduled CPU slot while it queues the docking shard.
+                    cpu_available = max(0, cpu_available - 1)
+                if cpu_available < 1:
+                    continue
+                selected_cpus = min(cpu_available, max(1, int(old.get("cpu_cores") or cpu_available)))
+                selected_gpus = gpu_ids[:1] if gpu_engine else []
+                batch_share = min(100, max(1, int(old.get("batch_share") or 1)))
+                worker_specs.append({"node_id": machine_id, "gpu_devices": selected_gpus,
+                                     "gpu_device": selected_gpus[0] if selected_gpus else "none",
+                                     "cpu_cores": int(selected_cpus), "name": machine["name"],
+                                     "local": machine["local"], "batch_share": batch_share})
+            if worker_specs:
                 values["worker_nodes"] = worker_specs
-                fields = [field for field in spec["fields"] if field["name"] not in {"worker_nodes", "engine"}
-                          and (field["name"] not in {"search_mode", "docking_mode"} or values["engine"] == "UniDock Pro")]
-                with st.container(border=True):
-                    st.markdown("**Docking and batch settings**")
-                    columns = st.columns(2)
-                    for index, field_spec in enumerate(fields):
-                        with columns[index % 2]:
-                            field_key = key + "-" + values["engine"] if field_spec["name"] in {"score_field", "score_units", "score_direction"} else key
-                            values[field_spec["name"]] = _render_field(field_spec, values, field_key)
-                if not worker_specs:
-                    st.info("No permitted computer has free CPU slots. Refresh when capacity is available.")
-                    ready = False
+            else:
+                # A temporary lack of resources must not hide the tool controls
+                # or silently remove an existing draft's worker selection.
+                if values["engine"] != previous_engine:
+                    values["worker_nodes"] = []
+                st.info("No compatible worker is free. You can save the draft. Check availability before running.")
+            fields = [field for field in spec["fields"] if field["name"] not in {"worker_nodes", "engine"}
+                      and (field["name"] not in {"search_mode", "docking_mode"} or values["engine"] == "UniDock Pro")]
+            with st.container(border=True):
+                st.markdown("**Docking and batch settings**")
+                columns = st.columns(2)
+                for index, field_spec in enumerate(fields):
+                    with columns[index % 2]:
+                        field_key = key + "-" + values["engine"] if field_spec["name"] in {"score_field", "score_units", "score_direction"} else key
+                        values[field_spec["name"]] = _render_field(field_spec, values, field_key)
         elif kind == "molecule_source":
             from mn_molecular_design_studio.grouped_dataset_inputs_ui import render
 

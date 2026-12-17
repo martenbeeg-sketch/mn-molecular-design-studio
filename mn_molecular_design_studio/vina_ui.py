@@ -916,11 +916,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
     is_gnina = workflow_id == "ligand.docking.gnina"
     is_unidock = workflow_id == "ligand.docking.unidock_pro"
     is_rosetta = workflow_id == "ligand.docking.rosetta_ligand"
-    compound_limit_max = 5000
-    if is_unidock:
-        from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import MAX_COMPOUNDS_PER_LAUNCH
-
-        compound_limit_max = MAX_COMPOUNDS_PER_LAUNCH
+    compound_limit_max = docking_settings_ui.compound_limit_max(workflow_id)
     rosetta_readiness = None
     if is_rosetta:
         from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools

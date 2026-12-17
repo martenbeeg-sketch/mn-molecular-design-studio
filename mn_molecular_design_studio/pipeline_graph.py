@@ -3939,6 +3939,9 @@ for _kind, _tile in tile_workflows.TILES.items():
                       help="Settings from the registered workflow. Connected inputs supply their corresponding fields.")],
     )
     _node["fields"][0]["workflow"] = _tile.workflow
+    if _tile.workflow == "ligand.docking.gnina":
+        # The standalone form starts at one worker for an unbounded selection.
+        _node["fields"][0]["default"] = {"compound_workers": 1}
     if _tile.design_modes:
         _node["fields"].append(field("ligand_design_mode", "Design mode", "", kind="select",
                                      options=["", *_tile.design_modes], section="basic"))
