@@ -219,7 +219,7 @@ def folder_choices(database, matching_type, query, folder_order, *, surface, mem
 
 
 def member_table(records, selected_ids, *, key, names=None, accessions=None, surface_members=None,
-                 multiple=True, max_height=530, compact=False):
+                 multiple=True, max_height=530, compact=False, compounds=False):
     """Render a selectable Datasets page, optionally one row per coordinate version."""
     show_accession = accessions and any(accessions.values())
     show_id = any(item["metadata"].get("compound_id") for item in records)
@@ -241,11 +241,16 @@ def member_table(records, selected_ids, *, key, names=None, accessions=None, sur
                 for component in record["components"])
     selected = set(selected_ids)
     defaults = [pos for pos, record in enumerate(records) if record["id"] in selected]
-    columns = None
+    hidden = set()
     if rows and "Structures" in rows[0] and not any(row.get("Structures") for row in rows):
-        columns = [name for name in rows[0] if name != "Structures"]
+        hidden.add("Structures")
+    if compounds:
+        hidden.add("Type")  # The toolbar already identifies the entire page as compounds.
+    columns = [name for name in rows[0] if name not in hidden] if rows and hidden else None
+    labels = {"Sequence / SMILES": "SMILES"} if compounds and not compact else {}
     table = st.dataframe(
-        rows, hide_index=True, column_order=columns, width="stretch", height=min(max_height, 40 + 36 * len(rows)),
+        rows, hide_index=True, column_order=columns, column_config=labels,
+        width="stretch", height=min(max_height, 40 + 36 * len(rows)),
         on_select="rerun", selection_mode="multi-row" if multiple else "single-row",
         selection_default={"selection": {"rows": defaults}}, key=key,
     )
@@ -302,7 +307,13 @@ def selectable_page(records, context, *, key, compact, **columns):
     snapshot = hashlib.sha256(json.dumps(page_ids).encode()).hexdigest()[:16]
     revision = retained.get("revision", 0)
     toolbar = st.container(horizontal=True, vertical_alignment="center", gap="small")
-    selected = member_table(records, previous, key=f"{key}-{snapshot}-{revision}", compact=compact, **columns)
+    compounds = all(row["member_kind"] == "small_molecule" and len(row["components"]) == 1
+                    and row["components"][0].get("smiles") for row in records)
+    # Streamlit places the hover toolbar above the grid. Reserve its height
+    # so it cannot cover Select page or Clear while the pointer is over a row.
+    st.space("small")
+    selected = member_table(records, previous, key=f"{key}-{snapshot}-{revision}", compact=compact,
+                            compounds=compounds, **columns)
     st.session_state["datasets-page-selection"] = {"context": context, "ids": selected, "revision": revision}
     with toolbar:
         if selected:
@@ -311,7 +322,8 @@ def selectable_page(records, context, *, key, compact, **columns):
                       on_click=_set_page_rows, args=(context, [], revision))
         else:
             actions = toolbar
-            st.caption("1 member" if len(page_ids) == 1 else f"{len(page_ids):,} members on this page")
+            unit = "compound" if compounds else "member"
+            st.caption(f"1 {unit}" if len(page_ids) == 1 else f"{len(page_ids):,} {unit}s on this page")
         if len(selected) < len(page_ids):
             st.button("Select page" if len(page_ids) > 1 else "Select", type="tertiary",
                       icon=":material/select_all:", key="datasets-select-page",

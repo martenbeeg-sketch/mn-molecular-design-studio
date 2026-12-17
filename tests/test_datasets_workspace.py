@@ -153,11 +153,14 @@ def test_workspace_uses_the_studio_view_without_losing_the_selection(database, m
     assert "Sequence / SMILES" not in _table(app)
     assert any(box.key == "datasets-folder-order" for box in _menu(app, "Filters").get("selectbox"))
     assert app.image and app.code
+    assert any(label.value == "2 compounds on this page" for label in app.caption)
     assert any(label.value == "SMILES" for label in app.caption)
     assert not any(item.label == "Components & sequences" for item in app.expander)
     app.button(key="datasets-select-page").click().run()
     _view(app).set_value(levels.ADVANCED).run()
     assert set(_table(app)["Sequence / SMILES"]) == {"CCO", "CO"}
+    grid = next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id)
+    assert list(grid.proto.column_order) == ["Name", "Sequence / SMILES"]
     assert any(item.label == "Components & sequences" for item in app.expander)
     assert app.session_state["studio-current-level"] == levels.ADVANCED
     assert set(app.session_state["datasets-page-selection"]["ids"]) == set(imported["molecule_ids"])
