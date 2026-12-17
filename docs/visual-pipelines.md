@@ -373,8 +373,31 @@ original request key.
 
 ## Verification
 
-The graph/API/queue tests use temporary files and simulated child jobs; they do not launch
-GPU predictions. They cover dependency validation, branches, failure propagation, target
-locking during sequence design, scoped inputs, immutable versions, reuse, cancellation,
-queue adoption, and Streamlit save/restore handling. The live browser was checked for
-block dragging, socket wiring, parameter edits, undo, saving, and version restoration.
+Run \`python scripts/check_pipeline_usability.py\` from the checkout with the
+Studio Python environment and npm available. It runs the interaction tests
+in a temporary workspace and checks the canvas controls. Simulated jobs
+cover failure recovery. The checks do not submit GPU work.
+
+### Repeatable browser walkthrough
+
+Use an isolated preview, a disposable draft and recorded demo runs. Keep the
+original demo intact. Start each task on the canvas unless specified.
+
+| Task | What to check |
+| --- | --- |
+| Open an existing design route | The target appears in MolView. The design, sequence and evaluation steps retain their own settings. |
+| Inspect two connected docking branches | Follow each input back to its source. Distinguish shared selections from independent libraries. |
+| Inspect a prediction branch | Check the selected structure, the sequence source and which compounds it receives. |
+| Review independent batches | The mixed fixture shows 10,000 and 50. The evaluation inherits 50. Native batching is identified separately. |
+| Reopen a step with prior results | Check the matching run, step, output port and structure preview. A changed input must invalidate the match. |
+| Try an incompatible wire | Check the reason, then use a compatible input and verify the issue clears. |
+| Save and reopen a draft | Edit a name, reopen it and confirm the wires, selections and previously saved version survive. |
+| Inspect a failed test run | The recovery review distinguishes completed work from the work to retry. Use the simulated retry test for submission. |
+| Compare parallel outputs | Open collected outputs, select two branches, clear them and verify that the preview and CSV agree. |
+| Start in Compact | Without referring to instructions, choose a dataset, preview a member and reach Run setup. Explain the planned inputs and output counts before submitting. |
+
+For a usability session record time to completion, clicks, scrolls, wrong
+turns, requests for help and the participant’s description of what would
+run. Record the view and starting screen so comparisons are meaningful.
+A passing automated check cannot establish that a first-time user understands
+the workflow.
