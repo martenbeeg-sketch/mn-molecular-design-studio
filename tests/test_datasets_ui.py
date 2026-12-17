@@ -398,6 +398,8 @@ def test_preparation_saves_a_separate_trim_with_original_residue_numbers(
     if separate_ranges:
         next(item for item in app.text_input if item.label == "Chain A ranges").set_value(separate_ranges).run()
     next(item for item in app.checkbox if item.label == "Remove waters").set_value(False).run()
+    assert next(item for item in app.button if item.label == "Run preparation").disabled
+    next(item for item in app.checkbox if " · add " in item.label).check().run()
     next(item for item in app.checkbox if item.label == "Refine rebuilt atoms with OpenMM").set_value(False).run()
     next(item for item in app.button if item.label == "Run preparation").click().run()
     assert not app.exception and not app.error
@@ -496,11 +498,9 @@ _pdbx_unobs_or_zero_occ_residues.auth_comp_id
     assert gap_table.iloc[0]["Missing sequence"] == "C"
     assert gap_table.iloc[0]["Evidence"] == "mmCIF deposition"
     assert any("2/3 sequence positions mapped" in warning.value for warning in app.warning)
-    app.selectbox(key=f"dataset-prepare-{selected}-operation").set_value("Rebuild missing residues or a loop").run()
+    assert not any(widget.label == "Preparation operation" for widget in app.selectbox)
+    next(widget for widget in app.checkbox if " · rebuild " in widget.label).check().run()
     assert not app.exception and not app.error, [message.value for message in app.error]
-    gaps = next((widget for widget in app.multiselect if widget.label == "Missing segments to rebuild"), None)
-    assert gaps is not None, ([widget.value for widget in app.selectbox], [message.value for message in app.info])
-    gaps.set_value(gaps.options).run()
     assert next(widget for widget in app.text_input if widget.label == "Missing amino-acid sequence").value == "C"
     submit = next(widget for widget in app.button if widget.label == "Run preparation")
     assert submit.disabled

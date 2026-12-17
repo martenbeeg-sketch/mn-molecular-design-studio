@@ -163,14 +163,15 @@ def render_preparation(view, user, record, *, projects=(), preferred_projects=()
         return
     if not any(c["type"] in {"protein", "dna", "rna"} for c in record["components"]):
         return
-    preview, options = st.columns([5, 4])
-    with options:
+    controls, jobs = st.columns([5, 4])
+    preview = controls.container()
+    with controls:
         _render_preparation_options(view, user, record, structures, projects, preferred_projects, submit,
-                                    preferred_structure=preferred_structure, preview=preview)
+                                    preferred_structure=preferred_structure, preview=preview, jobs=jobs)
 
 
 def _render_preparation_options(view, user, record, structures, projects, preferred_projects, submit, *,
-                                preferred_structure, preview):
+                                preferred_structure, preview, jobs):
     structure_ids = list(structures)
     label_counts = Counter(structure["label"] for structure in structures.values())
     labels = {}
@@ -226,12 +227,10 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             scope = _coverage_ranges(chosen, ranges, parent_history)
             coordinate_report = health_report(changed, path.name, annotations, scope, deposited)
             coordinate_report["ranges"] = scope
-            render_health(coordinate_report, preparing=True)
             if preview_report:
                 compare_health(source, coordinate_report, "Compare before and after trimming")
             can_save = _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key) is not False
-        st.caption("Save a separate copy with these chains, ranges and component choices. "
-                   "The source stays unchanged. No repair or modelling runs on save.")
+        st.caption("Save a copy of the trim only. This leaves the original unchanged and skips all repairs.")
         save = st.button("Save prepared variant", disabled=not can_save, key=key + "-save")
         run_tools = submit and can_save and any(
             component["type"] == "protein" and component["chain"] in chosen for component in record["components"])
@@ -290,8 +289,20 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                         remove_nonpolymer=remove_nonpolymer, output_format="pdb")
                     history = extend_history(history, changed_sha, sha256(repair_input),
                                              [{"label": "Convert mmCIF to PDB for preparation"}])
-                tip, highlights = render_protein_tools(user, path, repair_input, history, key, projects,
-                    preferred_projects, submit, viewer_key=viewer_key, coordinate_coverage=coordinate_report)
+                if annotations:
+                    from mn_molecular_design_studio.preparation_findings import retain_modres
+
+                    annotated = retain_modres(repair_input, annotations[0])
+                    if annotated != repair_input:
+                        history = extend_history(history, sha256(repair_input), sha256(annotated),
+                                                 [{"label": "Retain matching PDB modification records"}])
+                        repair_input = annotated
+                with jobs:
+                    tip, highlights = render_protein_tools(user, path, repair_input, history, key, projects,
+                        preferred_projects, submit, viewer_key=viewer_key, coordinate_coverage=coordinate_report)
+        if "sites" in coordinate_report:
+            with jobs:
+                render_health(coordinate_report, preparing=True)
         with preview:
             if preview_report or has_polymer:
                 if tip:
@@ -299,12 +310,13 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                     if not trim_mode:
                         st.caption(tip)
                     else:
-                        tip = None
+                        tip, highlights = None, []
                 if not tip and preview_report:
                     viewer_key = f"{key}-trim-{sha256(preview_data)}"
                     st.caption("Click the sequence or ribbon to set a boundary. Drag across letters to select a range.")
                     with pick_actions:
-                        highlights = dataset_trim_ui.trim_actions(key, viewer_key, preview_report, ranges, chosen)
+                        trim = dataset_trim_ui.trim_actions(key, viewer_key, preview_report, ranges, chosen)
+                        highlights = trim or highlights
                 render_coordinate_preview(preview_data if preview_report else changed,
                     key=viewer_key or key + "-viewer", height=510, pick_residue=bool(viewer_key),
                     highlights=highlights, report=preview_report or coordinate_report)

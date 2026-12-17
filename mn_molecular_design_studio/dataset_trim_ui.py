@@ -69,6 +69,7 @@ def read_selection(value, sites):
 
 
 def _dismiss(key):
+    st.session_state.pop(key + "-focus", None)
     viewer = st.session_state.get(key + "-trim-viewer")
     st.session_state[key + "-dismissed"] = (viewer, st.session_state.get(viewer) if viewer else None)
 

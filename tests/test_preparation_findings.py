@@ -80,3 +80,42 @@ def test_worker_uses_only_requested_native_replacements(tmp_path, monkeypatch):
     report = json.loads((tmp_path / "out/repair_report.json").read_text())
     assert report_steps(report) == [{"label": "MODELLER residue repair",
                                      "details": {"replacements": [{"key": CAS, "target": "CYS"}]}}]
+
+
+def test_show_and_pick_are_independent_from_job_consent():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_repairs_ui import render_repairs
+from mn_molecular_design_studio.structure_health import inspect_structure
+data = {PDB.encode()!r}
+st.session_state["test-trim-viewer"] = "molstar"
+st.session_state["plan"] = render_repairs(data, inspect_structure(data, "x.pdb"), "test")
+""", default_timeout=20).run()
+    assert not app.exception
+    widget = next(box.key for box in app.checkbox if "CAS 434" in box.label)
+    app.button(key=widget + "-show").click().run()
+    assert app.session_state["plan"] == ({}, False, ["X:434^_"])
+    app.checkbox(key=widget).check().run()
+    app.session_state["molstar"] = {"residuePick": {"chainId": "X", "residueName": "HIS",
+                                                   "residueNumber": 414, "insertionCode": "A"}}
+    app.run()
+    settings, ready, highlights = app.session_state["plan"]
+    assert ready and highlights == ["X:414^A"]
+    assert settings["modelling_options"]["findings"] == {"modified": [CAS]}
+    assert not settings["repair"]
+    app.button(key=widget + "-show").click().run()
+    assert app.session_state["plan"][2] == ["X:434^_"]
+    app.button(key=widget + "-show").click().run()
+    assert app.session_state["plan"][2] == []
+
+
+def test_a_deliberate_cut_is_not_a_repair():
+    from mn_molecular_design_studio.dataset_repairs_ui import _rows
+
+    available = {"atoms": {}, "modified": {}, "gaps": [
+        {"chain": "X", "author_start": 252, "author_end": 263, "numbering_gap_length": 12}]}
+    assert not list(_rows(available, {"ranges": {"X": [(202, 251), (264, 460)]}}))
+    row, = _rows(available, {"ranges": {"X": [(247, 460)]}})
+    assert row[3] == [("X", 251, ""), ("X", 264, "")]

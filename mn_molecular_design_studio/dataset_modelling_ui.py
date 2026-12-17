@@ -68,7 +68,9 @@ def _gap_options(by_gap, key):
         count = gap["numbering_gap_length"]
         sequence = st.text_input("Missing amino-acid sequence", value=gap["suggestion"], max_chars=MAX_MODELED_GAP,
                                  key=gap_key + "-sequence", help=f"Enter {count} one-letter codes in sequence order.")
-        confirmed = st.checkbox("I confirm the missing sequence and both flanking residues", key=gap_key + "-confirmed")
+        from mn_molecular_design_studio.preparation_history import sha256
+        confirmed = st.checkbox("I confirm the missing sequence and both flanking residues",
+                                key=gap_key + "-confirmed-" + sha256(sequence.encode()))
         valid = valid and confirmed
         definitions.append({field: gap[field] for field in ("chain", "left_resseq", "right_resseq")})
         definitions[-1].update(sequence=sequence, confirmed=confirmed)
@@ -310,28 +312,37 @@ def _preparation_project(user, projects, preferred_projects, key):
 
 def render_protein_tools(user, source_path, selected_pdb, input_history, key, projects, preferred_projects, submit,
                          *, viewer_key="", coordinate_coverage=None):
-    st.markdown("**Repair and model the selected trim**")
-    operation = st.selectbox("Preparation operation", [REPAIR, *PICK_HINTS], key=key + "-operation")
+    from mn_molecular_design_studio.dataset_repairs_ui import render_repairs
+
+    mode = st.radio("Preparation", ["Repair findings", "Manual edits"], horizontal=True,
+                    key=key + "-mode", label_visibility="collapsed")
+    operation = "Selected repairs"
     parameters, ready, highlights = {}, False, []
     try:
-        chains = ({chain: residues for chain, residues in observed_chains(selected_pdb.decode("utf-8")).items()
-                   if residues} if operation in PICK_HINTS else {})
-        gaps = {}
-        if operation == REBUILD:
-            gap_source = source_path
-            if source_path.suffix.lower() not in {".pdb", ".ent"}:
-                gap_source = MolecularDatabase.materialize_structure_input(user, selected_pdb, ".pdb")
-            gaps = _available_gaps(gap_source, chains, coordinate_coverage or {})
-        site = _read_pick(viewer_key, key + "-last-pick", chains)
-        if site and (message := _apply_pick(site, operation, chains, gaps, key, viewer_key)):
-            st.info(message)
-        parameters, ready, selected = _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_coverage or {})
-        for chain, label in selected:
-            number, insertion = chains[chain][label].id[1:]
-            highlights.append(f"{chain}:{number}^{insertion.strip() or '_'}")
+        if mode == "Repair findings":
+            parameters, ready, highlights = render_repairs(selected_pdb, coordinate_coverage or {}, key)
+        else:
+            operation = st.radio("Manual operation", [REPAIR, *PICK_HINTS], key=key + "-operation")
+            chains = ({chain: residues for chain, residues in observed_chains(selected_pdb.decode("utf-8")).items()
+                       if residues} if operation in PICK_HINTS else {})
+            gaps = {}
+            if operation == REBUILD:
+                gap_source = source_path
+                if source_path.suffix.lower() not in {".pdb", ".ent"}:
+                    gap_source = MolecularDatabase.materialize_structure_input(user, selected_pdb, ".pdb")
+                gaps = _available_gaps(gap_source, chains, coordinate_coverage or {})
+            site = _read_pick(viewer_key, key + "-last-pick", chains)
+            if site and (message := _apply_pick(site, operation, chains, gaps, key, viewer_key)):
+                st.info(message)
+            parameters, ready, selected = _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_coverage or {})
+            for chain, label in selected:
+                number, insertion = chains[chain][label].id[1:]
+                highlights.append(f"{chain}:{number}^{insertion.strip() or '_'}")
     except (*ERRORS, RuntimeError) as exc:
         st.error(str(exc))
     project = _preparation_project(user, projects, preferred_projects, key)
+    if ready and not project:
+        st.caption("Choose or create a project to run this plan.")
     if st.button("Run preparation", disabled=not ready or not project, type="primary", key=key + "-run-preparation"):
         try:
             source = MolecularDatabase.materialize_structure_input(user, selected_pdb, ".pdb")
