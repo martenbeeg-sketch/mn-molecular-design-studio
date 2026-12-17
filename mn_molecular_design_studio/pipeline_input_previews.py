@@ -6,6 +6,7 @@ from functools import lru_cache
 import hashlib
 from itertools import islice
 import json
+import re
 from pathlib import Path
 
 import streamlit as st
@@ -113,6 +114,61 @@ def _path(value, *, root=None):
         return None
 
 
+def _recorded_run(job, graph_id):
+    if not (root := _path(job.get("run_dir"))):
+        return None
+    snapshot = read_json(root / "graph_snapshot.json", preserve_foreign=True)
+    if not snapshot:
+        snapshot = (read_json(root / "input.json", preserve_foreign=True).get("params") or {}).get("graph") or {}
+    if snapshot.get("id") != graph_id:
+        return None
+    try:
+        previous = _lineage(snapshot)
+    except (KeyError, ValueError):
+        return None
+    return root, read_json(root / "graph_execution.json", preserve_foreign=True), previous
+
+
+def reuse_candidates(graph, node_ids, owner_id, project_id, search_jobs):
+    """Bound the preview to recent accessible runs and existing local cache receipts.
+
+    Only the runner can verify effective parameters, input contents and runtime
+    identity. Never open past scientific outputs or treat a hint as a cache hit.
+    """
+    from mn_molecular_design_studio.pipeline_graph import scope_root
+
+    if not (owner_id and project_id and search_jobs):
+        return None
+    found = {}
+    try:
+        cache = scope_root(owner_id, project_id) / "cache"
+        if not node_ids or not cache.is_dir():
+            return found
+        current = _lineage(graph)
+        jobs = search_jobs(project_id=project_id, task_group="campaign", tools=["visual_pipeline"],
+                           limit=20, cursor=None)
+        for job in jobs["items"][:20]:
+            record = _recorded_run(job, graph["id"])
+            if not record:
+                continue
+            _, execution, previous = record
+            for key in node_ids - found.keys():
+                state = execution.get("nodes", {}).get(key) or {}
+                receipt = state.get("fingerprint")
+                if state.get("status") not in {"completed", "cached"} or not re.fullmatch("[0-9a-f]{64}", str(receipt)):
+                    continue
+                try:
+                    if current(key) == previous(key) and (cache / f"{receipt}.json").is_file():
+                        found[key] = job.get("job_code") or ""
+                except KeyError:
+                    continue
+            if len(found) == len(node_ids):
+                break
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
+        return None
+    return found
+
+
 def _run_outputs(graph, edges, project_id, search_jobs):
     """Choose the latest recorded matching output for each source and port."""
     try:
@@ -125,18 +181,10 @@ def _run_outputs(graph, edges, project_id, search_jobs):
     while pending:
         page = search_jobs(project_id=project_id, task_group="campaign", tools=["visual_pipeline"], limit=50, cursor=cursor)
         for job in page["items"]:
-            if not (root := _path(job.get("run_dir"))):
+            record = _recorded_run(job, graph["id"])
+            if not record:
                 continue
-            snapshot = read_json(root / "graph_snapshot.json", preserve_foreign=True)
-            if not snapshot:
-                snapshot = (read_json(root / "input.json", preserve_foreign=True).get("params") or {}).get("graph") or {}
-            if snapshot.get("id") != graph["id"]:
-                continue
-            execution = read_json(root / "graph_execution.json", preserve_foreign=True)
-            try:
-                previous = _lineage(snapshot)
-            except (KeyError, ValueError):
-                continue
+            root, execution, previous = record
             for key, edge in list(pending.items()):
                 if (output := _matching_output(edge, current, previous, execution)) is not None:
                     found[key] = (output, job.get("job_code") or root.name, root, job.get("created_at") or "")

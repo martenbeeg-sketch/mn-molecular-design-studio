@@ -100,3 +100,76 @@ _render_pipeline_run_setup("test", "project", st.session_state["graph"], None, T
     assert "test12.pdb" in [row.value for row in app.caption]
     assert not any("/private/" in row.value for row in app.caption)
     assert "Num sequences" in app.table[0].value["Setting"].tolist()
+
+
+def test_reuse_review_requires_matching_upstream_and_local_receipt(monkeypatch, tmp_path):
+    from mn_molecular_design_studio import pipeline_graph
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
+    from mn_molecular_design_studio.pipeline_execution_review import reuse_plan
+
+    monkeypatch.setattr(pipeline_graph, "app_home", lambda: tmp_path)
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = [str(tmp_path / "first.pdb")]
+    graph, design = add_block(graph, "esm_if1", source=structures)
+    graph, _ = add_block(graph, "results", source=design)
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    write_json(previous / "graph_snapshot.json", graph)
+    state = {"status": "completed", "fingerprint": "a" * 64}
+    write_json(previous / "graph_execution.json", {"nodes": {design: state}})
+    cache = pipeline_graph.scope_root("owner", "project") / "cache"
+    cache.mkdir(parents=True)
+    receipt = cache / (state["fingerprint"] + ".json")
+    receipt.write_text("{}")
+    calls = []
+
+    def search_jobs(**query):
+        calls.append(query)
+        assert query["project_id"] == "project" and query["limit"] == 20
+        return {"items": [{"job_code": "ABC", "run_dir": str(previous)}]}
+
+    def plan(reuse=True, owner="owner"):
+        return reuse_plan(list(_rows(graph).values()), graph, reuse=reuse, owner_id=owner,
+                          project_id="project", search_jobs=search_jobs)
+
+    graph["nodes"][1]["data"]["label"] = "New label"
+    assert plan(False) == ({design: "Compute fresh"}, "1 to compute fresh")
+    assert plan(owner="other")[0][design] == "Plan as new"
+    assert not calls
+    assert plan() == ({design: "Possible reuse · Run ABC"}, "1 possible to reuse")
+    graph["nodes"][0]["data"]["params"]["structure_paths"] = ["changed.cif"]
+    assert plan()[0][design] == "Plan as new"
+    graph["nodes"][0]["data"]["params"]["structure_paths"] = [str(tmp_path / "first.pdb")]
+    state["status"] = "partial"
+    write_json(previous / "graph_execution.json", {"nodes": {design: state}})
+    assert plan()[0][design] == "Plan as new"
+    state["status"] = "cached"
+    write_json(previous / "graph_execution.json", {"nodes": {design: state}})
+    receipt.unlink()
+    assert plan()[0][design] == "Plan as new"
+
+
+def test_reuse_toggle_changes_forecast_without_submitting():
+    from streamlit.testing.v1 import AppTest
+
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = ["first.pdb"]
+    graph, design = add_block(graph, "esm_if1", source=structures)
+    graph, _ = add_block(graph, "results", source=design)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+_render_pipeline_run_setup("test", "project", st.session_state["graph"], None, True)
+""")
+    app.session_state["graph"] = graph
+    app.run()
+    assert not app.exception
+    assert "Check for reuse at start" in [item.value for item in app.caption]
+    key = "test-run-reuse-" + graph["id"]
+    app.checkbox(key=key).uncheck().run()
+    assert not app.exception
+    assert {"1 to compute fresh", "Compute fresh"} <= {item.value for item in app.caption}
+    app.run()
+    assert not app.checkbox(key=key).value
+    app.checkbox(key=key).check().run()
+    assert "Check for reuse at start" in [item.value for item in app.caption]

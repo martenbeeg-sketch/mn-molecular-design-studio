@@ -5,7 +5,7 @@ import sqlite3
 import streamlit as st
 
 from mn_molecular_design_studio import dataset_structure_input
-from mn_molecular_design_studio.pipeline_execution_review import execution_rows, overview, quantity, setting_values
+from mn_molecular_design_studio.pipeline_execution_review import execution_rows, overview, quantity, reuse_plan, setting_values
 from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
 
 
@@ -132,7 +132,7 @@ def show_workstations(prefix, owner_id):
             st.button("Refresh availability", key=prefix + "-refresh-workstations")
 
 
-def show_review(prefix, project_id, graph, review, open_editor):
+def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs):
     def plain(text):
         # File, step and item names are text, even when they contain Markdown syntax.
         return re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", text)
@@ -155,7 +155,9 @@ def show_review(prefix, project_id, graph, review, open_editor):
     rows = execution_rows(review, read_path=dataset_structure_input.readable_input_path, names=graph_structure_names(graph, project_id))
     if not rows:
         st.subheader("Review pipeline", anchor=False)
-        return
+        return ""
+    reuse_labels, reuse_summary = reuse_plan(rows, graph, reuse=reuse, owner_id=owner_id,
+                                            project_id=project_id, search_jobs=search_jobs)
     by_id = {row.node_id: row for row in rows}
     main = [row for row in rows if row.main]
     with st.container(horizontal=True, vertical_alignment="center"):
@@ -180,6 +182,8 @@ def show_review(prefix, project_id, graph, review, open_editor):
             with st.expander(heading):
                 with st.container(horizontal=True, vertical_alignment="center"):
                     caption(" · ".join([step["status"], *step["outputs"]]))
+                    if node_id in reuse_labels:
+                        caption(reuse_labels[node_id])
                     if row.note:
                         caption(row.note)
                 left, right = st.columns(2, gap="large")
@@ -236,3 +240,4 @@ def show_review(prefix, project_id, graph, review, open_editor):
                         st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
                                   on_click=st.session_state.update, args=({prefix + "-resources-open": True,
                                       scheduler_key: node_id if editor == "step" else None},))
+    return reuse_summary

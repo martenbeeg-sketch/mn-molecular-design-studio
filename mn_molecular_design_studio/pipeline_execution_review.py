@@ -197,6 +197,36 @@ def setting_values(data):
         yield {"Setting": field.get("label") or key.replace("_", " ").capitalize(), "Value": text}
 
 
+def reuse_plan(rows, graph, *, reuse, owner_id, project_id, search_jobs):
+    from mn_molecular_design_studio.pipeline_input_previews import reuse_candidates
+
+    active = {r.node_id: r for r in rows if r.main and r.data.get("enabled", True)}
+    retained = {key for key, r in active.items() if r.data.get("retained_run_dir")}
+    labels = {key: "Use saved results" for key in retained}
+    planned = active.keys() - retained
+    eligible = {key for key in planned if active[key].data["kind"] != "active_docking"}
+    matches = reuse_candidates(graph, eligible, owner_id, project_id, search_jobs) if reuse and eligible else {}
+    for key in planned:
+        if key in (matches or {}):
+            code = matches[key]
+            labels[key] = "Possible reuse" + (f" · Run {code}" if code else "")
+        elif key in eligible and matches is None:
+            labels[key] = "Check for reuse at start"
+        else:
+            labels[key] = "Plan as new" if reuse else "Compute fresh"
+    summary = []
+    if retained:
+        summary.append(f"{len(retained)} using saved results")
+    if matches:
+        summary.append(f"{len(matches)} possible to reuse")
+    if matches is None:
+        summary.append(f"{len(eligible)} checked at start")
+    fresh = len(planned) - (len(matches) if matches is not None else len(eligible))
+    if fresh:
+        summary.append(f"{fresh} planned as new" if reuse else f"{fresh} to compute fresh")
+    return labels, " · ".join(summary)
+
+
 def execution_rows(review, *, read_path, names):
     if not review.plan:
         return []

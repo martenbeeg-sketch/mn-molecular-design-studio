@@ -1899,7 +1899,8 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
     dialog()
 
 
-def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None):
+def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None,
+                               search_jobs=None):
     from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     graph = automatic_graph(graph)
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
@@ -1927,7 +1928,10 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
     review = review_pipeline(graph)
-    show_review(prefix, project_id, graph, review, _open_node_editor)
+    reuse_key = prefix + "-run-reuse-" + graph["id"]
+    reuse = not screen and st.session_state.get(reuse_key, st.session_state.get(prefix + "-reuse", True))
+    reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
+                                owner_id=owner_id, search_jobs=search_jobs)
     blocked = not review.ready
     labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
     inputs = [row for row in review.screening if row[3]]
@@ -1959,9 +1963,13 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             reuse = False
             st.write("Start a new screening campaign")
         else:
-            reuse = st.checkbox("Reuse unchanged completed steps", value=st.session_state.get(prefix + "-reuse", True),
-                                key=prefix + "-run-reuse-" + graph["id"],
-                                help="Clear this option to compute every step fresh.")
+            with st.container(horizontal=True, vertical_alignment="center"):
+                reuse = st.checkbox("Reuse unchanged completed steps", value=st.session_state.get(prefix + "-reuse", True),
+                                    key=reuse_key, help="Estimates use the 20 most recent local pipeline runs in this project. "
+                                    "The assigned workstation verifies files and software before reuse. "
+                                    "Clearing this still keeps explicitly selected saved results.")
+                if reuse_summary:
+                    st.caption(reuse_summary)
             st.session_state[prefix + "-reuse"] = reuse
             if saved_docking_input:
                 st.caption("The controller reads the saved docking poses on this workstation. "
@@ -2178,7 +2186,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     revision = _draft_revision(prefix, graph)
     _sync_draft_link(prefix, project_id, graph["id"] if revision else None)
     if view == "run-setup":
-        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id)
+        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id, search_jobs)
         _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
         _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
                           search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
