@@ -40,14 +40,15 @@ CSS = '''<style>
 </style>'''
 
 
-def _projects(projects, key, *, default="", label="Project", optional=True, empty_label="None"):
+def _projects(projects, key, *, default="", label="Project", optional=True, empty_label="None", persist_state=None):
     options = ([""] if optional else []) + [row["id"] for row in projects]
     if not options:
         st.caption("Create a project in Projects before starting a calculation.")
         return ""
     if st.session_state.get(key) not in options:
         st.session_state[key] = default if default in options else options[0]
-    return st.selectbox(label, options, key=key, format_func=lambda value: next((row["name"] for row in projects if row["id"] == value), empty_label))
+    return st.selectbox(label, options, key=key, persist_state=persist_state,
+                        format_func=lambda value: next((row["name"] for row in projects if row["id"] == value), empty_label))
 
 
 COLLECTION_SECTIONS = ["All collections", "Imported libraries", "Saved groups", "Generated results", "Job history"]
@@ -161,6 +162,8 @@ def _review_structure_chains(records, key):
         preview, options = st.columns([5, 4])
         with options:
             if len(sources) > 1:
+                if st.session_state.get(key + "-record") not in sources:
+                    st.session_state.pop(key + "-record", None)
                 selected = st.selectbox("Structure to preview", list(sources),
                                         format_func=lambda index: str(index + 1) + " · " + (
                                             records[index].get("import_source", {}).get("archive_member")
@@ -679,7 +682,7 @@ def _import_destination(database, user, projects, *, dataset_mode, default_refer
                          placeholder="Give this collection a name", key="molecular-import-group-name", persist_state="session")
     project = _projects(projects, "molecular-import-project", default=default_reference_project,
         label="Project reference (optional)" if dataset_mode else "Project",
-        empty_label="No project — reusable library" if dataset_mode else "None")
+        empty_label="No project — reusable library" if dataset_mode else "None", persist_state="session")
     if name.strip() and any(row["name"].casefold() == name.strip().casefold() for row in groups):
         st.warning("This name is already in use. Choose the existing destination above to append, "
                    "or continue to create a separate dataset.")

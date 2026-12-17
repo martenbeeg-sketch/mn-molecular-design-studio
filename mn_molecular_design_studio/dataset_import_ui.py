@@ -89,9 +89,7 @@ def _files_method(files):
     return "Table"
 
 
-def _choose_source(kind):
-    source = st.segmented_control("Choose source", SOURCES, default=SOURCES[0], required=True,
-        label_visibility="collapsed", key="molecular-import-source", persist_state="session")
+def _choose_source(kind, source):
     method, text, files = None, None, []
     action = "Inspect data"
     if source == "Upload files":
@@ -129,13 +127,6 @@ def _choose_source(kind):
         elif identifier:
             st.warning("Check the accession. Use a four-character PDB ID or a UniProt accession.")
         action = f"Fetch from {provider}" if provider else "Fetch and inspect"
-    else:
-        st.write("Select molecules in Results and use **Data actions → Save result selection**.")
-        if _footer(0).button("Browse results", key="molecular-import-results", type="primary"):
-            discard_import(st.session_state)
-            st.session_state.update({"page": "Data Browser", "data-browser-view": "Results"})
-            st.rerun(scope="app")
-        return
     if _footer(0).button(action, key="molecular-import-inspect", type="primary", disabled=not method):
         if source == "From identifier":
             try:
@@ -155,19 +146,22 @@ def _choose_source(kind):
         _go(1)
 
 
-def _count(items, one, many):
-    return f"{len(items):,} {one if len(items) == 1 else many}"
+def _count(count, one, many):
+    return f"{count:,} {one if count == 1 else many}"
 
 
 def _sample(records, audit, issues):
     if audit:
         summary = audit["summary"]
-        st.caption(f"{summary['rows']:,} source rows · {summary['unique_structures']:,} unique compounds · "
-                   f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank")
+        st.caption(" · ".join([
+            _count(summary["rows"], "source row", "source rows"),
+            _count(summary["unique_structures"], "unique compound", "unique compounds"),
+            f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank",
+        ]))
         rows = [{"Row": item["row_number"], "Name": item["name"], "SMILES": item["raw_smiles"],
                  "Status": item["status"]} for item in audit["rows"][:5]]
     else:
-        st.caption(_count(records, "valid entry", "valid entries") + " · " + _count(issues, "issue", "issues"))
+        st.caption(_count(len(records), "valid entry", "valid entries") + " · " + _count(len(issues), "issue", "issues"))
         rows = [{"Name": row["name"], "Sequence / SMILES": " : ".join(
             c.get("sequence") or c.get("smiles") or c.get("ccd", "") for c in row["components"])}
             for row in records[:5]]
@@ -195,7 +189,7 @@ def _inspect(user, instance, kind):
     if not coordinates and (records or audit):
         _sample(records, audit, issues)
     elif coordinates and records:
-        st.caption(_count(records, "entry", "entries") + " · " + _count(issues, "issue", "issues"))
+        st.caption(_count(len(records), "entry", "entries") + " · " + _count(len(issues), "issue", "issues"))
     if issues and not records:
         st.warning("No valid entries yet. Go back to edit the input or replace the files.")
         st.dataframe(issues, hide_index=True, width="stretch")
@@ -272,8 +266,15 @@ def render_wizard(database, user, projects, project):
     st.markdown("  ›  ".join(f"**{i+1} {title}**" if i == step else f":gray[{i+1} {title}]"
                               for i, title in enumerate(STEPS)))
     try:
+        source = st.session_state.get("molecular-import-source")
         if step == 0:
-            _choose_source(kind)
+            source = st.segmented_control("Choose source", SOURCES, default=SOURCES[0], required=True,
+                label_visibility="collapsed", key="molecular-import-source", persist_state="session")
+        if source == "From Results":
+            from mn_molecular_design_studio.dataset_result_import_ui import render_result_import
+            render_result_import(database, user, projects, project, step)
+        elif step == 0:
+            _choose_source(kind, source)
         elif step == 1:
             _inspect(user, instance, kind)
         elif step == 2:

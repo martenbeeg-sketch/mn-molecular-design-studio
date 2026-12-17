@@ -1,0 +1,106 @@
+"""Saved outputs can be inspected and reused without changing their evidence."""
+from mn_molecular_design_studio import datasets
+from dataset_wizard import destination, source
+from test_database_browser import USER, database
+from test_database_design_evaluations import design
+from test_database_outcomes import _pass_design
+from test_database_workspace import _app, _library, _select_rows
+
+
+def _inspect(database, monkeypatch, design):
+    _pass_design(database, design)
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    assert not app.error, [item.value for item in app.error]
+    assert len(app.selectbox(key="molecular-import-result-run").options) == 1
+    app.button(key="molecular-import-inspect").click().run()
+    assert not app.exception and not app.error
+    assert app.button(key="molecular-import-review").disabled
+    _select_rows(app, "molecular-import-result-table-", [0])
+    assert not app.error, [item.value for item in app.error]
+    app.button(key="molecular-import-review").click().run()
+    assert not app.exception
+    return app
+
+
+def test_results_import_exact_structure_and_back(database, monkeypatch, design):
+    app = _inspect(database, monkeypatch, design)
+    selected = app.session_state["molecular-import-result-ids"]
+    assert selected[0][-1] == design["structure"]
+    app.button(key="molecular-import-back").click().run()
+    assert app.session_state["molecular-import-result-ids"] == selected
+    app.button(key="molecular-import-review").click().run()
+    destination(app)
+    assert app.button(key="molecular-import-commit").disabled
+    assert not datasets.catalog(database, USER, source="results")
+    app.text_input(key="molecular-import-result-name").set_value("My results").run()
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.error and not app.exception
+    assert app.segmented_control(key="datasets-view").value == "Data from results"
+    saved, = datasets.catalog(database, USER, source="results")
+    assert saved["name"] == "My results"
+    view = datasets.DatasetView(database, saved["id"], saved_results=True)
+    member, = view.list_molecules(USER)["items"]
+    file, = member["structures"]
+    assert file["context"]["source_structure_id"] == design["structure"]
+    with database.connection() as connection:
+        assert not connection.execute("SELECT 1 FROM molecule_observations WHERE group_id=?", (saved["id"],)).fetchone()
+
+
+def test_imported_inputs_are_not_run_outputs(database, monkeypatch):
+    _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    assert any("No saved run outputs" in item.value for item in app.info)
+    app.button(key="molecular-import-results").click().run()
+    assert app.session_state["page"] == "Data Browser"
+    assert app.session_state["data-browser-view"] == "Results"
+    assert "molecular-import-open" not in app.session_state
+
+
+def test_results_source_rechecked_before_save(database, monkeypatch, design):
+    app = _inspect(database, monkeypatch, design)
+    destination(app)
+    app.text_input(key="molecular-import-result-name").set_value("Changed selection").run()
+    _pass_design(database, design, status="failed")
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception
+    assert app.error and "no longer available" in app.error[0].value
+    assert not datasets.catalog(database, USER, source="results")
+    app.button(key="molecular-import-back").click().run()
+    assert not app.exception
+
+
+def _second_member(database, design, **kwargs):
+    from test_database_browser import _import, _record
+    return _import(database, name="Final design", records=[_record("ACF", name="Second entry",
+        components=[{"type": "protein", "chain": "B", "sequence": "ACF", "role": "binder"}],
+        metadata={"design_target_molecule_id": design["target_id"], "validation_acceptance": {"status": "passed"}})],
+        **kwargs)
+
+
+def test_several_members_with_and_without_coordinates(database, monkeypatch, design):
+    second = _second_member(database, design)
+    app = _inspect(database, monkeypatch, design)
+    app.button(key="molecular-import-back").click().run()
+    _select_rows(app, "molecular-import-result-table-", [0, 1])
+    app.button(key="molecular-import-review").click().run()
+    assert any("2 molecules · 1 structure · 1 without coordinates" in item.value for item in app.markdown)
+    destination(app)
+    app.text_input(key="molecular-import-result-name").set_value("Combined results").run()
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+    saved, = datasets.catalog(database, USER, source="results")
+    items = datasets.DatasetView(database, saved["id"], saved_results=True).list_molecules(USER)["items"]
+    assert {row["id"]: len(row["structures"]) for row in items} == {
+        design["molecule_id"]: 1, second["molecule_ids"][0]: 0}
+
+
+def test_other_users_results_and_unreviewed_outputs_are_excluded(database, monkeypatch, design):
+    from test_database_browser import OTHER
+
+    _second_member(database, design, user=OTHER, run_id="private")
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    assert not app.exception and not app.error
+    assert any("No saved run outputs" in item.value for item in app.info)

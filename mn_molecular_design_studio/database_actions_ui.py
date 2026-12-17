@@ -157,7 +157,7 @@ def member_selection(row, group_id, *, focused_structure=None, results=False):
                        "structure_ids": [item["id"] for item in row["structures"]]}}
 
 
-def _chosen_files(database, user, entries):
+def _chosen_files(database, user, entries, *, choose=True):
     options = {}
     for entry in entries:
         result = entry["result"]
@@ -176,7 +176,7 @@ def _chosen_files(database, user, entries):
                 (getattr(database, "input_only", False) and row["group_id"] != database.group_id)):
             raise ValueError("A structure no longer matches the selected member. Refresh the selection.")
         files.append((row["group_id"], row["molecule_id"], sid))
-    if len(files) > 1:
+    if choose and len(files) > 1:
         key = hashlib.sha256(repr(files).encode()).hexdigest()[:16]
         names = {e["result"]["molecule_id"]: e["name"] for e in entries if e.get("name")}
 
@@ -190,7 +190,7 @@ def _chosen_files(database, user, entries):
             format_func=file_label,
             key="data-browser-keep-structures-" + key)
         files = [item for item in files if item[2] in keep]
-    else:
+    elif choose:
         st.caption("Selected structure · " + rows[files[0][2]]["label"])
     by_molecule = {}
     for _, molecule, sid in files:
