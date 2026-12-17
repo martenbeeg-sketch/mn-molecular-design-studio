@@ -113,7 +113,10 @@ def show_workstations(prefix, owner_id):
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         summary, rows = "Workstation status is currently unavailable.", []
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption(summary)
+        if summary in {"No workstations accepting jobs", "New jobs paused on this workstation"}:
+            st.badge(summary, color="orange", icon=":material/pause_circle:")
+        else:
+            st.caption(summary)
         with st.popover("Workstations", icon=":material/computer:", on_change="rerun") as details:
             if details.open and local.get("mode") == "disabled" and local.get("accept_jobs"):
                 # A local capacity probe can take several seconds. Only run it on demand.
@@ -130,6 +133,56 @@ def show_workstations(prefix, owner_id):
             st.caption("Latest reports for your account. The scheduler checks tool and memory requirements "
                        "and assigns devices when work starts. Jobs may wait for capacity.")
             st.button("Refresh availability", key=prefix + "-refresh-workstations")
+
+
+def show_problems(prefix, review, graph, open_editor, locate):
+    """Keep issues and both possible fixes together, even for hidden supporting steps."""
+    if review.ready:
+        return
+    labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+    problems = {}
+
+    def add(key, message, action):
+        group = problems.setdefault(key, {"messages": [], "actions": set()})
+        if message not in group["messages"]:
+            group["messages"].append(message)
+        group["actions"].add(action)
+
+    for label, key, detail, missing in review.screening:
+        if missing:
+            if key:
+                labels[key] = label
+            add(key, detail, "configure")
+    for issue in review.issues:
+        add(issue.node_id, issue.message, issue.action)
+    st.subheader("Needs attention", anchor=False)
+    for index, (node_id, problem) in enumerate(problems.items()):
+        title, reason, fixes = st.columns([1.2, 3, 1.15], vertical_alignment="center")
+        title.text(labels.get(node_id, "Pipeline"))
+        for message in problem["messages"]:
+            reason.warning(message)
+        if not node_id or "connections" in problem["actions"]:
+            fixes.button("Show connections" if node_id else "Return to canvas",
+                         key=f"{prefix}-run-locate-{index}", on_click=locate, args=(prefix, node_id))
+        if node_id and "configure" in problem["actions"]:
+            fixes.button("Configure", key=prefix + "-run-input-" + node_id,
+                         help=f"Configure {labels[node_id]}", on_click=open_editor, args=(prefix, node_id))
+
+
+def show_readiness(check):
+    if check.get("error"):
+        st.error(check["error"])
+        st.caption("Nothing was submitted. Resolve the issue and check readiness again.")
+    elif check.get("valid"):
+        if check.get("ready_to_run"):
+            st.success("Connections and saved inputs verified. Compute is assigned separately.",
+                       icon=":material/check_circle:")
+        else:
+            detail = check.get("file_validation") or "The assigned workstation checks saved files and runtime before starting."
+            st.info("Connections and input selections verified. " + detail, icon=":material/info:")
+        warnings = check.get("warnings") or []
+        for warning in [warnings] if isinstance(warnings, str) else warnings:
+            st.warning(str(warning))
 
 
 def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs):
@@ -163,6 +216,8 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
     with st.container(horizontal=True, vertical_alignment="center"):
         st.subheader("Review pipeline", anchor=False, width="content")
         st.caption(overview(rows))
+        if not review.ready:
+            st.badge("Needs attention", color="orange")
         if main and len(main) < len(rows):
             show_all = st.toggle("All steps", key=f"{prefix}-all-steps-{graph['id']}",
                                  help="Include input sources, routing, screening rounds and Results.")
@@ -240,4 +295,9 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                         st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
                                   on_click=st.session_state.update, args=({prefix + "-resources-open": True,
                                       scheduler_key: node_id if editor == "step" else None},))
+    unavailable = [plain(row.data["label"]) for row in by_id.values()
+                   if row.selection and row.selection.unavailable and not row.step["issues"]]
+    if unavailable:
+        st.warning("Preview unavailable for " + ", ".join(unavailable) +
+                   ". Use Check readiness to verify saved inputs. Some files are checked on their owning workstation.")
     return reuse_summary

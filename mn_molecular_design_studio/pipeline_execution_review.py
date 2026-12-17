@@ -90,7 +90,9 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
     if kind in {"results", "active_results"}:
         return quantity(len(sources), "source"), "—", "Collect results", ""
     if block_action(kind)[1] == "source":
-        inputs = card.get("selection") or (selection.summary if selection else card.get("name")) or "Saved input"
+        inputs = card.get("selection") or card.get("name") or (selection.summary if selection else "Saved input")
+        if kind == "active_library":
+            inputs = "Prepared library"
         if kind == "active_seed":
             inputs = quantity(params["sample_size"], "centroid")
         return inputs, "—", "Assemble inputs" if kind == "cofold_input" else "Load input", ""
@@ -101,6 +103,8 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
     inputs = source
     if card.get("counts") and card["counts"][0].endswith(" in"):
         inputs = card["counts"][0].removesuffix(" in")
+    if _preserve_sequences(data):
+        return inputs, "—", "Keep sequences", "This step passes the sequences through without a new job."
     jobs = plan.get("expected_jobs")
     if jobs:
         work = quantity(jobs, "batch", "batches") if plan.get("items_per_batch") else quantity(jobs, "job")
@@ -125,6 +129,11 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
     return inputs, batch, "After upstream steps" if sources else "At run time", ""
 
 
+def _preserve_sequences(data):
+    params = data["params"]
+    return params.get("sequence_stage") == "soluble_optimization" and not params.get("optimization_enabled")
+
+
 def resource_summary(data, step, policy):
     """Describe the request per job. Availability and actual placement are decided later."""
     from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
@@ -133,7 +142,7 @@ def resource_summary(data, step, policy):
     from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows, uses_parallel_cpu
 
     kind, params = data["kind"], data["params"]
-    if not data.get("enabled", True) or data.get("retained_run_dir"):
+    if not data.get("enabled", True) or data.get("retained_run_dir") or _preserve_sequences(data):
         return "No new job"
     if kind == "active_docking":
         gpu = params.get("engine") in {"UniDock Pro", "GNINA", "AutoDock-GPU"}
@@ -203,7 +212,7 @@ def reuse_plan(rows, graph, *, reuse, owner_id, project_id, search_jobs):
     active = {r.node_id: r for r in rows if r.main and r.data.get("enabled", True)}
     retained = {key for key, r in active.items() if r.data.get("retained_run_dir")}
     labels = {key: "Use saved results" for key in retained}
-    planned = active.keys() - retained
+    planned = {key for key, row in active.items() if key not in retained and not _preserve_sequences(row.data)}
     eligible = {key for key in planned if active[key].data["kind"] != "active_docking"}
     matches = reuse_candidates(graph, eligible, owner_id, project_id, search_jobs) if reuse and eligible else {}
     for key in planned:

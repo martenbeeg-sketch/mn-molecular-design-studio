@@ -173,3 +173,75 @@ _render_pipeline_run_setup("test", "project", st.session_state["graph"], None, T
     assert not app.checkbox(key=key).value
     app.checkbox(key=key).check().run()
     assert "Check for reuse at start" in [item.value for item in app.caption]
+
+
+def test_readiness_distinguishes_deferred_checks_and_invalidates_old_results():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+from mn_molecular_design_studio.scientific_tasks import new_task_graph
+
+if "graph" not in st.session_state:
+    st.session_state["graph"] = new_task_graph("molecular_structure_prediction", {
+        "inputs": {"target_protein_sequences": "ACDE"}})
+    st.session_state["checks"] = []
+def submit(path, request):
+    assert path.endswith("/validate")
+    st.session_state["checks"].append(request["reuse_completed"])
+    return st.session_state["response"]
+
+_render_pipeline_run_setup("test", "project", st.session_state["graph"], submit, True)
+""")
+    app.session_state["response"] = {"valid": True, "ready_to_run": False, "warnings": ["Capacity may be limited."]}
+    app.run()
+    assert not app.exception
+    assert not app.session_state["checks"]
+    app.button(key="test-preflight").click().run()
+    assert not app.exception
+    assert "assigned workstation" in app.info[0].value
+    assert app.warning[0].value == "Capacity may be limited."
+    assert not app.success
+    key = "test-run-reuse-" + app.session_state["graph"]["id"]
+    app.checkbox(key=key).uncheck().run()
+    assert not app.info and not app.warning
+    app.session_state["response"] = {"valid": False}
+    app.button(key="test-submit-run").click().run()
+    app.run()
+    assert not app.exception
+    assert app.error[0].value == "The pipeline did not pass validation."
+    assert app.session_state["checks"] == [True, False]
+    app.session_state["response"] = {"valid": True, "ready_to_run": True}
+    app.button(key="test-preflight").click().run()
+    assert not app.error and "saved inputs verified" in app.success[0].value
+    app.session_state["test-draft-conflict"] = app.session_state["graph"]["id"]
+    app.run()
+    assert not app.success
+    assert "changed in another tab" in app.warning[0].value
+    assert app.button(key="test-submit-run").disabled and app.button(key="test-preflight").disabled
+    assert app.session_state["checks"] == [True, False, False]
+
+
+def test_hidden_source_preview_warning_is_advisory(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import dataset_structure_input
+
+    monkeypatch.setattr(dataset_structure_input, "readable_input_path", lambda *_: None)
+    graph, library = add_block(blank_program(), "compound_set_input")
+    graph["nodes"][-1]["data"]["params"]["compound_set_file"] = "remote.json"
+    graph, inputs = add_block(graph, "cofold_input", source=library, target_port="compounds")
+    graph["nodes"][-1]["data"]["params"].update(target_protein_sequences="ACDE", task_type="protein_ligand")
+    graph, predictor = add_block(graph, "boltz2", source=inputs)
+    graph, _ = add_block(graph, "results", source=predictor)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+_render_pipeline_run_setup("test", "project", st.session_state["graph"], None, True)
+""")
+    app.session_state["graph"] = graph
+    app.run()
+    assert not app.exception
+    assert len(app.expander) == 1
+    assert "Preview unavailable for Compound set" in app.warning[0].value
+    assert not app.button(key="test-preflight").disabled

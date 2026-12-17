@@ -1901,13 +1901,17 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
 
 def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None,
                                search_jobs=None):
-    from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
-    graph = automatic_graph(graph)
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
+    from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
+    from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
+    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+    from mn_molecular_design_studio.pipeline_run_review_ui import (
+        show_problems, show_readiness, show_review, show_workstations,
+    )
 
+    graph = automatic_graph(graph)
     view_key = prefix + "-view"
-    from mn_molecular_design_studio.pipeline_run_review_ui import show_review, show_workstations
 
     with st.container(horizontal=True, vertical_alignment="center"):
         st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
@@ -1921,41 +1925,20 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     if grouped:
         groups = grouped["groups"]
         st.caption(f"{len(groups):,} target groups · {sum(len(group['design_ids']) for group in groups):,} selected designs · one pipeline run")
-    from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
     screen = is_screening_graph(graph) and all(node["data"]["kind"] in SCREENING_STAGES for node in graph["nodes"])
     saved_docking_input = any(node["data"]["kind"] == "docked_pose_source"
                                  and node["data"].get("enabled", True) for node in graph["nodes"])
-    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
 
     review = review_pipeline(graph)
     reuse_key = prefix + "-run-reuse-" + graph["id"]
     reuse = not screen and st.session_state.get(reuse_key, st.session_state.get(prefix + "-reuse", True))
     reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
                                 owner_id=owner_id, search_jobs=search_jobs)
-    blocked = not review.ready
-    labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
-    inputs = [row for row in review.screening if row[3]]
-    shown = {row[1] for row in inputs}
-    for issue in review.issues:
-        if issue.node_id in shown or issue.action == "connections":
-            continue
-        if issue.node_id:
-            inputs.append((labels[issue.node_id], issue.node_id, issue.message, True))
-            shown.add(issue.node_id)
-    if blocked:
-        st.subheader("Needs attention")
-        for index, issue in enumerate(review.issues):
-            if issue.action == "connections" or not issue.node_id:
-                st.warning(issue.message)
-                st.button("Show connections" if issue.node_id else "Return to canvas",
-                          key=f"{prefix}-run-locate-{index}", on_click=_locate_connections,
-                          args=(prefix, issue.node_id))
-        for label, node_id, detail, _ in inputs:
-            st.write(label)
-            st.warning(detail)
-            if node_id:
-                st.button("Configure", key=prefix + "-run-input-" + node_id,
-                          help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
+    show_problems(prefix, review, graph, _open_node_editor, _locate_connections)
+    conflict = st.session_state.get(prefix + "-draft-conflict") == graph["id"]
+    if conflict:
+        st.warning("This pipeline changed in another tab. Return to the canvas to open the latest version "
+                   "or save your edits as a copy before running.")
     with st.container(border=True):
         if execution_available and owner_id:
             show_workstations(prefix, owner_id)
@@ -1985,32 +1968,36 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         check_key = prefix + "-run-check"
         signature = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         saved_check = st.session_state.get(check_key) or {}
-        check = saved_check.get("result", {}) if saved_check.get("signature") == signature else {}
-        available = bool(project_id and execution_available and not blocked and not st.session_state.get(prefix + "-draft-conflict"))
+        available = bool(project_id and execution_available and review.ready and not conflict)
+        if not available or saved_check.get("signature") != signature:
+            st.session_state.pop(check_key, None)
+            saved_check = {}
+        check = saved_check.get("result") or {}
+        readiness = st.container()
         with st.container(horizontal=True, vertical_alignment="center"):
             if not screen:
                 st.button("Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
                           args=({prefix + "-resources-open": True},))
-            check_requested = st.button("Check readiness", key=prefix + "-preflight", disabled=not available)
-            run_requested = st.button("Run pipeline", key=prefix + "-submit-run", type="primary", disabled=not available)
-        if check_requested or (run_requested and not check.get("valid")):
+            st.space("stretch")
+            check_requested = st.button("Check readiness", key=prefix + "-preflight", disabled=not available,
+                                        help="Check connections and saved inputs without submitting jobs.")
+            run_requested = st.button("Run pipeline", key=prefix + "-submit-run", type="primary", disabled=not available,
+                                      help="Check this configuration and submit the pipeline once.")
+        if available and (check_requested or (run_requested and not check.get("valid"))):
             st.session_state.pop(check_key, None)
-            check = {}
             try:
                 with st.spinner("Checking saved inputs…"):
                     result = submit_api("/api/v1/pipelines/validate", request)
-                if result.get("valid") is not True:
+                if not isinstance(result, dict) or result.get("valid") is not True:
                     raise ValueError("The pipeline did not pass validation.")
-                check = result
-                st.session_state[check_key] = {"signature": signature, "result": check}
+                check = {key: result[key] for key in ("valid", "ready_to_run", "file_validation", "warnings")
+                         if key in result}
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
-                st.error(str(exc))
-        if check.get("valid"):
-            if check.get("ready_to_run"):
-                st.success("Inputs verified. The scheduler will allocate compute when the run is queued.")
-            else:
-                st.info(check.get("file_validation") or "The assigned workstation will check saved files and compute before starting.")
-        if run_requested and check.get("valid"):
+                check = {"error": str(exc) or "The pipeline did not pass validation."}
+            st.session_state[check_key] = {"signature": signature, "result": check}
+        with readiness:
+            show_readiness(check)
+        if available and run_requested and check.get("valid"):
             try:
                 with st.spinner("Queueing pipeline…"):
                     job = submit_api("/api/v1/pipelines/run", request)["job"]

@@ -239,19 +239,34 @@ Choose **Settings** to adjust batching and resources. Each supported step
 shows its effective batch size. Evaluation steps indicate when they inherit a
 parent’s batch size.
 
-**Run** opens a review before submission. Expand a step to see its input
-sources, selected records and batching controls. Use **Show connections** or
-**Configure** to resolve issues. **Check readiness** validates without queuing.
-**Run pipeline** freezes a separate snapshot and queues the coordinator and
-child jobs through the existing scheduler. On
-distributed submissions the assigned workstation checks its saved files and
-runtime before starting.
+### Review a pipeline before running it
 
-With **Reuse unchanged completed steps** enabled, a new run can reuse successful outputs
-from this user and project when settings, upstream inputs, target contents, and adapter
-implementation match. Layout and labels do not affect reuse. A setting change invalidates
-that step and its descendants. Disable reuse to request fresh work. Large-library
-screen runs start a new campaign.
+Choose **Run** on the canvas to open **Review pipeline**. The first view compares
+the main steps by input, batch size and expected work. Switch on **All steps**
+to inspect sources, routing, screening rounds and Results.
+
+- Expand a step to trace its connections, page through selected records and
+  review its settings and resource requests. Use the edit buttons to change
+  the step or its batching before submission.
+- **Native** means the tool manages its own input collection. **Inherited**
+  identifies a scheduler batch size taken from an upstream step. An **≈** marks
+  a conditional estimate. Expand the row to read its assumptions. Prediction
+  sample counts describe requested outputs. A single job can produce many samples.
+- **Workstations** shows availability for your account. The scheduler checks
+  capacity and assigns resources when jobs start. A successful input check
+  does not reserve a device.
+- **Reuse unchanged completed steps** estimates possible reuse from the 20 most
+  recent local pipeline runs in this project. A match needs the same upstream
+  inputs and settings and a cache entry for this account. The assigned workstation
+  verifies file contents and software before reuse. Layout and label changes
+  do not affect matching. Clear the checkbox to request fresh work while keeping
+  explicitly selected saved results. Large-library screens start a new campaign.
+
+Use **Show connections** or **Configure** to fix problems. **Check readiness**
+validates without queuing. On distributed runs the assigned workstation checks
+saved files and runtime before starting. **Run pipeline** checks the current
+configuration if needed, freezes a separate snapshot and queues the coordinator
+and child jobs through the existing scheduler.
 
 Only successful design jobs with explicit filter-passing designs are offered as existing
 design inputs. No surviving candidates skips downstream computation. A failed step blocks
