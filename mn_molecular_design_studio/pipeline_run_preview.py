@@ -215,12 +215,13 @@ def native_batch_fields(kind):
                 yield {**field, "label": label}, True
 
 
-def step_batching(graph, data, source_types):
+def step_batching(graph, data, source_types, *, edited_params=None):
     """Use the registered tool controls and the connected artifact types to describe batching."""
     from mn_molecular_design_studio import candidate_execution
 
-    kind, params = data["kind"], data["params"]
-    native = [(field["label"], (params["workflow_parameters"] if nested else params).get(field["name"], field["default"]))
+    kind = data["kind"]
+    params = data["params"] if edited_params is None else edited_params
+    native = [(field["label"], (params.get("workflow_parameters", {}) if nested else params).get(field["name"], field.get("default")))
               for field, nested in native_batch_fields(kind)]
     if kind.startswith("tile_docking_"):
         return native, "The docking workflow manages its batch size.", ""
@@ -237,7 +238,13 @@ def step_batching(graph, data, source_types):
     if settings["mode"] == "sharded":
         inputs = "trajectories" if unit == "trajectory" else unit + "s"
         size = settings["batch_size"]
-        detail = f"{size:,} {inputs} per scheduler batch · {scope}"
+        if edited_params is None:
+            detail = f"{size:,} {inputs} per scheduler batch · {scope}"
+        else:
+            detail = (f"{scope} · {size:,} inputs per scheduler batch ({inputs}) · "
+                      f"{settings['max_in_flight']} batches in flight.")
+            if settings.get("one_batch_per_workstation"):
+                detail += " Runs one batch at a time per workstation."
     else:
         detail = f"Native workflow · {scope}"
     return native, detail, "pipeline" if unit == "trajectory" else "step"

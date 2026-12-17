@@ -54,6 +54,16 @@ Double-click a card or click its pencil to open the step settings. To
 disconnect a wire, click **×** on the wire or beside its link in the
 inspector. **Undo** restores the connection.
 
+**Connected inputs** shows each wire, its source and the role of the input.
+For example, one structure can supply a sequence in **Molecular inputs** and
+serve as a receptor in a docking step. MolView shows available structures,
+including matches from a previous run. Change the record in its source step.
+
+**Tool settings** uses the tool's controls. **Execution** shows the effective
+batch size and where it comes from when batching is supported. Use **Pipeline
+settings** for scheduler batches. Open **Advanced step settings** to rename
+the step, replace it with a compatible tool or adjust branch controls.
+
 Choose saved inputs from **Datasets** and **Data browser**. Search by
 record or dataset name. Import new files in **Datasets** first.
 
@@ -173,7 +183,7 @@ chemical hydrogen-bond classification. See [MD analysis contracts and limits](md
 - If cards overlap, choose **Arrange steps** in the footer to lay out the graph by its connections. Undo restores your previous layout.
 - Branch an output to compare downstream engines; Results can collect several branches.
 - Select a block to inspect it. Double-click to open the form. Main controls and **Optional settings** start with the saved values. **Reset to tool defaults** loads the tool's defaults.
-- **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
+- **Save step** updates the draft and keeps the wires. Use **Run** on the canvas to start the pipeline. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
 - Double-click **Target Structure** to choose the shared structure. Double-click **Successful project designs** to choose eligible designs.
 - Connected structures and sequences appear in engine forms. In a compatible design step, choose target chains and optional hotspots or coldspots in MolView. Each design step saves its own selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
 - Scroll to zoom, drag the background to pan, or press **F** to fit.

@@ -913,6 +913,9 @@ _existing_profile_nodes = {
 def _prediction_profile_fields(engine: str, profile: dict[str, Any]) -> list[dict[str, Any]]:
     from mn_molecular_design_studio.prediction_configuration import prediction_sample_defaults
 
+    if engine == "localfold":
+        from mn_molecular_design_studio.localfold import profile_for
+        profile = profile_for(profile, "alphafold3")
     samples, maximum = prediction_sample_defaults(profile)
     fields = []
     if not profile.get('native_cuda_model'):
@@ -921,7 +924,8 @@ def _prediction_profile_fields(engine: str, profile: dict[str, Any]) -> list[dic
     fields.extend([
         field('samples', 'Samples per candidate', samples, minimum=1, maximum=maximum, section='basic'),
         field('cpu_cores', 'CPU cores', 4, minimum=1, maximum=256),
-        field('num_recycles', 'Recycles', int(profile.get('default_recycles', 10)), minimum=1, maximum=100),
+        field('num_recycles', 'Recycles', int(profile.get('default_recycles', 10)),
+              minimum=0 if engine == "localfold" else 1, maximum=100),
         field('seed', 'Random seed (0 = random)', 0, minimum=0, maximum=2147483647),
     ])
     if profile.get('supports_msa') and any(item['key'] == 'use_msa' for item in profile.get('settings', ())):
@@ -966,6 +970,20 @@ def _prediction_profile_fields(engine: str, profile: dict[str, Any]) -> list[dic
         fields.append(field('accept_alphafold3_terms', 'Accept official AlphaFold3 weight terms', False,
                             kind='boolean', help='Required when using the official AlphaFold 3 weights.'))
     return fields
+
+
+def localfold_step_parameters(params):
+    """Fill omitted model-dependent fields in partial drafts from the standalone profile."""
+    from mn_molecular_design_studio.localfold import MODELS, profile_for
+
+    model = params.get("model", "alphafold3")
+    if not isinstance(model, str) or model not in MODELS:
+        return params
+    profile = profile_for(_optimized_prediction.ENGINE_PROFILES["localfold"], model)
+    defaults = {"samples": profile["default_samples"], "num_recycles": profile["default_recycles"]}
+    defaults.update({item["key"]: item["default"] for item in profile["settings"]
+                     if item["key"] in {"msa_mode", "num_sampling_steps", "max_msa_seqs", "max_extra_msa_seqs"}})
+    return {**defaults, **params}
 
 
 def _prediction_task_support(engine: str, profile: dict[str, Any]) -> set[str]:
@@ -2068,6 +2086,8 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
         if kind == 'boltz2':
             from mn_molecular_design_studio.prediction_configuration import boltz_settings
             params = boltz_settings(params, saved_graph=True)
+        if kind == "prediction_localfold":
+            params = localfold_step_parameters(params)
         if kind == "prediction_boltzgen_fold":
             # This runner always supplies target coordinates. Older canvases
             # showed a switch that could not disable that required input.

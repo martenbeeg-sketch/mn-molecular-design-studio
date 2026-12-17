@@ -28,7 +28,7 @@ def prediction_form(kind, node_fields):
     if engine == "localfold":
         profiles, sources = {}, {}
         for model, profile in _localfold_editor_profiles().items():
-            config, model_sources = _canvas_controls(profile["prediction"], node_fields, aliases)
+            config, model_sources = _canvas_controls(profile["prediction"], node_fields, aliases, model_defaults=True)
             profiles[model] = {"prediction": {**config, "samples": profile["prediction"]["samples"],
                                                "sample_max": profile["prediction"]["sample_max"]}}
             sources.update(model_sources)
@@ -79,7 +79,7 @@ def _colabfold_form():
     return _canvas_controls(config, fields, aliases)
 
 
-def _canvas_controls(config, node_fields, aliases, *, boltz=False):
+def _canvas_controls(config, node_fields, aliases, *, boltz=False, model_defaults=False):
     samples = node_fields[aliases.get("samples", "samples")]
     sources = {"samples": samples}
     fields = []
@@ -89,7 +89,8 @@ def _canvas_controls(config, node_fields, aliases, *, boltz=False):
         if field is None or shared.get("hidden"):
             continue
         sources[name] = field
-        control = {**shared, "default": field["default"], "required": False}
+        default = shared["default"] if model_defaults else field["default"]
+        control = {**shared, "default": default, "required": False}
         if "help" in field:
             control["help"] = field["help"]
         elif name == "use_msa":
@@ -98,7 +99,7 @@ def _canvas_controls(config, node_fields, aliases, *, boltz=False):
             labels = dict(choice if isinstance(choice, (list, tuple)) else (choice, str(choice))
                           for choice in shared["choices"])
             control["choices"] = [(value, labels.get(value, str(value))) for value in field["options"]]
-        if field["type"] == "number":
+        if field["type"] == "number" and shared.get("type") != "select":
             numeric_type = "int" if isinstance(field["default"], int) else "float"
             control.update(type=numeric_type, min=field.get("min"), max=field.get("max"),
                            step=shared.get("step", 1 if numeric_type == "int" else 0.1))
@@ -137,10 +138,17 @@ def render_prediction_form(form, values, *, key, ready, submit_label=None):
     )
     try:
         active = sources.keys()
+        profile = config
         if localfold_profiles:
             model = _read_value(settings["model"], sources["model"])
             profile = localfold_profiles[model]["prediction"]
             active = {field["key"] for field in profile["fields"]} | {"samples"}
+        minimum = profile.get("sample_min_modes", {}).get(settings.get("optimization_mode"), profile.get("sample_min", 1))
+        maximum = profile.get("sample_max")
+        samples = _read_value(settings["samples"], sources["samples"])
+        if samples < minimum or maximum is not None and samples > maximum:
+            raise ValueError(f"Choose a valid sample count for this mode (minimum {minimum}"
+                             + (f", maximum {maximum})." if maximum is not None else ")."))
         updated = {}
         for name, field in sources.items():
             try:
@@ -149,7 +157,7 @@ def render_prediction_form(form, values, *, key, ready, submit_label=None):
                 if name in active:
                     raise
     except (KeyError, ValueError) as exc:
-        if applied:
+        if applied or submit_label is None:
             st.error(str(exc) if isinstance(exc, ValueError) else "The prediction form is missing a setting.")
         return {}, False
     return updated, applied and ready

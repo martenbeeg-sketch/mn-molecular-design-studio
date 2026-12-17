@@ -404,7 +404,25 @@ def _render_docking_box(values, defaults, target, *, key, rosetta=False):
         _render_docking_receptor(coordinates, box, key=key)
 
 
-def _render_step_execution(node, graph, key):
+def _step_details(node, graph, key, tool_preset):
+    data = node["data"]
+    label = st.text_input("Step name", value=data["label"], key=key + "-label").strip() or NODE_CATALOG[data["kind"]]["label"]
+    replacements = compatible_node_replacements(node, graph)
+    if tool_preset is not None:
+        replacements = [kind for kind in replacements if kind in tool_preset["nodes"]]
+    if not replacements:
+        return label, None, None
+    picker, button = st.columns([3, 1], vertical_alignment="bottom")
+    replacement = picker.selectbox(
+        "Replacement tool", [""] + replacements, key=key + "-replacement-kind",
+        format_func=lambda value: NODE_CATALOG[value]["label"] if value else "Choose a tool…",
+        help="Keep compatible connections and settings when switching tools.",
+    ) or None
+    replace = button.button("Replace step", key=key + "-replace", disabled=not replacement, width="stretch")
+    return label, replacement, "replace" if replace else None
+
+
+def _render_step_execution(node, graph, key, *, summary=st, values=None):
     """Render branch controls and describe the scheduling policy applied to the step."""
     from mn_molecular_design_studio import candidate_execution
     from mn_molecular_design_studio.quality_tools import TOOLS as quality_tools
@@ -423,38 +441,39 @@ def _render_step_execution(node, graph, key):
             help="Explicit read-only evidence reuse. Source settings and hashes remain recorded.",
         )
 
-    batch_input = candidate_execution.batch_input_kind(kind)
-    if batch_input and batch_input != "trajectory":
-        # The form edits a copy. Resolve the saved step by id to follow its actual incoming wires.
-        current = next((item["data"] for item in graph.get("nodes", ()) if item["id"] == node["id"]), data)
-        sources = candidate_execution.batch_source_types(graph).get(node["id"], set())
-        if not candidate_execution.scheduler_batch_unit(kind, sources):
-            if sources:
-                st.caption("The tool processes this input as a native collection.")
-            else:
-                st.caption("Scheduler batching depends on the connected input.")
-            return updates, True
-        settings = candidate_execution.node_policy(graph, current)
-        parent = candidate_execution.evaluation_batch_source(graph, current)
-        source = "Step override" if candidate_execution.batch_override(current) else "Pipeline settings"
-        if parent:
-            source = f"Inherited from {parent['label']}"
-        if settings["mode"] == "sharded":
-            st.caption(f"{source} · {settings['batch_size']} inputs per scheduler batch · "
-                       f"{settings['max_in_flight']} batches in flight.")
-            if settings.get("one_batch_per_workstation"):
-                st.caption("Runs one batch at a time per workstation.")
-        else:
-            st.caption(f"{source} · Native workflow. Edit scheduler batches in Pipeline settings.")
-        return updates, True
+    from mn_molecular_design_studio.pipeline_run_preview import step_batching
 
+    # Resolve inheritance on the actual graph object. Native fields reflect edits
+    # immediately, whereas scheduler overrides are owned by Pipeline settings.
+    current = next((item["data"] for item in graph.get("nodes", ()) if item["id"] == node["id"]), data)
+    sources = candidate_execution.batch_source_types(graph).get(node["id"], set())
+    batch_input = candidate_execution.batch_input_kind(kind)
     eligible = (
         category in {"Design engine", "Design pipeline", "Structure prediction", "Sequence design", "Analysis"}
         and not quality_tools.get(kind, {}).get("cohort")
     )
-    if not eligible:
-        if kind.startswith("tile_docking_") or kind == "active_docking":
-            st.caption("Docking batches use the connected compound set. This workflow manages its own docking batches.")
+    if eligible or batch_input or NODE_CATALOG[kind]["workflow"] or kind == "active_docking":
+        summary.markdown("### Execution")
+        if not updates.get("enabled", data.get("enabled", True)):
+            summary.caption("This branch is disabled. Enable it in Advanced step settings.")
+        elif updates.get("retained_run_dir"):
+            summary.caption("This step reuses a saved run. Change it in Advanced step settings.")
+        else:
+            params = values if values is not None else data.get("params", {})
+            native, detail, scope = step_batching(graph, current, sources, edited_params=params)
+            for label, value in native:
+                if value is not None:
+                    summary.caption(f"{label} · {value:,} · Tool settings")
+            if detail:
+                summary.caption(detail)
+                if scope == "step":
+                    summary.caption("Edit scheduler batches in Pipeline settings. Compatible evaluations inherit them automatically.")
+            elif batch_input and not sources:
+                summary.caption("Scheduler batching depends on the connected input.")
+            elif kind != "active_docking":
+                summary.caption("This step runs with the pipeline. The tool manages its own batches.")
+
+    if (batch_input and batch_input != "trajectory") or not eligible:
         return updates, True
 
     scheduling, execution_ready = render_step_scheduling(node, graph, key)
@@ -684,7 +703,8 @@ def _render_connection_card(node, graph, values, facts):
 def _render_field(field, values, key):
     name = field["name"]
     if name == "workstation_selection":
-        return "auto"
+        # Placement belongs to the scheduler. Editing other fields must not change it.
+        return values.get(name, field["default"])
     value = values.get(name, field["default"])
     label = field["label"]
     label = {"timesteps":"Diffusion timesteps", "seed":"Random seed (0 = random)"}.get(name, label)
@@ -1676,7 +1696,12 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
     shared_prediction = prediction_form(kind, spec["fields"])
     prediction_defaults = {field["name"]: field["default"] for field in shared_prediction[1].values()} if shared_prediction else {}
     values = node_form_defaults(kind)
-    values.update({k: copy.deepcopy(v) for k, v in node["data"]["params"].items()
+    saved_params = node["data"]["params"]
+    if kind == "prediction_localfold":
+        from mn_molecular_design_studio.pipeline_graph import localfold_step_parameters
+
+        saved_params = localfold_step_parameters(saved_params)
+    values.update({k: copy.deepcopy(v) for k, v in saved_params.items()
                    if k in values or k in {"selected_candidate_ids", "configuration_migration", "prediction_config_version"}})
     if (kind in RFD4_ORIGINAL_DESIGN_NODES or kind == "bindcraft2") and "distributed_campaign" in node["data"]["params"]:
         values["distributed_campaign"] = copy.deepcopy(node["data"]["params"]["distributed_campaign"])
@@ -1685,34 +1710,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
     from mn_molecular_design_studio.tool_presets_ui import canvas_rows
     display = canvas_rows({kind: spec}, tool_preset)[kind]
     with st.container(key="pipeline-node-form"):
-        render_tool_header(node["data"].get("label") or spec["label"],
-                           node["data"].get("description") or spec["description"],
-                           eyebrow=display["category"], step=True)
-        if display["tile_labels"]:
-            st.caption("Tool tiles · " + " · ".join(display["tile_labels"]))
+        title = node["data"].get("label") or spec["label"]
+        tiles = [name for name in display["tile_labels"] if name != title]
+        render_tool_header(title, node["data"].get("description") or spec["description"],
+                           eyebrow=" · ".join([display["category"], *tiles]), step=True)
         connections = st.container()
-        replacements = compatible_node_replacements(node, graph)
-        if tool_preset is not None:
-            replacements = [k for k in replacements if k in tool_preset["nodes"]]
-            if kind not in tool_preset["nodes"]:
-                st.caption("This step is outside your current tool view. You can still inspect and edit it here.")
-        replacement_kind = None
-        if replacements:
-            with st.expander("Replace this step", expanded=False):
-                st.caption("Choose a compatible replacement. The node stays in place and keeps compatible connections and settings.")
-                replacement_kind = st.selectbox(
-                    "Replacement tool",
-                    [""] + replacements,
-                    format_func=lambda value: "Choose a tool…" if not value else NODE_CATALOG[value]["label"],
-                    key=key + "-replacement-kind",
-                ) or None
-                if st.button("Replace step", key=key + "-replace", disabled=not replacement_kind,
-                             help="Replace this node while retaining compatible connections."):
-                    action = "replace"
-                else:
-                    action = None
-        else:
-            action = None
+        if tool_preset is not None and kind not in tool_preset["nodes"]:
+            st.caption("This step is outside your current tool view. You can still inspect and edit it here.")
         coldspot_support = spec.get("coldspot_support")
         hotspot_support = spec.get("hotspot_support")
         if hotspot_support == "conditional":
@@ -1723,7 +1727,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             st.caption("BoltzGen maps coldspots to chain-local non-binding residues.")
         elif coldspot_support == "unsupported":
             st.caption("Coldspots are unavailable for this step.")
-        label = st.text_input("Step name", value=node["data"]["label"], key=key+"-label").strip() or spec["label"]
         rfd4_target = _target_connection(graph, node["id"]) if kind in RFD4_DESIGN_NODES else None
         native_rfd4_form = rfd4_target is not None and rfd4_target.get("target_input") != "idr"
         connected_rfd4_folding = kind in RFD4_FOLDING_NODES and any(
@@ -1772,6 +1775,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 _render_target_preview(target, key=key, chains=[] if values.get("task") in {
                     "antibody", "tcr", "cyclic_peptide_binder", "small_molecule_binder",
                 } else None)
+        if spec["workflow"] or shared_prediction:
+            st.markdown("### Tool settings")
         ready = True
         if native_rfd4_form:
             from mn_molecular_design_studio.rfd4_proteina_ui import render_connected_design
@@ -2190,7 +2195,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values.update(render_numbering_settings(values, key=key + "-sabr"))
         elif kind in SHARED_SCHEMA_NODE_KINDS:
             with st.container(border=True):
-                st.markdown("**Workflow options**")
                 _render_registered_node_settings(spec, values, key)
         elif kind == "af2":
             from mn_molecular_design_studio import af2_settings_ui
@@ -2274,6 +2278,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 size = policy["batch_size"] if policy["mode"] == "sharded" else len(selections)
                 plan = batch_plan(len(selections), size)
                 limit = policy["max_in_flight"] if policy["mode"] == "sharded" and not policy.get("one_batch_per_workstation") else 1
+                st.markdown("### Execution")
                 st.markdown("**Trajectory batching · Pipeline settings**")
                 st.caption(f"{len(selections)} trajectories · {plan['batch_count']} scheduler jobs · "
                            f"{min(size, len(selections))} trajectories per job · "
@@ -2779,7 +2784,6 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     _render_target_preview({"target_pdb": values["target_pdb"]}, key=key, highlights=False)
             if primary:
                 with st.container(border=True):
-                    st.markdown("**Design settings**" if spec["category"].startswith("Design") else "**Prediction settings**" if spec["category"]=="Structure prediction" else "**Step settings**")
                     columns = st.columns(2)
                     for index, field in enumerate(primary):
                         with columns[index % 2]:
@@ -2929,36 +2933,33 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         else:
                             values["distributed_campaign"] = campaign
                         ready = ready and campaign_ready
-        with connections:
-            _render_connection_card(node, graph, values, step_facts or {})
-        if kind == "md_analysis" and md_batch:
-            node_updates, execution_ready = {}, True
-        elif (tool_preset or {}).get("level") == "Beginner" and spec["category"] in {
-                "Design engine", "Design pipeline", "Structure prediction", "Sequence design", "Analysis"}:
-            has_overrides = (node["data"].get("execution") or not node["data"].get("enabled", True)
-                             or node["data"].get("retained_run_dir"))
-            with st.expander("Advanced step settings", expanded=bool(has_overrides)):
-                node_updates, execution_ready = _render_step_execution(node, graph, key)
-        else:
-            node_updates, execution_ready = _render_step_execution(node, graph, key)
-        if annotations is not None or "interface_overrides" in node["data"]:
-            node_updates["interface_overrides"] = annotations
-        ready = ready and execution_ready and interface_ready
-        st.caption("Save step updates the pipeline draft. Use the pipeline’s Run button when you’re ready to start it.")
         if shared_prediction:
-            st.markdown("**Prediction settings**")
             settings = values.get("workflow_parameters", values)
             updates, applied = render_prediction_form(shared_prediction, settings, key=key, ready=ready)
             settings.update({name: value for name, value in updates.items()
                              if name in settings or value != prediction_defaults[name]})
-            if applied and action is None:
-                action = "apply"
-        buttons = st.columns([1.3, 1] if shared_prediction else [1.3, 1, 1.3])
+            ready = ready and bool(updates)
+        with connections:
+            _render_connection_card(node, graph, values, step_facts or {})
+        execution = st.container()
+        with st.expander("Advanced step settings", expanded=False):
+            label, replacement_kind, action = _step_details(node, graph, key, tool_preset)
+            if kind == "md_analysis" and md_batch:
+                node_updates, execution_ready = {}, True
+            else:
+                node_updates, execution_ready = _render_step_execution(node, graph, key, summary=execution, values=values)
+        if annotations is not None or "interface_overrides" in node["data"]:
+            node_updates["interface_overrides"] = annotations
+        ready = ready and execution_ready and interface_ready
+        st.caption("Save step updates this draft. Start jobs with Run on the pipeline canvas.")
+        buttons = st.columns([1.3, 1, 1.3])
         if buttons[0].button("Reset to tool defaults", key=key+"-defaults", disabled=kind in {"target","binder_context","design_source","generation_source","backbone_source","project_design_source","results"}, width="stretch"):
-            action="reset"
+            action = "reset"
         if buttons[1].button("Cancel", key=key+"-cancel", width="stretch"):
-            action="cancel"
-        if not shared_prediction and buttons[2].button("Save step", type="primary", key=key+"-apply", disabled=not ready, width="stretch"):
-            action="apply"
+            action = "cancel"
+        save = buttons[2].button("Save step", type="primary", key=key+"-apply", disabled=not ready, width="stretch")
+        # A pre-update editor tab may still send its own one-shot Save event.
+        if ready and action is None and (save or shared_prediction and applied):
+            action = "apply"
     result = (values, label, action, replacement_kind)
     return (*result, node_updates) if include_node_updates else result

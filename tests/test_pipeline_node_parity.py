@@ -73,3 +73,63 @@ def test_wire_roles_follow_the_consuming_tool_and_sequence_source():
     assert rows("rfd4_full")[0][0] == "Design target"
     assert rows("esm_if1")[0][0] == "Structure for sequence design"
     assert rows("peptide_trap")[0][2] == "Needs IDR"
+
+
+def test_localfold_profiles_start_with_standalone_model_controls():
+    from mn_molecular_design_studio.cofolding_input import _localfold_editor_profiles
+    from mn_molecular_design_studio.pipeline_graph import localfold_step_parameters
+    from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form
+
+    spec = NODE_CATALOG["prediction_localfold"]
+    config, sources = prediction_form("prediction_localfold", spec["fields"])
+    assert sources["num_recycles"]["min"] == 0
+    for model, tile in _localfold_editor_profiles().items():
+        original = tile["prediction"]
+        profile = config["localfold_profiles"][model]["prediction"]
+        params = localfold_step_parameters({"model": model})
+        assert params["samples"] == profile["samples"] == original["samples"]
+        controls = {field["key"]: field for field in profile["fields"]}
+        for field in original["fields"]:
+            name = field["key"]
+            if field.get("hidden") or name == "prioritize":
+                continue
+            assert controls[name]["default"] == field["default"], (model, name)
+            if name in params:
+                assert params[name] == field["default"], (model, name)
+            if name in {"num_recycles", "num_sampling_steps"} and field.get("type") == "select":
+                assert controls[name]["choices"] == field["choices"]
+                assert controls[name]["type"] == "select"
+    assert localfold_step_parameters({"model": "af2_ptm", "num_recycles": 17})["num_recycles"] == 17
+
+
+def test_prediction_dialog_owns_save_and_checks_the_current_model(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import cofolding_input
+
+    edits = {}
+
+    def editor(*, initial, **kwargs):
+        return {**initial, "settings": {**initial["settings"], **edits}}
+
+    monkeypatch.setattr(cofolding_input, "_get_editor", lambda: editor)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+node = {"id": "tool", "data": {"kind": "prediction_localfold", "label": "LocalFold", "params": {"model": "af2_ptm"}}}
+st.session_state["form"] = render_node_form(node, {"nodes": [node], "edges": []},
+                                            key="step", render_input=dict, owner_id="qa")
+""").run()
+    assert not app.exception
+    assert app.session_state["form"][0]["samples"] == 1
+    assert [button.label for button in app.button][-3:] == ["Reset to tool defaults", "Cancel", "Save step"]
+    assert any(group.label == "Advanced step settings" for group in app.expander)
+    edits.update(samples=2)
+    app.run()
+    assert app.error and app.button(key="step-apply").disabled
+    edits.update(samples=1, num_recycles=0)
+    app.run()
+    app.button(key="step-apply").click().run()
+    assert not app.exception and not app.error
+    params, _, action, _ = app.session_state["form"]
+    assert action == "apply" and params["num_recycles"] == 0

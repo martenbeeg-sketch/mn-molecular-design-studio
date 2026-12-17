@@ -181,7 +181,12 @@
         const path=`settings.${field.key}`,value=s[field.key]??field.default;
         let input;
         if(field.key==='af2_num_models')input=select(path,value,[[1,'1'],[2,'2'],[3,'3'],[4,'4'],[5,'All 5']]);
-        else if(field.type==='select')input=select(path,value,field.choices.map(choice=>Array.isArray(choice)?choice:[choice,choice]));
+        else if(field.type==='select'){
+          const choices=field.choices.map(choice=>Array.isArray(choice)?choice:[choice,choice]);
+          // Keep valid numeric values from older drafts visible even if the tile uses a short preset list.
+          if(cap.pipeline_settings&&typeof value==='number'&&!choices.some(([id])=>id===value))choices.push([value,String(value)]);
+          input=select(path,value,choices);
+        }
         else input=control(path,value,'number',`min="${field.min}" max="${field.max}" step="${field.step||(field.type==='float'?0.1:1)}"`);
         let label=field.label.replace('Number of ','');
         if(field.key==='num_sampling_steps')label=isBioemu?'Steps':'Diffusion';
@@ -259,7 +264,13 @@
       if(cap.affinity_control&&ligands.length)html+=`<div class="affinity">${check('settings.predict_affinity',state.settings.predict_affinity,'Predict affinity (small molecule ligand)')}${state.settings.predict_affinity?`<label>Binder chain <select data-path="settings.affinity_binder">${chainOptions(state.settings.affinity_binder,row=>['ccd','smiles'].includes(row.kind))}</select></label>`:''}</div>`;
     }
     if(!cap.boltz&&!cap.prediction&&(cap.templates||cap.msa))html+=`<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${cap.templates?templateControls():''}${cap.msa?setting('Custom A3M Files','Assign an alignment to its protein chain.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):''}</details>`;
-    if(cap.boltz||cap.prediction)html+=(cap.boltz?boltzOptions():predictionOptions())+`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${esc(cap.submit_label||(cap.pipeline_settings?'Save step':'Submit'))}</button><div class="validation">${esc(validationMessage())}</div></div>`;
+    if(cap.boltz||cap.prediction){
+      html+=cap.boltz?boltzOptions():predictionOptions();
+      // The pipeline dialog owns its single Save step button and validation.
+      if(!cap.pipeline_settings){
+        html+=`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${esc(cap.submit_label||'Submit')}</button><div class="validation">${esc(validationMessage())}</div></div>`;
+      }
+    }
     root.innerHTML=html;
     root.querySelector('.optional')?.addEventListener('toggle',event=>{state.optional_open=event.target.open;notify();fit();});
     root.querySelectorAll('[data-sequence]').forEach(input=>input.addEventListener('blur',event=>{const card=state.cards[Number(input.dataset.sequence)];card.value=card.value.replace(/\s/g,'').toUpperCase();card.editing=false;notify();if(!cap.localfold&&!card.plain&&!root.contains(event.relatedTarget))render();}));
@@ -331,7 +342,8 @@
     root.querySelectorAll('[data-restraint-card]').forEach(section=>{const index=Number(section.dataset.restraintCard),message=restraintError(state.restraints[index]);section.style.borderColor=message?'#ef5555':'';section.querySelector('[data-restraint-error]').textContent=message;});
     const validation=root.querySelector('.validation'),submit=root.querySelector('.submit');
     if(validation)validation.textContent=validationMessage();if(submit)submit.disabled=Boolean(error()||!cap.can_submit);
-    notify();
+    // External Save can be clicked before the standalone editor's debounce expires.
+    notify(Boolean(cap.pipeline_settings));
   }
   root.addEventListener('input',event=>{if(event.target.tagName!=='SELECT')updateInput(event.target);});
   root.addEventListener('change',event=>{
