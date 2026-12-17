@@ -361,82 +361,22 @@ def _render_active_centroids(params, key, *, library_catalog_available=True):
     return {"library_id": selected_id, "centroid_manifest": centroid_path}
 
 
-def _active_target_options():
-    from mn_molecular_design_studio.workspace import _studio_home
-    options = []
-    registry = _studio_home() / "workdir" / "targets" / "mn_ligand_targets.json"
-    try:
-        payload = json.loads(registry.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        payload = {}
-    for item in payload.get("targets", []) if isinstance(payload, dict) else []:
-        path = Path(str(item.get("path") or "")).expanduser()
-        if path.is_file():
-            label = f"MN-Ligand · {item.get('pdb_id') or path.stem} · {item.get('name') or item.get('receptor') or 'imported receptor'}"
-            options.append((label, str(path), item.get("name") or label))
-    campaign = Path("/mnt/data/RESULTS/unidockpro/20251024_THRa_Large_screen_CD/mn_docking_data/THR_medchem_agonist/targets/thra/4lnw_T3_A_501_protein_mut_protein_refined.pdb")
-    if campaign.is_file():
-        campaign_ligand = campaign.with_name("4lnx_T3_A_502_ligand_refined.sdf")
-        box = {
-            "center": {"x": 26.616, "y": 38.249, "z": 32.711},
-            "size": {"x": 30.0, "y": 20.0, "z": 20.0},
-            "units": "angstrom",
-        }
-        if campaign_ligand.is_file():
-            box["align_longest_axis_to_x"] = True
-            box["alignment_ligand_sdf"] = str(campaign_ligand)
-        options.append(("THRα campaign · 4LNW refined docking receptor", str(campaign), "THRα · 4LNW refined campaign receptor", box))
-    user = st.session_state.get("_molecular_database_user")
-    if user:
-        from mn_molecular_design_studio.molecular_database import MolecularDatabase
-        database = MolecularDatabase()
-        records = database.list_molecules(
-            user, scope="mine", collection="library", molecule_type="protein", limit=100_000
-        )["items"]
-        for record in records:
-            protein_components = [row for row in record.get("components", []) if row.get("type") == "protein"]
-            if not protein_components:
-                continue
-            component = protein_components[0]
-            structure = next((row for row in record.get("structures", [])
-                              if row.get("format") in {"pdb", "ent", "cif", "mmcif"}
-                              and Path(str(row.get("path") or "")).is_file()), None)
-            if structure is None:
-                continue
-            path = str(Path(structure["path"]).expanduser().resolve())
-            metadata = record.get("metadata") or {}
-            box = metadata.get("docking_box")
-            label = f"Database · {record.get('name') or record['id']} · chain {component.get('chain') or '?'}"
-            options.append((label, path, record.get("name") or label, box if isinstance(box, dict) else None))
-    unique = {}
-    for row in options:
-        # Preserve docking-box metadata when the same structure appears in the
-        # MN-Ligand registry and the reusable molecular database.
-        previous = unique.get(row[1])
-        if previous is None or (len(previous) < 4 and len(row) >= 4 and row[3]):
-            unique[row[1]] = row
-    return list(unique.values())
+def _render_active_target(params, key, project_id=""):
+    from mn_molecular_design_studio.pipeline_saved_inputs import choose
 
-
-def _render_active_target(params, key):
-    options = _active_target_options()
-    current = str(params.get("target_pdb") or "")
-    previous_target = current
-    if current and Path(current).is_file() and current not in {item[1] for item in options}:
-        options.insert(0, (params.get("target_name") or Path(current).stem, current, params.get("target_name") or Path(current).stem, None))
-    if not options:
-        st.info("No saved receptors were found. Import a receptor structure into Studio first.")
-        return None
-    paths = [item[1] for item in options]
-    if current not in paths:
-        current = paths[0]
-    selected = st.selectbox("Existing receptor", paths, index=paths.index(current),
-        format_func=lambda value: next(item[0] for item in options if item[1] == value), key=key + "-target")
-    item = next(option for option in options if option[1] == selected)
-    st.caption("Using a structure already imported into Studio. No upload or duplicate receptor entry is created.")
-    result = {"target_pdb": selected, "target_name": item[2]}
-    if selected != previous_target and len(item) >= 4 and isinstance(item[3], dict):
-        box = item[3]
+    files = choose("structure", "Receptor", key=key+"-target", project_id=project_id, include_metadata=True)
+    previous_target = str(params.get("target_pdb") or "")
+    if not files:
+        if not previous_target:
+            return None
+        name = params.get("target_name") or Path(previous_target).name
+        st.caption(f"Current receptor · {name}")
+        return {"target_pdb": previous_target, "target_name": name}
+    file, record = files[0]
+    selected = str(file.path)
+    result = {"target_pdb": selected, "target_name": record["name"]}
+    box = record.get("docking_box")
+    if selected != previous_target and isinstance(box, dict):
         center = box.get("center") or box.get("center_angstrom") or {}
         size = box.get("size") or box.get("size_angstrom") or {}
         if isinstance(center, (list, tuple)) and len(center) == 3:
@@ -582,7 +522,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             contexts[node_id] = chosen
             params.update(chosen)
     elif selected["data"]["kind"] == "active_target":
-        chosen = _render_active_target(params, key)
+        chosen = _render_active_target(params, key, project_id)
         if chosen:
             contexts[node_id] = chosen
             params.update(chosen)
@@ -679,6 +619,9 @@ def _close_node_editor(prefix):
 
 
 def _clear_node_editor_state(key):
+    for name in list(st.session_state):
+        if name.startswith(key + "-") and name.endswith(("-dataset-picked", "-dataset-event")):
+            st.session_state.pop(name, None)
     for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode", "-remote-molview"):
         st.session_state.pop(key + suffix, None)
 

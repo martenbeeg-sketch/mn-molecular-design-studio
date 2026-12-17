@@ -108,6 +108,39 @@ def dataset_tree(groups, *, by_project=False, projects=()):
     return sorted(buckets.values(), key=lambda node: node["label"].casefold()), choices
 
 
+def dataset_picker_folder(groups, *, initial, key):
+    """The Datasets folder browser in selection mode, without management actions."""
+    labels = datasets.display_labels(list(groups.values()), [])
+    folders = [{**group, "display_label": labels[group["id"]],
+                "category": "Data from results" if group["source_kind"] == "results" else group["category"]}
+               for group in groups.values()]
+    names = {"": "All datasets"}
+    for group in folders:
+        names[group["id"]] = f"{group['display_label']} · {group['category']} · {group['molecule_count']:,}"
+    selected = st.session_state.get(key+"-group", initial)
+    if selected not in names:
+        selected = ""
+    if len(groups) > 1:
+        with st.expander("Browse dataset folders"):
+            nodes, choices = dataset_tree(folders)
+            for node in nodes:
+                for folder in node["children"]:
+                    folder["countLabel"] = "members"
+            selected_id = next((i for i, g in choices.items() if g == selected), "")
+            with st.container(height=185, border=False):
+                event = render_tree(nodes, selected_id=selected_id, expanded_ids=[n["id"] for n in nodes],
+                                    label="Datasets", key=key+"-tree")
+            if event and event.get("token") != st.session_state.get(key+"-dataset-event"):
+                st.session_state[key+"-dataset-event"] = event.get("token")
+                if event.get("selectedId") in choices:
+                    selected = choices[event["selectedId"]]
+    else:
+        selected = next(iter(groups))
+    if st.session_state.get(key+"-group") != selected:
+        st.session_state[key+"-group"] = selected
+    return st.selectbox("Dataset", list(names), format_func=names.get, key=key+"-group")
+
+
 def coordinate_tree(groups, entries, surface):
     """List saved coordinate variants under their recorded PDB entry."""
     by_id = {group["id"]: group for group in groups}

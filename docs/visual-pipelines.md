@@ -64,8 +64,11 @@ batch size and where it comes from when batching is supported. Use **Pipeline
 settings** for scheduler batches. Open **Advanced step settings** to rename
 the step, replace it with a compatible tool or adjust branch controls.
 
-Choose saved inputs from **Datasets** and **Data browser**. Search by
-record or dataset name. Import new files in **Datasets** first.
+Open the source step and click **Choose from datasets**. Browse dataset
+folders or search for a member. Click **Use selection** to preview it in
+the step, then **Save step** to update the pipeline. Cancelling leaves the
+pipeline unchanged. Import new records in **Datasets** first. Results saved
+as datasets are available here too. A loose Data browser record is excluded.
 
 - **Target Structure** and **Ligand SDF** take one saved structure.
 - **Structure collection** and **Sequence collection** accept one or more

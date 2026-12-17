@@ -423,7 +423,8 @@ render_setup({}, owner_id="qa", project_selector=lambda _: None, submit=lambda *
     assert not app.exception
     assert previews == [(saved_source, "A", ["1"])]
     assert app.number_input(key="tool-mimosa-resampling-interval-v2").value == 60
-    assert app.button(key="tool-motif-datasets").label == app.button(key="rfab-mimosa-complex-datasets").label
+    assert "tool-motif-datasets" in app.session_state
+    assert app.button(key="rfab-mimosa-complex-datasets").label == "Import coordinates in Datasets"
     canvas_particles = app.number_input(key="tool-mimosa-particles-v2")
     tile_particles = app.number_input(key="rfab-mimosa-particles-v2")
     assert canvas_particles.label == tile_particles.label
@@ -749,8 +750,14 @@ if action == "apply":
     assert not app.exception
     assert not any(field.label == "Source pdb *" for field in app.text_input)
     assert not app.text_area
+    from test_pipeline_saved_inputs import _open, _use
+    from mn_molecular_design_studio.pipeline_saved_inputs import options
+    source = "tile_complex_prepare-source_pdb"
+    _open(app, source)
     complex_picker = next(field for field in app.selectbox if field.label == "Structure to prepare (PDB)")
-    complex_picker.select(complex_picker.options[0]).run()
+    complex_picker.select(next(iter(options(database, USER, "", "structure"))))
+    _open(app, source)
+    _use(app, source)
     next(field for field in app.checkbox if field.label == "Keep selected residue ranges").set_value(True).run()
     assert not app.exception
     assert next(field for field in app.number_input if field.label == "First residue").value == 1
@@ -767,8 +774,12 @@ if action == "apply":
     residues = next(field for field in app.selectbox if field.label == "Bound ligand residue")
     assert residues.options == ["LIG · chain A · residue 501 · 3 heavy atoms"]
     assert residues.value == "LIG|A|501|_"
+    ligand = "tile_md_openmm-ligand_sdf"
+    _open(app, ligand)
     matching_ligand = next(field for field in app.selectbox if field.label == "Matching ligand (SDF)")
-    matching_ligand.select(matching_ligand.options[0]).run()
+    matching_ligand.select(next(iter(options(database, USER, "", "structure", formats=("sdf",)))))
+    _open(app, ligand)
+    _use(app, ligand)
     app.selectbox(key="tile_md_openmm-preparation_protocol").set_value("roe_brooks_2020").run()
     app.number_input(key="tile_md_openmm-production_ns").set_value(10).run()
     app.selectbox(key="tile_md_openmm-timestep_fs").set_value(4.0).run()

@@ -36,7 +36,7 @@ def test_membership_filtering_and_multichain_sequences(database):
 
 
 def test_coordinate_sources_filter_formats_and_materialize_verified_files(database, monkeypatch):
-    group = database.create_group(A, "Browser results", project_id="project-1", import_method="tool_output")
+    group = database.create_group(A, "Saved structures", project_id="project-1")
     with database.connection() as connection:
         for i, fmt in enumerate(["pdb", "sdf"]):
             database._put(connection, group, {**_protein("Example", "ACDE"),
@@ -69,6 +69,29 @@ def test_compound_memberships_remain_distinct_and_permissions_are_rechecked(data
         database.compound_member_snapshot(A, pairs, project_id="project-1")
 
 
+def _open(app, key):
+    # AppTest exposes popovers as blocks, so set the tracked open state.
+    app.session_state[key+"-datasets"] = True
+    app.run()
+    assert not app.exception
+
+
+def _use(app, key):
+    app.button(key=key+"-use").click().run()
+    assert not app.exception
+    assert not app.session_state[key+"-datasets"]
+
+
+def test_loose_browser_records_are_never_dataset_choices(database):
+    group = database.create_group(A, "Browser results", project_id="project-1", import_method="tool_output")
+    with database.connection() as connection:
+        for i, record in enumerate([_protein("Loose", "ACDE"), _compound("Loose", "one")]):
+            database._put(connection, group, {**record, "files": [{"name": "source.pdb",
+                          "content": b"coordinates"}]}, source_key=str(i))
+    for kind in ("structure", "protein", "small_molecule"):
+        assert not inputs.options(database, A, "project-1", kind)
+
+
 def test_individual_compound_picker_freezes_on_apply(database, monkeypatch):
     database.import_records(A, [_compound("Ethanol", "one")], name="Demo")
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
@@ -79,11 +102,13 @@ values, snapshot = _compound_set_choice(dict(id="c", data=dict(params={{}})), {A
 if snapshot and st.button("Apply"):
     st.session_state["path"] = snapshot()
 """).run()
-    app.radio[0].set_value("Individual compounds").run()
+    _open(app, "test-compounds")
     assert not app.exception
     choice, = inputs.options(database, A, "project-1", "small_molecule")
-    app.multiselect[0].select(choice).run()
+    app.multiselect[0].select(choice)
+    _open(app, "test-compounds")
     assert not app.exception
+    _use(app, "test-compounds")
     assert "path" not in app.session_state
     app.button[0].click().run()
     assert not app.exception
@@ -123,8 +148,17 @@ def test_source_form_keeps_previous_records_until_replaced(database, monkeypatch
     app = _form(database, monkeypatch, "sequence_set_input", {"sequences": "AAAA"})
     assert app.session_state["params"]["sequences"] == "AAAA"
     choice, = inputs.options(database, A, "project-1", "protein")
-    app.multiselect[0].select(choice).run()
-    assert not app.exception
+    assert not app.multiselect
+    _open(app, "fixture-sequences")
+    app.multiselect[0].select(choice)
+    _open(app, "fixture-sequences")
+    assert app.session_state["params"]["sequences"] == "AAAA"
+    app.button(key="fixture-sequences-back").click().run()
+    assert app.session_state["params"]["sequences"] == "AAAA"
+    _open(app, "fixture-sequences")
+    app.multiselect[0].select(choice)
+    _open(app, "fixture-sequences")
+    _use(app, "fixture-sequences")
     assert app.session_state["params"]["sequences"] == ">Saved\nACDE"
     assert not app.button(key="fixture-apply").disabled
 
@@ -136,8 +170,15 @@ def test_open_and_wired_assembly_inputs(database, monkeypatch):
     app = _form(database, monkeypatch, "cofold_input", params)
     assert app.button(key="fixture-apply").disabled
     choice, = inputs.options(database, A, "project-1", "protein")
-    app.selectbox(key="fixture-primary-records").select(choice).run()
-    app.selectbox(key="molecule-compound-group").select(group["group_id"]).run()
+    _open(app, "fixture-primary")
+    app.selectbox(key="fixture-primary-records").select(choice)
+    _open(app, "fixture-primary")
+    _use(app, "fixture-primary")
+    _open(app, "molecule-compounds")
+    assert app.selectbox(key="molecule-compounds-group").value == group["group_id"]
+    app.checkbox(key="molecule-compounds-whole").check()
+    _open(app, "molecule-compounds")
+    _use(app, "molecule-compounds")
     assert not app.exception and app.session_state["snapshot"]
     assert app.session_state["params"]["target_protein_sequences"] == "ACDE"
     assert not app.button(key="fixture-apply").disabled
@@ -148,3 +189,25 @@ def test_open_and_wired_assembly_inputs(database, monkeypatch):
     assert not wired.button(key="fixture-apply").disabled
     assert not {"Target sequence", "Compound dataset"}.intersection(widget.label for widget in wired.selectbox)
     assert not {"SMILES", "Compound collection", "Sequence collection"}.intersection(widget.label for widget in wired.text_input)
+
+    assert "fixture-primary-datasets" not in wired.session_state
+    assert "molecule-compounds-datasets" not in wired.session_state
+
+
+def test_sequence_popup_preserves_order_across_datasets_and_rechecks_access(database, monkeypatch):
+    first, second = [database.import_records(A, [_protein(name, seq)], name=name)
+                     for name, seq in [("First", "ACDE"), ("Second", "ASDF")]]
+    app = _form(database, monkeypatch, "sequence_set_input", {})
+    key = "fixture-sequences"
+    _open(app, key)
+    for group in (second, first):
+        app.selectbox(key=key+"-group").select(group["group_id"])
+        _open(app, key)
+        app.multiselect(key=key+"-records").select(group["group_id"]+"/"+group["molecule_ids"][0])
+        _open(app, key)
+    _use(app, key)
+    assert app.session_state["params"]["sequences"] == ">Second\nASDF\n>First\nACDE"
+    database.remove_from_group(A, first["group_id"], first["molecule_ids"])
+    app.run()
+    assert app.button(key="fixture-apply").disabled
+    assert any("no longer available" in w.value for w in app.warning)

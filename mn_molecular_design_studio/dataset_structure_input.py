@@ -1,7 +1,9 @@
 """Choose coordinate files from the reusable input catalogue."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 import hashlib
 import json
 import os
@@ -94,8 +96,30 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
     return sorted(answer, key=lambda row: row["label"].casefold())
 
 
+_pipeline_project = ContextVar("pipeline_dataset_project", default=None)
+
+
+def pipeline_dataset_picker(render):
+    """Use the same popup in shared tile forms without changing standalone navigation."""
+    @wraps(render)
+    def wrapped(*args, **kwargs):
+        token = _pipeline_project.set(kwargs.get("project_id") or "")
+        try:
+            return render(*args, **kwargs)
+        finally:
+            _pipeline_project.reset(token)
+    return wrapped
+
+
 def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
                          initial_path=None, initial_paths=()):
+    if _pipeline_project.get() is not None:
+        from mn_molecular_design_studio.pipeline_saved_inputs import choose
+
+        files = choose("structure", label, key=key, project_id=_pipeline_project.get(), formats=formats,
+                       multiple=multiple, help=help)
+        return files if multiple else next(iter(files), None)
+
     from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
     from mn_molecular_design_studio.database_actions_ui import read_only_workspace
     from mn_molecular_design_studio.navigation import request_dataset_import

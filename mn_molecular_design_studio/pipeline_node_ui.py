@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from mn_molecular_design_studio.dataset_structure_input import readable_input_path, select_dataset_files
+from mn_molecular_design_studio.dataset_structure_input import pipeline_dataset_picker, readable_input_path, select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
@@ -221,7 +221,8 @@ def _render_design_interface(node, graph, *, key, owner_id, params=None):
 
 
 def _render_bindcraft2_second_target(initial, *, key, owner_id, project_id, disabled):
-    from mn_molecular_design_studio.target_editor import _hash, _target_widget_keys, render_target_editor, render_target_source
+    from mn_molecular_design_studio.pipeline_saved_inputs import choose
+    from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor
 
     if not st.checkbox("Add a second target", value=bool(initial) and not disabled, disabled=disabled,
                        key=key + "-use-second-target"):
@@ -229,11 +230,15 @@ def _render_bindcraft2_second_target(initial, *, key, owner_id, project_id, disa
     if disabled:
         return {}, None
     prefix = key + "-second"
-    source = render_target_source(
-        key_prefix=prefix, label="Second target", owner_id=owner_id,
-        project_id=project_id, allow_saved_targets=True, saved_formats=("pdb", "ent"),
-        initial_molecule_id=initial.get("molecule_id", ""), initial_structure_id=initial.get("structure_id", ""),
-    )
+    files = choose("structure", "Second target", key=prefix, project_id=project_id,
+                   formats=("pdb", "ent"), initial_id=initial.get("structure_id", ""))
+    if files:
+        file = files[0]
+        source = TargetSource(file.path, Path(file.name).stem, owner_id,
+                              molecule_id=file.molecule_id, structure_id=file.structure_id)
+    else:
+        source = TargetSource(readable_input_path(initial.get("second_target_pdb")), "Second target", owner_id,
+                              molecule_id=initial.get("molecule_id", ""), structure_id=initial.get("structure_id", ""))
     if source.path is None:
         return {}, "Choose a saved structure for the second target."
     initial_path = initial.get("second_target_pdb")
@@ -1301,12 +1306,16 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             managed.update(condition_fields - ({"target_chains", "hotspots"} if task == "cyclic_peptide_binder" else set()))
             managed.update(("json_config", "input_files"))
         elif task == "small_molecule":
-            from mn_molecular_design_studio.boltzgen_settings_ui import render_ligand
+            from mn_molecular_design_studio.pipeline_saved_inputs import choose
 
-            values.update(render_ligand(values, key=key + "-ligand"))
+            ligand = choose("small_molecule", "Ligand", key=key+"-ligand", project_id=project_id)
+            if ligand:
+                values.update(ligand_type="smiles", ligand_value=ligand[0]["smiles"])
+            elif settings.get("ligand_value"):
+                st.caption("Keeping the current ligand.")
             managed.update(("ligand_type", "ligand_value", "redesign_residues"))
-            if not values["ligand_value"]:
-                st.error("Enter a CCD code or SMILES string for the ligand.")
+            if not values.get("ligand_value"):
+                st.caption("Choose a ligand from Datasets.")
                 ready = False
         else:
             managed.update(("ligand_type", "ligand_value"))
@@ -1688,6 +1697,7 @@ def _available_docking_machines(gpu_engine, owner_id=None):
     return machines
 
 
+@pipeline_dataset_picker
 def render_node_form(node, graph, *, key, render_input, owner_id, project_id="", include_node_updates=False,
                      observed_candidates=(), tool_preset=None, preview_inputs=(), search_cluster_runs=None, step_facts=None):
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form, render_prediction_form
@@ -1872,12 +1882,16 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     values.update(contexts[node["id"]])
             align_field = next(field for field in spec["fields"] if field["name"] == "align_longest_axis_to_x")
             values["align_longest_axis_to_x"] = _render_field(align_field, values, key)
-            alignment_field = next(field for field in spec["fields"] if field["name"] == "alignment_ligand_sdf")
-            values["alignment_ligand_sdf"] = _render_field(alignment_field, values, key)
-            reference_field = next(field for field in spec["fields"] if field["name"] == "reference_ligand_sdf")
-            if not values.get("reference_ligand_sdf"):
-                values["reference_ligand_sdf"] = values.get("alignment_ligand_sdf") or ""
-            values["reference_ligand_sdf"] = _render_field(reference_field, values, key)
+            for name in ("alignment_ligand_sdf", "reference_ligand_sdf"):
+                field = next(field for field in spec["fields"] if field["name"] == name)
+                ligand = choose("structure", field["label"], formats=("sdf",), project_id=project_id,
+                                key=key+"-"+name)
+                if ligand:
+                    values[name] = str(ligand[0].path)
+                elif values.get(name):
+                    st.caption(f"Current ligand · {Path(values[name]).name}")
+                elif name == "reference_ligand_sdf":
+                    values[name] = values.get("alignment_ligand_sdf") or ""
             from mn_molecular_design_studio.docking_settings_ui import render_box_coordinates
 
             st.markdown("**Docking box**")
@@ -1937,20 +1951,16 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
         elif kind == "molecule_source":
             from mn_molecular_design_studio.grouped_dataset_inputs_ui import render
 
-            mode = st.radio("Input mode", ["Saved selection", "Group designs by target"],
-                            index=1 if values["grouped_inputs"] else 0, horizontal=True, key=key + "-input-mode")
-            if mode == "Group designs by target":
+            if values.get("source_run_dir") and not values["grouped_inputs"] and not st.checkbox(
+                    "Replace the saved selection with grouped datasets", key=key+"-group-datasets"):
+                st.caption("Keeping the saved selection.")
+                ready = True
+            else:
                 st.caption("Connect a Target Structure step and this Database selection to the workflow. Each selected target uses its own structure and designs.")
                 values["grouped_inputs"] = render(key, owner_id, project_id, values["grouped_inputs"])
                 if values["grouped_inputs"]:
                     values["source_run_dir"] = ""
                 ready = bool(values["grouped_inputs"])
-            else:
-                values["grouped_inputs"] = {}
-                field = next(field for field in spec["fields"] if field["name"] == "source_run_dir")
-                values["source_run_dir"] = _render_field(field, values, key)
-                st.caption("Make a saved selection from Data Browser with Use in pipeline.")
-                ready = bool(values["source_run_dir"])
         elif kind == "target" and any(step["data"]["params"].get("grouped_inputs") for step in graph["nodes"]):
             st.info("The grouped Database selection supplies the structure and chains for this step in each target branch.")
         elif kind in {"target", "compound_set_input", "ligand_sdf_input", "run_source", "design_source", "generation_source", "backbone_source", "project_design_source", "md_source"}:

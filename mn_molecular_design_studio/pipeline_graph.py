@@ -3913,7 +3913,7 @@ for _kind in (*inverse_folding_input.ENGINES, *RFD4_FOLDING_NODES):
     NODE_CATALOG[_kind]["inputs"][0]["accepts"].append("structure_set")
 
 NODE_CATALOG["ligand_sdf_input"] = _spec(
-    "ligand_sdf_input", "Ligand SDF", "Input", "Choose a saved ligand structure from Datasets or Data browser.",
+    "ligand_sdf_input", "Ligand SDF", "Input", "Choose a saved ligand structure from Datasets.",
     output="ligand_sdf", formats=("sdf",),
     fields=[field("ligand_sdf", "Ligand SDF", "", kind="text", section="basic")],
 )
