@@ -183,3 +183,56 @@ def test_saved_selections_share_member_previews_and_actions(database, monkeypatc
     assert not app.exception
     assert not app.session_state["datasets-page-selection"]["ids"]
     assert not any(button.key == "data-browser-selection-actions" for button in app.button)
+
+
+def test_structure_filter_uses_member_coordinates_and_show_full_clears_search(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, molecule_imports
+    from test_molecular_database_policy import _pdb_acd
+
+    first, = molecule_imports.parse_structure(_pdb_acd().encode(), "known.pdb")
+    sequence, = molecule_imports.parse_sequences(">Sequence only\nVGLY")
+    saved = database.import_records(USER, [first, sequence], name="Mixed set", origin=datasets.input_origin(USER))
+    app = _app(database, monkeypatch, inputs=True)
+    app.selectbox(key="datasets-coordinates").select("Without coordinates").run()
+    assert _table(app)["Name"].tolist() == [sequence["name"]]
+    assert any("Showing 1 of 2" in c.value for c in app.caption)
+    app.text_input(key="datasets-member-query").set_value("known").run()
+    assert not app.session_state["datasets-selected"]
+    app.selectbox(key="datasets-coordinates").select("With coordinates").run()
+    assert _table(app)["Name"].tolist() == ["known"]
+    app.button(key="datasets-show-all-members").click().run()
+    assert app.session_state["datasets-selected"] == saved["group_id"]
+    assert app.text_input(key="datasets-member-query").value == ""
+    assert app.selectbox(key="datasets-coordinates").value == "Any"
+    assert len(_table(app)) == 2
+
+
+def test_project_search_and_unlinked_filter_do_not_preselect_a_fake_project(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, workspace
+
+    project = workspace.create_project("Project Indigo", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    independent = _library(database)
+    linked = datasets.create_dataset(database, USER, "Targets", molecule_ids=independent["molecule_ids"],
+                                     project_ids=[project["id"]], from_results=False)
+    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    app.text_input(key="datasets-member-query").set_value("indigo").run()
+    assert app.session_state["datasets-selected"] == linked["id"] and len(_table(app)) == 2
+    app.text_input(key="datasets-member-query").set_value("").run()
+    from mn_molecular_design_studio.datasets_ui import _UNLINKED
+    assert "No project reference" in app.selectbox(key="datasets-project").options
+    app.selectbox(key="datasets-project").set_value(_UNLINKED).run()
+    assert app.session_state["datasets-selected"] == independent["group_id"]
+    app.button(key="datasets-new").click().run()
+    assert not app.exception and not app.session_state["data-browser-management"]["project_id"]
+
+
+def test_folder_sort_and_identical_project_names():
+    from mn_molecular_design_studio.datasets_ui import _sort_datasets, _project_names
+
+    first = {"name": "First", "updated_at": "2026-01-03", "molecule_count": 2}
+    second = {"name": "Second", "updated_at": "2026-01-04", "molecule_count": 1}
+    assert _sort_datasets([first, second], "Recently updated") == [second, first]
+    assert _sort_datasets([second, first], "Most members") == [first, second]
+    names = _project_names([{"id": "p1", "name": "A"}, {"id": "p2", "name": "A"}])
+    assert names["p1"] != names["p2"]

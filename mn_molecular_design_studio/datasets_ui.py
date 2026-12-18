@@ -39,8 +39,31 @@ def _clear_dataset_filter(key, value):
     _clear_selected_rows()
 
 
+_UNLINKED = ":no-project:"
+
+
+def _reference_project():
+    project = st.session_state.get("datasets-project", "")
+    return "" if project == _UNLINKED else project
+
+
+def _project_names(projects):
+    names = {p["id"]: p["name"] for p in projects if not p.get("deleted_at")}
+    counts = Counter(name.casefold() for name in names.values())
+    return {pid: (name if counts[name.casefold()] == 1 else f"{name} · {pid[:8]}") for pid, name in names.items()}
+
+
+def _sort_datasets(groups, order):
+    if order == "Recently updated":
+        return sorted(groups, key=lambda group: group.get("updated_at", ""), reverse=True)
+    if order == "Most members":
+        return sorted(groups, key=lambda group: group["molecule_count"], reverse=True)
+    return groups
+
+
 def _clear_filters():
-    st.session_state.update({"datasets-project": "", "datasets-molecule-type": "All molecules"})
+    st.session_state.update({"datasets-project": "", "datasets-molecule-type": "All molecules",
+                             "datasets-coordinates": "Any"})
     _clear_selected_rows()
 
 
@@ -48,41 +71,54 @@ def _library_filters(project_names, *, compact):
     type_options = {"All molecules": (), "Small molecules": ("small_molecule",),
                     "DNA and RNA": ("dna", "rna"), "My proteins": ("protein", "protein_protein"),
                     "My complexes": inventory.COMPLEX_KINDS}
-    options = ["", *project_names]
+    project_labels = {"": "All projects", _UNLINKED: "No project reference", **project_names}
+    options = list(project_labels)
     if st.session_state.get("datasets-project") not in options:
         st.session_state["datasets-project"] = ""
     active = int(bool(st.session_state.get("datasets-project"))) + int(
         st.session_state.get("datasets-molecule-type", "All molecules") != "All molecules")
+    active += int(st.session_state.get("datasets-coordinates", "Any") != "Any")
     with st.container(horizontal=True, vertical_alignment="center", key="datasets-search"):
         query = st.text_input("Search datasets and molecules", type="search",
-            placeholder="Search datasets, names, PDB IDs, compound IDs, sequences or SMILES",
+            placeholder="Dataset, project, name, PDB ID, compound ID, sequence or SMILES",
             key="datasets-member-query", label_visibility="collapsed", icon=":material/search:",
             on_change=_clear_selected_rows, persist_state="session").strip()
         with st.popover(f"Filters ({active})" if active else "Filters", icon=":material/tune:", key="datasets-filters") as filter_menu:
             molecule_type = st.selectbox("Molecule type", [*type_options, "With surface predictions"],
                 key="datasets-molecule-type", on_change=_clear_selected_rows, persist_state="session",
                 help="Proteins include protein-only assemblies. Complexes include assemblies and complexes with ligands.")
-            project = st.selectbox("Project reference", options, format_func=lambda value: project_names.get(value, "All projects"),
+            structure_filter = st.selectbox("Structure files", ["Any", "With coordinates", "Without coordinates"],
+                key="datasets-coordinates", on_change=_clear_selected_rows, persist_state="session")
+            project = st.selectbox("Project reference", options, format_func=project_labels.get,
                 key="datasets-project", on_change=_clear_selected_rows, persist_state="session")
             if active:
                 st.button("Reset filters", key="datasets-reset-filters", on_click=_clear_filters)
+            sort = st.selectbox("Sort datasets in each folder", ["Name", "Recently updated", "Most members"],
+                                key="datasets-sort", persist_state="session",
+                                help="PDB entries stay in accession order.")
         order = (filter_menu if compact else st).selectbox("Group folders by", ["Input type", "PDB ID", "Project references"],
             key="datasets-folder-order", persist_state="session", label_visibility="visible" if compact else "collapsed",
             width="stretch" if compact else 185, on_change=_clear_selected_rows,
             help="Group folders by input type, PDB ID or project reference.")
     if active:
-        filters = [item for item in (molecule_type if molecule_type != "All molecules" else "", project_names.get(project)) if item]
-        st.caption("Filtered by " + " · ".join(filters))
-    return query, molecule_type, type_options.get(molecule_type, ()), project, order
+        filters = [item for item in (molecule_type, structure_filter, project_labels[project])
+                   if item not in {"All molecules", "Any", "All projects"}]
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption("Filtered by " + " · ".join(filters))
+            st.button("Clear filters", type="tertiary", key="datasets-clear-filters", on_click=_clear_filters)
+    coordinates = None if structure_filter == "Any" else structure_filter == "With coordinates"
+    return query, molecule_type, type_options.get(molecule_type, ()), project, order, coordinates, sort
 
 
 def _show_whole_dataset():
     st.session_state["datasets-folder-order"] = "Input type"
+    st.session_state["datasets-molecule-type"] = "All molecules"
+    st.session_state["datasets-coordinates"] = "Any"
     st.session_state.pop("datasets-coordinate-entry", None)
     _reset_member_selection()
 
 
-def _member_page(view, user, signature, **filters):
+def _member_page(view, user, signature, *, dataset_size=None, **filters):
     """Keep the offset valid even if another session removed the last page."""
     key = "datasets-member-page-" + signature
     page = max(1, int(st.session_state.get(key, 1)))
@@ -93,6 +129,11 @@ def _member_page(view, user, signature, **filters):
     if page > pages:
         st.session_state[key] = pages
         st.rerun()
+    if dataset_size is not None and total < dataset_size:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(f"Showing {total:,} of {dataset_size:,} members")
+            st.button("Show full dataset", type="tertiary", on_click=_show_whole_dataset,
+                      key="datasets-show-all-members")
     if pages > 1:
         controls = st.columns([1, 2, 1], vertical_alignment="bottom")
         controls[0].button("Previous", key="datasets-member-prev", disabled=page == 1, width="stretch",
@@ -134,7 +175,7 @@ def _reference_dialog(database, user, projects, request):
 
 
 def dataset_tree(groups, *, by_project=False, projects=()):
-    names = {project["id"]: project["name"] for project in projects}
+    names = _project_names(projects)
     buckets, choices = {}, {}
     for group in groups:
         categories = ([(project_id, names.get(project_id, "Unavailable project")) for project_id in group["project_references"]]
@@ -367,7 +408,7 @@ def _dataset_history(database, user, group):
 
 
 def _open_import(from_results):
-    request_dataset_import(st.session_state, project_id=st.session_state.get("datasets-project", ""))
+    request_dataset_import(st.session_state, project_id=_reference_project())
     if from_results:
         st.session_state["molecular-import-source"] = "From Results"
         st.session_state["molecular-import-from-saved"] = True
@@ -437,7 +478,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
             compact = tool_presets_ui.workspace_view(user) == tool_levels.BASIC
             if view_mode == "Imported data":
                 layout = render_library_actions(database, user, projects, dataset_mode=True,
-                    reference_project=st.session_state.get("datasets-project", ""))
+                    reference_project=_reference_project())
             else:
                 st.button("Browse results", key="datasets-browse-results", icon=":material/folder_open:",
                           on_click=_results_link)
@@ -490,6 +531,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if requested_group:
             st.session_state["datasets-selected"] = requested
             st.session_state["datasets-molecule-type"] = "All molecules"
+            st.session_state["datasets-coordinates"] = "Any"
             st.session_state["datasets-member-query"] = ""
             if st.session_state.get("datasets-project") not in requested_group["project_references"]:
                 st.session_state["datasets-project"] = ""
@@ -499,22 +541,26 @@ def render_datasets(user, projects, *, database=None, submit=None):
     if not groups:
         st.info("Import a structure, sequence, or compound library to get started.")
         return
-    project_names = {project["id"]: project["name"] for project in projects if not project.get("deleted_at")}
+    project_names = _project_names(projects)
     labels = datasets.display_labels(groups, projects)
     groups = [{**group, "display_label": labels[group["id"]],
                "surface_count": sum(sum(representations.values()) for representations in surface.get(group["id"], {}).values())}
               for group in groups]
-    query, molecule_type, member_kinds, project, folder_order = _library_filters(project_names, compact=compact)
+    query, molecule_type, member_kinds, project, folder_order, coordinates, sort = _library_filters(
+        project_names, compact=compact)
+    groups = _sort_datasets(groups, sort)
     only_surface = molecule_type == "With surface predictions"
-    project_groups = [group for group in groups if not project or project in group["project_references"]]
+    project_groups = [group for group in groups if not project or project in group["project_references"]
+                      or (project == _UNLINKED and not group["project_references"])]
     matching_type = [group for group in project_groups
                      if (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
                      and (not only_surface or group["surface_count"])]
     matches = datasets.search_folders(database, matching_type, query, member_kinds=member_kinds,
-                                      surface=surface if only_surface else None)
+                                      surface=surface if only_surface else None, coordinates=coordinates,
+                                      project_names=project_names)
     # PDB folders cover only coordinate entries. Search the entire dataset,
     # including sequences and compounds with no associated PDB entry.
-    order = "Input type" if query and folder_order == "PDB ID" else folder_order
+    order = "Input type" if (query or coordinates is False) and folder_order == "PDB ID" else folder_order
     visible, lookup, nodes, choices = folder_choices(
         database, [group for group in matching_type if group["id"] in matches], "", order,
         surface=surface, member_kinds=member_kinds, only_surface=only_surface, projects=projects,
@@ -527,7 +573,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         folder_label = order if compact and order != "Input type" else "Folders"
         st.subheader(f"{folder_label} · {len(visible):,}", anchor=False)
         if order != folder_order:
-            st.caption("Showing matches across all input types. Clear search to return to PDB folders.")
+            st.caption("Showing datasets across input types. Clear the search and coordinate filter to return to PDB folders.")
         selected = st.session_state.get("datasets-selected", "")
         selected_node = st.session_state.get("datasets-coordinate-entry", "")
         if choices.get(selected_node, {}).get("group_id") != selected:
@@ -535,13 +581,13 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if selected not in lookup:
             selected_node = nodes[0]["children"][0]["id"] if nodes and not requested else ""
             selected = choices.get(selected_node, {}).get("group_id", "")
-        if not selected_node and not requested:
+        if not selected_node and (not requested or order != "PDB ID"):
             selected_node = next((identifier for identifier, entry in choices.items() if entry["group_id"] == selected), "")
         st.session_state["datasets-selected"] = selected
         coordinate_entry = choices.get(selected_node, {})
         st.session_state["datasets-coordinate-entry"] = selected_node
         event = render_tree(nodes, selected_id=selected_node, expanded_ids=[node["id"] for node in nodes],
-                            key="datasets-tree") if nodes else None
+                            key="datasets-tree", label="Dataset folders", dataset_folders=True) if nodes else None
         if event and event.get("token") != st.session_state.get("datasets-tree-event"):
             st.session_state["datasets-tree-event"] = event.get("token")
             if event.get("selectedId") in choices:
@@ -551,7 +597,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 st.rerun()
     if not selected:
         with middle:
-            if project and not project_groups:
+            if project == _UNLINKED and not project_groups:
+                st.info("Every dataset in this library has a project reference.")
+            elif project and not project_groups:
                 st.info(f"No reusable inputs are registered for {project_names[project]}.")
             elif project_groups and not matching_type:
                 st.info(f"No datasets in this view match **{molecule_type}**.")
@@ -560,6 +608,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
             elif query:
                 st.info("No matching datasets or molecules. Try another name, ID, sequence or SMILES.")
                 st.button("Clear search", key="datasets-clear-member-search", on_click=_reset_member_selection)
+            elif coordinates is not None:
+                st.info("No members match these structure and molecule filters.")
             if project:
                 st.button("Browse all projects", key="datasets-clear-empty-project", on_click=_clear_dataset_filter,
                           args=("datasets-project", ""))
@@ -581,9 +631,10 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.caption(f"{surface_count} attached surface predictions")
         member_query = matches[selected]
         scope_id = coordinate_entry.get("structure_id", "")
-        signature = hashlib.sha256(json.dumps([selected, scope_id, member_query, molecule_type]).encode()).hexdigest()[:20]
+        signature = hashlib.sha256(json.dumps([selected, scope_id, member_query, molecule_type, coordinates]).encode()).hexdigest()[:20]
         page, records = _member_page(
             view, user, signature, query=member_query, member_kinds=member_kinds,
+            coordinates=coordinates, dataset_size=group["molecule_count"],
             molecule_ids=list(surface_members) if molecule_type == "With surface predictions" else None,
         )
         if not records:
@@ -596,7 +647,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 st.info("There are no members in this view.")
             _dataset_history(database, user, group)
             return
-        context = (selected, scope_id, member_query, page, molecule_type)
+        context = (selected, scope_id, member_query, page, molecule_type, coordinates)
         accessions, names = {}, {}
         if scoped_entries:
             accession = coordinate_entry["accession"]

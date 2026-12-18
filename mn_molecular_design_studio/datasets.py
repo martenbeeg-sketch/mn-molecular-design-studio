@@ -223,7 +223,8 @@ def display_labels(groups, projects):
             for identifier, label in labels.items()}
 
 
-def search_folders(database, groups, query, *, member_kinds=(), surface=None):
+def search_folders(database, groups, query, *, member_kinds=(), surface=None, coordinates=None,
+                   project_names=None, saved_results=False):
     """Filter authorized catalog entries and specify the remaining search for each table.
 
     A folder-name match opens the whole folder. Otherwise the member table
@@ -233,7 +234,7 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None):
     from mn_molecular_design_studio import dataset_inventory as inventory
     from mn_molecular_design_studio.entity_names import visible_records
 
-    if not query or not groups:
+    if not groups or (not query and coordinates is None and (surface is None or not member_kinds)):
         return {group["id"]: "" for group in groups}
     matches = {}
     with database.connection() as connection:
@@ -242,15 +243,17 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None):
         for group in groups:
             gid = group["id"]
             names = [group["name"], *group.get("name_aliases", []), *group.get("entity_properties", {}).values()]
-            if any(query.casefold() in str(name).casefold() for name in names):
+            names.extend((project_names or {}).get(pid, "") for pid in group["project_references"])
+            member_query = "" if any(query.casefold() in str(name).casefold() for name in names) else query
+            if not member_query and coordinates is None and (surface is None or not member_kinds):
                 matches[gid] = ""
                 continue
-            view = DatasetView(database, gid)
+            view = DatasetView(database, gid, saved_results=saved_results)
             clause, params, join = view._member_clause(
-                connection, group, labels, inventory.filtered_project_inputs(group), query=query,
+                connection, group, labels, inventory.filtered_project_inputs(group), query=member_query, coordinates=coordinates,
                 member_kinds=member_kinds, molecule_ids=list(surface.get(gid, {})) if surface is not None else None)
             if connection.execute("SELECT 1 FROM molecule_members mm" + join + " WHERE " + clause + " LIMIT 1", params).fetchone():
-                matches[gid] = query
+                matches[gid] = member_query
     return matches
 
 
@@ -277,7 +280,8 @@ class DatasetView:
             parameters = (self._selected_structures,)
         return scope, parameters
 
-    def _member_clause(self, connection, group, labels, project_inputs, *, query="", member_kinds=(), molecule_ids=None):
+    def _member_clause(self, connection, group, labels, project_inputs, *, query="", member_kinds=(), molecule_ids=None,
+                       coordinates=None):
         """Use identical visibility, type and literal search predicates for folders and rows."""
         from mn_molecular_design_studio import dataset_inventory as inventory
         from mn_molecular_design_studio.entity_names import component_id, group_scope
@@ -288,8 +292,11 @@ class DatasetView:
         clause, parameters = "mm.group_id=?", [self.group_id]
         if project_inputs:
             clause += " AND (" + inventory.PROJECT_MEMBER + ")"
-        if self._selected_structures is not None:
-            clause += (" AND EXISTS (SELECT 1 FROM molecule_structures s "
+        if self._selected_structures is not None and coordinates is False:
+            clause += " AND 0"  # A scoped PDB view can only contain members with selected files.
+        elif self._selected_structures is not None or coordinates is not None:
+            clause += " AND NOT " if coordinates is False else " AND "
+            clause += ("EXISTS (SELECT 1 FROM molecule_structures s "
                        "WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id" + scope + ")")
             parameters.extend(scope_parameters)
         if member_kinds:
@@ -343,7 +350,8 @@ class DatasetView:
             labels = visible_records(connection, {group["id"]: group})
             clause, parameters, count_join = self._member_clause(
                 connection, group, labels, project_inputs, query=kwargs.get("query"),
-                member_kinds=kwargs.get("member_kinds"), molecule_ids=kwargs.get("molecule_ids"))
+                member_kinds=kwargs.get("member_kinds"), molecule_ids=kwargs.get("molecule_ids"),
+                coordinates=kwargs.get("coordinates"))
             total = connection.execute("SELECT count(*) FROM molecule_members mm" + count_join +
                 " WHERE " + clause, parameters).fetchone()[0]
             rows = connection.execute(f"SELECT m.*,mm.name,mm.metadata,mm.components AS member_components, {member_kind} AS member_kind "
