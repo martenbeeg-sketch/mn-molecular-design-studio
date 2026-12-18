@@ -188,6 +188,7 @@ def structure_entries(database, groups, *, member_kinds=(), include_ligands=Fals
         return []
     group_ids = [group["id"] for group in groups]
     captured = [group["id"] for group in groups if filtered_project_inputs(group)]
+    results = [group["id"] for group in groups if group.get("source_kind") == "results"]
     member_kind = member_kind_sql()
     formats = ("pdb", "ent", "cif", "mmcif", "sdf", "mol", "mol2") if include_ligands else ("pdb", "ent", "cif", "mmcif")
     with database.connection() as connection:
@@ -196,11 +197,13 @@ def structure_entries(database, groups, *, member_kinds=(), include_ligands=Fals
             FROM molecule_structures s JOIN molecule_members mm ON mm.group_id=s.group_id AND mm.molecule_id=s.molecule_id
             JOIN molecules m ON m.id=s.molecule_id
             WHERE s.group_id IN (SELECT value FROM json_each(?))
-              AND lower(s.format) IN (SELECT value FROM json_each(?)) AND ({INPUT_COORDINATES})
+              AND lower(s.format) IN (SELECT value FROM json_each(?))
+              AND (s.group_id IN (SELECT value FROM json_each(?)) OR ({INPUT_COORDINATES}))
               AND (s.group_id NOT IN (SELECT value FROM json_each(?)) OR ({PROJECT_REPRESENTATION}))
               AND (?='[]' OR ({member_kind}) IN (SELECT value FROM json_each(?)))
             ORDER BY s.created_at DESC,s.id
-        """, (json.dumps(group_ids), json.dumps(formats), json.dumps(captured), json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
+        """, (json.dumps(group_ids), json.dumps(formats), json.dumps(results), json.dumps(captured),
+              json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
     entries = []
     for row in rows:
         context = json.loads(row["context"])
@@ -226,7 +229,7 @@ def matches_group_search(connection, group, query):
     """Search group labels and structure/member names within the authorized group."""
     if not query:
         return True
-    searchable = " ".join([group["name"], *group.get("name_aliases", []),
+    searchable = " ".join([group["name"], group.get("owner_name", ""), *group.get("name_aliases", []),
                            *map(str, group.get("entity_properties", {}).values())]).casefold()
     terms = [term for term in query.casefold().split() if term not in searchable]
     if not terms:

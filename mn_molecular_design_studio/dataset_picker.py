@@ -174,7 +174,7 @@ def _folders(database, groups, kind, key, draft):
     folders = [dict(group, display_label=labels[group["id"]]) for group in groups.values()]
     visible, lookup, nodes, choices = folder_choices(database, folders, search, order, surface={})
     if not visible:
-        st.caption("No datasets match this search.")
+        st.caption("No matching datasets. Try All, turn off Owned by me or clear the search.")
         return {}, {}
     if len(lookup) > 1:
         nodes.insert(0, {"id": "all", "label": "All datasets"})
@@ -185,7 +185,7 @@ def _folders(database, groups, kind, key, draft):
                         "all" if "all" in choices else next(iter(choices), ""))
     with st.container(height=300, border=False):
         event = render_tree(nodes, selected_id=selected, expanded_ids=[n["id"] for n in nodes],
-                            label="Datasets", key=key+"-tree")
+                            label="Datasets", key=key+"-tree", dataset_folders=True)
     if event and event.get("token") != draft.get("event"):
         draft["event"] = event["token"]
         if event.get("selectedId") in choices:
@@ -294,6 +294,7 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
     draft = st.session_state.setdefault(key+"-dataset-draft", {
         "ids": list(current.get("ids", [])), "group": current.get("group", ""), "revision": 0,
     })
+    valid = {}
     if draft["ids"]:
         valid = options(database, user, project_id, kind, selected=draft["ids"], formats=formats,
                         groups=groups, only_selected=True)
@@ -302,14 +303,16 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
             draft["ids"] = [i for i in draft["ids"] if i in valid]
         if "node" not in draft and valid:
             draft["group"] = next(iter(valid.values()))["group_id"]
-    if any(g["source_kind"] == "results" for g in groups.values()):
-        sources = ["Imported data", "Data from results"]
-        initial = groups.get(draft["group"], {}).get("source_kind") == "results"
-        if all(g["source_kind"] == "results" for g in groups.values()):
-            initial = True
-        source = st.segmented_control("Dataset source", sources, default=sources[int(initial)],
-                                      key=key+"-source", label_visibility="collapsed")
-        groups = {k: g for k, g in groups.items() if (g["source_kind"] == "results") == (source == sources[1])}
+    from mn_molecular_design_studio.dataset_sharing_ui import visibility_filter, with_owners
+
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if any(g["source_kind"] == "results" for g in groups.values()):
+            source = st.segmented_control("Dataset source", ["Library", "From results"], default="Library",
+                                          required=True, key=key+"-source", label_visibility="collapsed")
+            if source == "From results":
+                groups = {k: g for k, g in groups.items() if g["source_kind"] == "results"}
+        visible = visibility_filter(with_owners(groups.values(), user), user, key+"-access-")
+        groups = {g["id"]: g for g in visible}
     left, middle, right = st.columns([26, 44, 30], gap="medium")
     with left:
         lookup, entry = _folders(database, groups, kind, key, draft)
@@ -337,7 +340,12 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
         else:
             count = len(draft["ids"])
             selection = {"ids": draft["ids"]} if count else {}
-            st.caption(f"{count:,} selected across all datasets")
+            picked = set(draft["ids"])
+            hidden = sum(row["group_id"] not in lookup for mid, row in valid.items() if mid in picked)
+            st.caption(f"{count:,} selected across all datasets" + (f" · {hidden:,} outside this view" if hidden else ""))
+            if not lookup and count and st.button("Clear all", key=key+"-clear-hidden"):
+                draft.update(ids=[], revision=draft["revision"] + 1)
+                st.rerun()
     with right:
         _preview(database, user, lookup, focus, key)
     action = "Use dataset" if group_only else (f"Use selection ({count:,})" if multiple else "Use selection")

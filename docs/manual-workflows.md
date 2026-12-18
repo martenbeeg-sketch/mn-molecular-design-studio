@@ -7,14 +7,23 @@ references. Those references leave ownership and access unchanged.
 
 ## Browse datasets
 
-Open **Datasets → Library** for imported inputs or **From results** for
-saved outputs. Search by dataset name, tag, project, molecule name, PDB ID,
-compound ID, sequence or SMILES. When a dataset or project matches, you see
-all its members within the current filters. A molecule match narrows the
-table to matching rows. Choose **Show full dataset** to see the rest.
+Open **Datasets → Library** to search imports, project inputs and saved
+selections together. **From results** focuses on saved outputs. Search by
+dataset name, owner, tag, project, molecule name, PDB ID, compound ID,
+sequence or SMILES. A dataset or project match shows all its members
+within the current filters. A molecule match narrows the table to matching
+rows. Choose **Show full dataset** to see the rest.
 
-Use **Filters** to narrow the list by molecule type, project or availability
-of coordinates. The project filter includes both linked and shared datasets.
+Choose **All**, **Personal**, **Project** or **Lab** to browse by visibility.
+The counts include only datasets you can access, before search and project
+filters. **Owned by me** narrows these counts to your datasets, including
+ones you shared. For example, choose **Project** and switch on **Owned by me**
+to find your own shared libraries. Folder labels show access and owner.
+The same visibility controls appear when choosing inputs in tools and
+pipelines. Previously checked members remain selected across picker views.
+
+Use **Filters** to narrow the list by molecule type or availability
+of coordinates. The project menu includes both linked and shared datasets.
 **No project reference** finds datasets with neither a link nor a project share.
 **Clear filters** keeps the search text. Sort by name, most recently updated
 or most members.

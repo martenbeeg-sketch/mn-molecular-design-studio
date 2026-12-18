@@ -231,7 +231,8 @@ def display_labels(groups, projects):
     for group in groups:
         label = group["name"]
         if duplicates[label.casefold()] > 1:
-            context = names.get(group.get("project_id"), "Independent library")
+            context = names.get(group.get("project_id")) or " · ".join(filter(None, (
+                group.get("visibility", "").title(), group.get("owner_label")))) or "Independent library"
             label += " · " + context
             if peer := (group.get("origin") or {}).get("_replica_node"):
                 label += " · " + peer[:8]
@@ -259,14 +260,14 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None, co
         labels = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entity_names'").fetchone()
         for group in groups:
             gid = group["id"]
-            names = [group["name"], group.get("owner_label", ""), *group.get("name_aliases", []),
+            names = [group["name"], group.get("owner_name", ""), *group.get("name_aliases", []),
                      *group.get("entity_properties", {}).values()]
             names.extend((project_names or {}).get(pid, "") for pid in associated_projects(group))
             member_query = "" if any(query.casefold() in str(name).casefold() for name in names) else query
             if not member_query and coordinates is None and (surface is None or not member_kinds):
                 matches[gid] = ""
                 continue
-            view = DatasetView(database, gid, saved_results=saved_results)
+            view = DatasetView(database, gid, saved_results=saved_results or group.get("source_kind") == "results")
             clause, params, join = view._member_clause(
                 connection, group, labels, inventory.filtered_project_inputs(group), query=member_query, coordinates=coordinates,
                 member_kinds=member_kinds, molecule_ids=list(surface.get(gid, {})) if surface is not None else None)

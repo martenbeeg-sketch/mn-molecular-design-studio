@@ -67,3 +67,53 @@ def test_admin_can_limit_personal_to_own_and_open_shared_link(database):
     assert not app.exception and app.session_state["datasets-selected"] == lab["id"]
     assert not app.toggle(key="datasets-mine").value
     assert app.segmented_control(key="datasets-visibility").value == "all"
+
+
+def test_unified_search_covers_lab_results_and_keeps_source_selection(database):
+    _add(database, OTHER, "Hidden results", results=True)
+    visible = _add(database, OTHER, "Ranked hits", "lab", results=True)
+    _add(database, USER, "My library")
+    app = _app(database, USER)
+    assert {x["label"] for x in _folders(app)} == {"My library", "Ranked hits"}
+    app.text_input(key="datasets-member-query").set_value("CCO").run()
+    app.segmented_control(key="datasets-visibility").set_value("lab").run()
+    leaf, = _folders(app)
+    assert leaf["saved"] and leaf["label"] == "Ranked hits"
+    assert app.session_state["datasets-selected"] == visible["id"]
+    assert app.dataframe[0].value["Name"].tolist() == ["Ethanol"]
+    app.button(key="datasets-select-page").click().run()
+    choice, = app.session_state["datasets-page-selection"]["entries"].values()
+    assert choice["source_kind"] == "results"
+    assert choice["result"]["group_id"] == visible["id"]
+    app.button(key="datasets-clear-filters").click().run()
+    assert not app.session_state["datasets-page-selection"]["ids"]
+    assert len(_folders(app)) == 2
+
+
+def test_picker_combines_results_and_library_without_losing_authorised_picks(database):
+    from streamlit.testing.v1 import AppTest
+    from test_pipeline_saved_inputs import _open, _pick
+
+    _add(database, USER, "My compounds")
+    shared = _add(database, OTHER, "Screening hits", "lab", results=True)
+    _add(database, OTHER, "Hidden results", results=True)
+    app = AppTest.from_string(
+        "from pathlib import Path\n"
+        "from mn_molecular_design_studio.data_browser import ReadOnlyLibrary\n"
+        "from mn_molecular_design_studio.dataset_picker import pick_members\n"
+        f"pick_members('small_molecule', 'Compounds', user={USER!r}, project_id='p', key='demo', "
+        f"database=ReadOnlyLibrary(Path({str(database.root)!r})), multiple=True)", default_timeout=20).run()
+    _open(app, "demo")
+    assert len(app.dataframe[0].value) == 4
+    app.segmented_control(key="demo-access-visibility").set_value("lab")
+    _open(app, "demo")
+    assert len(app.dataframe[0].value) == 2
+    _pick(app, "demo")
+    app.segmented_control(key="demo-access-visibility").set_value("personal")
+    _open(app, "demo")
+    assert any("1 outside this view" in c.value for c in app.caption)
+    assert not app.button(key="demo-use").disabled
+    _share(database, shared, "personal", actor=OTHER)
+    _open(app, "demo")
+    assert app.button(key="demo-use").disabled
+    assert any("no longer available" in w.value for w in app.warning)

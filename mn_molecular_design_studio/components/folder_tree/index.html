@@ -46,8 +46,9 @@ function draw(){
     const info=document.createElement('span');info.className='access';
     const badge=document.createElement('span');badge.className=node.access;
     badge.textContent=node.access[0].toUpperCase()+node.access.slice(1);info.append(badge);
-    if(node.owner){const owner=document.createElement('small');owner.textContent=node.owner;info.append(owner)}
-    label.append(info);button.title+=", "+badge.textContent+(node.owner?", owner "+node.owner:"");
+    const detail=[node.saved?'Results':'',node.owner].filter(Boolean).join(' · ');
+    if(detail){const owner=document.createElement('small');owner.textContent=detail;info.append(owner)}
+    label.append(info);button.title+=", "+badge.textContent+(node.saved?", from Results":"")+(node.owner?", owner "+node.owner:"");
    }
    button.append(chevron,label);
    if(node.count!=null){const count=document.createElement('span');count.className='count';count.textContent=node.count.toLocaleString();button.append(count);button.setAttribute('aria-label',button.title+', '+node.count+' '+(node.countLabel||'saved results'))}

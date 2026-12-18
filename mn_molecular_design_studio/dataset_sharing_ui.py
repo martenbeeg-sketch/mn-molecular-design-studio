@@ -17,7 +17,9 @@ def with_owners(groups, user):
                           if u["id"] in ids and u.get("display_name")})
         except ERRORS:
             pass
-    return [{**g, "owner_label": names.get(g["owner_id"], "Account " + g["owner_id"][:8])} for g in groups]
+    # Placeholder text such as "Account" would spuriously match a SMILES search for CCO.
+    return [{**g, "owner_label": names.get(g["owner_id"], "Account " + g["owner_id"][:8]),
+             "owner_name": names.get(g["owner_id"], "") if g["owner_id"] in ids else ""} for g in groups]
 
 
 def owner_label(group, user):
