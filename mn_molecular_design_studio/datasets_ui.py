@@ -26,6 +26,7 @@ def _dismiss_references():
 
 def _clear_selected_rows():
     st.session_state.pop("datasets-page-selection", None)
+    st.session_state["datasets-table-reset"] = st.session_state.get("datasets-table-reset", 0) + 1
     st.session_state.pop("datasets-focus-molecule", None)
 
 
@@ -34,8 +35,30 @@ def _reset_member_selection():
     _clear_selected_rows()
 
 
-def _clear_dataset_filter(key, value):
+def _set_filter(key, value):
+    # A closed Streamlit popover can submit its old value on the next action.
+    # Remount only the controls changed from outside the popover.
+    if key in st.session_state and st.session_state[key] != value:
+        st.session_state[key + "-revision"] = st.session_state.get(key + "-revision", 0) + 1
     st.session_state[key] = value
+
+
+def _filter_select(label, choices, *, key, parent=st, **kwargs):
+    revision = st.session_state.get(key + "-revision", 0)
+    widget = f"{key}-{revision}" if revision else key
+
+    def changed():
+        if widget != key:
+            st.session_state[key] = st.session_state[widget]
+        _clear_selected_rows()
+
+    if widget != key:
+        st.session_state[widget] = st.session_state[key]
+    return parent.selectbox(label, choices, key=widget, on_change=changed, **kwargs)
+
+
+def _clear_dataset_filter(key, value):
+    _set_filter(key, value)
     _clear_selected_rows()
 
 
@@ -61,64 +84,72 @@ def _sort_datasets(groups, order):
     return groups
 
 
-def _clear_filters():
-    st.session_state.update({"datasets-project": "", "datasets-molecule-type": "All molecules",
-                             "datasets-coordinates": "Any"})
+def _clear_filters(prefix="datasets-"):
+    _set_filter(prefix + "project", "")
+    _set_filter(prefix + "molecule-type", "All molecules")
+    _set_filter(prefix + "coordinates", "Any")
     _clear_selected_rows()
 
 
-def _library_filters(project_names, *, compact):
+def _library_filters(project_names, *, compact, saved=False):
+    prefix = "saved-selection-" if saved else "datasets-"
     type_options = {"All molecules": (), "Small molecules": ("small_molecule",),
                     "DNA and RNA": ("dna", "rna"), "My proteins": ("protein", "protein_protein"),
                     "My complexes": inventory.COMPLEX_KINDS}
     project_labels = {"": "All projects", _UNLINKED: "No project reference", **project_names}
     options = list(project_labels)
-    if st.session_state.get("datasets-project") not in options:
-        st.session_state["datasets-project"] = ""
-    active = int(bool(st.session_state.get("datasets-project"))) + int(
-        st.session_state.get("datasets-molecule-type", "All molecules") != "All molecules")
-    active += int(st.session_state.get("datasets-coordinates", "Any") != "Any")
-    with st.container(horizontal=True, vertical_alignment="center", key="datasets-search"):
-        query = st.text_input("Search datasets and molecules", type="search",
+    if st.session_state.get(prefix + "project") not in options:
+        _set_filter(prefix + "project", "")
+    active = int(bool(st.session_state.get(prefix + "project"))) + int(
+        st.session_state.get(prefix + "molecule-type", "All molecules") != "All molecules")
+    active += int(st.session_state.get(prefix + "coordinates", "Any") != "Any")
+    with st.container(horizontal=True, vertical_alignment="center", key=prefix + "search"):
+        query = st.text_input("Search saved datasets and molecules" if saved else "Search datasets and molecules", type="search",
             placeholder="Dataset, project, name, PDB ID, compound ID, sequence or SMILES",
-            key="datasets-member-query", label_visibility="collapsed", icon=":material/search:",
+            key=("saved-selection-query" if saved else "datasets-member-query"), label_visibility="collapsed", icon=":material/search:",
             on_change=_clear_selected_rows, persist_state="session").strip()
-        with st.popover(f"Filters ({active})" if active else "Filters", icon=":material/tune:", key="datasets-filters") as filter_menu:
-            molecule_type = st.selectbox("Molecule type", [*type_options, "With surface predictions"],
-                key="datasets-molecule-type", on_change=_clear_selected_rows, persist_state="session",
+        with st.popover(f"Filters ({active})" if active else "Filters", icon=":material/tune:", key=prefix + "filters") as filter_menu:
+            molecule_type = _filter_select("Molecule type", list(type_options) + ([] if saved else ["With surface predictions"]),
+                key=prefix + "molecule-type", persist_state="session",
                 help="Proteins include protein-only assemblies. Complexes include assemblies and complexes with ligands.")
-            structure_filter = st.selectbox("Structure files", ["Any", "With coordinates", "Without coordinates"],
-                key="datasets-coordinates", on_change=_clear_selected_rows, persist_state="session")
-            project = st.selectbox("Project reference", options, format_func=project_labels.get,
-                key="datasets-project", on_change=_clear_selected_rows, persist_state="session")
+            structure_filter = _filter_select("Structure files", ["Any", "With coordinates", "Without coordinates"],
+                key=prefix + "coordinates", persist_state="session")
+            project = _filter_select("Project reference", options, format_func=project_labels.get,
+                key=prefix + "project", persist_state="session")
             if active:
-                st.button("Reset filters", key="datasets-reset-filters", on_click=_clear_filters)
-            sort = st.selectbox("Sort datasets in each folder", ["Name", "Recently updated", "Most members"],
-                                key="datasets-sort", persist_state="session",
-                                help="PDB entries stay in accession order.")
-        order = (filter_menu if compact else st).selectbox("Group folders by", ["Input type", "PDB ID", "Project references"],
-            key="datasets-folder-order", persist_state="session", label_visibility="visible" if compact else "collapsed",
-            width="stretch" if compact else 185, on_change=_clear_selected_rows,
+                st.button("Reset filters", key=prefix + "reset-filters", on_click=_clear_filters, args=(prefix,))
+            sort = st.selectbox("Sort saved datasets" if saved else "Sort datasets in each folder",
+                                ["Name", "Recently updated", "Most members"],
+                                key=prefix + "sort", persist_state="session",
+                                help=None if saved else "PDB entries stay in accession order.")
+        order = None if saved else _filter_select("Group folders by", ["Input type", "PDB ID", "Project references"],
+            key="datasets-folder-order", parent=filter_menu if compact else st, persist_state="session",
+            label_visibility="visible" if compact else "collapsed", width="stretch" if compact else 185,
             help="Group folders by input type, PDB ID or project reference.")
     if active:
         filters = [item for item in (molecule_type, structure_filter, project_labels[project])
                    if item not in {"All molecules", "Any", "All projects"}]
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption("Filtered by " + " · ".join(filters))
-            st.button("Clear filters", type="tertiary", key="datasets-clear-filters", on_click=_clear_filters)
+            st.button("Clear filters", type="tertiary", key=prefix + "clear-filters", on_click=_clear_filters, args=(prefix,))
     coordinates = None if structure_filter == "Any" else structure_filter == "With coordinates"
     return query, molecule_type, type_options.get(molecule_type, ()), project, order, coordinates, sort
 
 
+def _project_groups(groups, project):
+    return [group for group in groups if not project or project in group["project_references"]
+            or (project == _UNLINKED and not group["project_references"])]
+
+
 def _show_whole_dataset():
-    st.session_state["datasets-folder-order"] = "Input type"
-    st.session_state["datasets-molecule-type"] = "All molecules"
-    st.session_state["datasets-coordinates"] = "Any"
+    _set_filter("datasets-folder-order", "Input type")
+    _set_filter("datasets-molecule-type", "All molecules")
+    _set_filter("datasets-coordinates", "Any")
     st.session_state.pop("datasets-coordinate-entry", None)
     _reset_member_selection()
 
 
-def _member_page(view, user, signature, *, dataset_size=None, **filters):
+def _member_page(view, user, signature, *, dataset_size=None, show_full=_show_whole_dataset, **filters):
     """Keep the offset valid even if another session removed the last page."""
     key = "datasets-member-page-" + signature
     page = max(1, int(st.session_state.get(key, 1)))
@@ -132,7 +163,7 @@ def _member_page(view, user, signature, *, dataset_size=None, **filters):
     if dataset_size is not None and total < dataset_size:
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption(f"Showing {total:,} of {dataset_size:,} members")
-            st.button("Show full dataset", type="tertiary", on_click=_show_whole_dataset,
+            st.button("Show full dataset", type="tertiary", on_click=show_full,
                       key="datasets-show-all-members")
     if pages > 1:
         controls = st.columns([1, 2, 1], vertical_alignment="center", gap="small")
@@ -257,9 +288,13 @@ def _reference_dialog(database, user, projects, request):
         else:
             _dismiss_references()
             st.session_state["properties-saved-notice"] = f"Updated project references for “{group['name']}”. Access is unchanged."
-            project = st.session_state.get("datasets-project")
+            saved = group.get("source_kind") == "results"
+            project = st.session_state.get("saved-selection-project" if saved else "datasets-project")
             if project and ((project == _UNLINKED and selected) or (project != _UNLINKED and project not in [fixed, *selected])):
-                st.session_state["datasets-open-group"] = group["id"]
+                if saved:
+                    st.session_state["saved-selection-reset-project"] = True
+                else:
+                    st.session_state["datasets-open-group"] = group["id"]
             st.session_state.pop("projects-inventory", None)
             st.rerun(scope="app")
 
@@ -461,7 +496,8 @@ def selectable_page(records, context, *, key, compact, view, user, filters, only
     # Streamlit places the hover toolbar above the grid. Reserve its height
     # so it cannot cover Select page or Clear while the pointer is over a row.
     st.space("small")
-    selected = member_table(records, previous, key=f"{key}-{snapshot}-{revision}", compact=compact,
+    reset = st.session_state.get("datasets-table-reset", 0)
+    selected = member_table(records, previous, key=f"{key}-{snapshot}-{revision}-{reset}", compact=compact,
                             compounds=compounds, **columns)
     keep = off_page.union(selected)
     ids = [mid for mid in previous if mid in keep]
@@ -559,6 +595,11 @@ def _organisation(database, user, projects, group, project_names, read_only):
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         if _can_organise(group, user, read_only):
             _reference_action(group, key="datasets-quick-links", label=label, style="tertiary")
+            if group.get("source_kind") == "results" and st.button("Edit name and tags", key="saved-selection-edit",
+                                                                   type="tertiary", icon=":material/edit:"):
+                from mn_molecular_design_studio.entity_properties_ui import edit_dataset_properties
+
+                edit_dataset_properties(database, user, group)
         else:
             st.caption(" · ".join([*labels, "Read-only"]))
         if tags := group.get("entity_properties", {}).get("tags"):
@@ -654,7 +695,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
             format_func={"Imported data": "Library", "Data from results": "From results"}.get,
             selection_mode="single", required=True, label_visibility="collapsed",
         )
-        with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
+        with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content"):
             compact = tool_presets_ui.workspace_view(user) == tool_levels.BASIC
             if view_mode == "Imported data":
                 layout = render_library_actions(database, user, projects, dataset_mode=True,
@@ -710,11 +751,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
         requested_group = next((group for group in groups if group["id"] == requested), None)
         if requested_group:
             st.session_state["datasets-selected"] = requested
-            st.session_state["datasets-molecule-type"] = "All molecules"
-            st.session_state["datasets-coordinates"] = "Any"
+            _set_filter("datasets-molecule-type", "All molecules")
+            _set_filter("datasets-coordinates", "Any")
             st.session_state["datasets-member-query"] = ""
             if st.session_state.get("datasets-project") not in requested_group["project_references"]:
-                st.session_state["datasets-project"] = ""
+                _set_filter("datasets-project", "")
         else:
             st.warning("The requested dataset is no longer accessible. No other dataset has been substituted.")
             st.session_state["datasets-selected"] = ""
@@ -730,8 +771,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         project_names, compact=compact)
     groups = _sort_datasets(groups, sort)
     only_surface = molecule_type == "With surface predictions"
-    project_groups = [group for group in groups if not project or project in group["project_references"]
-                      or (project == _UNLINKED and not group["project_references"])]
+    project_groups = _project_groups(groups, project)
     matching_type = [group for group in project_groups
                      if (not member_kinds or set(member_kinds) & group["member_kinds"].keys())
                      and (not only_surface or group["surface_count"])]

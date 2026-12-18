@@ -88,7 +88,7 @@ def test_filters_keep_the_search_and_respect_literal_compound_ids(database, monk
     assert _table(app)["Name"].tolist() == ["Sample_1"]
     app.button(key="datasets-reset-filters").click().run()
     assert app.text_input(key="datasets-member-query").value == "Sample_1"
-    assert app.selectbox(key="datasets-molecule-type").value == "All molecules"
+    assert next(box for box in app.selectbox if box.label == "Molecule type").value == "All molecules"
 
 
 def test_selection_controls_follow_the_current_rows_and_compatible_formats(database, monkeypatch):
@@ -203,7 +203,14 @@ def test_structure_filter_uses_member_coordinates_and_show_full_clears_search(da
     app.button(key="datasets-show-all-members").click().run()
     assert app.session_state["datasets-selected"] == saved["group_id"]
     assert app.text_input(key="datasets-member-query").value == ""
-    assert app.selectbox(key="datasets-coordinates").value == "Any"
+    control = next(box for box in app.selectbox if box.label == "Structure files")
+    assert control.key != "datasets-coordinates" and control.value == "Any"
+    assert len(_table(app)) == 2
+    app.button(key="datasets-select-page").click().run()
+    assert len(app.session_state["datasets-page-selection"]["ids"]) == 2
+    next(box for box in app.selectbox if box.label == "Structure files").select("Without coordinates").run()
+    assert _table(app)["Name"].tolist() == [sequence["name"]]
+    app.button(key="datasets-clear-filters").click().run()
     assert len(_table(app)) == 2
 
 

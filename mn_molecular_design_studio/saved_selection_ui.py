@@ -62,10 +62,17 @@ def _source_results(database, user, projects, group):
                   on_click=_open_source, args=(matches[selected]["group_id"],))
 
 
+def _show_full_saved():
+    from mn_molecular_design_studio.datasets_ui import _clear_filters
+    st.session_state["saved-selection-query"] = ""
+    _clear_filters("saved-selection-")
+
+
 def render_saved_selections(database, user, projects, *, compact=True):
     from mn_molecular_design_studio.data_browser_ui import _render_structure
-    from mn_molecular_design_studio.database_actions_ui import ERRORS
+    from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
     from mn_molecular_design_studio.datasets_ui import (
+        _library_filters, _organisation, _project_groups, _project_names, _set_filter, _sort_datasets,
         _member_page, _preview_member, _remembered_structure, _selected_entries, member_heading,
         render_components, selectable_page,
     )
@@ -79,25 +86,52 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if not groups:
         st.info("Choose Import from Results to reuse molecules and structures from a saved run or pipeline.")
         return
-    labels = datasets.display_labels(groups, projects)
     selection_key = "saved-selection-group"
-    lookup = {group["id"]: group for group in groups}
     if choice := st.session_state.pop("saved-selection-open", None):
-        if choice in lookup:
+        if not any(group["id"] == choice for group in groups):
+            st.warning("The requested saved dataset is unavailable.")
+            return
+        if choice != st.session_state.get(selection_key):
+            _show_full_saved()
             st.session_state[selection_key] = choice
-    group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=selection_key)
+    if st.session_state.pop("saved-selection-reset-project", False):
+        _set_filter("saved-selection-project", "")
+    names = _project_names(projects)
+    query, _, kinds, project, _, coordinates, sort = _library_filters(names, compact=compact, saved=True)
+    visible = _sort_datasets([group for group in _project_groups(groups, project)
+                              if not kinds or set(kinds) & group["member_kinds"].keys()], sort)
+    try:
+        matches = datasets.search_folders(database, visible, query, member_kinds=kinds, project_names=names,
+                                           coordinates=coordinates, saved_results=True)
+    except ERRORS as exc:
+        st.error(f"Could not search saved datasets. {exc}")
+        return
+    labels = datasets.display_labels(groups, projects)
+    # Keep an explicit way out of an empty search, without showing unrelated members.
+    lookup = {group["id"]: group for group in visible if group["id"] in matches or not matches}
+    if not matches:
+        st.session_state.pop("datasets-page-selection", None)
+        st.caption("No molecules match your search." if query else "No saved datasets match these filters.")
+        st.button("Show all saved datasets", on_click=_show_full_saved, key="saved-selection-reset")
+        if not lookup or not query:
+            return
+    if st.session_state.get(selection_key) not in lookup:
+        st.session_state[selection_key] = next(iter(lookup))
+    group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=selection_key,
+                            on_change=None if matches else _show_full_saved)
+    if not matches:
+        return
     group = lookup[group_id]
+    _organisation(database, user, projects, group, names, read_only_workspace())
     _source_results(database, user, projects, group)
-    if st.session_state.get("saved-selection-current") != group_id:
-        st.session_state["saved-selection-current"] = group_id
-        st.session_state.pop("saved-selection-query", None)
     view = datasets.DatasetView(database, group_id, saved_results=True)
     left, right = st.columns([3, 2])
     with left:
-        query = st.text_input("Find a molecule", key="saved-selection-query")
-        scope = hashlib.sha256(f"{group_id}\0{query}".encode()).hexdigest()[:16]
+        filters = dict(query=matches[group_id], member_kinds=kinds, coordinates=coordinates)
+        scope = hashlib.sha256(repr((group_id, filters)).encode()).hexdigest()[:16]
         try:
-            page, members = _member_page(view, user, "saved-" + scope, query=query)
+            page, members = _member_page(view, user, "saved-" + scope, dataset_size=group["molecule_count"],
+                                         show_full=_show_full_saved, **filters)
         except ERRORS as exc:
             st.error(f"Could not load selection members. {exc}")
             return
@@ -107,7 +141,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
             return
         selected_ids, actions = selectable_page(
             members, ("saved", scope), compact=compact, key=f"saved-selection-table-{scope}-{page}",
-            view=view, user=user, filters=dict(query=query),
+            view=view, user=user, filters=filters,
         )
         by_id = {row["id"]: row for row in members}
     with right:

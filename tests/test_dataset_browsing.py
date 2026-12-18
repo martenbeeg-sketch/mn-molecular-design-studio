@@ -146,3 +146,61 @@ def test_checked_model_remains_exact_when_preview_moves_and_returns(database, mo
     assert next(s for s in app.selectbox if s.label == "Saved structure").value == versions["Second file"]
     app.button(key="data-browser-selection-actions").click().run()
     assert any("Selected structure · Second file" in item.value for item in app.caption)
+
+
+def test_saved_search_across_collections_and_coordinate_filter(database, monkeypatch):
+    from test_dataset_selection_integrity import _versions
+
+    compounds = _library(database)
+    group, molecule, versions = _versions(database)
+    first = datasets.create_dataset(database, USER, "Saved pair", molecule_ids=compounds["molecule_ids"])
+    second = datasets.create_dataset(database, USER, "Versioned input", molecule_ids=[molecule],
+        source_groups={molecule: group}, source_structures=[(group, molecule, versions["Second file"])])
+    app = _app(database, monkeypatch, inputs=True)
+    app.segmented_control(key="datasets-view").set_value("Data from results").run()
+    app.text_input(key="saved-selection-query").set_value("CCO").run()
+    assert app.selectbox(key="saved-selection-group").value == first["id"]
+    assert app.dataframe[0].value["Name"].tolist() == ["Ethanol"]
+    app.button(key="datasets-show-all-members").click().run()
+    assert len(app.dataframe[0].value) == 2
+    app.selectbox(key="saved-selection-coordinates").select("With coordinates").run()
+    assert app.selectbox(key="saved-selection-group").value == second["id"]
+    assert app.dataframe[0].value["Name"].tolist() == ["first"]
+    app.text_input(key="saved-selection-query").set_value("CCO").run()
+    assert not app.dataframe
+    app.button(key="saved-selection-reset").click().run()
+    assert len(app.selectbox(key="saved-selection-group").options) == 2
+    assert not app.exception
+
+
+def test_saved_project_link_editor_and_project_search(database, monkeypatch):
+    from mn_molecular_design_studio import workspace
+    project = workspace.create_project("Crystal study", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    imported = _library(database)
+    saved = datasets.create_dataset(database, USER, "Saved", molecule_ids=imported["molecule_ids"])
+    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    app.segmented_control(key="datasets-view").set_value("Data from results").run()
+    app.button(key="datasets-quick-links").click().run()
+    next(m for m in app.multiselect if m.label == "Used by projects").set_value([project["id"]]).run()
+    app.button(key="datasets-save-project-links").click().run()
+    app.text_input(key="saved-selection-query").set_value("Crystal").run()
+    assert not app.exception and not app.error
+    assert app.selectbox(key="saved-selection-group").value == saved["id"]
+    assert app.button(key="datasets-quick-links").label == project["name"]
+    assert len(app.dataframe[0].value) == 2
+
+
+def test_dataset_name_search_clears_checks_even_when_rows_are_identical(database, monkeypatch):
+    imported = _library(database)
+    datasets.create_dataset(database, USER, "Saved pair", molecule_ids=imported["molecule_ids"])
+    app = _app(database, monkeypatch, inputs=True)
+    for grid, field, query in [("datasets-members-", "datasets-member-query", "Research"),
+                               ("saved-selection-table-", "saved-selection-query", "Saved")]:
+        if field == "saved-selection-query":
+            app.segmented_control(key="datasets-view").set_value("Data from results").run()
+        _select_rows(app, grid, [0])
+        assert len(app.session_state["datasets-page-selection"]["ids"]) == 1
+        app.text_input(key=field).set_value(query).run()
+        assert len(app.dataframe[0].value) == 2
+        assert not app.session_state["datasets-page-selection"]["ids"]
