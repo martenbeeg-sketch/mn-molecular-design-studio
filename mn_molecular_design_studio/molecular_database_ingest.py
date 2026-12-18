@@ -1968,6 +1968,11 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
     from mn_molecular_design_studio.collection_policy import DOCKING_ADMISSION_KEY, automatic_collection_allowed
     if not automatic_collection_allowed(run_dir):
         return 0
+    if run_dir.parent.name == "ligand-docking":
+        worker = _read(run_dir / "metadata.json")
+        if worker.get("active_learning_parent_run") and worker.get("active_learning_round"):
+            # Training batches stay in Results even on an automatic-collection workspace.
+            return 0
     if (run_dir / "artifacts/md/study.json").is_file():
         from mn_molecular_design_studio.md_database import ingest_completed_md_run
         return ingest_completed_md_run(run_dir, database=database, force=force)
@@ -2886,7 +2891,7 @@ def sync_workspace(user, *, force=False, database=None):
             if Path(job["run_dir"]).parent.name == "campaign":
                 try:
                     from mn_molecular_design_studio.screening_index import register_campaign
-                    register_campaign(Path(job["run_dir"]), database_root=database.root)
+                    register_campaign(Path(job["run_dir"]), database_root=database.root, automatic=True)
                 except Exception as exc:
                     log.exception("Screening index failed for %s", job["run_id"])
                     errors.append({"run_id": job["run_id"], "error": str(exc)})
@@ -2980,7 +2985,7 @@ def record_completed_run(run_dir):
     if Path(run_dir).parent.name == "campaign":
         try:
             from mn_molecular_design_studio.screening_index import register_campaign
-            register_campaign(Path(run_dir))
+            register_campaign(Path(run_dir), automatic=True)
         except Exception:
             log.exception("Screening registration failed for %s; workspace refresh will retry", run_dir)
     try:

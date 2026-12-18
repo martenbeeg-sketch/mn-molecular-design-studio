@@ -50,6 +50,7 @@ class Campaign:
     signature: str
     kind: str
     peer: str = ""
+    automatic: bool = False
 
     @property
     def run(self):
@@ -92,7 +93,11 @@ def source(path, database_root, job=None):
     if (data.get("job_type") != "visual_pipeline" or data.get("status") != "completed"
             or data.get("hidden") or data.get("success") is False):
         return None
-    kinds = {node["data"]["kind"] for node in _json(graph)["nodes"]}
+    nodes = _json(graph)["nodes"]
+    kinds = {node["data"]["kind"] for node in nodes}
+    outputs = [node["data"].get("params") or {} for node in nodes if node["data"]["kind"] == "results"]
+    # A combined export is indivisible. A disabled output must stay private to Results.
+    automatic = bool(outputs) and all(p.get("publish_screening") is True for p in outputs)
     if "tile_pose_redocking" in kinds:
         kind = "redocking"
     elif "tile_hybrid_pose_assessment" in kinds:
@@ -115,7 +120,7 @@ def source(path, database_root, job=None):
              path / "graph_execution.json", graph, meta, marker, *inputs)
     index = Path(database_root) / "screening" / (hashlib.sha256(str(path).encode()).hexdigest() + ".sqlite3")
     return Campaign(path, index, owner, project, data.get("campaign_name") or path.name,
-                    files, _signature(path, files), kind)
+                    files, _signature(path, files), kind, automatic=automatic)
 
 
 def _graph_info(campaign):
@@ -201,10 +206,27 @@ def _assessment_rows(campaign, connection):
     connection.execute("DROP TABLE evidence")
 
 
-def _build(campaign, connection):
+def _matching_rows(rows, identities, info):
+    """Check the entire original export, but retain only the requested compounds."""
+    total = matched = 0
+    for row in rows:
+        total += 1
+        if (row[1], row[3]) in identities:
+            matched += 1
+            yield row
+    if total != info["expected"] or not matched:
+        raise ValueError(f"Expected {info['expected']} rows, found {total} and matched {matched}")
+    info.update(source_rows=total, expected=matched)
+
+
+def _build(campaign, connection, identities=None):
     connection.executescript(_SCHEMA)
     info = _graph_info(campaign)
     rows = _assessment_rows(campaign, connection)
+    if identities is not None:
+        if campaign.kind == "redocking":
+            raise ValueError("A redocking comparison must contain the complete output")
+        rows = _matching_rows(rows, identities, info)
     connection.executemany("INSERT INTO candidates VALUES (?,?,?,?,?,?,?,?)", rows)
     from .screening_sync import page_hashes
     info["pages"] = page_hashes(connection)
@@ -256,22 +278,70 @@ def summary(campaign):
     return None
 
 
-def register_campaign(path, *, database_root=None):
+def _identities(db):
+    return {tuple(row) for row in db.execute("SELECT DISTINCT compound,smiles FROM candidates")}
+
+
+def _previous_scope(campaign):
+    # A refresh must never expand a previously limited import to an entire screen.
+    with _open(campaign) as db:
+        row = db.execute("SELECT summary FROM receipt").fetchone()
+        if not row:
+            raise ValueError("Missing previous screening receipt")
+        info = json.loads(row[0])
+        if "source_rows" in info:
+            identities = _identities(db)
+            if hashlib.sha256(json.dumps(sorted(identities)).encode()).hexdigest() != info["cohort"]:
+                raise ValueError("Cannot verify the previous compound selection")
+            return identities
+
+
+def register_campaign(path, *, database_root=None, automatic=False, identities=None):
     campaign = source(Path(path), database_root or app_home() / "database")
-    if not campaign or summary(campaign):
+    if not campaign or (automatic and not campaign.automatic and not campaign.index.exists()):
         return False
+    current = summary(campaign)
+    if current and (identities is None or "source_rows" not in current):
+        return False
+    if campaign.kind != "redocking" and campaign.index.exists():
+        previous = _previous_scope(campaign)
+        if current and previous is not None and identities <= previous:
+            return False
+        # Preserve any existing standalone registration or other linked sets.
+        identities = previous | (identities or set()) if previous is not None else None
     campaign.index.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=campaign.index.parent) as temp:
         target = Path(temp) / "index.sqlite3"
         with closing(sqlite3.connect(target)) as db:
             with db:
-                _build(campaign, db)
+                _build(campaign, db, identities)
             db.execute("VACUUM")
         if _signature(campaign.path, campaign.files) != campaign.signature:
             raise ValueError("Campaign changed during registration")
         target.chmod(0o600)
         os.replace(target, campaign.index)
     return True
+
+
+def register_selection(items):
+    """Link earlier observations only for the selected final compound identities."""
+    if not items or len({(i.owner, i.project) for i in items}) != 1 or any(i.peer for i in items):
+        raise ValueError("Choose local campaigns belonging to the same owner and project")
+    identities = None
+    for item in items:
+        if item.kind == "redocking":
+            register_campaign(item.path)
+            with _open(item) as db:
+                _check(db, item)
+                found = _identities(db)
+            if identities is not None and identities != found:
+                raise ValueError("The selected redocking runs use different compounds")
+            identities = found
+    for item in items:
+        if item.kind != "redocking":
+            register_campaign(item.path, identities=identities)
+    if any(not summary(item) for item in items):
+        raise ValueError("The source changed during registration.")
 
 
 def _catalog(user, filters, reference=None):
@@ -322,7 +392,7 @@ def campaigns(database_root, user, filters, *, include_peers=True):
             if info:
                 destination = ready if item.kind == "redocking" else evidence
                 destination.append((item, info))
-            else:
+            elif item.automatic or item.index.exists():
                 pending.append(item.run)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
             _LOG.warning("Cannot verify screening campaign %s", job["run_id"], exc_info=True)
@@ -338,7 +408,6 @@ def campaigns(database_root, user, filters, *, include_peers=True):
 def _check(db, campaign):
     if (not db.execute("SELECT 1 FROM receipt WHERE signature=?", (campaign.signature,)).fetchone()
             or (not campaign.peer and _signature(campaign.path, campaign.files) != campaign.signature)):
-
         raise ValueError("Screening results have changed")
 
 
@@ -444,16 +513,29 @@ def retry_pending(root, pending):
 def main():
     parser = argparse.ArgumentParser(description="Check local redocking and interaction indexes without changing Results.")
     parser.add_argument("--apply", action="store_true", help="Build missing or stale local indexes")
+    parser.add_argument("--run", action="append", help="Explicit historical campaign run ID (repeat for linked analyses)")
     args = parser.parse_args()
     root = app_home() / "database"
     ready, pending, evidence = campaigns(root, {"role": "admin"}, {}, include_peers=False)
+    if args.run:
+        selected = set(args.run)
+        items = [source(runs_root() / job["run_relative_path"], root, job)
+                 for job in _catalog({"role": "admin"}, {}) if job["run_id"] in selected]
+        if len(items) != len(selected) or not all(items):
+            parser.error("Choose visible, completed local screening runs")
+        pending = sorted(selected - {item.run for item, _ in ready + evidence})
     print(f"{len(ready)} redocking runs and {len(evidence)} analyses ready, {len(pending)} need attention")
     if not args.apply:
         for run in pending:
             print(run, "pending")
     else:
-        retry_pending(root, pending)
+        if args.run:
+            register_selection(items)
+        else:
+            retry_pending(root, pending)
         ready, pending, evidence = campaigns(root, {"role": "admin"}, {}, include_peers=False)
+        if args.run:
+            pending = sorted(set(args.run) - {item.run for item, _ in ready + evidence})
     for item, info in ready + evidence:
         print(item.run, info["compounds"], "compounds,", info["expected"], "rows,", info["measured"], "measured")
     return int(bool(pending))

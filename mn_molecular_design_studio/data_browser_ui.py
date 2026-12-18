@@ -557,6 +557,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state["data-browser-view"] = "Results"
     if st.session_state.pop("data-browser-show-saved-selections", False):
         st.session_state["data-browser-view"] = "Saved selections"
+    if requested_run := st.session_state.pop("open-screening-run", None):
+        from .screening_browser_ui import launch
+
+        st.session_state.pop("data-browser-home", None)
+        st.session_state.pop("home-project", None)
+        launch(requested_run)
     st.session_state.setdefault("data-browser-view", start_page)
     with st.container(key="browser-heading"):
         title, actions = st.columns([2, 3], vertical_alignment="center")

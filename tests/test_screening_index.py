@@ -59,7 +59,7 @@ def _campaign(run="r2", *, project="one", kind="tile_pose_redocking", target="Ta
            studio_owner_id="owner", project_id=project, database_collection_policy="none"))
     nodes = [{"id": "input", "data": {"kind": "target", "label": target}},
              {"id": "dock", "data": {"kind": kind}},
-             {"id": "out", "data": {"kind": "results"}}]
+             {"id": "out", "data": {"kind": "results", "params": {"publish_screening": True}}}]
     _write(path / "graph_snapshot.json", dict(nodes=nodes))
     _write(path / "graph_execution.json", {"nodes": {"out": {"candidate_count": 4}}})
     artifacts = path / "artifacts"
@@ -317,3 +317,80 @@ def test_saved_contact_analysis_requires_exact_pose_for_provenance(database):
     ready, _, evidence = index.campaigns(database.root, USER, {})
     facts = index.earlier_interactions(ready[0][0], evidence, ("A", "CO"))
     assert all(row["run"] == "r1" and not row["links"] for row in facts)
+
+
+def test_pipeline_opt_out_is_respected_until_explicit_registration(database, monkeypatch):
+    from mn_molecular_design_studio import screening_registration as registration
+
+    def manual(path):
+        graph = json.loads((path / "graph_snapshot.json").read_text())
+        graph["nodes"][-1]["data"]["params"]["publish_screening"] = False
+        _write(path / "graph_snapshot.json", graph)
+        assert not index.register_campaign(path, automatic=True)
+        return index.source(path, database.root)
+
+    first = manual(_campaign("r1", kind="tile_hybrid_pose_assessment"))
+    current = manual(_campaign("r2"))
+    other = manual(_campaign("r3", target="Target B"))
+    wrong = manual(_campaign("r4", project="two"))
+    assert index.campaigns(database.root, ADMIN, {}) == ([], [], [])
+    assert registration.choices(USER, current) == ([other], [first])
+    with pytest.raises(PermissionError):
+        registration.register(dict(USER, id="student"), current, [first])
+    with pytest.raises(PermissionError):
+        registration.register(ADMIN, current, [wrong])
+    monkeypatch.setenv("MDS_READ_ONLY_PREVIEW", "1")
+    with pytest.raises(PermissionError):
+        registration.register(ADMIN, current, [other])
+    monkeypatch.delenv("MDS_READ_ONLY_PREVIEW")
+    registration.register(USER, current, [other, first])
+    ready, pending, evidence = index.campaigns(database.root, USER, {})
+    assert not pending and len(ready) == 2 and len(evidence) == 1
+    assert not wrong.index.exists()
+
+
+def test_training_jobs_cannot_be_automatically_reindexed(database, monkeypatch):
+    import mn_molecular_design_studio.collection_policy as policy
+    path = _job("training", "ligand-docking")
+    _write(path / "metadata.json", dict(active_learning_parent_run="/data/campaign/parent",
+                                       active_learning_round=1, status="completed"))
+    _write(path / "molecular_design_studio.json", dict(application=STUDIO_SOURCE_ID))
+    monkeypatch.setattr(policy, "automatic_collection_allowed", lambda path: True)
+    monkeypatch.setattr(ingest, "_run_mode", lambda *args: pytest.fail("training entered ingestion"))
+    assert ingest.ingest_run(path, database=database, force=True) == 0
+
+
+def test_linked_selection_limits_stored_scope_on_registration_refresh_and_replication(database, monkeypatch):
+    from mn_molecular_design_studio import screening_sync, screening_registration
+    from mn_molecular_design_studio.cluster import config
+    earlier = _campaign("r1", kind="tile_hybrid_pose_assessment")
+    # Same ID, different SMILES in the earlier run must stay out of both databases.
+    normalized = earlier / "artifacts/normalized_candidates/candidates.jsonl"
+    normalized.write_text(normalized.read_text().replace('"CC"', '"CCC"'))
+    (earlier / "artifacts/pipeline_inputs/compounds/set.json").unlink()
+    analysis = index.source(earlier, database.root)
+    final = index.source(_campaign(), database.root)
+    screening_registration.register(USER, final, [analysis])
+    assert index.summary(analysis)["source_rows"] == 4
+    assert index.summary(analysis)["expected"] == 2
+    assert index.compounds(analysis) == (1, [("A", "CO")])
+    normalized.touch()
+    assert index.register_campaign(earlier, automatic=True)
+    refreshed = index.source(earlier, database.root)
+    assert index.compounds(refreshed) == (1, [("A", "CO")])
+    monkeypatch.setattr(config, "load", lambda: dict(mode="peer", peers=[{"id": "test"}]))
+    rows = screening_sync.read_page("test", refreshed.run, refreshed.signature, 0)["rows"]
+    assert [row[1] for row in rows] == ["A", "A"]
+    assert normalized.read_text().count('"CCC"') == 2
+
+
+def test_manual_cli_matches_earlier_analysis_to_final_results_only(database, monkeypatch):
+    import sys
+    earlier = _campaign("r1", kind="tile_hybrid_pose_assessment")
+    (earlier / "artifacts/pipeline_inputs/compounds/set.json").unlink()
+    normalized = earlier / "artifacts/normalized_candidates/candidates.jsonl"
+    normalized.write_text(normalized.read_text().replace('"CC"', '"CCC"'))
+    _campaign()
+    monkeypatch.setattr(sys, "argv", ["screening_index", "--run", "r1", "--run", "r2", "--apply"])
+    assert index.main() == 0
+    assert index.compounds(index.source(earlier, database.root)) == (1, [("A", "CO")])

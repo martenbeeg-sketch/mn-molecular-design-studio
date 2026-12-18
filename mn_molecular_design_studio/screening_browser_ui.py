@@ -215,6 +215,8 @@ def render_screening(groups, evidence, user, projects):
     options = {group[0][0].run: group for group in groups.values()}
     names = {p["id"]: p["name"] for p in projects}
     requested = st.session_state["data-browser-screening"]
+    if requested is not True:
+        requested = next((key for key, group in options.items() if any(item.run == requested for item, _ in group)), None)
     if requested is not True and requested not in options:
         st.warning("That set is no longer available. Return to Home to choose another.")
         return

@@ -257,14 +257,33 @@ and project appear here. A verified upstream reference also requires a
 matching run and original pose ID. A match alone cannot establish why a
 compound was selected or what a new pose does.
 
-Completed visual pipelines with pose redocking, paired assessment or
-ranked contact analysis are indexed locally on completion and retried on
-workspace refresh. The index lives under `database/screening` on the
-workstation holding the parent run. It is rebuildable from Results.
-It does not publish library records, change collection policy, or add
-training rounds and preliminary score screens. Only redocking sets are
-listed on Home.
-A project member still needs access to a pose's originating job to open it.
+To register an existing comparison, open a final redocking run in **Results**
+on its owning workstation. Under **Add to Data Browser**, select any other
+receptors and the earlier analyses you want to connect. Choose **Register
+selected results**, then **Open in Small Molecule Scope**. Only the owner
+or an administrator can register a run. Sibling redocking runs must use the
+same saved compound set. Earlier analyses are checked against the entire
+original export, but only matching compounds are stored and synchronised.
+Registering an earlier analysis directly includes the entire analysis.
+Linking it later preserves existing registrations.
+
+For new pipelines, the **Results** node offers **Add final docking and
+interaction results to Data Browser**. Enable it on every Results node in
+a combined export to register on completion. Unregistered older pipelines
+without this setting stay in Results. Workspace refresh retries enabled
+or previously registered runs, preserving linked subsets. Active-learning
+worker batches stay in Results. Registration leaves the curated Library
+and the original job files unchanged.
+
+With molecular database sharing enabled, the parent workstation publishes
+the registered rows, measurements, contacts and pose references to paired
+peers. Each peer checks the transferred data before showing the run and
+checks the local job, owner, project and user permissions when reading it.
+Open a pose to fetch the original from its owning workstation. This requires
+a connection to that workstation and access to the originating job. The
+viewer verifies the file against the saved SHA-256 digest. The indexes
+under `database/screening` can be rebuilt from Results using the same
+selection of runs.
 
 If a run needs attention, expand the notice on Home to see its ID. On a
 writable workstation, an administrator can select **Retry indexing** for
@@ -273,11 +292,15 @@ the displayed runs.
 On each workstation, an administrator can check existing screening runs
 using the Studio runtime environment. The first command reports pending
 indexes and exits with status 1 if any need attention. The second builds
-only missing or stale indexes. Both leave the source runs unchanged.
+only missing or stale enabled indexes and repairs existing registrations.
+The third explicitly registers a historical comparison. Supply all selected
+run IDs in the same command to limit the earlier analyses to the final set.
+All three leave the source runs unchanged.
 
 ```sh
 python -m mn_molecular_design_studio.screening_index
 python -m mn_molecular_design_studio.screening_index --apply
+python -m mn_molecular_design_studio.screening_index --run "$FINAL_ID" --run "$EARLIER_ID" --apply
 ```
 
 If a run stays pending, check its ownership, final Results node counts,
@@ -285,3 +308,16 @@ saved compound set, normalized candidates and assessment or shortlist CSV.
 An unmatched candidate, conflicting pose reference or conflicting displayed
 measurement prevents publication of the incomplete index. Rows without a
 measurement remain visible when the source explicitly includes them.
+
+### Previously indexed active-learning jobs
+
+Removing old automatic inputs is a separate administrator operation.
+Back up the molecular and replication databases on each owner first.
+Use `bulk_screening_maintenance.remove_automatic_bulk_records` with explicit
+local worker references, owner, project, `training_parent` and the
+per-workstation `expected_count`. Review the default dry run. Apply the
+same arguments with `dry_run=False` only after confirming the selection.
+A changed original score row, reused identity, additional linked record
+or mismatched campaign stops removal. Check the deletion records on
+peers after normal synchronisation. Shared receptors and the original
+worker files remain in place.

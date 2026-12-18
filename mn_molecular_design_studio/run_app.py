@@ -6301,6 +6301,9 @@ def _render_job_details() -> None:
     st.caption(f"Tool: {display_tool_label(job)} · Pipeline: {job.get('pipeline_name') or '—'}")
     if metadata.get("demo_fixture"):
         st.info("Imported demo fixture · These results were copied from an existing ZIP and were not run by Molecular Design Studio.")
+    if run_dir.parent.name == "campaign" and job.get("status") == "completed":
+        from mn_molecular_design_studio.screening_registration import render_registration
+        render_registration(run_id, CURRENT_USER)
     submitted = _job_submitted_label(job.get("created_at"))
     st.caption(f"{submitted} · Run ID: `{run_id}`")
     project_id = job.get("project_id") or metadata.get("project_id")
