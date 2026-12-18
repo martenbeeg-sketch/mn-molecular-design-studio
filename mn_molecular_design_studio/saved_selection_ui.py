@@ -80,7 +80,8 @@ def render_saved_selections(database, user, projects, *, compact=True):
     from mn_molecular_design_studio.data_browser_ui import _render_structure
     from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
     from mn_molecular_design_studio.datasets_ui import (
-        _library_filters, _organisation, _project_groups, _project_names, _set_filter, _sort_datasets,
+        _checked_group, _hidden_checks, _library_filters, _organisation, _project_groups, _project_names,
+        _set_filter, _sort_datasets,
         _member_page, _preview_member, _remembered_structure, _selected_entries, member_heading,
         render_components, selectable_page,
     )
@@ -91,6 +92,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
     except ERRORS as exc:
         st.error(f"Could not load saved selections. {exc}")
         return
+    _checked_group(database, user, groups, "saved")
     if not groups:
         st.info("Choose Import from Results to reuse molecules and structures from a saved run or pipeline.")
         return
@@ -123,7 +125,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
     # Keep an explicit way out of an empty search, without showing unrelated members.
     lookup = {group["id"]: group for group in visible if group["id"] in matches or not matches}
     if not matches:
-        st.session_state.pop("datasets-page-selection", None)
+        _hidden_checks()
         st.caption("No molecules match your search." if query else "No saved datasets match these filters.")
         st.button("Show all saved datasets", on_click=_show_full_saved, key="saved-selection-reset")
         if not lookup or not query:
@@ -160,12 +162,12 @@ def render_saved_selections(database, user, projects, *, compact=True):
             st.error(f"Could not load selection members. {exc}")
             return
         if not members:
-            st.session_state.pop("datasets-page-selection", None)
+            _hidden_checks()
             st.caption("No molecules match your search." if query else "This selection is empty.")
             return
         selected_ids, actions = selectable_page(
-            members, ("saved", scope), compact=compact, key=f"saved-selection-table-{scope}-{page}",
-            view=view, user=user, filters=filters,
+            members, compact=compact, key=f"saved-selection-table-{scope}-{page}",
+            view=view, user=user, filtered=bool(matches[group_id] or kinds or coordinates is not None or origin_filter),
         )
         by_id = {row["id"]: row for row in members}
     with right:

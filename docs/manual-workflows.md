@@ -41,18 +41,20 @@ Choose **Input type**, **Project references** or **PDB ID** to group folders.
 A search or the **Without coordinates** filter temporarily leaves PDB grouping
 so you can find members that have no structure file.
 
-### Choose members across pages
+### Choose members across pages and searches
 
 Use **Preview member** to inspect a molecule without checking it. Check rows
 to collect members. When a molecule has several saved structures, choose the
-version you want in its preview. Your checks and chosen versions stay with
-you as you change pages. **Select page** adds the visible page. **Clear**
-removes checks on every page.
+version you want in its preview. You can search again, change filters or
+move to another page in the same dataset. Studio keeps the checked members
+and their chosen versions. The count above the table includes hidden rows.
+**Select page** adds the visible page. **Clear** removes every check.
 
-Choose **Use selection** to review the checked members, save them, open a
+Choose **Use selection** to review all checked members, save them, open a
 compatible tool or export. Check which structures to retain before downloading
-a ZIP. Save your selection before switching datasets, searching again or
-changing filters. These actions start a fresh selection.
+a ZIP. Save your selection before changing datasets, switching between
+Library and From results or opening a different PDB folder. A search that
+opens a different dataset also starts a fresh selection.
 
 ### Organise datasets
 

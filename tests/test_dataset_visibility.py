@@ -86,8 +86,23 @@ def test_unified_search_covers_lab_results_and_keeps_source_selection(database):
     assert choice["source_kind"] == "results"
     assert choice["result"]["group_id"] == visible["id"]
     app.button(key="datasets-clear-filters").click().run()
-    assert not app.session_state["datasets-page-selection"]["ids"]
+    assert app.session_state["datasets-page-selection"]["ids"] == [choice["id"]]
     assert len(_folders(app)) == 2
+
+
+def test_hidden_checks_are_forgotten_when_dataset_access_is_revoked(database):
+    shared = _add(database, OTHER, "Shared library", "lab")
+    app = _app(database, USER)
+    app.button(key="datasets-select-page").click().run()
+    app.text_input(key="datasets-member-query").set_value("unmatched").run()
+    assert len(app.session_state["datasets-page-selection"]["ids"]) == 2
+    private = _share(database, shared, "personal", actor=ADMIN)
+    app.run()
+    assert not app.exception and "datasets-page-selection" not in app.session_state
+    _share(database, private, "lab", actor=ADMIN)
+    app.run()
+    app.text_input(key="datasets-member-query").set_value("").run()
+    assert not app.exception and not app.session_state["datasets-page-selection"]["ids"]
 
 
 def test_picker_combines_results_and_library_without_losing_authorised_picks(database):

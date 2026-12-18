@@ -27,15 +27,41 @@ def _dismiss_references():
     st.session_state.pop("datasets-project-editor", None)
 
 
-def _clear_selected_rows():
-    st.session_state.pop("datasets-page-selection", None)
+def _refresh_member_table():
+    # Remount the grid so its row indices are restored from checked molecular IDs.
     st.session_state["datasets-table-reset"] = st.session_state.get("datasets-table-reset", 0) + 1
     st.session_state.pop("datasets-focus-molecule", None)
 
 
-def _reset_member_selection():
+def _clear_selected_rows():
+    st.session_state.pop("datasets-page-selection", None)
+    _refresh_member_table()
+
+
+def _clear_member_search():
     st.session_state["datasets-member-query"] = ""
-    _clear_selected_rows()
+    _refresh_member_table()
+
+
+def _checked_group(database, user, groups, section):
+    """Only carry checks through filters inside the same authorised library."""
+    scope = (str(database.path), user["id"], user.get("role"), section)
+    state = st.session_state.get("datasets-page-selection") or {}
+    group_id = state["context"][0] if state.get("ids") else ""
+    if (st.session_state.get("datasets-check-scope") != scope
+            or (group_id and not any(g["id"] == group_id for g in groups))):
+        st.session_state["datasets-check-scope"] = scope
+        if state:
+            _clear_selected_rows()
+        return ""
+    return group_id
+
+
+def _hidden_checks():
+    ids = (st.session_state.get("datasets-page-selection") or {}).get("ids")
+    if ids:
+        st.caption(f"{len(ids):,} selected outside this view. Clear the search or filters to see them again.")
+        st.button("Clear selection", key="datasets-clear-selection", on_click=_clear_selected_rows)
 
 
 def _set_filter(key, value):
@@ -53,7 +79,7 @@ def _filter_select(label, choices, *, key, parent=st, **kwargs):
     def changed():
         if widget != key:
             st.session_state[key] = st.session_state[widget]
-        _clear_selected_rows()
+        _refresh_member_table()
 
     if widget != key:
         st.session_state[widget] = st.session_state[key]
@@ -62,7 +88,7 @@ def _filter_select(label, choices, *, key, parent=st, **kwargs):
 
 def _clear_dataset_filter(key, value):
     _set_filter(key, value)
-    _clear_selected_rows()
+    _refresh_member_table()
 
 
 _UNLINKED = ":no-project:"
@@ -95,7 +121,7 @@ def _clear_filters(prefix="datasets-"):
     _set_filter(prefix + "coordinates", "Any")
     _set_filter(prefix + "origin", "All origins")
     _set_filter(prefix + "review-status", "")
-    _clear_selected_rows()
+    _refresh_member_table()
 
 
 def _library_filters(groups, user, project_names, *, compact, saved=False):
@@ -121,7 +147,7 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
         query = st.text_input("Search saved datasets and molecules" if saved else "Search datasets and molecules", type="search",
             placeholder="Dataset, owner, project, molecule, PDB ID, sequence or SMILES",
             key=("saved-selection-query" if saved else "datasets-member-query"), label_visibility="collapsed", icon=":material/search:",
-            on_change=_clear_selected_rows, persist_state="session").strip()
+            on_change=_refresh_member_table, persist_state="session").strip()
         with st.popover(f"Filters ({active})" if active else "Filters", icon=":material/tune:", key=prefix + "filters") as filter_menu:
             molecule_type = _filter_select("Molecule type", list(type_options) + ([] if saved else ["With surface predictions"]),
                 key=prefix + "molecule-type", persist_state="session",
@@ -144,7 +170,7 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
             label_visibility="visible" if compact else "collapsed", width="stretch" if compact else 185,
             help="Group folders by input type, PDB ID or project reference.")
     with st.container(horizontal=True, vertical_alignment="center", key=prefix + "access"):
-        accessible = visibility_filter(groups, user, prefix, on_change=_clear_selected_rows)
+        accessible = visibility_filter(groups, user, prefix, on_change=_refresh_member_table)
         project = _filter_select("Project reference", options, format_func=project_labels.get,
             key=prefix + "project", persist_state="session", label_visibility="collapsed", width=220,
             help="Find datasets from, linked to or shared with a project. Links alone do not grant access.")
@@ -171,7 +197,7 @@ def _show_whole_dataset():
     _set_filter("datasets-origin", "All origins")
     _set_filter("datasets-coordinates", "Any")
     st.session_state.pop("datasets-coordinate-entry", None)
-    _reset_member_selection()
+    _clear_member_search()
 
 
 def _member_page(view, user, signature, *, dataset_size=None, show_full=_show_whole_dataset, **filters):
@@ -518,8 +544,9 @@ def _set_page_rows(context, ids, revision):
     }
 
 
-def selectable_page(records, context, *, key, compact, view, user, filters, only_surface=False, **columns):
-    """Merge checks in this page into the current dataset and filter context."""
+def selectable_page(records, *, key, compact, view, user, scope_id="", filtered=False, **columns):
+    """Search and filters control visible rows. Checks belong to the dataset and coordinate scope."""
+    context = (view.group_id, scope_id)
     retained = st.session_state.get("datasets-page-selection") or {}
     if retained.get("context") != context:
         retained = {}
@@ -527,12 +554,10 @@ def selectable_page(records, context, *, key, compact, view, user, filters, only
     page_ids = [record["id"] for record in records]
     off_page = set(previous).difference(page_ids)
     if off_page:
-        valid = view.matching_ids(user, off_page, **filters)
+        valid = view.matching_ids(user, off_page)
         valid.intersection_update(retained.get("entries", {}))
-        if only_surface:
-            valid.intersection_update(columns["surface_members"])
         if valid != off_page:
-            st.warning("Some checked members are no longer available in this view. Review your selection.")
+            st.warning("Some checked members are no longer available in this dataset. Review your selection.")
             previous = [mid for mid in previous if mid not in off_page or mid in valid]
             off_page = valid
     snapshot = hashlib.sha256(json.dumps(page_ids).encode()).hexdigest()[:16]
@@ -553,11 +578,12 @@ def selectable_page(records, context, *, key, compact, view, user, filters, only
     entries = {mid: entry for mid, entry in retained.get("entries", {}).items() if mid in keep}
     st.session_state["datasets-page-selection"] = {"context": context, "ids": ids, "revision": revision, "entries": entries}
     if off_page:
-        summary.caption(f"{len(ids):,} selected · {len(off_page):,} on other pages")
+        location = "outside this view" if filtered else "on other pages"
+        summary.caption(f"{len(ids):,} selected · {len(off_page):,} {location}")
     with toolbar:
         if ids:
             actions = st.container(horizontal=True, width="content")
-            st.button("Clear", key="datasets-clear-selection", type="tertiary", help="Clear all checked members across pages",
+            st.button("Clear", key="datasets-clear-selection", type="tertiary", help="Clear all checked members, even those hidden by search or filters",
                       on_click=_set_page_rows, args=(context, [], revision))
         else:
             actions = toolbar
@@ -806,6 +832,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 if target != group["id"]:
                     restored[group["id"]] = target
     groups = [group for group in groups if group["id"] not in restored]
+    checked_group = _checked_group(database, user, groups, "library")
     if st.session_state.get("datasets-selected") in restored:
         st.session_state["datasets-selected"] = restored[st.session_state["datasets-selected"]]
     requested = st.session_state.pop("datasets-open-group", "")
@@ -841,7 +868,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         groups, user, project_names, compact=compact)
     if not groups:
         st.info("No datasets match this combination. Clear the filters to see all accessible datasets.")
-        st.session_state.pop("datasets-page-selection", None)
+        _hidden_checks()
         st.session_state["datasets-selected"] = ""
         return
     groups = dataset_pins.with_pins(database, user, _sort_datasets(groups, sort))
@@ -870,6 +897,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if order != folder_order:
             st.caption("Showing datasets across input types. Clear search, origin and coordinate filters to return to PDB folders.")
         selected = st.session_state.get("datasets-selected", "")
+        if not selected and not requested and checked_group in lookup:
+            selected = checked_group
         selected_node = st.session_state.get("datasets-coordinate-entry", "")
         if choices.get(selected_node, {}).get("group_id") != selected:
             selected_node = ""
@@ -888,10 +917,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
             if event.get("selectedId") in choices:
                 st.session_state["datasets-selected"] = choices[event["selectedId"]]["group_id"]
                 st.session_state["datasets-coordinate-entry"] = event["selectedId"]
-                _clear_selected_rows()
+                _refresh_member_table()
                 st.rerun()
     if not selected:
         with middle:
+            _hidden_checks()
             if project == _UNLINKED and not project_groups:
                 st.info("Every dataset in this library has a project reference.")
             elif project and not project_groups:
@@ -902,7 +932,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                           args=("datasets-molecule-type", "All molecules"))
             elif query:
                 st.info("No matching datasets or molecules. Try another name, ID, sequence or SMILES.")
-                st.button("Clear search", key="datasets-clear-member-search", on_click=_reset_member_selection)
+                st.button("Clear search", key="datasets-clear-member-search", on_click=_clear_member_search)
             elif origin_filter:
                 st.info(f"No members match the selected filters for {origin_filter}.")
             elif coordinates is not None:
@@ -943,16 +973,15 @@ def render_datasets(user, projects, *, database=None, submit=None):
             molecule_ids=list(surface_members) if molecule_type == "With surface predictions" else None,
         )
         if not records:
-            st.session_state.pop("datasets-page-selection", None)
+            _hidden_checks()
             st.session_state.pop("datasets-focus-molecule", None)
             if member_query:
                 st.info("No members match this search.")
-                st.button("Clear member search", on_click=_reset_member_selection, key="datasets-clear-member-search")
+                st.button("Clear member search", on_click=_clear_member_search, key="datasets-clear-member-search")
             else:
                 st.info("There are no members in this view.")
             _dataset_history(database, user, group)
             return
-        context = (selected, scope_id, member_query, molecule_type, coordinates, origin_filter)
         accessions, names = {}, {}
         if scoped_entries:
             accession = coordinate_entry["accession"]
@@ -966,8 +995,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 accessions[record["id"]] = ", ".join(sorted({accession for item in record["structures"]
                     if (accession := inventory.structure_accession(item["context"], record["metadata"]))}))
         selected_ids, actions = selectable_page(
-            records, context, key=f"datasets-members-{signature}-{page}", compact=compact,
-            view=view, user=user, only_surface=only_surface, filters=dict(query=member_query, member_kinds=member_kinds, coordinates=coordinates, origin_filter=origin_filter),
+            records, key=f"datasets-members-{signature}-{page}", compact=compact,
+            view=view, user=user, scope_id=scope_id,
+            filtered=bool(member_query or member_kinds or only_surface or coordinates is not None or origin_filter),
             names=names, accessions=accessions, surface_members=surface_members,
         )
         focus = st.session_state.pop("datasets-focus-molecule", "")

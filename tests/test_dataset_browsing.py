@@ -142,6 +142,9 @@ def test_checked_model_remains_exact_when_preview_moves_and_returns(database, mo
     next(s for s in app.selectbox if s.label == "Saved structure").select(versions["Second file"]).run()
     next(s for s in app.selectbox if s.label == "Preview member").select_index(1 - pos).run()
     assert app.session_state["datasets-page-selection"]["entries"][molecule]["structure_id"] == versions["Second file"]
+    app.text_input(key="datasets-member-query").set_value("Other").run()
+    assert app.session_state["datasets-page-selection"]["entries"][molecule]["structure_id"] == versions["Second file"]
+    app.button(key="datasets-show-all-members").click().run()
     next(s for s in app.selectbox if s.label == "Preview member").select_index(pos).run()
     assert next(s for s in app.selectbox if s.label == "Saved structure").value == versions["Second file"]
     app.button(key="data-browser-selection-actions").click().run()
@@ -191,7 +194,7 @@ def test_saved_project_link_editor_and_project_search(database, monkeypatch):
     assert len(app.dataframe[0].value) == 2
 
 
-def test_dataset_name_search_clears_checks_even_when_rows_are_identical(database, monkeypatch):
+def test_dataset_name_search_preserves_checks_in_both_views(database, monkeypatch):
     imported = _library(database)
     datasets.create_dataset(database, USER, "Saved pair", molecule_ids=imported["molecule_ids"])
     app = _app(database, monkeypatch, inputs=True)
@@ -200,10 +203,36 @@ def test_dataset_name_search_clears_checks_even_when_rows_are_identical(database
         if field == "saved-selection-query":
             app.segmented_control(key="datasets-view").set_value("Data from results").run()
         _select_rows(app, grid, [0])
-        assert len(app.session_state["datasets-page-selection"]["ids"]) == 1
+        original, = app.session_state["datasets-page-selection"]["ids"]
         app.text_input(key=field).set_value(query).run()
         assert len(app.dataframe[0].value) == 2
+        assert app.session_state["datasets-page-selection"]["ids"] == [original]
+        app.text_input(key=field).set_value("no such sample").run()
+        assert not app.exception
+        assert not any(b.key == "data-browser-selection-actions" for b in app.button)
+        assert any("1 selected outside this view" in c.value for c in app.caption)
+        app.text_input(key=field).set_value("").run()
+        assert app.session_state["datasets-page-selection"]["ids"] == [original]
+        app.button(key="datasets-clear-selection").click().run()
         assert not app.session_state["datasets-page-selection"]["ids"]
+
+
+def test_collect_across_searches_prunes_removed_members_and_clears_all(database, monkeypatch):
+    imported = _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    for name in ("CCO", "Methanol"):
+        app.text_input(key="datasets-member-query").set_value(name).run()
+        app.button(key="datasets-select-page").click().run()
+    first, second = app.session_state["datasets-page-selection"]["ids"]
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (2)"
+    assert any("1 outside this view" in c.value for c in app.caption)
+    database.remove_from_group(USER, imported["group_id"], [first])
+    app.run()
+    assert any("no longer available" in m.value for m in app.warning)
+    assert app.session_state["datasets-page-selection"]["ids"] == [second]
+    app.button(key="datasets-clear-selection").click().run()
+    app.text_input(key="datasets-member-query").set_value("").run()
+    assert not app.exception and not app.session_state["datasets-page-selection"]["ids"]
 
 
 def test_pins_are_local_to_account_and_database_and_never_grant_access(database, tmp_path, monkeypatch):
