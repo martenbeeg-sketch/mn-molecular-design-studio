@@ -10,7 +10,8 @@ import sqlite3
 import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, DatasetFile
-from mn_molecular_design_studio import dataset_inventory as inventory, datasets
+from mn_molecular_design_studio import dataset_access, dataset_inventory as inventory, datasets
+from mn_molecular_design_studio.datasets import in_scope
 
 
 def library():
@@ -20,11 +21,6 @@ def library():
         return ReadOnlyLibrary(Path(root))
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     return MolecularDatabase()
-
-
-def in_scope(group, user, project_id):
-    return (not group["project_id"] and group["owner_id"] == user["id"]) or (
-        bool(project_id) and project_id in datasets.project_references(group))
 
 
 def _datasets(database, user, project_id, *, cache=None):
@@ -79,6 +75,10 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
         condition += f" AND (mm.group_id NOT IN (SELECT value FROM json_each(:captured)) OR ({inventory.PROJECT_MEMBER}))"
         search = "mm.components || ' ' || coalesce(json_extract(mm.metadata,'$.compound_id'), '')"
     with database.connection() as connection:
+        # A picker may outlive its grant. Check the current audience in the
+        # same read transaction as the rows, even for prefiltered groups.
+        connection.execute("BEGIN")
+        args["groups"] = json.dumps(dataset_access.available_inputs(connection, user, groups, project_id))
         rows = connection.execute(f"""
             SELECT {identifier} AS choice, mm.group_id, mm.molecule_id, mm.name, mm.metadata, mm.components,
                    m.type, {inventory.member_kind_sql()} AS member_kind, {columns},

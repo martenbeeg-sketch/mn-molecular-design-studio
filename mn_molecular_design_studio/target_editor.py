@@ -329,13 +329,13 @@ def _mmcif_sequence_entries_by_chain(path: Path) -> dict[str, list[tuple[int, st
 
 def _saved_protein_inputs(database, user, *, project_id="", query="", sequences=False, limit=100):
     """Read each representation from its own authorized input membership."""
-    from mn_molecular_design_studio.datasets import is_input_dataset, project_references
+    from mn_molecular_design_studio.datasets import in_scope, is_input_dataset
     from mn_molecular_design_studio.entity_names import resolve_record, visible_records
 
     groups = {
         group["id"]: group for group in database.groups(user, scope="all", collection="all")
         if (group["collection_kind"] in {"curated", "reference", "inputs"} or is_input_dataset(group))
-        and ((not group["project_id"] and group["owner_id"] == user["id"]) or project_id in project_references(group))
+        and in_scope(group, user, project_id)
         and (group["import_method"] in {"user_uploads", "tool_inputs", "agent_inputs"} or is_input_dataset(group))
     }
     if not groups:

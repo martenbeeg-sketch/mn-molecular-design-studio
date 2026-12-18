@@ -420,11 +420,15 @@ class MolecularDatabase:
 
     def group(self, group_id: str, user: dict, *, write=False) -> dict:
         with self.connection() as connection:
-            result = self._group(connection, group_id, user, write=write)
-            from mn_molecular_design_studio.entity_names import records
-            from mn_molecular_design_studio.entity_properties import project_groups
-            project_groups([result], records(connection))
-            return result
+            return self._named_group(connection, group_id, user, write=write)
+
+    def _named_group(self, connection, group_id, user, *, write=False):
+        from mn_molecular_design_studio.entity_names import records
+        from mn_molecular_design_studio.entity_properties import project_groups
+
+        result = self._group(connection, group_id, user, write=write)
+        project_groups([result], records(connection))
+        return result
 
     def _group(self, connection, group_id, user, *, write=False):
         row = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
@@ -2023,16 +2027,15 @@ class MolecularDatabase:
     def compound_member_snapshot(self, user, members, *, project_id):
         """Freeze the selected memberships in order, preserving dataset-specific identifiers."""
         from mn_molecular_design_studio.auth import require_project_access
-        from mn_molecular_design_studio.datasets import project_references
 
         require_project_access(user, project_id)
         if not 1 <= len(members) <= 100_000:
             raise ValueError("Choose between 1 and 100,000 compounds.")
-        groups = {g["id"] for g in self.groups(user, scope="all") if
-                  (not g["project_id"] and g["owner_id"] == user["id"]) or project_id in project_references(g)}
-        if any(group not in groups for group, _ in members):
-            raise PermissionError("A compound dataset is no longer available.")
+        requested = {group for group, _ in members}
         with self.connection() as connection:
+            connection.execute("BEGIN")
+            if requested.difference(dataset_access.available_inputs(connection, user, requested, project_id)):
+                raise PermissionError("A compound dataset is no longer available.")
             rows = connection.execute("""
                 SELECT mm.molecule_id AS id, mm.name, mm.components, mm.metadata
                 FROM json_each(?) selected JOIN molecule_members mm
@@ -2049,11 +2052,15 @@ class MolecularDatabase:
     def compound_group_snapshot(self, user, group_id, *, project_id=None):
         """Use names, source identifiers and properties from this membership only."""
         from mn_molecular_design_studio.auth import require_project_access
+        from mn_molecular_design_studio.datasets import in_scope
 
-        group = self.group(group_id, user)
-        destination = group["project_id"] if project_id is None else project_id
-        require_project_access(user, destination or None)
         with self.connection() as connection:
+            connection.execute("BEGIN")
+            group = self._named_group(connection, group_id, user)
+            destination = group["project_id"] if project_id is None else project_id
+            require_project_access(user, destination or None)
+            if group["shared_reader"] and destination and not in_scope(group, user, destination):
+                raise PermissionError("This compound dataset is not shared with the selected project.")
             rows = connection.execute(
                 "SELECT molecule_id AS id,name,components,metadata FROM molecule_members "
                 "WHERE group_id=? ORDER BY added_at,molecule_id LIMIT 100001", (group_id,),

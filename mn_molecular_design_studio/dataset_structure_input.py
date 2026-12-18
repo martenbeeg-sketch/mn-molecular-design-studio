@@ -60,7 +60,7 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
     )
 
     groups = {group["id"]: group for group in datasets.catalog(database, user, source="imported")
-              if not group["project_id"] or not project_id or project_id in group["project_references"]}
+              if not project_id or datasets.in_scope(group, user, project_id)}
     captured = [identifier for identifier, group in groups.items() if group.get("source_kind") == "project_inputs"
                 and group.get("import_method") in {"tool_inputs", "agent_inputs"}]
     formats = sorted({str(value).lower().lstrip(".") for value in formats})

@@ -21,7 +21,7 @@ def freeze_protein_selection(database, user, ids, project_id, *, name="Database 
         from mn_molecular_design_studio import datasets
 
         groups = {g["id"]: g for g in datasets.catalog(database, user)
-                  if project_id in g["project_references"] or (not g["project_id"] and g["owner_id"] == user["id"])}
+                  if datasets.in_scope(g, user, project_id)}
         members = defaultdict(list)
         for identifier in ids:
             group_id = memberships.get(identifier)

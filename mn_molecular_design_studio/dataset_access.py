@@ -68,6 +68,25 @@ def describe(group, user, projects=None):
     return group
 
 
+def available_inputs(connection, user, group_ids, project_id):
+    """Recheck only the requested memberships without loading a second catalogue."""
+    from mn_molecular_design_studio.auth import accessible_project_ids
+    from mn_molecular_design_studio.datasets import in_scope
+
+    projects = None if user.get("role") == "admin" else set(accessible_project_ids(user))
+    rows = connection.execute(
+        "SELECT id,owner_id,project_id,origin FROM molecule_groups WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(group_ids)),))
+    allowed = []
+    for row in rows:
+        group = {**row, "origin": json.loads(row["origin"])}
+        if not can_read(group, user, projects):
+            continue
+        if project_id is None or in_scope(describe(group, user, projects), user, project_id):
+            allowed.append(row["id"])
+    return allowed
+
+
 def shareable(group):
     """Only independent, user-curated datasets can opt in to sharing."""
     from mn_molecular_design_studio.datasets import is_dataset

@@ -35,6 +35,19 @@ def project_references(group):
     return sorted(set(values) | ({group["project_id"]} if group.get("project_id") else set()))
 
 
+def in_scope(group, user, project_id):
+    """Limit already authorised inputs to the active project, owner or lab."""
+    if not group["project_id"] and group["owner_id"] == user["id"]:
+        return True
+    if group.get("visibility") == "lab":
+        return True
+    if not project_id:
+        return False
+    if project_id in group.get("shared_projects", ()):
+        return True
+    return not group.get("shared_reader") and project_id in project_references(group)
+
+
 def associated_projects(group):
     """Discoverable through an organisational reference or a project share."""
     return sorted(set(group["project_references"]) | set(group.get("shared_projects", [])))
