@@ -957,3 +957,25 @@ def test_database_source_evaluation_reconciles_when_owner_records_arrive_late(ro
     assert returned["_replica_node"] == OTHER_SOURCE
     assert returned["source_structure_reference_status"] == "resolved"
     assert returned["source_structure_id"] == owner_structure
+
+
+def test_docking_input_tombstones_only_drop_unreferenced_chemical_identities(roots):
+    source, target = MolecularDatabase(roots / "source"), MolecularDatabase(roots / "target")
+    group = source.create_group(OWNER, "Tool inputs", import_method="tool_inputs",
+                                origin={"type": "job", "collection_kind": "inputs"})
+    ids = []
+    for smiles in ("CCO", "CCN"):
+        records = molecule_imports.parse_smiles(smiles + " test")
+        records[0]["source_key"] = "input-" + smiles
+        result = source.import_records(OWNER, records, group_id=group,
+                                       origin=dict(type="job", task_group="ligand-docking", run_id="worker"))
+        ids.append(result["molecule_ids"][0])
+    _sync_all(Replica(), source, target)
+    saved = target.import_records(OWNER, molecule_imports.parse_smiles("CCN saved"))
+    assert saved["molecule_ids"] == ids[1:]
+    with target.connection() as c:
+        assert c.execute("SELECT count(*) FROM molecules").fetchone()[0] == 2
+    for mid in ids:
+        apply_record("molecule_entry", f"molecule_entry:{SOURCE}:{group}:{mid}", None, SOURCE, database=target)
+    with target.connection() as c:
+        assert [row[0] for row in c.execute("SELECT id FROM molecules")] == ids[1:]

@@ -206,6 +206,16 @@ def _remove_entry_relations(connection, group_id, molecule_id, author=None, *, r
     marker to remove only records copied from this source when a local record
     happens to share the same pair.
     """
+    # A training input removed by its author may also be the only reference
+    # to this identity here. Require its original automatic input provenance.
+    automatic = remove_member and author and connection.execute("""
+        SELECT 1 FROM molecule_sources s JOIN molecule_groups g ON g.id=s.group_id
+        WHERE s.group_id=? AND s.molecule_id=?
+          AND json_extract(g.origin,'$.type')='job' AND json_extract(g.origin,'$.collection_kind')='inputs'
+          AND json_extract(s.provenance,'$.task_group')='ligand-docking'
+          AND json_extract(s.provenance,'$.saved_selection') IS NOT 1
+          AND json_extract(s.provenance,'$._replica_node')=? LIMIT 1
+        """, (group_id, molecule_id, author)).fetchone()
     for table in ("molecule_sources", "molecule_structures", "molecule_observations"):
         rows = connection.execute(f"SELECT rowid,* FROM {table} WHERE group_id=? AND molecule_id=?", (group_id, molecule_id)).fetchall()
         for row in rows:
@@ -222,6 +232,11 @@ def _remove_entry_relations(connection, group_id, molecule_id, author=None, *, r
                 connection.execute(f"DELETE FROM {table} WHERE rowid=?", (row["rowid"],))
     if remove_member:
         connection.execute("DELETE FROM molecule_members WHERE group_id=? AND molecule_id=?", (group_id, molecule_id))
+
+    if automatic:
+        from .bulk_screening_maintenance import _UNREFERENCED
+        connection.execute("DELETE FROM molecules WHERE id=? AND type='small_molecule' AND " + _UNREFERENCED,
+                           (molecule_id,))
 
 
 def _review_user(user_id):
