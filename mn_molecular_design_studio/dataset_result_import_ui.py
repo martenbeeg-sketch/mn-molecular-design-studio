@@ -1,7 +1,7 @@
 """Pick accessible saved outputs from the Data browser inside Datasets import."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 
 import streamlit as st
@@ -10,7 +10,7 @@ from mn_molecular_design_studio import data_browser, data_browser_ui, database_u
 from mn_molecular_design_studio.database_actions_ui import ERRORS, _chosen_files, selection_summary
 from mn_molecular_design_studio.database_browser_labels import run_label, tool_label
 from mn_molecular_design_studio.dataset_import_ui import _footer, _go
-from mn_molecular_design_studio.navigation import discard_import
+from mn_molecular_design_studio.navigation import discard_import, open_project_results
 
 
 def _runs(database, user, projects):
@@ -27,28 +27,102 @@ def _runs(database, user, projects):
     subject = data_browser._subject(index, groups)
     outcomes = [o for o in cache.get_saved_results(database, index, subject)
                 if o["outcome_kind"] not in {"Imported molecule", "Reference molecule"}]
-    available = {r["run_key"]: r for o in outcomes for r in o["originals"] if r["run_key"]}
+    available = defaultdict(list)
+    for outcome in outcomes:
+        for original in outcome["originals"]:
+            if original["run_key"]:
+                available[original["run_key"]].append((original, outcome))
     runs = {}
     families = cache.get_subjects(index, combine_campaigns=True)
     for family in sorted(families, key=lambda f: f["updated_at"], reverse=True):
         keys = family["run_keys"] & available.keys()
-        if not keys:
-            continue
-        run = index["runs"][min(keys)]
-        project = index["project_names"].get(run["project_id"])
-        station = ", ".join(sorted(family["workstations"] - {"local"}))
-        name = " · ".join(filter(None, (run_label(family["name"]), project, station)))
-        runs[family["id"]] = (name, keys)
-        for key in keys:
-            del available[key]
-    for key, row in available.items():
-        runs[key] = (row["run_id"] or row["collection"], {key})
-    repeated = Counter(name for name, _ in runs.values())
-    for key, (name, keys) in runs.items():
-        if repeated[name] > 1:
-            run_id = index["runs"].get(min(keys), {}).get("run_id")
-            runs[key] = (f"{name} · {run_label(run_id)} · {key[:6]}", keys)
+        if keys:
+            runs[family["id"]] = _source(index, family["name"], keys, available)
+            for key in keys:
+                del available[key]
+    for key, items in available.items():
+        row = items[0][0]
+        runs[key] = _source(index, row["run_id"] or row["collection"], {key}, available)
+    repeated = Counter(run["label"] for run in runs.values())
+    for key, run in runs.items():
+        if repeated[run["label"]] > 1:
+            run["label"] += f" · {run['ids'][0]} · {key[:6]}"
     return outcomes, runs
+
+
+def _source(index, name, keys, available):
+    # Derive search text from eligible outputs only. A campaign may also
+    # contain hidden child batches and unrelated reference inputs.
+    rows = [item for key in keys for item in available[key]]
+    runs = [index["runs"][key] for key in keys]
+    projects = sorted({index["project_names"].get(run["project_id"]) for run in runs} - {None, ""})
+    stations = sorted({station for run in runs for station in run["workstations"]} - {"", "local", index.get("local_node")})
+    tools = sorted({tool_label(row["tool"]) for row, _ in rows if row["tool"]})
+    kinds = sorted({outcome["outcome_kind"] for _, outcome in rows})
+    targets = {outcome.get("target_name") for _, outcome in rows}
+    ids = sorted({r["run_id"] for r in runs})
+    label = " · ".join(filter(None, (run_label(name), ", ".join(projects), ", ".join(stations))))
+    updated = max(run["updated_at"] for run in runs)[:16].replace("T", " ")
+    search = " ".join(filter(None, [label, updated, *ids, *tools, *kinds, *targets,
+                                    *(r["name"] for r in runs), *(r["collection"] for r, _ in rows)]))
+    return dict(label=label, keys=keys, ids=ids, tools=tools, kinds=kinds, updated=updated,
+                search=search.casefold(), name=run_label(name))
+
+
+def _other_sources(project):
+    st.caption("This list uses saved outputs in Data browser. A completed job can still have no saved molecules. "
+               "Open My results to review the job and save eligible outputs. Designs need a recorded pass or an "
+               "explicit selection. Scores and analyses stay with the original results.")
+    with st.container(horizontal=True):
+        if st.button("Open My results", key="molecular-import-jobs", icon=":material/query_stats:"):
+            discard_import(st.session_state)
+            open_project_results(st.session_state, project or "")
+            st.rerun(scope="app")
+        if st.button("Browse results", key="molecular-import-results", icon=":material/folder_copy:"):
+            discard_import(st.session_state)
+            st.session_state.update({"page": "Data Browser", "data-browser-view": "Results"})
+            st.rerun(scope="app")
+
+
+def _choose_run(outcomes, runs, project):
+    if not runs:
+        st.info("No saved run outputs are available to import.")
+        _other_sources(project)
+        _footer(0)
+        return
+    query = st.text_input("Find a run or pipeline", placeholder="Name, run ID, project, tool, target or workstation",
+                          key="molecular-import-result-search", persist_state="session").casefold().split()
+    matches = {key: run for key, run in runs.items() if all(term in run["search"] for term in query)}
+    run_id = None
+    if not matches:
+        st.info("No saved runs match this search. Clear the search or try a tool or project name.")
+    else:
+        # A selectbox can retain a previous label at the same numeric position.
+        # Bind the widget to this list and keep only the chosen ID across searches.
+        options = list(matches)
+        previous = st.session_state.get("molecular-import-chosen-run")
+        token = hashlib.sha256(repr([(key, matches[key]["label"]) for key in options]).encode()).hexdigest()[:16]
+        run_id = st.selectbox("Run or pipeline", options, format_func=lambda key: matches[key]["label"],
+                              key="molecular-import-result-run-" + token,
+                              index=options.index(previous) if previous in matches else 0)
+        st.session_state["molecular-import-chosen-run"] = run_id
+        run = matches[run_id]
+        rows = _entries(outcomes, run["keys"]).values()
+        molecules = {r["result"]["molecule_id"] for r in rows}
+        files = {(None, r["result"]["molecule_id"], r["structure_id"]) for r in rows if r["structure_id"]}
+        with st.container(border=True, gap="xxsmall"):
+            st.markdown("**" + selection_summary(molecules, files) + "**")
+            st.text(" · ".join(filter(None, (", ".join(run["kinds"]), ", ".join(run["tools"]), run["updated"]))))
+            identifiers = run["ids"]
+            st.caption(("Run ID · " + identifiers[0]) if len(identifiers) == 1
+                       else f"{len(identifiers):,} runs in this pipeline")
+    with st.expander("Missing a run?"):
+        _other_sources(project)
+    if _footer(0).button("Choose outputs", key="molecular-import-inspect", type="primary", disabled=not matches):
+        if run_id != st.session_state.get("molecular-import-active-run"):
+            st.session_state.pop("molecular-import-result-ids", None)
+        st.session_state["molecular-import-active-run"] = run_id
+        _go(1)
 
 
 def _entries(outcomes, keys):
@@ -131,28 +205,12 @@ def _save(database, user, projects, project, sources, files):
 def render_result_import(database, user, projects, project, step):
     outcomes, runs = _runs(database, user, projects)
     if step == 0:
-        if not runs:
-            st.info("No saved run outputs are available to import. Check the Data browser or choose another source.")
-            if _footer(0).button("Browse results", key="molecular-import-results"):
-                discard_import(st.session_state)
-                st.session_state.update({"page": "Data Browser", "data-browser-view": "Results"})
-                st.rerun(scope="app")
-            return
-        st.caption("Choose saved run or pipeline outputs. Scores and analyses stay with the original results.")
-        if st.session_state.get("molecular-import-result-run") not in runs:
-            st.session_state.pop("molecular-import-result-run", None)
-        run = st.selectbox("Run or pipeline", list(runs), format_func=lambda key: runs[key][0],
-                           key="molecular-import-result-run", persist_state="session")
-        if _footer(0).button("Inspect data", key="molecular-import-inspect", type="primary"):
-            if run != st.session_state.get("molecular-import-active-run"):
-                st.session_state.pop("molecular-import-result-ids", None)
-            st.session_state["molecular-import-active-run"] = run
-            _go(1)
+        _choose_run(outcomes, runs, project)
         return
     run = st.session_state["molecular-import-active-run"]
     if run not in runs:
         raise ValueError("This run is no longer available. Go back and choose another source.")
-    name, keys = runs[run]
+    name, keys = runs[run]["label"], runs[run]["keys"]
     entries = _entries(outcomes, keys)
     run_ids = {run_label(e["result"]["run_id"]) for e in entries.values()}
     st.text(f"{name} · {next(iter(run_ids))}" if len(run_ids) == 1 and name not in run_ids else name)

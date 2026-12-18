@@ -21,7 +21,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
         st.error(f"Could not load saved selections. {exc}")
         return
     if not groups:
-        st.info("Save a selection from the Results table to reuse those molecules later.")
+        st.info("Choose Import from Results to reuse molecules and structures from a saved run or pipeline.")
         return
     labels = datasets.display_labels(groups, projects)
     selection_key = "saved-selection-group"

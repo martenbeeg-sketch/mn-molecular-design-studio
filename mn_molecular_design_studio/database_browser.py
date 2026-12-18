@@ -361,7 +361,7 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
                 molecule["component_roles"].setdefault(identity, set()).add("target")
                 molecule["target_record"] = True
                 molecule["target_names"].update(molecule["import_names"])
-    index = {"molecules": molecules, "runs": runs, "groups": groups,
+    index = {"molecules": molecules, "runs": runs, "groups": groups, "local_node": local_node,
             "visible_ids": visible_ids, "evidence_runs": evidence_runs, "evidence_inputs": evidence_inputs,
             "entity_names": entity_names}
     index["target_references"] = target_references

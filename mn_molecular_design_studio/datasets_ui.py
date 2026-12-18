@@ -366,6 +366,12 @@ def _dataset_history(database, user, group):
         render_import_history(database, user, group, prefix="datasets")
 
 
+def _open_import(from_results):
+    request_dataset_import(st.session_state, project_id=st.session_state.get("datasets-project", ""))
+    if from_results:
+        st.session_state["molecular-import-source"] = "From Results"
+
+
 def _results_link():
     st.session_state["page"] = "Data Browser"
     st.session_state["data-browser-view"] = "Results"
@@ -430,9 +436,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
             else:
                 st.button("Browse results", key="datasets-browse-results", icon=":material/folder_open:",
                           on_click=_results_link)
-            st.button("Import", icon=":material/upload:", type="primary", key="datasets-import", disabled=read_only,
-                      on_click=request_dataset_import, args=(st.session_state,),
-                      kwargs={"project_id": st.session_state.get("datasets-project", "")})
+            from_results = view_mode == "Data from results"
+            st.button("Import from Results" if from_results else "Import", icon=":material/upload:", type="primary",
+                      key="datasets-import", disabled=read_only, on_click=_open_import, args=(from_results,))
     if view_mode == "Data from results":
         from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
 

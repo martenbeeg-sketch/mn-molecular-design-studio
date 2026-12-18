@@ -7,12 +7,16 @@ from test_database_outcomes import _pass_design
 from test_database_workspace import _app, _library, _select_rows
 
 
+def _picker(app):
+    return next(field for field in app.selectbox if field.label == "Run or pipeline")
+
+
 def _inspect(database, monkeypatch, design):
     _pass_design(database, design)
     app = _app(database, monkeypatch, inputs=True)
     source(app, "From Results")
     assert not app.error, [item.value for item in app.error]
-    assert len(app.selectbox(key="molecular-import-result-run").options) == 1
+    assert len(_picker(app).options) == 1
     app.button(key="molecular-import-inspect").click().run()
     assert not app.exception and not app.error
     assert app.button(key="molecular-import-review").disabled
@@ -114,7 +118,7 @@ def test_same_named_runs_keep_members_and_selections_separate(database, monkeypa
     _second_member(database, design, run_id="run-2")
     app = _app(database, monkeypatch, inputs=True)
     source(app, "From Results")
-    picker = app.selectbox(key="molecular-import-result-run")
+    picker = _picker(app)
     assert len(picker.options) == len(set(picker.options)) == 2
     first = picker.value
     app.button(key="molecular-import-inspect").click().run()
@@ -122,11 +126,41 @@ def test_same_named_runs_keep_members_and_selections_separate(database, monkeypa
     rows = app.session_state["molecular-import-result-ids"]
     assert len(rows) == 1
     app.button(key="molecular-import-back").click().run()
-    picker = app.selectbox(key="molecular-import-result-run")
+    picker = _picker(app)
     assert picker.value == first
     picker.select_index(1).run()
-    assert app.selectbox(key="molecular-import-result-run").value != first
+    assert _picker(app).value != first
     app.button(key="molecular-import-inspect").click().run()
     assert app.button(key="molecular-import-review").disabled
     _select_rows(app, "molecular-import-result-table-", [0])
     assert app.session_state["molecular-import-result-ids"][0][3] != rows[0][3]
+
+
+def test_find_run_by_id_and_tool_and_clear_no_matches(database, monkeypatch, design):
+    _pass_design(database, design)
+    other = _second_member(database, design, run_id="second-output", origin={"tool": "Other tool"})
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    search = "molecular-import-result-search"
+    app.text_input(key=search).set_value("Other second-output").run()
+    assert not app.exception
+    assert len(_picker(app).options) == 1
+    assert any("1 molecule · 0 structures" in item.value for item in app.markdown)
+    app.button(key="molecular-import-inspect").click().run()
+    _select_rows(app, "molecular-import-result-table-", [0])
+    assert app.session_state["molecular-import-result-ids"][0][3] == other["molecule_ids"][0]
+    app.button(key="molecular-import-back").click().run()
+    assert app.text_input(key=search).value == "Other second-output"
+    app.text_input(key=search).set_value("missing").run()
+    assert app.button(key="molecular-import-inspect").disabled
+    app.text_input(key=search).set_value("").run()
+    assert len(_picker(app).options) == 2
+
+
+def test_empty_picker_opens_job_history_without_a_draft(database, monkeypatch):
+    _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    app.button(key="molecular-import-jobs").click().run()
+    assert not app.exception and app.session_state["page"] == "My runs"
+    assert "molecular-import-open" not in app.session_state

@@ -304,8 +304,10 @@ def render_wizard(database, user, projects, project):
     if kind == "prepared" and not step:
         st.session_state["molecular-import-source-data"] = {"method": "Prepared structure"}
         step = st.session_state["molecular-import-step"] = 1
+    steps = (("Choose run", "Choose outputs", "Review selection", "Save dataset")
+             if st.session_state.get("molecular-import-source") == "From Results" else STEPS)
     st.markdown("  ›  ".join(f"**{i+1} {title}**" if i == step else f":gray[{i+1} {title}]"
-                              for i, title in enumerate(STEPS)))
+                              for i, title in enumerate(steps)))
     try:
         source = st.session_state.get("molecular-import-source")
         if step == 0:

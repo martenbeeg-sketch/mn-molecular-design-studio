@@ -33,7 +33,7 @@ def test_results_source_offers_a_direct_route_and_import(database, monkeypatch):
     app.button(key="datasets-import").click().run()
     assert not app.exception
     assert app.segmented_control(key="datasets-view").value == "Imported data"
-    assert app.segmented_control(key="molecular-import-source").value == "Upload files"
+    assert app.segmented_control(key="molecular-import-source").value == "From Results"
 
 
 def _table(app):
