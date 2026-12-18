@@ -13,13 +13,17 @@ def _live_sources(database, user, projects, keys):
     """Resolve labels only through the current user's eligible results."""
     from mn_molecular_design_studio.dataset_result_import_ui import _runs
 
+    from mn_molecular_design_studio.database_browser_labels import tool_label
+
     outcomes, _ = _runs(database, user, projects)
     matched = {}
     for outcome in outcomes:
         for result in outcome["originals"]:
             key = datasets.result_source_key(result["run_key"], result["group_id"])
             if key in keys:
-                matched[key] = result
+                source = matched.setdefault(key, {**result, "tools": set()})
+                if result.get("tool"):
+                    source["tools"].add(tool_label(result["tool"]))
     return matched
 
 
@@ -57,6 +61,8 @@ def _source_results(database, user, projects, group):
         else:
             selected = next(iter(matches))
             st.text(labels[selected])
+        if tools := matches[selected]["tools"]:
+            st.text("Tools · " + ", ".join(sorted(tools)))
         st.caption("Open the original collection in Data browser to inspect scores and analyses.")
         st.button("Open source collection", key="saved-selection-open-source", icon=":material/folder_open:",
                   on_click=_open_source, args=(matches[selected]["group_id"],))

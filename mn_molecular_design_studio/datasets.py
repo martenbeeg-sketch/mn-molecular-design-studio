@@ -49,8 +49,9 @@ def in_scope(group, user, project_id):
 
 
 def associated_projects(group):
-    """Discoverable through an organisational reference or a project share."""
-    return sorted(set(group["project_references"]) | set(group.get("shared_projects", [])))
+    """Discovery only. Source projects must never expand input permissions."""
+    return sorted(set(group["project_references"]) | set(group.get("shared_projects", []))
+                  | set(group.get("source_projects", [])))
 
 
 def install_schema(connection):
@@ -112,15 +113,56 @@ def result_source_key(run_key, group_id):
     return hashlib.sha256(json.dumps([run_key, group_id]).encode()).hexdigest()
 
 
+def result_projects(database, user, group_ids):
+    """Use only the original collections represented in the selection, even within a campaign."""
+    ids = set(group_ids)
+    if not ids:
+        return set()
+    with database.connection() as connection:
+        rows = connection.execute("SELECT * FROM molecule_groups WHERE id IN (SELECT value FROM json_each(?))",
+                                  (json.dumps(list(ids)),)).fetchall()
+        if len(rows) != len(ids) or not all(database._can_read(row, user) for row in rows):
+            raise PermissionError("Some source collections are missing or inaccessible. Review the selected outputs.")
+    return {row["project_id"] for row in rows if row["project_id"]}
+
+
+def _project_key(pid):
+    # Like result links, resolve against current access. Never copy a private project label.
+    return hashlib.sha256(("source-project:" + pid).encode()).hexdigest()
+
+
+def result_provenance(entries):
+    """Use the same selection evidence in the Results browser and the import wizard."""
+    from collections import defaultdict
+    from mn_molecular_design_studio.dataset_inventory import OUTCOME_ORIGINS
+
+    sources, origins = set(), defaultdict(set)
+    for entry in entries:
+        row = entry["result"]
+        if row.get("run_key") and row.get("group_id"):
+            sources.add((row["run_key"], row["group_id"]))
+        kind = (entry.get("outcome") or {}).get("outcome_kind")
+        if kind:
+            origins[row["molecule_id"]].add(OUTCOME_ORIGINS.get(kind, "Saved result"))
+    return {"result_sources": sorted(sources), "member_origins": dict(origins)}
+
+
 def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None,
                    source_structures=(), result_sources=(), member_origins=None):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
     origin = input_origin(user, project_ids, source_kind="results" if from_results else "imported")
-    if from_results and result_sources:
-        origin["dataset_registration"]["result_sources"] = sorted({
-            result_source_key(run, group) for run, group in result_sources})
+    if from_results:
+        sources = set(result_sources)
+        groups = (set((source_groups or {}).values()) | {gid for _, gid in sources}
+                  | {gid for gid, _, _ in source_structures})
+        projects = result_projects(writable, user, groups)
+        if projects:
+            origin["dataset_registration"]["source_project_keys"] = sorted(_project_key(p) for p in projects)
+        if sources:
+            origin["dataset_registration"]["result_sources"] = sorted({
+                result_source_key(run, group) for run, group in sources})
     group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups,
                                                   source_structures=source_structures, member_origins=member_origins)
     return writable.group(group_id, user)
@@ -191,6 +233,7 @@ def catalog(database, user, *, project_id="", query="", kind="", source="", summ
     # Always refresh permissions and labels, even on a member-count cache hit.
     summaries = _member_summaries(database, persisted, project_inputs, summary_cache)
     result = []
+    visible_projects = None
     for group in persisted + project_inputs:
         summary = summaries.get(group["id"], {})
         if not summary and inventory.filtered_project_inputs(group):
@@ -205,12 +248,19 @@ def catalog(database, user, *, project_id="", query="", kind="", source="", summ
         )
         source_kind = inventory.source_kind(group, summary)
         references = project_references(group)
-        if ((project_id and project_id not in references and project_id not in group["shared_projects"]) or (kind and category != kind)
+        source_projects = []
+        if keys := registration(group).get("source_project_keys"):
+            if visible_projects is None:
+                from mn_molecular_design_studio.auth import accessible_project_ids
+                visible_projects = {_project_key(pid): pid for pid in accessible_project_ids(user)}
+            source_projects = sorted(visible_projects[key] for key in keys if isinstance(key, str) and key in visible_projects)
+        if ((project_id and project_id not in references + group["shared_projects"] + source_projects)
+                or (kind and category != kind)
                 or (source == "imported" and source_kind == "results")
                 or (source and source != "imported" and source_kind != source)):
             continue
         result.append({**group, "category": category, "source_kind": source_kind,
-                       "project_references": references, "member_kinds": member_kinds,
+                       "project_references": references, "source_projects": source_projects, "member_kinds": member_kinds,
                        "molecule_count": sum(member_kinds.values()),
                        "reference_revision": source_revision(group)})
     if query.strip():

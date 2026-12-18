@@ -147,7 +147,7 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
         accessible = visibility_filter(groups, user, prefix, on_change=_clear_selected_rows)
         project = _filter_select("Project reference", options, format_func=project_labels.get,
             key=prefix + "project", persist_state="session", label_visibility="collapsed", width=220,
-            help="Find datasets linked to or shared with a project. Links alone do not grant access.")
+            help="Find datasets from, linked to or shared with a project. Links alone do not grant access.")
         if active or project or st.session_state.get(prefix + "mine") or st.session_state.get(prefix + "visibility") != "all":
             st.button("Clear filters", type="tertiary", key=prefix + "clear-filters", on_click=_clear_filters, args=(prefix,))
     if active:
@@ -638,6 +638,9 @@ def _dataset_details(database, user, projects, group, project_names, *, read_onl
 
 
 def _organisation(database, user, projects, group, project_names, read_only):
+    sources = [project_names[pid] for pid in group.get("source_projects", []) if pid in project_names]
+    if sources:
+        st.text("Source project" + ("s" if len(sources) > 1 else "") + " · " + ", ".join(sources))
     labels = _reference_labels(group, project_names)
     label = labels[0] + (f" +{len(labels)-1}" if len(labels) > 1 else "") if labels else "Link projects"
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):

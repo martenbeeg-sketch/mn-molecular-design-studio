@@ -159,7 +159,7 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
             render_group_dialog(user, projects, request["ids"], request.get("project_id", ""),
                 database=MolecularDatabase(database.root), dataset_mode=dataset_mode,
                 from_results=request.get("from_results"), source_groups=request.get("source_groups"),
-                source_structures=request.get("source_structures", ()))
+                source_structures=request.get("source_structures", ()), provenance=request.get("provenance"))
         else:
             render_column_dialog(user, request["group_id"], database=MolecularDatabase(database.root))
     return layout
@@ -302,8 +302,11 @@ def _selection_dialog(database, user, projects, entries, project_id):
     if st.button("Save result selection" if from_results else "Save as reusable dataset",
                  disabled=read_only, key="data-browser-collect-selection",
                  icon=":material/create_new_folder:", type="primary" if members else "secondary"):
+        from mn_molecular_design_studio.datasets import result_provenance
+
         st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
                                                      "from_results": from_results, "source_groups": sources,
+                                                     "provenance": result_provenance(entries) if from_results else {},
                                                      "source_structures": files}
         _dismiss_selection()
         if from_results:

@@ -375,8 +375,9 @@ def _save(database, user, projects, project, sources, files, run_name, selected)
                             placeholder=suggestion, max_chars=250).strip()
     action.button("Use suggested name", key=_PICK + "suggest", on_click=_use_name, args=(suggestion,),
                   disabled=name == suggestion, width="stretch")
-    reference = database_ui._projects(projects, "molecular-import-result-project", default=project,
-                                     label="Project reference (optional)", persist_state="session")
+    provenance = datasets.result_provenance(selected)
+    reference = database_ui.result_project_reference(database, user, projects, sources, provenance,
+                                                     "molecular-import-result-project", default=project)
     st.caption("This personal dataset will open in Datasets → From results. Choose Sharing there to give others access. "
                "Project links leave access unchanged. The original results stay in Data browser.")
     if name and any(g["name"].casefold() == name.casefold()
@@ -386,15 +387,8 @@ def _save(database, user, projects, project, sources, files, run_name, selected)
                    "Use a different name to tell them apart.")
     if _footer(3).button("Create dataset", type="primary", key="molecular-import-commit", disabled=not name):
         try:
-            from mn_molecular_design_studio.dataset_inventory import OUTCOME_ORIGINS
-
-            origins = {(entry["result"]["run_key"], entry["result"]["group_id"]) for entry in selected}
-            member_origins = defaultdict(set)
-            for entry in selected:
-                kind = entry["outcome"]["outcome_kind"]
-                member_origins[entry["result"]["molecule_id"]].add(OUTCOME_ORIGINS.get(kind, "Saved result"))
             group = datasets.create_dataset(database, user, name, molecule_ids=list(sources), source_groups=sources,
-                result_sources=origins, member_origins=member_origins,
+                **provenance,
                 source_structures=files, project_ids=[reference] if reference else [], from_results=True)
         except ERRORS as exc:
             st.error(str(exc))

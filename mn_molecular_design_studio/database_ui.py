@@ -1284,24 +1284,46 @@ def _render_evaluation_measurements(result, *, compact=False):
         st.caption("Execution status: " + (result["status"] or "not recorded") + ". This is not a filter acceptance decision.")
 
 
+def result_project_reference(database, user, projects, sources, provenance, key, *, default=""):
+    from mn_molecular_design_studio.datasets import result_projects
+
+    groups = set((sources or {}).values()) | {gid for _, gid in provenance.get("result_sources", [])}
+    automatic = result_projects(database, user, groups)
+    labels = sorted(p["name"] for p in projects if p["id"] in automatic)
+    if labels:
+        st.text("Source project" + ("s" if len(labels) > 1 else "") + " · " + ", ".join(labels))
+        st.caption("Automatically linked for search. The new dataset stays personal.")
+    return _projects([p for p in projects if p["id"] not in automatic], key, default=default,
+                     label="Additional project reference (optional)" if labels else "Project reference (optional)",
+                     persist_state="session")
+
+
 @st.dialog("Create molecule group", width="small", on_dismiss=_dismiss_library_dialog)
 def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False,
-                        from_results=None, source_groups=None, source_structures=()):
+                        from_results=None, source_groups=None, source_structures=(), provenance=None):
     database = database if database is not None else MolecularDatabase()
     if ids:
         from mn_molecular_design_studio.database_actions_ui import selection_summary
         st.caption(selection_summary(ids, source_structures))
     name = st.text_input("Selection name" if from_results else "Dataset name" if dataset_mode else "Group name",
                          key="molecular-group-name")
-    project = _projects(projects, "molecular-group-project", default=default_project,
-        label="Project reference (optional)" if dataset_mode or from_results else "Project")
+    if from_results:
+        try:
+            project = result_project_reference(database, user, projects, source_groups, provenance or {},
+                                               "molecular-group-project", default=default_project)
+        except (ValueError, PermissionError, OSError, sqlite3.Error) as exc:
+            st.error(str(exc))
+            return
+    else:
+        project = _projects(projects, "molecular-group-project", default=default_project,
+                            label="Project reference (optional)" if dataset_mode else "Project")
     if st.button("Save selection" if from_results else "Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
         try:
             if dataset_mode or from_results:
                 from mn_molecular_design_studio.datasets import create_dataset
                 group_id = create_dataset(database, user, name, molecule_ids=ids,
                     project_ids=[project] if project else [], from_results=from_results, source_groups=source_groups,
-                    source_structures=source_structures)["id"]
+                    source_structures=source_structures, **(provenance or {}))["id"]
             else:
                 group_id = database.create_group_with_members(user, name, ids, project_id=project, source_groups=source_groups)
         except (ValueError, PermissionError, OSError, sqlite3.Error) as exc:
