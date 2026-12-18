@@ -14,7 +14,7 @@ from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 from mn_molecular_design_studio import dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
 from mn_molecular_design_studio.database_actions_ui import (
-    ERRORS, member_selection, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions,
+    ERRORS, _dismiss_actions, _remove_members, member_selection, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions,
 )
 from mn_molecular_design_studio.folder_tree import render_tree
 from mn_molecular_design_studio.navigation import discard_import, open_dataset_results, request_dataset_import
@@ -145,31 +145,121 @@ def _member_page(view, user, signature, *, dataset_size=None, **filters):
     return page, listing["items"]
 
 
+def _can_organise(group, user, read_only):
+    return (not read_only and datasets.is_dataset(group) and not group["read_only"]
+            and (user.get("role") == "admin" or group["owner_id"] == user["id"]))
+
+
+def _reference_action(group, *, key, label, disabled=False, style="secondary"):
+    if st.button(label, key=key, icon=":material/folder_open:", disabled=disabled, type=style,
+                 help="Edit which projects reference this dataset. Access stays the same."):
+        st.session_state["datasets-project-editor"] = {"group": group, "revision": group["reference_revision"]}
+
+
+def _reference_labels(group, project_names):
+    return [project_names.get(pid, "Unavailable project") for pid in group["project_references"]]
+
+
+@st.dialog("Organise datasets", width="large", on_dismiss=_dismiss_actions)
+def organise_dialog(database, user, projects):
+    from mn_molecular_design_studio.entity_properties_ui import edit_dataset_properties
+    from mn_molecular_design_studio.navigation import open_datasets
+
+    groups = [g for g in datasets.catalog(database, user, source="imported",
+              summary_cache=st.session_state.setdefault("datasets-summary-cache", {})) if datasets.is_dataset(g)]
+    if not groups:
+        st.info("There are no reusable datasets to organise. Import data or choose New dataset.")
+        return
+    lookup = {group["id"]: group for group in groups}
+    labels = datasets.display_labels(groups, projects)
+    key = "data-browser-manage-group"
+    if st.session_state.get(key) not in lookup:
+        st.session_state[key] = None
+    selected = st.selectbox("Dataset", list(lookup), format_func=labels.get, key=key,
+                            index=None, placeholder="Find a dataset by name")
+    if not selected:
+        return
+    group = lookup[selected]
+    can_edit = _can_organise(group, user, read_only_workspace())
+    count = group["molecule_count"]
+    links = _reference_labels(group, _project_names(projects))
+    with st.container(border=True, gap="xxsmall"):
+        st.text(f"{count:,} member{'s' if count != 1 else ''} · {group['category']} · Updated {group['updated_at'][:10]}")
+        st.text("Projects · " + (", ".join(links) or "No project reference"))
+        properties = group.get("entity_properties", {})
+        if tags := properties.get("tags"):
+            st.text("Tags · " + tags)
+        if description := properties.get("description"):
+            st.text(description)
+    with st.container(horizontal=True):
+        if st.button("Open dataset", key="data-browser-manage-open", type="primary"):
+            _dismiss_actions()
+            open_datasets(st.session_state, group_id=selected)
+            st.rerun(scope="app")
+        if st.button("Edit name and tags", key="datasets-manage-name", disabled=not can_edit):
+            _dismiss_actions()
+            edit_dataset_properties(database, user, group)
+        if st.button("Edit project references", key="datasets-manage-links", disabled=not can_edit):
+            _dismiss_actions()
+            open_datasets(st.session_state, group_id=selected)
+            st.session_state["datasets-project-editor"] = {"group": group, "revision": group["reference_revision"]}
+            st.rerun(scope="app")
+        if st.button("Add metadata column", key="data-browser-manage-column", disabled=not can_edit):
+            st.session_state["data-browser-management"] = {"kind": "column", "group_id": selected}
+            st.rerun(scope="app")
+    if not can_edit:
+        st.caption("Read-only here. Only the owner or an administrator can edit this dataset on its source workstation.")
+    elif count:
+        removal = st.expander("Remove members", key="datasets-remove-" + selected, on_change="rerun")
+        if removal.open:
+            with removal:
+                _remove_members(database, user, group, can_edit, dataset=True)
+
+
 @st.dialog("Dataset project references", width="large", on_dismiss=_dismiss_references)
 def _reference_dialog(database, user, projects, request):
     group = request["group"]
-    known = {project["id"]: project["name"] for project in projects if not project.get("deleted_at")}
+    known = _project_names(projects)
     existing = datasets.project_references(group)
-    unavailable = set(existing) - set(known)
-    st.caption("One dataset can be referenced by several projects. Molecules are not copied. "
-        "References do not grant access or transfer ownership; existing private/project-sharing rules remain in force.")
+    fixed = group["project_id"]
+    unavailable = set(existing) - set(known) - {fixed}
+    st.text(group["name"])
+    st.caption("Link this dataset to one or more projects. The same molecules stay in place, "
+               "with the same owner and access permissions.")
+    if fixed:
+        st.info("Original project · " + known.get(fixed, "Unavailable project") +
+                ". This project controls access and stays linked.")
     if unavailable:
-        st.warning("Some existing project references are unavailable to this account. An authorized administrator must review those links.")
+        st.warning("Some existing project references are unavailable to this account.")
     discard_unavailable = st.checkbox("Remove the unavailable project references", key="datasets-remove-unavailable-references",
-        help="Explicitly detach missing or inaccessible project references without removing the dataset or its members.") if unavailable else False
-    selected = st.multiselect("Used by projects", list(known), default=[value for value in existing if value in known],
-        format_func=known.get, key="datasets-project-links-" + request["revision"])
-    if group["project_id"]:
-        st.info("This older dataset still has its original project-based access. "
-            "Additional references do not change that access. Cleanup of its source project is blocked while another project references it.")
-    if st.button("Save project references", type="primary", disabled=(bool(unavailable) and not discard_unavailable) or read_only_workspace(), key="datasets-save-project-links"):
+        help="Detach missing or inaccessible references without removing the dataset or its members.") if unavailable else False
+    editable = [pid for pid in known if pid != fixed]
+    selected = st.multiselect("Additional projects" if fixed else "Used by projects", editable,
+        default=[pid for pid in existing if pid in editable], format_func=known.get,
+        key="datasets-project-links-" + request["revision"], placeholder="Choose projects")
+    if not editable:
+        st.caption("No other projects are available. You can create projects in Projects.")
+    removed = (set(existing) & set(editable)) - set(selected)
+    if removed:
+        st.caption("Unlink on save · " + ", ".join(sorted(known[pid] for pid in removed)))
+    changed = set(selected) != (set(existing) & set(editable)) or discard_unavailable
+    actions = st.container(horizontal=True)
+    if actions.button("Cancel", key="datasets-cancel-project-links"):
+        _dismiss_references()
+        st.rerun(scope="app")
+    if actions.button("Save project references", type="primary", key="datasets-save-project-links",
+                      disabled=not changed or (bool(unavailable) and not discard_unavailable)
+                      or not _can_organise(group, user, read_only_workspace())):
         try:
             datasets.save_project_references(database, user, group["id"], selected, expected_revision=request["revision"])
         except ERRORS as exc:
             st.error(str(exc))
         else:
             _dismiss_references()
-            st.session_state["properties-saved-notice"] = "Saved project references. Ownership, access and scientific data are unchanged."
+            st.session_state["properties-saved-notice"] = f"Updated project references for “{group['name']}”. Access is unchanged."
+            project = st.session_state.get("datasets-project")
+            if project and ((project == _UNLINKED and selected) or (project != _UNLINKED and project not in [fixed, *selected])):
+                st.session_state["datasets-open-group"] = group["id"]
             st.session_state.pop("projects-inventory", None)
             st.rerun(scope="app")
 
@@ -381,7 +471,7 @@ def _dataset_details(database, user, projects, group, project_names, *, read_onl
         st.write(group["name"])
         st.caption("Private to its owner" if not group["project_id"] else
                    "Shared through " + project_names.get(group["project_id"], "its original project"))
-        labels = [project_names.get(pid, "Unavailable project") for pid in group["project_references"]]
+        labels = _reference_labels(group, project_names)
         st.caption("Project references · " + (", ".join(labels) or "None"))
         if scoped:
             st.button("Browse the full dataset", on_click=_show_whole_dataset, key="datasets-whole-group",
@@ -389,15 +479,26 @@ def _dataset_details(database, user, projects, group, project_names, *, read_onl
         scope = {"id": "dataset:" + selected, "label": group["name"], "entity": {"kind": "dataset", "group_id": selected}}
         render_folder_properties(database, user, {}, scope, projects, read_only=read_only or not managed,
                                  key_prefix="datasets-folder")
-        if managed and st.button("Edit project references", key="datasets-project-references",
-                disabled=read_only or group["read_only"] or (user.get("role") != "admin" and group["owner_id"] != user["id"])):
-            snapshot = database.group(selected, user)
-            st.session_state["datasets-project-editor"] = {"group": snapshot, "revision": datasets.source_revision(snapshot)}
+        if managed:
+            _reference_action(group, key="datasets-project-references", label="Edit project references",
+                              disabled=not _can_organise(group, user, read_only))
         if st.button("View dataset results", key="datasets-connected-results"):
             open_dataset_results(st.session_state, selected)
             st.rerun()
+
+
+def _organisation(database, user, projects, group, project_names, read_only):
+    labels = _reference_labels(group, project_names)
+    label = labels[0] + (f" +{len(labels)-1}" if len(labels) > 1 else "") if labels else "Link projects"
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        if _can_organise(group, user, read_only):
+            _reference_action(group, key="datasets-quick-links", label=label, style="tertiary")
+        else:
+            st.caption(" · ".join([*labels, "Read-only"]))
+        if tags := group.get("entity_properties", {}).get("tags"):
+            st.text(tags)
     request = st.session_state.get("datasets-project-editor")
-    if request and request["group"]["id"] == selected:
+    if request and request["group"]["id"] == group["id"]:
         _reference_dialog(database, user, projects, request)
 
 
@@ -627,6 +728,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         with st.container(horizontal=True, vertical_alignment="center"):
             st.subheader(group["name"], anchor=False)
             _dataset_details(database, user, projects, group, project_names, read_only=read_only, scoped=scoped_entries)
+        _organisation(database, user, projects, group, project_names, read_only)
         if surface_count := sum(sum(counts.values()) for counts in surface_members.values()):
             st.caption(f"{surface_count} attached surface predictions")
         member_query = matches[selected]

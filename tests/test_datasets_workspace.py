@@ -236,3 +236,72 @@ def test_folder_sort_and_identical_project_names():
     assert _sort_datasets([second, first], "Most members") == [first, second]
     names = _project_names([{"id": "p1", "name": "A"}, {"id": "p2", "name": "A"}])
     assert names["p1"] != names["p2"]
+
+
+def test_organise_current_dataset_and_find_it_by_tag_or_previous_name(database, monkeypatch):
+    first = _library(database, name="First")
+    second = _library(database, name="Second")
+    app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": second["group_id"]})
+    app.button(key="data-browser-manage-collections").click().run()
+    assert app.selectbox(key="data-browser-manage-group").value == second["group_id"]
+    assert not any(b.key == "data-browser-manage-remove" for b in app.button)
+    assert not any(b.key == "data-browser-manage-history" for b in app.checkbox)
+    app.button(key="datasets-manage-name").click().run()
+    assert not app.exception
+    next(field for field in app.text_input if field.label == "Name").set_value("Renamed")
+    next(field for field in app.text_input if field.label == "Tags").set_value("reviewed")
+    next(button for button in app.button if button.label == "Save changes").click().run()
+    assert not app.exception and not app.error
+    assert database.group(first["group_id"], USER)["name"] == "First"
+    assert database.group(second["group_id"], USER)["name"] == "Renamed"
+    for query in ["reviewed", "Second"]:
+        app.text_input(key="datasets-member-query").set_value(query).run()
+        assert app.session_state["datasets-selected"] == second["group_id"]
+        assert len(_table(app)) == 2
+
+
+def test_manager_and_inline_project_controls_target_same_dataset(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, workspace
+
+    saved = _library(database)
+    project = workspace.create_project("Shared study", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    app.button(key="data-browser-manage-collections").click().run()
+    app.button(key="datasets-manage-links").click().run()
+    assert not app.exception
+    assert app.button(key="datasets-save-project-links").disabled
+    next(m for m in app.multiselect if m.label == "Used by projects").set_value([project["id"]]).run()
+    app.button(key="datasets-save-project-links").click().run()
+    assert not app.exception and not app.error
+    assert app.button(key="datasets-quick-links").label == "Shared study"
+    app.button(key="datasets-quick-links").click().run()
+    next(m for m in app.multiselect if m.label == "Used by projects").set_value([]).run()
+    assert any("Unlink on save" in c.value for c in app.caption)
+    app.button(key="datasets-cancel-project-links").click().run()
+    assert datasets.project_references(database.group(saved["group_id"], USER)) == [project["id"]]
+
+
+def test_organise_read_only_disables_changes_and_hides_removal(database, monkeypatch):
+    _library(database)
+    monkeypatch.setenv("MDS_READ_ONLY_PREVIEW", "1")
+    app = _app(database, monkeypatch, inputs=True)
+    app.button(key="data-browser-manage-collections").click().run()
+    assert not app.exception
+    assert app.button(key="datasets-manage-name").disabled
+    assert app.button(key="datasets-manage-links").disabled
+    assert app.button(key="data-browser-manage-column").disabled
+    assert not any(item.label == "Remove members" for item in app.expander)
+
+
+def test_width_controls_default_to_visible_panes_and_reset_after_reopening(database, monkeypatch):
+    _library(database)
+    app = _app(database, monkeypatch, inputs=True)
+    slider = next(s for s in app.slider if s.label == "Browse datasets")
+    assert list(slider.proto.default) == [23]
+    slider.set_value(30).run()
+    app.text_input(key="datasets-member-query").set_value("ethanol").run()
+    assert app.session_state["datasets-column-widths"]["datasets-folders-width"] == 30
+    app.button(key="datasets-reset-widths").click().run()
+    assert next(s for s in app.slider if s.label == "Browse datasets").value == 23
+    assert not app.exception

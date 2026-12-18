@@ -31,13 +31,9 @@ def _open_collection(group_id, *, historical=False):
 
 
 @st.dialog("Manage collections", width="large", on_dismiss=_dismiss_actions)
-def _collections_dialog(database, user, projects, *, dataset_mode=False):
+def _collections_dialog(database, user, projects):
     historical = st.checkbox("Include historical indexed collections", key="data-browser-manage-history")
     groups = database.groups(user, collection="all" if historical else "library")
-    if dataset_mode:
-        from mn_molecular_design_studio.datasets import catalog, is_dataset
-
-        groups = [group for group in catalog(database, user, source="imported") if is_dataset(group)]
     groups.sort(key=lambda group: (group["name"].casefold(), group["id"]))
     if not groups:
         st.info("No accessible collections. Import molecules or create a collection from Library actions.")
@@ -52,20 +48,24 @@ def _collections_dialog(database, user, projects, *, dataset_mode=False):
     group = lookup[group_id]
     st.caption(f"{group['molecule_count']:,} molecules · membership and measurements remain attached to this source collection.")
     if st.button("Open collection", type="primary", key="data-browser-manage-open"):
-        if dataset_mode:
-            from mn_molecular_design_studio.navigation import open_datasets
-            _dismiss_actions()
-            open_datasets(st.session_state, group_id=group_id)
-            st.rerun(scope="app")
         _open_collection(group_id, historical=historical)
     can_edit = user.get("role") == "admin" or group["owner_id"] == user["id"]
     if st.button("Add metadata column", disabled=not can_edit or read_only_workspace() or bool(group["origin"].get("_replica_node")),
             key="data-browser-manage-column", help="Metadata columns are edited on the collection’s source workstation."):
         st.session_state["data-browser-management"] = {"kind": "column", "group_id": group_id}
         st.rerun(scope="app")
-    page = int(st.number_input("Collection page", min_value=1, max_value=max(1, (group["molecule_count"] + 99) // 100),
+    _remove_members(database, user, group, can_edit)
+
+
+def _remove_members(database, user, group, can_edit, *, dataset=False):
+    group_id = group["id"]
+    page = int(st.number_input("Dataset page" if dataset else "Collection page", min_value=1, max_value=max(1, (group["molecule_count"] + 99) // 100),
         value=1, key="data-browser-manage-page-" + group_id))
-    records = database.list_molecules(user, group_id=group_id, collection="all", limit=100, offset=(page - 1) * 100)["items"]
+    if dataset:
+        from mn_molecular_design_studio.datasets import DatasetView
+        records = DatasetView(database, group_id).list_molecules(user, limit=100, offset=(page - 1) * 100)["items"]
+    else:
+        records = database.list_molecules(user, group_id=group_id, collection="all", limit=100, offset=(page - 1) * 100)["items"]
     rows_key = "data-browser-manage-selection-" + group_id + "-" + str(page)
     selected_ids = st.session_state.get(rows_key, [])
     retained = [position for position, record in enumerate(records) if record["id"] in selected_ids]
@@ -75,10 +75,16 @@ def _collections_dialog(database, user, projects, *, dataset_mode=False):
         selection_default={"selection": {"rows": retained}}, key=f"data-browser-manage-rows-{group_id}-{page}-{snapshot}")
     selected = [records[position]["id"] for position in event.selection.rows if 0 <= position < len(records)]
     st.session_state[rows_key] = selected
-    st.caption("Removal affects only this collection and its attached structures, scores and provenance. "
-        "Other collections and original run folders are not removed. Use Projects for whole-run or project cleanup.")
+    if dataset:
+        st.warning(f"Remove {len(selected):,} selected members and their attached data from “{group['name']}”. "
+                   "Other datasets and original files stay unchanged.")
+    else:
+        st.caption("Removal affects only this collection and its attached structures, scores and provenance. "
+            "Other collections and original run folders are not removed. Use Projects for whole-run or project cleanup.")
     selection_key = hashlib.sha256(repr((group_id, sorted(selected))).encode()).hexdigest()[:20]
-    confirmed = st.checkbox("Remove the selected entries and their data from this collection", key="data-browser-manage-confirm-" + selection_key)
+    confirmed = st.checkbox("I understand this removal is permanent" if dataset else
+                            "Remove the selected entries and their data from this collection",
+                            key="data-browser-manage-confirm-" + selection_key, disabled=not selected)
     if st.button("Remove selected entries", disabled=not selected or not confirmed or not can_edit or read_only_workspace(),
             key="data-browser-manage-remove"):
         try:
@@ -96,6 +102,12 @@ def render_library_notice():
         st.success(message)
 
 
+def _manage_datasets():
+    st.session_state["data-browser-management"] = {"kind": "collections"}
+    st.session_state["data-browser-manage-group"] = st.session_state.get("datasets-selected", "")
+    st.session_state["datasets-manage"] = False
+
+
 def render_library_actions(database, user, projects, *, dataset_mode=False, browser_only=False, reference_project=""):
     from mn_molecular_design_studio.database_ui import render_column_dialog, render_group_dialog, render_import_dialog
 
@@ -105,17 +117,21 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         open_datasets(st.session_state)
         st.rerun()
     layout = None
-    with st.popover("Manage" if dataset_mode else "Library actions", icon=":material/settings:"):
+    with st.popover("Manage" if dataset_mode else "Library actions", icon=":material/settings:",
+                    key="datasets-manage" if dataset_mode else None, on_change="rerun" if dataset_mode else "ignore"):
         if read_only:
             st.caption("Read-only preview: importing and collection changes are disabled.")
         if not browser_only and not dataset_mode and st.button("Import molecules", key="data-browser-import", disabled=read_only):
             st.session_state.update({"molecular-import-open": True, "molecular-import-step": 0})
         if not browser_only and not dataset_mode and st.button("New collection", key="data-browser-new-collection", disabled=read_only):
             st.session_state["data-browser-management"] = {"kind": "group", "ids": []}
-        if dataset_mode and st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new"):
+        if dataset_mode and st.button("New dataset", icon=":material/add:", disabled=read_only, key="datasets-new",
+                                      on_click=st.session_state.update, args=({"datasets-manage": False},)):
             st.session_state["data-browser-management"] = {"kind": "group", "ids": [], "project_id": reference_project}
-        if st.button("Manage datasets" if dataset_mode else "Manage collections",
-                     key="data-browser-manage-collections", disabled=not database.path.is_file()):
+        if dataset_mode:
+            st.button("Organise datasets", icon=":material/folder_open:", key="data-browser-manage-collections",
+                      disabled=not database.path.is_file(), on_click=_manage_datasets)
+        elif st.button("Manage collections", key="data-browser-manage-collections", disabled=not database.path.is_file()):
             st.session_state["data-browser-management"] = {"kind": "collections"}
         if dataset_mode:
             layout = st.expander("Column widths", icon=":material/view_column:")
@@ -133,7 +149,11 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         return layout
     request = st.session_state.get("data-browser-management") or {}
     if request.get("kind") == "collections":
-        _collections_dialog(database, user, projects, dataset_mode=dataset_mode)
+        if dataset_mode:
+            from mn_molecular_design_studio.datasets_ui import organise_dialog
+            organise_dialog(database, user, projects)
+        else:
+            _collections_dialog(database, user, projects)
     elif not read_only and request.get("kind") in {"group", "column"}:
         if request["kind"] == "group":
             render_group_dialog(user, projects, request["ids"], request.get("project_id", ""),

@@ -10,6 +10,14 @@
 #tree.datasets .folder[aria-expanded]{font-weight:600;margin-top:3px}
 #tree.datasets .count{background:var(--selected,#e5eee7);border-radius:5px;padding:2px 5px}
 #tree.datasets .folder[aria-selected=true] .count{background:var(--hover,#edf2ee)}
+#tree.datasets{container-type:inline-size}
+@container (max-width:145px){
+ .datasets ul ul{padding-left:0}
+ .datasets .folder{display:block;font-size:12px}
+ .datasets .label{display:inline}
+ .datasets .count{display:inline-block;margin-left:4px}
+ .datasets .chevron{display:none}
+}
 @media(pointer:coarse){.folder{min-height:44px}}
 </style></head><body><div id="tree" role="tree" aria-label="Saved data folders"></div><script>
 let args={},expanded=new Set(),collapsed=new Set(),selected='',sequence=0;
