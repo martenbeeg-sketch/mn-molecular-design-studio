@@ -11,7 +11,7 @@ import streamlit as st
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
-from mn_molecular_design_studio import dataset_inventory as inventory, datasets
+from mn_molecular_design_studio import dataset_inventory as inventory, dataset_pins, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
 from mn_molecular_design_studio.database_actions_ui import (
     ERRORS, _dismiss_actions, _remove_members, member_selection, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions,
@@ -305,6 +305,8 @@ def dataset_tree(groups, *, by_project=False, projects=()):
     for group in groups:
         categories = ([(project_id, names.get(project_id, "Unavailable project")) for project_id in group["project_references"]]
             or [("independent", "Independent libraries")]) if by_project else [(group["category"], group["category"])]
+        if group.get("pinned") and not by_project:
+            categories = [("pinned", "Pinned")]
         for category_id, category in categories:
             root_id = "dataset-category:" + hashlib.sha256(category_id.encode()).hexdigest()[:16]
             identifier = root_id + ":" + group["id"]
@@ -315,7 +317,8 @@ def dataset_tree(groups, *, by_project=False, projects=()):
             root["children"].append({"id": identifier, "label": label, "count": group["molecule_count"],
                                      "countLabel": "member" if group["molecule_count"] == 1 else "members"})
             choices[identifier] = group["id"]
-    return sorted(buckets.values(), key=lambda node: node["label"].casefold()), choices
+    return sorted(buckets.values(), key=lambda node: (
+        not by_project and node["label"] != "Pinned", node["label"].casefold())), choices
 
 
 def coordinate_tree(groups, entries, surface):
@@ -593,6 +596,17 @@ def _organisation(database, user, projects, group, project_names, read_only):
     labels = _reference_labels(group, project_names)
     label = labels[0] + (f" +{len(labels)-1}" if len(labels) > 1 else "") if labels else "Link projects"
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        pinned = group.get("pinned", False)
+        if not read_only and st.button("Unpin" if pinned else "Pin", type="tertiary",
+                key="datasets-pin-" + group["id"], icon=":material/push_pin:",
+                help="Keep this dataset at the top for your account on this workstation. "
+                     "In Library, choose Input type to see pinned datasets."):
+            try:
+                dataset_pins.set_pinned(database, user, group["id"], not pinned)
+            except ERRORS:
+                st.warning("Could not update your pins. Check dataset access and local storage.")
+            else:
+                st.rerun(scope="app")
         if _can_organise(group, user, read_only):
             _reference_action(group, key="datasets-quick-links", label=label, style="tertiary")
             if group.get("source_kind") == "results" and st.button("Edit name and tags", key="saved-selection-edit",
@@ -769,7 +783,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
               for group in groups]
     query, molecule_type, member_kinds, project, folder_order, coordinates, sort = _library_filters(
         project_names, compact=compact)
-    groups = _sort_datasets(groups, sort)
+    groups = dataset_pins.with_pins(database, user, _sort_datasets(groups, sort))
     only_surface = molecule_type == "With surface predictions"
     project_groups = _project_groups(groups, project)
     matching_type = [group for group in project_groups

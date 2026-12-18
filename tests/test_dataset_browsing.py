@@ -2,7 +2,7 @@
 from mn_molecular_design_studio import datasets, dataset_inventory
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
 from test_database_browser import USER, OTHER, database
-from test_database_workspace import _app, _library, _select_rows
+from test_database_workspace import _app, _library, _saved_selector, _select_rows
 
 
 def test_summary_cache_refreshes_on_edit_and_checks_access_every_time(database, monkeypatch):
@@ -159,17 +159,17 @@ def test_saved_search_across_collections_and_coordinate_filter(database, monkeyp
     app = _app(database, monkeypatch, inputs=True)
     app.segmented_control(key="datasets-view").set_value("Data from results").run()
     app.text_input(key="saved-selection-query").set_value("CCO").run()
-    assert app.selectbox(key="saved-selection-group").value == first["id"]
+    assert _saved_selector(app).value == first["id"]
     assert app.dataframe[0].value["Name"].tolist() == ["Ethanol"]
     app.button(key="datasets-show-all-members").click().run()
     assert len(app.dataframe[0].value) == 2
     app.selectbox(key="saved-selection-coordinates").select("With coordinates").run()
-    assert app.selectbox(key="saved-selection-group").value == second["id"]
+    assert _saved_selector(app).value == second["id"]
     assert app.dataframe[0].value["Name"].tolist() == ["first"]
     app.text_input(key="saved-selection-query").set_value("CCO").run()
     assert not app.dataframe
     app.button(key="saved-selection-reset").click().run()
-    assert len(app.selectbox(key="saved-selection-group").options) == 2
+    assert len(_saved_selector(app).options) == 2
     assert not app.exception
 
 
@@ -186,7 +186,7 @@ def test_saved_project_link_editor_and_project_search(database, monkeypatch):
     app.button(key="datasets-save-project-links").click().run()
     app.text_input(key="saved-selection-query").set_value("Crystal").run()
     assert not app.exception and not app.error
-    assert app.selectbox(key="saved-selection-group").value == saved["id"]
+    assert _saved_selector(app).value == saved["id"]
     assert app.button(key="datasets-quick-links").label == project["name"]
     assert len(app.dataframe[0].value) == 2
 
@@ -204,3 +204,75 @@ def test_dataset_name_search_clears_checks_even_when_rows_are_identical(database
         app.text_input(key=field).set_value(query).run()
         assert len(app.dataframe[0].value) == 2
         assert not app.session_state["datasets-page-selection"]["ids"]
+
+
+def test_pins_are_local_to_account_and_database_and_never_grant_access(database, tmp_path, monkeypatch):
+    import pytest
+    from mn_molecular_design_studio import dataset_pins
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    gid = _library(database)["group_id"]
+    original = database.group(gid, USER)
+    dataset_pins.set_pinned(database, USER, gid, True)
+    groups = datasets.catalog(database, USER)
+    assert dataset_pins.with_pins(database, USER, groups)[0]["pinned"]
+    assert not dataset_pins.with_pins(database, OTHER, groups)[0]["pinned"]
+    assert not dataset_pins.with_pins(ReadOnlyLibrary(tmp_path / "another"), USER, groups)[0]["pinned"]
+    assert dataset_pins.with_pins(database, USER, []) == []
+    with pytest.raises(PermissionError):
+        dataset_pins.set_pinned(database, OTHER, gid, True)
+    assert database.group(gid, USER) == original
+    dataset_pins.set_pinned(database, USER, gid, False)
+    assert not dataset_pins.with_pins(database, USER, groups)[0]["pinned"]
+
+
+def test_pinned_input_survives_reopen_without_changing_project_or_checks(database, tmp_path, monkeypatch):
+    from mn_molecular_design_studio import dataset_pins, datasets_ui
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    _library(database, name="A collection")
+    gid = _library(database, name="Z collection")["group_id"]
+    app = _app(database, monkeypatch, inputs=True)
+    app.text_input(key="datasets-member-query").set_value("Z collection").run()
+    app.button(key="datasets-select-page").click().run()
+    app.button(key="datasets-pin-" + gid).click().run()
+    assert not app.exception and app.button(key="data-browser-selection-actions").label == "Use selection (2)"
+    groups = dataset_pins.with_pins(database, USER, datasets.catalog(database, USER))
+    nodes, choices = datasets_ui.dataset_tree(groups)
+    assert len(choices) == 2 and nodes[0]["label"] == "Pinned"
+    assert choices[nodes[0]["children"][0]["id"]] == gid
+    projects, choices = datasets_ui.dataset_tree(groups, by_project=True)
+    assert len(choices) == 2 and [node["label"] for node in projects] == ["Independent libraries"]
+    reopened = _app(database, monkeypatch, inputs=True)
+    assert reopened.session_state["datasets-selected"] == gid
+    assert reopened.button(key="datasets-pin-" + gid).label == "Unpin"
+    reopened.button(key="datasets-pin-" + gid).click().run()
+    assert reopened.session_state["datasets-selected"] == gid
+    assert reopened.button(key="datasets-pin-" + gid).label == "Pin"
+    monkeypatch.setenv("MDS_READ_ONLY_PREVIEW", "1")
+    reopened.run()
+    assert not reopened.exception and not any(b.key and b.key.startswith("datasets-pin-") for b in reopened.button)
+
+
+def test_pinned_results_stay_selected_and_respect_filters(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    imported = _library(database)
+    a, z = [datasets.create_dataset(database, USER, name, molecule_ids=imported["molecule_ids"])
+            for name in ("Apple", "Zebra")]
+    app = _app(database, monkeypatch, inputs=True)
+    app.segmented_control(key="datasets-view").set_value("Data from results").run()
+    _saved_selector(app).set_value(z["id"]).run()
+    old_widget = _saved_selector(app).key
+    app.button(key="datasets-pin-" + z["id"]).click().run()
+    assert _saved_selector(app).key != old_widget
+    assert not app.exception and _saved_selector(app).value == z["id"]
+    assert _saved_selector(app).options == ["★ Zebra", "Apple"]
+    app.text_input(key="saved-selection-query").set_value("Apple").run()
+    assert _saved_selector(app).value == a["id"]
+    assert _saved_selector(app).options == ["Apple"]
+    app.text_input(key="saved-selection-query").set_value("").run()
+    assert _saved_selector(app).value == a["id"]
+    _saved_selector(app).set_value(z["id"]).run()
+    app.button(key="datasets-pin-" + z["id"]).click().run()
+    assert _saved_selector(app).value == z["id"]
+    assert _saved_selector(app).options == ["Apple", "Zebra"]

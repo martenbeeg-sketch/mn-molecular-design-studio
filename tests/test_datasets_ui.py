@@ -6,7 +6,7 @@ from mn_molecular_design_studio.dataset_structure_input import options
 from mn_molecular_design_studio.datasets_ui import dataset_tree
 from dataset_wizard import destination, identify, paste
 from test_database_browser import USER, database
-from test_database_workspace import _app, _library, _select_rows
+from test_database_workspace import _app, _library, _saved_selector, _select_rows
 
 
 def test_visible_import_requires_no_project_and_preserves_chemical_identity(database, monkeypatch):
@@ -675,14 +675,14 @@ def test_imported_view_and_saved_result_selections_open_separately(database, mon
     assert app.segmented_control(key="datasets-view").value == "Imported data"
     app.segmented_control(key="datasets-view").set_value("Data from results").run()
     assert not app.exception
-    assert app.selectbox(key="saved-selection-group").value == result["id"]
+    assert _saved_selector(app).value == result["id"]
     assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]
     app.segmented_control(key="datasets-view").set_value("Imported data").run()
     assert app.session_state["datasets-selected"] == imported["group_id"]
     app = _app(database, monkeypatch)
     app.segmented_control(key="data-browser-view").set_value("Saved selections").run()
     assert not app.exception
-    assert app.selectbox(key="saved-selection-group").value == result["id"]
+    assert _saved_selector(app).value == result["id"]
     assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]
 
 
@@ -718,12 +718,12 @@ def test_saved_selections_keep_same_names_distinct_and_clear_old_search(database
                      for identifier in imported["molecule_ids"]]
     app = _app(database, monkeypatch, inputs=True)
     app.segmented_control(key="datasets-view").set_value("Data from results").run()
-    selector = app.selectbox(key="saved-selection-group")
+    selector = _saved_selector(app)
     assert len(set(selector.options)) == 2
     other = first if selector.value != first["id"] else second
     app.text_input(key="saved-selection-query").set_value("no matching entry").run()
     assert any("No molecules match your search." in caption.value for caption in app.caption)
-    app.selectbox(key="saved-selection-group").select(other["id"]).run()
+    _saved_selector(app).select(other["id"]).run()
     assert app.text_input(key="saved-selection-query").value == ""
     assert len(app.dataframe[0].value) == 1 and not app.exception
 

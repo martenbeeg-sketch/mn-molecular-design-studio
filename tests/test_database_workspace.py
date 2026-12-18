@@ -31,6 +31,10 @@ def _library(database, *, user=USER, name="Research compounds", **kwargs):
     ], name=name, **kwargs)
 
 
+def _saved_selector(app):
+    return next(field for field in app.selectbox if field.label == "Saved selection")
+
+
 def _select_rows(app, marker, rows, *, cells=()):
     table = next(frame for frame in app.dataframe if marker in frame.proto.id)
     states = app._tree.get_widget_states()

@@ -4,7 +4,7 @@ import hashlib
 
 import streamlit as st
 
-from mn_molecular_design_studio import datasets
+from mn_molecular_design_studio import dataset_pins, datasets
 from mn_molecular_design_studio.database_actions_ui import render_selection_actions
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
@@ -86,6 +86,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if not groups:
         st.info("Choose Import from Results to reuse molecules and structures from a saved run or pipeline.")
         return
+    groups = dataset_pins.with_pins(database, user, groups)
     selection_key = "saved-selection-group"
     if choice := st.session_state.pop("saved-selection-open", None):
         if not any(group["id"] == choice for group in groups):
@@ -106,7 +107,9 @@ def render_saved_selections(database, user, projects, *, compact=True):
     except ERRORS as exc:
         st.error(f"Could not search saved datasets. {exc}")
         return
-    labels = datasets.display_labels(groups, projects)
+    visible = sorted(visible, key=lambda group: not group["pinned"])
+    labels = datasets.display_labels(
+        [{**group, "name": "★ " + group["name"]} if group["pinned"] else group for group in groups], projects)
     # Keep an explicit way out of an empty search, without showing unrelated members.
     lookup = {group["id"]: group for group in visible if group["id"] in matches or not matches}
     if not matches:
@@ -117,8 +120,19 @@ def render_saved_selections(database, user, projects, *, compact=True):
             return
     if st.session_state.get(selection_key) not in lookup:
         st.session_state[selection_key] = next(iter(lookup))
-    group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=selection_key,
-                            on_change=None if matches else _show_full_saved)
+    # The browser can retain the label at the previous numeric index after
+    # a pin, rename or search. Keep the ID and remount on changed choices.
+    token = hashlib.sha256(repr([(gid, labels[gid]) for gid in lookup]).encode()).hexdigest()[:16]
+    widget = "saved-selection-choice-" + token
+
+    def choose_group():
+        st.session_state[selection_key] = st.session_state[widget]
+        if not matches:
+            _show_full_saved()
+
+    st.session_state[widget] = st.session_state[selection_key]
+    group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=widget,
+                            on_change=choose_group)
     if not matches:
         return
     group = lookup[group_id]

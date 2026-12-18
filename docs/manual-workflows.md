@@ -7,27 +7,53 @@ references. Those references leave ownership and access unchanged.
 
 ## Browse datasets
 
-Open **Datasets → Library**. The first member appears in the preview.
-Search across folders by dataset name, molecule name, PDB ID, compound ID,
-sequence or SMILES. A matching dataset name shows its full contents within
-the current filters. A member match shows only matching rows. Use **Filters**
-to narrow the results by molecule type or project. **Reset filters** keeps
-your search text.
+Open **Datasets → Library** for imported inputs or **From results** for
+saved outputs. Search by dataset name, tag, project, molecule name, PDB ID,
+compound ID, sequence or SMILES. When a dataset or project matches, you see
+all its members within the current filters. A molecule match narrows the
+table to matching rows. Choose **Show full dataset** to see the rest.
+
+Use **Filters** to narrow the list by molecule type, project or availability
+of coordinates. **No project reference** finds independent datasets.
+**Clear filters** keeps the search text. Sort by name, most recently updated
+or most members.
 
 **Compact** shows the main columns and keeps folder grouping under **Filters**.
 **Full** adds sequences and SMILES to the table and puts grouping next to
 the search field. The view is shared with Studio for your current tool preset.
-Folders start grouped by input type. A search in PDB ID mode temporarily
-includes other input types so that members without coordinates can be found.
+On narrow screens the library folders sit above the table and preview.
+Choose **Input type**, **Project references** or **PDB ID** to group folders.
+A search or the **Without coordinates** filter temporarily leaves PDB grouping
+so you can find members that have no structure file.
 
-Select one or more rows and choose **Use selection** to save, open in a
-compatible tool or export. Check the displayed version and the list of
-structures to retain before downloading a ZIP. **Select page** selects
-only the current page. Save the selection before changing folders or pages.
+### Choose members across pages
 
-Use **Details** beside the dataset name for project references and linked
-results. **Manage** contains **New dataset**, **Manage datasets** and
-**Column widths**. Use **From results** to reopen a saved selection.
+Use **Preview member** to inspect a molecule without checking it. Check rows
+to collect members. When a molecule has several saved structures, choose the
+version you want in its preview. Your checks and chosen versions stay with
+you as you change pages. **Select page** adds the visible page. **Clear**
+removes checks on every page.
+
+Choose **Use selection** to review the checked members, save them, open a
+compatible tool or export. Check which structures to retain before downloading
+a ZIP. Save your selection before switching datasets, searching again or
+changing filters. These actions start a fresh selection.
+
+### Organise datasets
+
+- **Pin** keeps a dataset at the top for your account on this workstation.
+  Library shows a **Pinned** folder under **Input type**. In **From results**,
+  starred selections appear first. **Unpin** restores the usual ordering.
+- Choose **Link projects** or the existing project name to edit references.
+  A single dataset can appear under several projects without copying its
+  members or changing access.
+- In Library, open **Manage → Organise datasets** to edit the current dataset
+  or find another. Choose **Edit name and tags**, **Edit project references**
+  or **Add metadata column**. Expand **Remove members** only when needed.
+  **Manage** also contains **New dataset** and **Column widths**.
+- Open **Details** beside a library name for linked results. In **From results**,
+  use **Edit name and tags** beside the project control and expand **Source
+  results** to return to an available source collection.
 
 ## Import data
 

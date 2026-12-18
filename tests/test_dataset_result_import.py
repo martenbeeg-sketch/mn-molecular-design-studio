@@ -4,7 +4,7 @@ from dataset_wizard import destination, source
 from test_database_browser import USER, database
 from test_database_design_evaluations import design
 from test_database_outcomes import _pass_design
-from test_database_workspace import _app, _library, _select_rows
+from test_database_workspace import _app, _library, _saved_selector, _select_rows
 
 
 def _picker(app):
@@ -291,7 +291,7 @@ def test_suggested_name_duplicate_warning_and_source_link(database, monkeypatch,
     app.button(key="molecular-import-commit").click().run()
     assert not app.error and not app.exception
     saved, = [g for g in datasets.catalog(database, USER, source="results") if g["id"] != duplicate["id"]]
-    assert app.selectbox(key="saved-selection-group").value == saved["id"]
+    assert _saved_selector(app).value == saved["id"]
     key, = datasets.registration(saved)["result_sources"]
     assert len(key) == 64 and "run-1" not in key
     _open_origin(app, saved)
