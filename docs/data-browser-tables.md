@@ -85,14 +85,21 @@ available as columns and in the CSV.
 1,000 entries and is the initial choice for folders within that limit. The grid
 scrolls rather than creating a separate structure viewer for each row. Switch to
 50, 100, 250 or 500 rows to restore paging. Larger folders retain paging to limit
-transfer and memory. Changing the row window resets checkbox selection; changing
-the workspace alone retains it. Search and refinements still define the same view.
+transfer and memory.
 
-**Whole view · N designs → Analyze · BinderScope** reviews every matching admitted
-design, not just loaded rows. Checking rows at the far left of the table switches
-the scope to **N checked designs**; clearing them restores the whole view. The scope
-control also lets you explicitly choose all pages while keeping a checked subset.
-Table checkboxes choose a batch, not pass/fail or completed-analysis status. Opening
+**Open** in the Preview column inspects a result independently from the checkboxes.
+**Select page** adds the visible rows to the selection. Search, refinements,
+paging and workspace changes keep checks within the current folder and listing.
+Open the selected count to review checked rows, including hidden ones. **Clear
+selection** removes all checks. **Back** restores the previous folder or listing,
+filters, page, checked rows and inspected version. The browser verifies retained
+identities against the accessible catalogue and drops removed or replaced rows.
+
+**Analyze · BinderScope** starts with checked protein designs with an exact model.
+For a result with several models, choose a saved structure or check the exact row
+in **All saved structures**. Use **Choose designs → All matching designs** to
+explicitly include eligible designs across all matching pages. Clearing the
+selection leaves analysis disabled until a scope is chosen. Opening
 a saved report uses the row's **View BinderScope** action and needs no checkbox.
 The dialog checks
 exact complexes and settings and lists exclusions before submission. Only eligible
@@ -160,10 +167,19 @@ collapsed, even if their scores agree. Design-internal refolding and filter
 decisions are not presented as post-analysis.
 
 MD analysis additionally requires an exact recorded production-segment link,
-replica and study in the same accessible owner/project/source-node scope;
-sharing a compound or a static structure is insufficient.
-Its status says **Recorded MD segment**, rather than asserting a static-structure
-measurement. Different analysis windows remain separate evaluations.
+replica and study in the same accessible owner, project and workstation.
+Starting complex and pose identifiers must agree. The table labels the
+relationship **Recorded MD segment**. Different analysis windows remain
+separate evaluations. Search by compound ID, PDB ID, study or starting pose.
+
+Within a study, **SQL summary** shows the selected replica and production
+segment, including endpoint calculations that explicitly span that segment.
+The browser labels analysis-only studies when the production record is missing.
+A duration mentioned by an analysis never creates a production segment.
+
+**View molecule results** from a result-backed dataset follows the saved
+structure ID when available. If there is no unique visible match, choose a row
+to inspect. The viewer keeps the requested version separate from other models.
 
 The absence label is **Not recorded**, not “not analysed” or “passed.” Every linked
 evaluation, its version, parameters, source reference, relationship and original
@@ -224,3 +240,84 @@ Arrays/objects occupy JSON-valued cells. Strings that could execute spreadsheet
 formulas receive a leading apostrophe; negative numeric measurements remain
 numbers. The complete CSV is prepared only on request. Normal navigation batches
 SQL reads for the visible page rather than hydrating the whole database.
+
+## Small Molecule Scope and final redocking
+
+Choose **Small Molecule Scope** on Home to compare final redocking results.
+Use **Library results** for the curated collection. Search by compound ID,
+name or a SMILES fragment. Each comparison keeps the recorded engine,
+target, score units, assessment status and original pose reference. The
+pose viewer checks access and verifies the original bytes on demand.
+
+**Earlier interaction analysis** shows saved scores, contacts and
+residue-specific observations on the original poses. The earlier ranked
+and paired analysis tables are indexed separately. Only observations
+matching the selected compound ID and exact SMILES from the same owner
+and project appear here. A verified upstream reference also requires a
+matching run and original pose ID. A match alone cannot establish why a
+compound was selected or what a new pose does.
+
+To register an existing comparison, open a final redocking run in **Results**
+on its owning workstation. Under **Add to Data Browser**, select any other
+receptors and the earlier analyses you want to connect. Choose **Register
+selected results**, then **Open in Small Molecule Scope**. Only the owner
+or an administrator can register a run. Sibling redocking runs must use the
+same saved compound set. Earlier analyses are checked against the entire
+original export, but only matching compounds are stored and synchronised.
+Registering an earlier analysis directly includes the entire analysis.
+Linking it later preserves existing registrations.
+
+For new pipelines, the **Results** node offers **Add final docking and
+interaction results to Data Browser**. Enable it on every Results node in
+a combined export to register on completion. Unregistered older pipelines
+without this setting stay in Results. Workspace refresh retries enabled
+or previously registered runs, preserving linked subsets. Active-learning
+worker batches stay in Results. Registration leaves the curated Library
+and the original job files unchanged.
+
+With molecular database sharing enabled, the parent workstation publishes
+the registered rows, measurements, contacts and pose references to paired
+peers. Each peer checks the transferred data before showing the run and
+checks the local job, owner, project and user permissions when reading it.
+Open a pose to fetch the original from its owning workstation. This requires
+a connection to that workstation and access to the originating job. The
+viewer verifies the file against the saved SHA-256 digest. The indexes
+under `database/screening` can be rebuilt from Results using the same
+selection of runs.
+
+If a run needs attention, expand the notice on Home to see its ID. On a
+writable workstation, an administrator can select **Retry indexing** for
+the displayed runs.
+
+On each workstation, an administrator can check existing screening runs
+using the Studio runtime environment. The first command reports pending
+indexes and exits with status 1 if any need attention. The second builds
+only missing or stale enabled indexes and repairs existing registrations.
+The third explicitly registers a historical comparison. Supply all selected
+run IDs in the same command to limit the earlier analyses to the final set.
+All three leave the source runs unchanged.
+
+```sh
+python -m mn_molecular_design_studio.screening_index
+python -m mn_molecular_design_studio.screening_index --apply
+python -m mn_molecular_design_studio.screening_index --run "$FINAL_ID" --run "$EARLIER_ID" --apply
+```
+
+If a run stays pending, check its ownership, final Results node counts,
+saved compound set, normalized candidates and assessment or shortlist CSV.
+An unmatched candidate, conflicting pose reference or conflicting displayed
+measurement prevents publication of the incomplete index. Rows without a
+measurement remain visible when the source explicitly includes them.
+
+### Previously indexed active-learning jobs
+
+Removing old automatic inputs is a separate administrator operation.
+Back up the molecular and replication databases on each owner first.
+Use `bulk_screening_maintenance.remove_automatic_bulk_records` with explicit
+local worker references, owner, project, `training_parent` and the
+per-workstation `expected_count`. Review the default dry run. Apply the
+same arguments with `dry_run=False` only after confirming the selection.
+A changed original score row, reused identity, additional linked record
+or mismatched campaign stops removal. Check the deletion records on
+peers after normal synchronisation. Shared receptors and the original
+worker files remain in place.

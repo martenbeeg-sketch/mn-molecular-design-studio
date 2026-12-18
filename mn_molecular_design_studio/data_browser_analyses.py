@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 
+from mn_molecular_design_studio.browser_selection import binder_candidate
 from mn_molecular_design_studio.database_browser import _key, subject_results
 from mn_molecular_design_studio.database_browser_labels import tool_label
 from mn_molecular_design_studio.database_design_evaluations import (
@@ -65,7 +66,10 @@ def _relation(index, entry, selected, analysis):
     if entry["outcome"]["outcome_kind"] == "Dynamics":
         anchor_context = selected.get("md") or {}
         context = analysis.get("md") or {}
-        production = anchor_context.get("source_production_run_id") or selected.get("run_id")
+        for field in ("selected_complex_run_id", "source_pose_id"):
+            if (anchor_context.get(field) or "") != (context.get(field) or ""):
+                return "Other / unverified starting pose"
+        production = anchor_context.get("source_production_run_id")
         if not production or context.get("source_production_run_id") != production:
             return "Other MD segment"
         replica = anchor_context.get("replica_index")
@@ -140,7 +144,7 @@ def linked_analysis_columns(database, index, entries, *, cache=None):
             relation = _relation(index, entry, selected, analysis)
             tools[tool_label(analysis["tool"])][(analysis["evaluation_id"], analysis.get("observation_id"))] = {**analysis, "structure_relation": relation}
         row = {"Post-analysis": "Not recorded"}
-        if entry["outcome"]["outcome_kind"] == "Design":
+        if binder_candidate(index, entry):
             row[PREFIX + "Status"] = "Not assessed"
         summaries = []
         for tool, unique in sorted(tools.items()):

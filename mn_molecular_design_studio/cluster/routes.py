@@ -366,6 +366,16 @@ def install(app, current_user, admin_user):
         from .replication import Replica
         return Replica()
 
+    from mn_molecular_design_studio import screening_sync
+
+    @router.get("/node/peer/screening")
+    def peer_screening(actor=Depends(node)):
+        return call(screening_sync.inventory, actor["id"])
+
+    @router.get("/node/peer/screening/{run}/{signature}/{number}")
+    def peer_screening_page(run: str, signature: str, number: int, actor=Depends(node)):
+        return call(screening_sync.read_page, actor["id"], run, signature, number)
+
     @router.post("/node/peer/hello")
     def peer_hello(payload: dict = Body(...), actor=Depends(node), replica=Depends(peer_replica), store=Depends(coordinator)):
         from .replication import OPENMM_PROTOCOL_FEATURE
@@ -398,7 +408,7 @@ def install(app, current_user, admin_user):
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
-                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE],
+                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE],
         }
 
     @router.get("/node/peer/records")

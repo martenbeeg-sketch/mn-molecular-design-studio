@@ -10,11 +10,26 @@ import streamlit as st
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.md_browser import (
     MDArtifactReader, endpoint_segments, experiment_overview, ligand_atom_block, matching_study,
-    refresh_requests, report_choices, report_label, snapshot_references, study_observations,
+    refresh_requests, report_choices, report_label, segment_observations, snapshot_references, study_observations,
 )
 from mn_molecular_design_studio.md_results_ui import (
     _endpoint_rows, _finite, _render_analysis_report, _render_endpoint_details, _render_structural_dynamics,
 )
+
+
+def _study_choice(label, options, *, key, index=0, format_func=str):
+    """Streamlit discards widgets when another row or a filter hides this study."""
+    recent = st.session_state.setdefault("md-browser-controls", {})
+    previous = recent.pop(key, None)
+    if previous in options:
+        index = options.index(previous)
+    if key in st.session_state and st.session_state[key] not in options:
+        st.session_state.pop(key)
+    chosen = st.selectbox(label, options, key=key, index=index, format_func=format_func)
+    recent[key] = chosen
+    if len(recent) > 80:
+        recent.pop(next(iter(recent)))
+    return chosen
 
 
 def _reader(database, user, index, outcome, observation):
@@ -38,6 +53,7 @@ def _reader(database, user, index, outcome, observation):
 
 def _summary_table(observations):
     return [{"Analysis": row["namespace"], "Replica": str(row["context"].get("replica_index") or "—"),
+        "Source segment": row["context"].get("source_production_run_id") or "Not recorded",
         "Measurement": key.replace("_", " "), "Value": value}
         for row in observations for key, value in row["metrics"].items()]
 
@@ -91,7 +107,7 @@ def _render_study_overview(database, user, index, outcome, observations, prefix)
         st.info("No saved multi-replica analysis is attached to this study. Individual production reports remain available under Dynamics and Contacts.")
         return
     lookup = {row["id"]: row for row in choices}
-    chosen = st.selectbox("Stored overview report", list(lookup),
+    chosen = _study_choice("Stored overview report", list(lookup),
         format_func=lambda value: str(lookup[value]["context"].get("source_created_at") or lookup[value]["created_at"])[:16].replace("T", " ") + " · saved multi-replica analysis",
         key=prefix + "-overview-report")
     observation = lookup[chosen]
@@ -149,12 +165,24 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         st.info("No MD observations remain accessible. Refresh the SQL view.")
         return None
     prefix = "md-browser-" + outcome["id"]
+    source = outcome["primary"].get("md") or {}
+    pose = source.get("source_pose_id")
+    if pose:
+        st.caption("Recorded starting pose · " + " · ".join(str(item) for item in
+            (source.get("source_tool"), pose) if item))
+    else:
+        st.caption("Starting pose ID not recorded.")
+    has_production = any(row["namespace"] == "md.production" or
+                         row["context"].get("workflow_role") == "molecular_dynamics" for row in observations)
+    if not has_production:
+        st.info("Saved analyses only. No corresponding production record is available in this study. "
+                "Open SQL summary to inspect the recorded measurements.")
     replicas = sorted({str(row["context"]["replica_index"]) for row in observations
         if row["context"].get("replica_index") is not None}, key=lambda value: (len(value), value))
     chosen_replica = selection.get("md_replica")
     replica_column, segment_column = st.columns([.24, .76])
     with replica_column:
-        replica = st.selectbox("Replica", replicas, index=replicas.index(chosen_replica) if chosen_replica in replicas else 0,
+        replica = _study_choice("Replica", replicas, index=replicas.index(chosen_replica) if chosen_replica in replicas else 0,
             key=prefix + "-replica-" + str(chosen_replica)) if replicas else None
     if not replicas:
         st.caption("Replica identity was not recorded for this run.")
@@ -163,7 +191,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
     if productions:
         lookup = {row["id"]: row for row in productions}
         with segment_column:
-            chosen = st.selectbox("Production segment", list(lookup), format_func=lambda value: report_label(lookup[value]),
+            chosen = _study_choice("Production segment", list(lookup), format_func=lambda value: report_label(lookup[value]),
                 key=prefix + "-production-" + str(replica))
         production = lookup[chosen]
         context = production["context"]
@@ -191,16 +219,20 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     st.rerun()
     analysis_column, refresh_column = st.columns([.72, .28], vertical_alignment="bottom")
     with analysis_column:
-        categories = ["Dynamics", "Contacts", "Thermodynamics", "Endpoint energy", "SQL summary", "Provenance"]
+        categories = ["SQL summary", "Provenance"]
+        if any(row["namespace"].startswith("md.mmgbsa") for row in observations):
+            categories.insert(0, "Endpoint energy")
+        if production:
+            categories[:0] = ["Dynamics", "Contacts", "Thermodynamics"]
         if report_choices(observations, category="analysis"):
             categories.insert(0, "Overview · all replicas")
         categories.insert(0, "Experiment")
-        category = st.selectbox("Analysis", categories,
+        category = _study_choice("Analysis", categories,
             key=prefix + "-view")
     with refresh_column:
         refresh = st.button("Refresh", key=prefix + "-refresh", help="Check pending artifact transfers and retry failed transfers.")
-    current = [row for row in observations if replica is None or str(row["context"].get("replica_index")) == replica]
     production_id = production["context"].get("source_production_run_id") if production else None
+    current = segment_observations(observations, replica, production_id)
     if refresh:
         from mn_molecular_design_studio.cluster.ui import _request
         from mn_molecular_design_studio.cluster.transport import ClusterUnavailable
@@ -225,6 +257,8 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         elif category == "Overview · all replicas":
             _render_study_overview(database, user, index, outcome, observations, prefix)
         elif category == "SQL summary":
+            if production_id:
+                st.caption("Measurements linked to the selected segment, including endpoint calculations spanning it.")
             st.dataframe(_summary_table(current), hide_index=True, use_container_width=True)
         elif category == "Provenance":
             for row in current:
@@ -236,7 +270,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                 st.info("No endpoint-energy report is attached to this production segment / replica.")
             else:
                 lookup = {row["id"]: row for row in choices}
-                chosen = st.selectbox("Endpoint calculation", list(lookup), format_func=lambda value: report_label(lookup[value]), key=prefix + "-endpoint-" + str(replica))
+                chosen = _study_choice("Endpoint calculation", list(lookup), format_func=lambda value: report_label(lookup[value]), key=prefix + "-endpoint-" + str(replica) + "-" + str(production_id))
                 endpoint = lookup[chosen]
                 report = _reader(database, user, index, outcome, endpoint).report()
                 if report is not None:
@@ -311,7 +345,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
             if analyses:
                 with st.expander("Attached trajectory-analysis reports"):
                     lookup = {row["id"]: row for row in analyses}
-                    chosen = st.selectbox("Trajectory analysis", list(lookup), format_func=lambda value: report_label(lookup[value]), key=prefix + "-analysis-" + str(replica))
+                    chosen = _study_choice("Trajectory analysis", list(lookup), format_func=lambda value: report_label(lookup[value]), key=prefix + "-analysis-" + str(replica) + "-" + str(production_id))
                     if st.button("Open stored trajectory analysis", key=prefix + "-open-analysis-" + str(replica)):
                         st.session_state[prefix + "-active-analysis"] = chosen
                     if st.session_state.get(prefix + "-active-analysis") == chosen:

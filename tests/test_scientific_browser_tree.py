@@ -95,7 +95,7 @@ def test_pdb_construct_refinement_filters_exact_targets_without_recreating_const
     identifiers = pdb_constructs(database)
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     app = AppTest.from_string("import streamlit as st\n"
         "st.session_state.setdefault('data-browser-entry-v2', 'targets')\n"
         "st.session_state.setdefault('data-browser-scope', 'targets:pdb:3GWS')\n"
@@ -129,7 +129,7 @@ def test_cached_construct_selection_returns_to_its_pdb_target_without_losing_res
     stale = next(scope["id"] for scope in previous.values() if scope["parent"] == "targets:pdb:3GWS")
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     app = AppTest.from_string("import streamlit as st\n"
         "st.session_state.setdefault('data-browser-entry-v2', 'targets')\n"
         f"st.session_state.setdefault('data-browser-scope', {stale!r})\n"
@@ -152,7 +152,7 @@ def test_construct_refinement_does_not_hide_md_when_switching_activity(database,
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     event = {}
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: event.copy())
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     rendered = []
     monkeypatch.setattr(md_browser_ui, "render_md_study", lambda database, user, index, entry, selection,
                         *, show_structure: rendered.append(entry["outcome"]["id"]) or {})
@@ -531,7 +531,7 @@ def test_selecting_a_cached_experiment_restores_its_owning_target(database, monk
     reference = target(database)
     batch(database, "ACD", target_id=reference["molecule_ids"][0], logical="experiment")
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     event = {}
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: event.copy())
     app = AppTest.from_string("from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"

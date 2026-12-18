@@ -10,6 +10,7 @@ import sqlite3
 
 from mn_molecular_design_studio.database_browser import component_subjects, molecular_subjects, run_subjects
 from mn_molecular_design_studio.database_browser_labels import run_label, tool_label, target_label
+from mn_molecular_design_studio.browser_selection import model_ids, model_result
 from mn_molecular_design_studio.database_outcomes import filter_outcomes, has_saved_refold, scientific_outcomes
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.output_vocabulary import sql_common_metrics
@@ -80,9 +81,7 @@ def load_saved_record(database, user, result):
         record["groups"] = [dict(row) for row in connection.execute(
             "SELECT g.id,g.name FROM molecule_members mm JOIN molecule_groups g ON g.id=mm.group_id "
             "WHERE mm.molecule_id=? AND mm.group_id IN (SELECT value FROM json_each(?))", parameters)]
-        structure_ids = list(result["structure_ids"])
-        if result.get("receipt", {}).get("representation_role") == "refolded_validation" and result.get("source_structure_id"):
-            structure_ids.append(result["source_structure_id"])
+        structure_ids = model_ids(result)
         record["structures"] = [{**dict(row), "context": json.loads(row["context"])} for row in connection.execute(
             "SELECT * FROM molecule_structures WHERE molecule_id=? AND group_id IN (SELECT value FROM json_each(?)) "
             "AND id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC,id",
@@ -407,13 +406,13 @@ def saved_results(index, results, *, include_references=False):
             any(row.get("legacy_import") for row in result["originals"]) and result["eligibility"] == "Needs review"):
             outcomes.append({**result, "eligibility": "Imported", "acceptance_level": "Imported calculation; no filter pass asserted"})
     md = defaultdict(list)
-    from mn_molecular_design_studio.md_browser import production_result, study_identity, study_label
+    from mn_molecular_design_studio.md_browser import production_result, split_pose_conflicts, study_identity, study_label
     for result in results:
         if result["tool"].startswith("md.") or result.get("evaluation", {}).get("evaluator", "").startswith("md.") or (
             index["runs"].get(result["run_key"], {}).get("task_group") in {"ligand-md", "md-analysis"}
         ):
             md[study_identity(index, result)].append(result)
-    for key, originals in md.items():
+    for key, originals in split_pose_conflicts(md):
         originals.sort(key=lambda row: (not production_result(row), not bool(row["structure_ids"]), row["id"]))
         primary = originals[0]
         target_id = primary.get("receipt", {}).get("target_id") or primary.get("evaluation", {}).get("target_id") or ""
@@ -490,6 +489,11 @@ def saved_results(index, results, *, include_references=False):
             result["display_name"] += "_" + result["creation_key"][:10]
     from mn_molecular_design_studio.entity_properties import project_results
     return sorted(project_results(index, outcomes), key=lambda row: (row["activity"], row["name"].casefold(), row["id"]))
+
+
+def scientific_inventory(outcomes):
+    """Reusable inputs and references are browsable folders, never saved outcomes."""
+    return [row for row in outcomes if row["outcome_kind"] not in {"Imported molecule", "Reference molecule"}]
 
 
 def result_label(result):
@@ -644,6 +648,21 @@ def foldseek_membership(inventory, members):
     return original_ids, structures
 
 
+def matches_search(result, terms):
+    if not terms:
+        return True
+    text = result_search_text(result)
+    return all(term in text for term in terms)
+
+
+def result_search_text(result):
+    md = result["primary"].get("md") or {}
+    return " ".join([result_label(result), str(result["primary"].get("target_pdb_id") or ""),
+                     *(str(md.get(key) or "") for key in ("compound_id", "source_pose_id", "study_id", "source_tool")),
+                     result["name"], result.get("target_name", ""), *result.get("aliases", []), *result["origin_tools"],
+                     *(str(row.get(key) or "") for row in result["originals"] for key in ("candidate", "run_id", "collection"))]).casefold()
+
+
 def listed_results(results, *, selection=None, query="", structures=False):
     selection = selection or {}
     terms = query.casefold().split()
@@ -661,9 +680,7 @@ def listed_results(results, *, selection=None, query="", structures=False):
             continue
         if selection.get("original_ids") and not any(row["id"] in selection["original_ids"] for row in result["originals"]):
             continue
-        text = " ".join([result_label(result), result["name"], result.get("target_name", ""), *result.get("aliases", []), *result["origin_tools"],
-                         *(str(row.get(key) or "") for row in result["originals"] for key in ("candidate", "run_id", "collection"))]).casefold()
-        if not all(term in text for term in terms):
+        if not matches_search(result, terms):
             continue
         originals = [row for row in result["originals"] if (not selection.get("original_ids") or row["id"] in selection["original_ids"]) and (
             not selection.get("tool") or row["tool"] == selection["tool"] or
@@ -685,17 +702,11 @@ def listed_results(results, *, selection=None, query="", structures=False):
             continue
         seen = set()
         for original in originals:
-            for identifier in [*original["structure_ids"], *([original["source_structure_id"]] if
-                    original.get("receipt", {}).get("representation_role") == "refolded_validation" and original.get("source_structure_id") else [])]:
+            for identifier in model_ids(original):
                 if identifier in seen:
                     continue
                 seen.add(identifier)
-                displayed = original
-                if identifier not in original["structure_ids"]:
-                    displayed = {**original, "structure_ids": [identifier], "evaluation_id": "", "observation_id": "", "evaluation": {},
-                        "metrics": {}, "source_structure_id": "", "source_structure_digest": "",
-                        "structure_digest": original.get("source_structure_digest") or "",
-                        "receipt": {**original.get("receipt", {}), "representation_role": "generated_design"}}
+                displayed = model_result(original, identifier)
                 matched.append({"id": _identifier(result["id"], identifier), "label": result_label(result), "outcome": result,
                     "result": displayed, "structure_id": identifier})
     return matched

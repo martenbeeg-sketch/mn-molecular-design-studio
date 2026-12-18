@@ -41,18 +41,20 @@ Choose **Input type**, **Project references** or **PDB ID** to group folders.
 A search or the **Without coordinates** filter temporarily leaves PDB grouping
 so you can find members that have no structure file.
 
-### Choose members across pages
+### Choose members across pages and searches
 
 Use **Preview member** to inspect a molecule without checking it. Check rows
 to collect members. When a molecule has several saved structures, choose the
-version you want in its preview. Your checks and chosen versions stay with
-you as you change pages. **Select page** adds the visible page. **Clear**
-removes checks on every page.
+version you want in its preview. You can search again, change filters or
+move to another page in the same dataset. Studio keeps the checked members
+and their chosen versions. The count above the table includes hidden rows.
+**Select page** adds the visible page. **Clear** removes every check.
 
-Choose **Use selection** to review the checked members, save them, open a
+Choose **Use selection** to review all checked members, save them, open a
 compatible tool or export. Check which structures to retain before downloading
-a ZIP. Save your selection before switching datasets, searching again or
-changing filters. These actions start a fresh selection.
+a ZIP. Save your selection before changing datasets, switching between
+Library and From results or opening a different PDB folder. A search that
+opens a different dataset also starts a fresh selection.
 
 ### Organise datasets
 
@@ -158,6 +160,13 @@ existing dataset without saving** to discard the import. This also discards
 any new coordinates, properties and validation report.
 
 ## Inspect and prepare a structure
+
+If another workstation holds the coordinates, Studio requests the selected
+version when you open it. If that workstation is offline and no verified
+copy is available here, you can still inspect the molecule details. Choose
+**Retry loading structure** when the workstation reconnects. Your version
+stays selected. Structure preparation becomes available once Studio can
+open the file and you have permission to edit the dataset.
 
 **Structure health** appears at import and when you open a saved structure.
 Open **Findings and suggested actions** for author residue numbers, evidence

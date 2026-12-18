@@ -150,3 +150,81 @@ def test_select_multiple_molecules_and_reopen_collection(database, monkeypatch):
     assert current != source["group_id"]
     members = datasets.DatasetView(database, current).list_molecules(USER)["items"]
     assert {member["id"] for member in members} == set(source["molecule_ids"])
+
+
+def _offline_version(database, monkeypatch, sid):
+    from mn_molecular_design_studio.cluster import config, transport
+
+    with database.connection() as connection:
+        path, context = connection.execute("SELECT path,context FROM molecule_structures WHERE id=?", (sid,)).fetchone()
+        content = Path(path).read_bytes()
+        remote = dict(json.loads(context), _replica_node="peer", _replica_structure="original", sha256=sha256(content))
+        connection.execute("UPDATE molecule_structures SET path=?,context=? WHERE id=?",
+                           ("cluster-library://peer/original", json.dumps(remote), sid))
+    settings = config.load()
+    peer = {"id": "peer", "name": "Classroom", "url": "http://classroom.invalid"}
+    monkeypatch.setattr(config, "load", lambda: {**settings, "peers": [peer]})
+    responses = []
+
+    def request(endpoint, payload, **kwargs):
+        assert endpoint == "/molecules/structures/original"
+        assert payload["user_id"] == USER["id"] and kwargs["base_url"] == peer["url"]
+        if not responses:
+            raise transport.ClusterUnavailable("offline")
+        return responses.pop()
+
+    monkeypatch.setattr(transport, "node_request", request)
+    return content, responses
+
+
+def test_offline_preview_keeps_exact_version_and_retries_with_access_and_hash_checks(database, monkeypatch):
+    group, molecule, versions = _versions(database)
+    sid = versions["Second file"]
+    content, responses = _offline_version(database, monkeypatch, sid)
+    app = _app(database, monkeypatch, inputs=True)
+    _select_rows(app, "datasets-members-", [0])
+    next(s for s in app.selectbox if s.label == "Saved structure").select(sid).run()
+    assert not app.exception and any("Classroom" in w.value for w in app.warning)
+    assert app.session_state["datasets-page-selection"]["entries"][molecule]["structure_id"] == sid
+    assert app.button(key="dataset-prepare-" + molecule).disabled
+    responses.append(content)
+    next(b for b in app.button if b.label == "Retry loading structure").click().run()
+    assert not app.exception and not any("Classroom" in w.value for w in app.warning)
+    assert not app.button(key="dataset-prepare-" + molecule).disabled
+    assert not responses
+    view = datasets.DatasetView(database, group)
+    assert view.structure_file(USER, sid).read_bytes() == content
+    with pytest.raises(PermissionError):
+        view.structure_file(OTHER, sid)
+    app.button(key="data-browser-selection-actions").click().run()
+    assert any("Selected structure · Second file" in item.value for item in app.caption)
+
+
+def test_picker_retries_unavailable_version_without_accepting_wrong_bytes(database, monkeypatch):
+    from test_pipeline_saved_inputs import _open, _pick, _use
+
+    _, _, versions = _versions(database)
+    sid = versions["Second file"]
+    content, responses = _offline_version(database, monkeypatch, sid)
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_picker import choose
+st.session_state["chosen"] = choose("structure", "Target", key="target", project_id="", user={USER!r})
+""").run()
+    _open(app, "target")
+    table = next(f for f in app.dataframe if "target-members-" in f.proto.id)
+    pos = table.value["Version"].tolist().index("Second file")
+    _pick(app, "target", pos)
+    assert app.button(key="target-use").disabled and not app.session_state["chosen"]
+    responses.append(b"changed")
+    app.session_state["target-datasets"] = True  # AppTest needs the popover open on rerun.
+    next(b for b in app.button if b.label == "Retry loading structure").click().run()
+    assert any("structure changed" in w.value for w in app.warning)
+    assert app.button(key="target-use").disabled
+    responses.append(content)
+    _open(app, "target")
+    assert not app.button(key="target-use").disabled
+    _use(app, "target")
+    selected, = app.session_state["chosen"]
+    assert selected.structure_id == sid and selected.path.read_bytes() == content

@@ -253,6 +253,8 @@ def render_saved_browser_action(database, user, index, entry, row, *, signature)
     if entry["outcome"]["outcome_kind"] != "Design":
         return
     choices = inspector_choices(row)
+    if not choices and PREFIX + "Status" not in row:
+        return
     token = hashlib.sha256(json.dumps([signature, entry["id"], [choice["observation_id"] for choice in choices]]).encode()).hexdigest()[:24]
     st.caption("Inspecting: " + concise_result_label(entry["outcome"]) + " · BinderScope: " + row.get(PREFIX + "Status", "Not assessed"))
     chosen = choices[0] if len(choices) == 1 else None
@@ -283,29 +285,32 @@ def render_saved_browser_action(database, user, index, entry, row, *, signature)
 
 
 def render_browser_action(database, user, index, entries, selected, *, signature, workflow_schema=None, submit=None):
-    designs = [entry for entry in entries if entry.get("outcome", {}).get("outcome_kind") == "Design"]
-    if not designs:
+    from mn_molecular_design_studio.browser_selection import binder_candidate, identity
+
+    designs = [entry for entry in entries if binder_candidate(index, entry)]
+    selected_designs = [entry for entry in selected if binder_candidate(index, entry)]
+    if not designs and not selected_designs:
         return
-    selected_designs = [entry for entry in selected if entry.get("outcome", {}).get("outcome_kind") == "Design"]
-    checked = [entry["id"] for entry in selected_designs]
-    checked_key = hashlib.sha256(json.dumps(checked).encode()).hexdigest()[:12]
+    checked_key = hashlib.sha256(json.dumps([identity(entry) for entry in selected]).encode()).hexdigest()[:12]
     scope_key = "binderscope-browser-selection-" + signature + "-" + checked_key
-    scope = st.session_state.get(scope_key, "Selected table rows" if checked else "All matching designs")
+    scope = st.session_state.get(scope_key, "Selected table rows")
     scope_control, launch_control = st.columns([1, 1], vertical_alignment="bottom")
-    with scope_control.popover(f"{len(selected_designs):,} checked designs" if scope == "Selected table rows" else
-            f"Whole view · {len(designs):,} designs", icon=":material/checklist:", width="stretch"):
+    label = (f"{len(selected_designs):,} checked designs" if selected else "Choose designs")
+    if scope == "All matching designs":
+        label = f"All {len(designs):,} matching designs"
+    with scope_control.popover(label, icon=":material/checklist:", width="stretch"):
         scope = st.radio("Which designs?", ["Selected table rows", "All matching designs"], key=scope_key,
-            index=0 if selected_designs else 1,
-            format_func=lambda value: f"All {len(designs):,} designs · all pages" if value == "All matching designs" else
-                f"Only {len(selected_designs):,} checked designs")
-        st.caption("The checkboxes at the far left of the results table choose a subset for analysis; they are not pass/fail indicators. "
-            "Checking rows switches to that subset. Clear them to return to the whole view.")
-        st.caption("The next screen skips already assessed complexes by default and lets you change that. Nothing runs until you confirm Queue.")
+            format_func=lambda value: f"All {len(designs):,} matching protein designs · all pages" if value == "All matching designs" else
+                f"Only {len(selected_designs):,} checked protein designs")
+        st.caption("Check rows or explicitly choose all matching designs. Choose an exact model for designs with several structures.")
+        st.caption("The next screen verifies the complex and skips completed assessments by default. Nothing runs until you confirm Queue.")
     chosen = selected_designs if scope == "Selected table rows" else designs
+    if scope == "Selected table rows" and len(selected) != len(chosen):
+        st.caption(f"{len(selected) - len(chosen):,} checked results excluded. BinderScope requires a protein design with an exact model.")
     if launch_control.button("Analyze · BinderScope", type="primary", disabled=not chosen, width="stretch",
             key="binderscope-browser-open-" + signature,
             help=f"Review {len(chosen):,} designs before queuing. Completed assessments are unchecked by default."):
-        token = hashlib.sha256(json.dumps([user["id"], signature, [entry["id"] for entry in chosen]], sort_keys=True).encode()).hexdigest()[:24]
+        token = hashlib.sha256(json.dumps([user["id"], signature, [identity(entry) for entry in chosen]], sort_keys=True).encode()).hexdigest()[:24]
         _browser_dialog(database, user, index, chosen, token, workflow_schema=workflow_schema, submit=submit)
 
 

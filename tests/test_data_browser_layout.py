@@ -7,9 +7,13 @@ from streamlit.testing.v1 import AppTest
 
 from mn_molecular_design_studio import data_browser_ui
 from test_data_browser import inventory
-from test_database_browser import USER, database
-from test_database_design_evaluations import design
+import test_database_browser
+import test_database_design_evaluations
+from test_database_browser import USER
 from test_database_outcomes import _pass_design
+
+database = test_database_browser.database
+design = test_database_design_evaluations.design
 
 
 def _layout(app, value):
@@ -82,11 +86,16 @@ def test_layout_roundtrip_retains_folder_filters_focus_and_batch_without_sql_cha
     scope = app.session_state["data-browser-scope"]
     retained = deepcopy(app.session_state["data-browser-page-selection"])
     assert retained["selected"] == ["second-design"]
-    assert retained["focused"] == "second-design"
+    assert retained["focused"] == outcome["id"]  # Checking a row leaves the preview alone.
+    assert details[-1] == outcome["id"]
     del app.session_state["test-selected-rows"]
     _layout(app, "Structure")
     assert app.session_state["data-browser-page-selection"] == retained
-    assert next(element for element in app.selectbox if element.label == "Result on this page").value == "second-design"
+    choice = next(element for element in app.selectbox if element.label == "Result on this page")
+    assert choice.value == outcome["id"]
+    choice.set_value("second-design").run()
+    retained = deepcopy(app.session_state["data-browser-page-selection"])
+    assert retained["selected"] == ["second-design"]
     assert details[-1] == "second-design"
     count = len(details)
     _layout(app, "Table")
@@ -213,3 +222,136 @@ def test_structure_choice_survives_hiding_details_and_focus_increases_viewer_hei
     assert not app.exception
     assert app.selectbox[0].value == "generated"
     assert heights[-1] == 720
+
+
+def test_checked_rows_survive_search_empty_view_pages_layout_and_back(database, design, monkeypatch):
+    from mn_molecular_design_studio import binderscope_ui
+
+    _pass_design(database, design)
+    _, _, outcomes = inventory(database)
+    base = next(row for row in outcomes if row["outcome_kind"] == "Design")
+    many = [{**base, "id": f"d-{n}", "name": f"Candidate-{n:03}"} for n in range(52)]
+    monkeypatch.setattr("mn_molecular_design_studio.data_browser.saved_results", lambda *args, **kwargs: many)
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
+    monkeypatch.setattr(data_browser_ui, "_render_details", lambda *args: None)
+    actions, opened = [], []
+    monkeypatch.setattr(data_browser_ui, "render_selection_actions",
+        lambda db, user, projects, rows, **kw: actions.append([e["id"] for e in rows]))
+    monkeypatch.setattr(binderscope_ui, "_browser_dialog",
+        lambda db, user, index, rows, token, **kw: opened.append([e["id"] for e in rows]))
+    app = AppTest.from_string("from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({USER!r}, [])", default_timeout=30).run()
+    app.selectbox(key="data-browser-rows-shown").set_value("50").run()
+    page = next(n for n in app.number_input if n.label == "Page")
+    page.set_value(2).run()
+    app.button(key="data-browser-select-page").click().run()
+    assert not app.exception and actions[-1] == ["d-50", "d-51"]
+    app.number_input(key=page.key).set_value(1).run()
+    assert actions[-1] == ["d-50", "d-51"]
+    app.text_input(key="data-browser-result-query").set_value("Candidate-001").run()
+    app.button(key="data-browser-select-page").click().run()
+    assert actions[-1] == ["d-1", "d-50", "d-51"]
+    app.text_input(key="data-browser-result-query").set_value("no-such-result").run()
+    assert not app.exception and actions[-1] == ["d-1", "d-50", "d-51"]
+    app.text_input(key="data-browser-result-query").set_value("Candidate-051").run()
+    _layout(app, "Structure")
+    assert actions[-1] == ["d-1", "d-50", "d-51"]
+    app.selectbox(key="data-browser-entry-v2").set_value("targets").run()
+    assert not actions[-1]
+    app.button(key="data-browser-back").click().run()
+    assert not app.exception and app.text_input(key="data-browser-result-query").value == "Candidate-051"
+    assert actions[-1] == ["d-1", "d-50", "d-51"]
+    next(b for b in app.button if b.label == "Analyze · BinderScope").click().run()
+    assert opened == [["d-1", "d-50", "d-51"]]
+    app.button(key="data-browser-clear-page").click().run()
+    assert not actions[-1] and next(b for b in app.button if b.label == "Analyze · BinderScope").disabled
+
+
+def test_exact_versions_survive_preview_switches_but_not_changed_result_or_user():
+    from mn_molecular_design_studio.browser_selection import exact_model, reconcile, set_page_checks
+
+    row = {"id": "result", "result": {"evaluation_id": "original", "structure_ids": ["one", "two"]}}
+    other = {"id": "other", "result": {"evaluation_id": "other", "structure_ids": ["other"]}}
+    rows = [row, other]
+    state, _ = reconcile(None, "viewer", rows, rows)
+    state["versions"][row["id"]] = "two"
+    set_page_checks(state, rows, ["result"])
+    state, _ = reconcile(state, "viewer", [other], rows)
+    assert state["focused"] == "other" and state["selected"] == ["result"]
+    assert exact_model(state, row)["structure_id"] == "two"
+    state, _ = reconcile(state, "viewer", rows, rows)
+    assert state["focused"] == "result"
+    replaced = {**row, "result": {**row["result"], "evaluation_id": "different"}}
+    state, removed = reconcile(state, "viewer", [replaced], [replaced])
+    assert removed == 1 and not state["selected"] and not state["versions"]
+    set_page_checks(state, [replaced], ["result"])
+    new, _ = reconcile(state, "another viewer", [replaced], [replaced])
+    assert not new["selected"]
+
+
+def test_dataset_destination_opens_only_exact_saved_version(database, design, monkeypatch):
+    from mn_molecular_design_studio.data_browser import listed_results
+
+    _pass_design(database, design)
+    _, _, outcomes = inventory(database)
+    outcome = next(row for row in outcomes if row["outcome_kind"] == "Design")
+    row = listed_results([outcome], structures=True)[0]
+    group = row["result"]["group_id"]
+    molecule = row["result"]["molecule_id"]
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
+    inspected = []
+    monkeypatch.setattr(data_browser_ui, "_render_details", lambda *args: inspected.append(args[-1]["structure_id"]))
+    for version in (row["structure_id"], "no-longer-present"):
+        inspected.clear()
+        app = AppTest.from_string("import streamlit as st\n"
+            "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+            "from mn_molecular_design_studio.navigation import open_dataset_results\n"
+            f"open_dataset_results(st.session_state, {group!r}, {molecule!r}, structure_id={version!r})\n"
+            f"render_data_browser({USER!r}, [])", default_timeout=30).run()
+        assert not app.exception
+        if version == row["structure_id"]:
+            assert inspected == [version]
+        else:
+            assert not inspected and any("no unique visible result" in msg.value for msg in app.info)
+
+
+def test_preview_button_keeps_checked_rows_and_exact_model_after_search(database, design, monkeypatch):
+    from mn_molecular_design_studio.engine.workflow_engine.app.components import molstar_viewer
+
+    _pass_design(database, design)
+    _, _, outcomes = inventory(database)
+    outcome = next(row for row in outcomes if row["outcome_kind"] == "Design")
+    alternate = database.attach_structure(outcome["primary"]["group_id"], outcome["molecule_id"],
+                                          {"name": "second.pdb", "content": b"HEADER SECOND\nEND\n"})
+    first = outcome["primary"]["structure_ids"][0]
+    outcome["primary"]["structure_ids"] = [first, alternate]
+    second = {**deepcopy(outcome), "id": "second-design", "name": "Different row"}
+    monkeypatch.setattr("mn_molecular_design_studio.data_browser.saved_results", lambda *args, **kwargs: [outcome, second])
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
+    monkeypatch.setattr(molstar_viewer, "molstar_custom_component", lambda *args, **kwargs: None)
+    actions = []
+    monkeypatch.setattr(data_browser_ui, "render_selection_actions",
+        lambda db, user, projects, rows, **kw: actions.append([(e["id"], e["structure_id"]) for e in rows]))
+    app = AppTest.from_string("from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({USER!r}, [])", default_timeout=30).run()
+    assert not app.exception
+    control = next(e for e in app.selectbox if e.label == "Saved structure")
+    chosen = next(model for model in (first, alternate) if model != control.value)
+    control.set_value(chosen).run()
+    app.button(key="data-browser-select-page").click().run()
+    assert actions[-1][0] == (outcome["id"], chosen)
+    table = next(frame for frame in app.dataframe if "Inspect" in frame.value.columns)
+    states = app._tree.get_widget_states()
+    trigger = states.widgets.add(id=table.proto.button_click_widgets["Inspect"])
+    trigger.string_trigger_value.data = json.dumps({"row": 1, "label": "Open"})
+    app._run(states)
+    assert app.session_state["data-browser-page-selection"]["focused"] == "second-design"
+    assert actions[-1][0] == (outcome["id"], chosen)
+    app.text_input(key="data-browser-result-query").set_value("not-a-match").run()
+    app.button(key="data-browser-clear-result-query").click().run()
+    assert not app.exception
+    assert actions[-1][0] == (outcome["id"], chosen)
+    assert app.session_state["data-browser-page-selection"]["focused"] == "second-design"

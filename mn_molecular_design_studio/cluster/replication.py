@@ -815,6 +815,12 @@ def sync_peer(peer, snapshot, jobs=None):
         if not page['more']:
             break
     replica.retry_conflicts()
+    from mn_molecular_design_studio import screening_sync
+    if share_molecular_database and screening_sync.FEATURE in response.get("replication_features", []):
+        try:
+            screening_sync.sync_peer(peer)
+        except Exception:
+            logging.getLogger(__name__).exception("Screening sync failed for %s; will retry", peer.get("id"))
     try:
         from mn_molecular_design_studio.molecular_database_peer import materialize_portable_structures
         materialize_portable_structures(peer=peer)

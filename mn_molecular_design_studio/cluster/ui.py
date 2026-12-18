@@ -3138,6 +3138,9 @@ def render_job(reference, user, token, submit):
     a.metric("Job status", row.get("status", "unknown").replace("_", " ").title())
     b.metric("Workstation", config.display_name(row.get("node_name") or "Not assigned"))
     c.metric("Data availability", row.get("availability", "unknown").title())
+    if _is_visual_pipeline_row(row) and row.get("status") == "completed" and row.get("node_id"):
+        from mn_molecular_design_studio.screening_registration import render_registration
+        render_registration(row.get("run_id"), user, node=row["node_id"])
     if _is_bindcraft2_job(row):
         _render_bindcraft2_progress(row, str(row.get("cluster_job_id") or jid), token)
     if row.get("availability") != "online":

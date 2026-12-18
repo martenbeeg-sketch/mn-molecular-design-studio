@@ -126,10 +126,10 @@ def request_dataset_import(state, kind="", *, project_id="", return_to=""):
         state["dataset-import-return"] = return_to
 
 
-def open_dataset_results(state, group_id, molecule_id=""):
+def open_dataset_results(state, group_id, molecule_id="", *, structure_id=""):
     state.update({"page": "Data Browser", "molecular-preselect-group": group_id,
         "molecular-preselect-molecule": molecule_id, "molecular-preselect-collection": "library",
-        "dataset-results-request": {"group_id": group_id, "molecule_id": molecule_id}})
+        "dataset-results-request": {"group_id": group_id, "molecule_id": molecule_id, "structure_id": structure_id}})
 
 
 def database_destination(state):

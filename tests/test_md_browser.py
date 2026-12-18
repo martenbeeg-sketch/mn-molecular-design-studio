@@ -10,10 +10,12 @@ from mn_molecular_design_studio.md_browser import (
     MAX_ARTIFACT_BYTES, MDArtifactReader, cache_key, ligand_atom_block, matching_study, refresh_requests, report_choices, snapshot_references, study_observations,
 )
 from mn_molecular_design_studio.md_results_ui import _render_endpoint_details, _render_structural_dynamics
-from test_database_browser import OTHER, USER, _import, database
+import test_database_browser
+from test_database_browser import OTHER, USER, _import
 from test_md_results_ui import FakeStreamlit
 
 
+database = test_database_browser.database
 NODE = "11111111-1111-4111-8111-111111111111"
 
 
@@ -405,3 +407,32 @@ render_md_study(database,user,index,listed_results([outcome])[0],{{}})
     next(element for element in app.selectbox if element.label == "Analysis").set_value("SQL summary").run()
     assert not app.exception
     assert len(app.dataframe) == 1
+
+
+def test_saved_analysis_with_duration_does_not_create_production():
+    from mn_molecular_design_studio.md_browser import experiment_production, study_summary
+
+    context = {"replica_index": 1, "source_production_run_id": "missing", "source_production_segment_duration_ns": 99}
+    assert experiment_production([{"namespace": "md.analysis", "context": context, "metrics": {}}]) == []
+    summary = study_summary([{"tool": "md.analysis", "id": "report", "md": context}])
+    assert summary["Production"] == "Not recorded" and summary["Production segments"] == 0
+    assert "Analysis" in summary["Saved analyses"]
+
+
+def test_segment_summary_only_includes_exact_replica_and_spanning_endpoints():
+    from mn_molecular_design_studio.md_browser import segment_observations
+
+    def row(replica, segment, method="md.analysis", **extra):
+        return {"namespace": method, "context": {"source_production_run_id": segment, "replica_index": replica, **extra}}
+    sample = row(1, "first")
+    combined = row(1, "continued", "md.mmgbsa.gb", source_segments=[{"run_id": "first"}, {"run_id": "continued"}])
+    rows = [sample, combined, row(2, "first"), row(1, "continued"), row(1, "not-linked", "md.mmgbsa.pb")]
+    assert segment_observations(rows, "1", "first") == [sample, combined]
+
+
+def test_search_accepts_recorded_starting_pose_and_target(database):
+    _add_md(database, study="example-1", pdb="3GWS")
+    _add_md(database, study="example-2", pdb="4LNW")
+    _, outcomes = _inventory(database)
+    assert len(listed_results(outcomes, query="EXAMPLE-2-POSE 4lnw")) == 1
+    assert not listed_results(outcomes, query="example-2-pose 3GWS")

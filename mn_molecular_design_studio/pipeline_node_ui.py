@@ -2690,7 +2690,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             primary = [f for f in native_fields if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
             optional = [f for f in native_fields if f not in primary
-                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds"}]
+                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds", "publish_screening"}]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
             if kind == "prediction_boltzgen_fold" and upstream:
@@ -2928,6 +2928,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS, BENCHMARK_SELECTION_INPUTS
 
                 parent_kinds = {parent["data"]["kind"] for parent in parents}
+                if parent_kinds & {"tile_pose_redocking", "tile_hybrid_pose_assessment", "docked_pose_rank", "ligand_pose_consensus"}:
+                    setting = next(field for field in spec["fields"] if field["name"] == "publish_screening")
+                    values["publish_screening"] = _render_field(setting, values, key)
+                    st.caption("Share final measurements and pose references with authorised project members. "
+                               "Training rounds stay in Results. For a combined export, enable this on every Results node.")
                 if values["publish_benchmark_refolds"] or parent_kinds in (set(BENCHMARK_INPUTS), set(BENCHMARK_SELECTION_INPUTS)):
                     setting = next(field for field in spec["fields"] if field["name"] == "publish_benchmark_refolds")
                     values["publish_benchmark_refolds"] = _render_field(setting, values, key)

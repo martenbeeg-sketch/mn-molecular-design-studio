@@ -324,7 +324,7 @@ def test_saved_row_button_works_in_table_workspace_without_rendering_details_or_
     assert PREFIX + "Records" not in table.value.columns
     assert PREFIX + "Records" in app.session_state["data-browser-page-table"][1][0]
     launch = next(button for button in app.button if button.label.startswith("Analyze · BinderScope"))
-    assert not launch.disabled and launch.label == "Analyze · BinderScope"
+    assert launch.disabled and launch.label == "Analyze · BinderScope"
     assert all(not any(button.key == launch.key for button in popover.get("button")) for popover in app.get("popover"))
     click_viewer_row(app)
     assert not app.exception and len(opened) == 1 and not details

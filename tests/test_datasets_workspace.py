@@ -181,8 +181,12 @@ def test_saved_selections_share_member_previews_and_actions(database, monkeypatc
     assert app.button(key="data-browser-selection-actions").label == "Use selection (2)"
     app.text_input(key="saved-selection-query").set_value("CCO").run()
     assert not app.exception
+    assert len(app.session_state["datasets-page-selection"]["ids"]) == 2
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (2)"
+    assert any("1 outside this view" in c.value for c in app.caption)
+    app.button(key="datasets-clear-selection").click().run()
+    app.button(key="datasets-show-all-members").click().run()
     assert not app.session_state["datasets-page-selection"]["ids"]
-    assert not any(button.key == "data-browser-selection-actions" for button in app.button)
 
 
 def test_structure_filter_uses_member_coordinates_and_show_full_clears_search(database, monkeypatch):
@@ -210,8 +214,10 @@ def test_structure_filter_uses_member_coordinates_and_show_full_clears_search(da
     assert len(app.session_state["datasets-page-selection"]["ids"]) == 2
     next(box for box in app.selectbox if box.label == "Structure files").select("Without coordinates").run()
     assert _table(app)["Name"].tolist() == [sequence["name"]]
+    assert len(app.session_state["datasets-page-selection"]["ids"]) == 2
     app.button(key="datasets-clear-filters").click().run()
     assert len(_table(app)) == 2
+    assert len(app.session_state["datasets-page-selection"]["ids"]) == 2
 
 
 def test_project_search_and_unlinked_filter_do_not_preselect_a_fake_project(database, monkeypatch):

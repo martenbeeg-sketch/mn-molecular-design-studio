@@ -206,6 +206,16 @@ def _remove_entry_relations(connection, group_id, molecule_id, author=None, *, r
     marker to remove only records copied from this source when a local record
     happens to share the same pair.
     """
+    # A training input removed by its author may also be the only reference
+    # to this identity here. Require its original automatic input provenance.
+    automatic = remove_member and author and connection.execute("""
+        SELECT 1 FROM molecule_sources s JOIN molecule_groups g ON g.id=s.group_id
+        WHERE s.group_id=? AND s.molecule_id=?
+          AND json_extract(g.origin,'$.type')='job' AND json_extract(g.origin,'$.collection_kind')='inputs'
+          AND json_extract(s.provenance,'$.task_group')='ligand-docking'
+          AND json_extract(s.provenance,'$.saved_selection') IS NOT 1
+          AND json_extract(s.provenance,'$._replica_node')=? LIMIT 1
+        """, (group_id, molecule_id, author)).fetchone()
     for table in ("molecule_sources", "molecule_structures", "molecule_observations"):
         rows = connection.execute(f"SELECT rowid,* FROM {table} WHERE group_id=? AND molecule_id=?", (group_id, molecule_id)).fetchall()
         for row in rows:
@@ -222,6 +232,11 @@ def _remove_entry_relations(connection, group_id, molecule_id, author=None, *, r
                 connection.execute(f"DELETE FROM {table} WHERE rowid=?", (row["rowid"],))
     if remove_member:
         connection.execute("DELETE FROM molecule_members WHERE group_id=? AND molecule_id=?", (group_id, molecule_id))
+
+    if automatic:
+        from .bulk_screening_maintenance import _UNREFERENCED
+        connection.execute("DELETE FROM molecules WHERE id=? AND type='small_molecule' AND " + _UNREFERENCED,
+                           (molecule_id,))
 
 
 def _review_user(user_id):
@@ -859,6 +874,10 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
         _reconcile_owner_qualified_observations(connection)
 
 
+class RemoteStructureUnavailable(FileNotFoundError):
+    """The owning workstation could not provide the selected coordinates."""
+
+
 def fetch_structure(row, user):
     from mn_molecular_design_studio.cluster import config, transport
     from mn_molecular_design_studio.auth import user_input_root
@@ -866,7 +885,7 @@ def fetch_structure(row, user):
     node_id, structure_id = context["_replica_node"], context["_replica_structure"]
     peer = next((peer for peer in config.load().get("peers", []) if peer["id"] == node_id), None)
     if not peer:
-        raise FileNotFoundError("Connect the source workstation to retrieve this structure.")
+        raise RemoteStructureUnavailable("The source workstation is not connected. Ask an administrator to reconnect it.")
     digest = context.get("sha256")
     path = user_input_root(user["id"]) / "database_remote" / ((digest or _id("file-", row["id"])) + "." + row["format"])
     if path.is_file() and (not digest or _digest(path) == digest):
@@ -874,7 +893,11 @@ def fetch_structure(row, user):
     try:
         content = transport.node_request("/molecules/structures/" + structure_id, {"user_id": user["id"]}, method="POST", base_url=peer["url"], raw=True, timeout=60)
     except transport.ClusterUnavailable as exc:
-        raise FileNotFoundError("The source workstation is unavailable. Its molecular metadata remains visible.") from exc
+        name = config.display_name(peer.get("name"))
+        source = name or "the source workstation"
+        raise RemoteStructureUnavailable(
+            f"Could not reach {source}. You can still browse the molecule. Retry when the workstation is online."
+        ) from exc
     if digest and hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("The source structure changed; refresh the molecular records before using it.")
     path.parent.mkdir(parents=True, exist_ok=True)
