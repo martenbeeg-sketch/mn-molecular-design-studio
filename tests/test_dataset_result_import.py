@@ -164,3 +164,62 @@ def test_empty_picker_opens_job_history_without_a_draft(database, monkeypatch):
     app.button(key="molecular-import-jobs").click().run()
     assert not app.exception and app.session_state["page"] == "My runs"
     assert "molecular-import-open" not in app.session_state
+
+
+def _open_outputs(database, monkeypatch, design):
+    _pass_design(database, design)
+    _second_member(database, design)
+    app = _app(database, monkeypatch, inputs=True)
+    source(app, "From Results")
+    app.button(key="molecular-import-inspect").click().run()
+    assert not app.exception and not app.error
+    return app
+
+
+def test_preview_is_independent_and_filtering_preserves_exact_checks(database, monkeypatch, design):
+    app = _open_outputs(database, monkeypatch, design)
+    key = "molecular-import-result-"
+    preview = next(field for field in app.selectbox if field.label == "Preview")
+    preview.select_index(1).run()
+    assert app.button(key="molecular-import-review").disabled
+    app.button(key=key+"add").click().run()
+    selected, = app.session_state[key+"ids"]
+    assert not selected[-1]
+    app.selectbox(key=key+"filter").select("With coordinates").run()
+    assert any("1 outside this page" in m.value for m in app.markdown)
+    app.button(key=key+"all").click().run()
+    selected, other = app.session_state[key+"ids"]
+    assert other[-1] == design["structure"]
+    app.selectbox(key=key+"filter").select("Selected only").run()
+    _select_rows(app, key+"table-", [0])
+    assert app.session_state[key+"ids"] == [other]
+    app.text_input(key=key+"query").set_value("unmatched").run()
+    assert not app.button(key="molecular-import-review").disabled
+    app.button(key="molecular-import-review").click().run()
+    assert any("1 molecule · 1 structure" in m.value for m in app.markdown)
+    app.button(key="molecular-import-back").click().run()
+    app.button(key=key+"clear").click().run()
+    assert app.button(key="molecular-import-review").disabled
+
+
+def test_checking_across_pages_and_removing_a_preview(database, monkeypatch, design):
+    from mn_molecular_design_studio import dataset_result_import_ui
+    monkeypatch.setattr(dataset_result_import_ui, "_PAGE_SIZE", 1)
+    app = _open_outputs(database, monkeypatch, design)
+    key = "molecular-import-result-"
+    app.button(key=key+"select-page").click().run()
+    app.selectbox(key=key+"page").select_index(1).run()
+    _select_rows(app, key+"table-", [0])
+    first, second = app.session_state[key+"ids"]
+    assert first[-1] == design["structure"] and not second[-1]
+    app.button(key=key+"remove").click().run()
+    assert app.session_state[key+"ids"] == [first]
+    app.text_input(key=key+"query").set_value("Second").run()
+    app.button(key=key+"all").click().run()
+    assert app.session_state[key+"ids"] == [first, second]
+    app.text_input(key=key+"query").set_value("").run()
+    assert app.selectbox(key=key+"page").value == 0
+    app.button(key=key+"clear").click().run()
+    app.button(key=key+"all").click().run()
+    assert app.session_state[key+"ids"] == [first, second]
+    assert not app.exception

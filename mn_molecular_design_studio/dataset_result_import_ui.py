@@ -120,7 +120,9 @@ def _choose_run(outcomes, runs, project):
         _other_sources(project)
     if _footer(0).button("Choose outputs", key="molecular-import-inspect", type="primary", disabled=not matches):
         if run_id != st.session_state.get("molecular-import-active-run"):
-            st.session_state.pop("molecular-import-result-ids", None)
+            _set_selection([])
+            for part in ("filter", "query", "page", "focus"):
+                st.session_state.pop(_PICK + part, None)
         st.session_state["molecular-import-active-run"] = run_id
         _go(1)
 
@@ -137,50 +139,175 @@ def _entries(outcomes, keys):
             for e in rows}
 
 
-def _rows(entries, *, show_run=True):
+_PAGE_SIZE = 50
+_PICK = "molecular-import-result-"
+_SELECTION = _PICK + "ids"
+
+
+def _model(entry):
+    if not entry["structure_id"]:
+        return "No coordinates"
+    result = entry["result"]
+    model = result.get("model")
+    role = result.get("receipt", {}).get("representation_role")
+    label = {"generated_design": "Generated", "refolded_validation": "Refolded"}.get(role)
+    if model is not None and str(model):
+        return f"{label} · {model}" if label else f"Model {model}"
+    return label or "Structure"
+
+
+def _rows(entries, *, show_run):
     rows = []
     for entry in entries:
         result = entry["result"]
-        sid = entry["structure_id"]
-        model = result.get("model")
-        role = result.get("receipt", {}).get("representation_role")
-        label = {"generated_design": "Generated", "refolded_validation": "Refolded"}.get(role)
-        if not label:
-            label = f"Model {model}" if model is not None and str(model) else "Structure"
-        rows.append({"Name": result["name"], "Result": entry["outcome"]["outcome_kind"],
-                     "Tool": tool_label(result["tool"]), "Structure": f"{label} · {sid[-6:]}" if sid else "No coordinates",
+        rows.append({"Name": result["name"], "Structure": _model(entry), "Tool": tool_label(result["tool"]),
+                     "Result": entry["outcome"]["outcome_kind"],
                      **({"Run": run_label(result["run_id"])} if show_run else {})})
+    # Keep similar models distinguishable without showing opaque IDs on every row.
+    repeated = Counter((row["Name"], row["Structure"]) for row in rows)
+    for row, entry in zip(rows, entries):
+        if repeated[row["Name"], row["Structure"]] > 1:
+            row["Structure"] += " · " + (entry["structure_id"] or entry["id"])[-8:]
     return rows
 
 
-def _inspect(database, user, entries, *, show_run):
+def _matches(entry, terms):
+    result = entry["result"]
+    text = " ".join(str(item) for item in (result["name"], result["molecule_id"], result.get("candidate"),
+                    tool_label(result["tool"]), result["run_id"], entry["outcome"].get("target_name"),
+                    entry["structure_id"], _model(entry), entry["outcome"]["outcome_kind"]) if item).casefold()
+    return all(term in text for term in terms)
+
+
+def _set_selection(keys):
+    st.session_state[_SELECTION] = keys
+    # Recreate the table with the new checkmarks after a bulk or preview action.
+    st.session_state[_PICK + "revision"] = st.session_state.get(_PICK + "revision", 0) + 1
+
+
+def _checked(table_key, page):
+    """Apply changes only to this snapshot, preserving selection order across pages."""
+    positions = st.session_state[table_key]["selection"]["rows"]
+    checked = [page[i] for i in positions if 0 <= i < len(page)]
+    removed = set(page).difference(checked)
+    previous = dict.fromkeys(st.session_state[_SELECTION])
+    added = [key for key in checked if key not in previous]
+    if added:
+        st.session_state[_PICK + "focus"] = added[-1]
+        st.session_state[_PICK + "follow-check"] = True
+    st.session_state[_SELECTION] = [key for key in previous if key not in removed] + added
+
+
+def _preview(database, user, entry):
     from mn_molecular_design_studio.datasets_ui import render_components
 
+    result = entry["result"]
+    record = data_browser.load_saved_record(database, user, result)
+    sid = entry["structure_id"]
+    if not record or (sid and sid not in {s["id"] for s in record["structures"]}):
+        raise ValueError("This result is no longer available. Go back and choose a run again.")
+    if sid:
+        data_browser_ui._render_structure(database, user, record, sid, select_structure=False,
+                                          preview_key=_PICK + "view-")
+    render_components(record, compact=True)
+    with st.expander("Output details"):
+        st.text(" · ".join(filter(None, (tool_label(result["tool"]), entry["outcome"]["outcome_kind"],
+                                         entry["outcome"].get("target_name")))))
+        st.caption("Run ID · " + result["run_id"])
+        if result.get("candidate"):
+            st.text(f"Candidate · {result['candidate']}")
+        if sid:
+            structure = next(s for s in record["structures"] if s["id"] == sid)
+            st.text(structure["label"])
+            st.caption("Structure ID · " + sid)
+        evaluation = record.get("selected_evaluation") or {}
+        if record["scores"] and (not sid or evaluation.get("representation_id") == sid):
+            st.caption("Scores stay with the original result.")
+            st.dataframe([{"Score": k, "Value": str(v)} for k, v in record["scores"].items()],
+                         hide_index=True, width="stretch")
+
+
+def _page_of_outputs(matches):
+    count = len(matches)
+    if count <= _PAGE_SIZE:
+        return matches
+    pages = (count + _PAGE_SIZE - 1) // _PAGE_SIZE
+    page = st.selectbox("Page", range(pages),
+        format_func=lambda i: f"{i*_PAGE_SIZE+1:,}–{min(count, (i+1)*_PAGE_SIZE):,} of {count:,}",
+        label_visibility="collapsed", key=_PICK + "page", persist_state="session")
+    return matches[page*_PAGE_SIZE:(page+1)*_PAGE_SIZE]
+
+
+def _first_page():
+    st.session_state.pop(_PICK + "page", None)
+
+
+def _inspect(database, user, entries, *, show_run):
     if not entries:
         raise ValueError("No outputs remain in this run. Go back and choose a different run.")
-    ids = list(entries)
-    signature = hashlib.sha256(repr(ids).encode()).hexdigest()[:16]
-    previous = set(st.session_state.get("molecular-import-result-ids", []))
-    st.caption("Select one or more rows. Each structure is listed separately.")
-    table = st.dataframe(_rows(entries.values(), show_run=show_run), hide_index=True, width="stretch",
-        height=min(286, 40 + 36 * len(entries)), selection_mode="multi-row", on_select="rerun",
-        selection_default={"selection": {"rows": [i for i, key in enumerate(ids) if key in previous]}},
-        key="molecular-import-result-table-" + signature)
-    selected = [ids[pos] for pos in table.selection.rows if 0 <= pos < len(ids)]
-    st.session_state["molecular-import-result-ids"] = selected
-    if selected:
-        entry = entries[selected[-1]]
-        record = data_browser.load_saved_record(database, user, entry["result"])
-        sid = entry["structure_id"]
-        if not record or (sid and sid not in {s["id"] for s in record["structures"]}):
-            raise ValueError("This result is no longer available. Go back and choose a run again.")
-        st.caption(f"{len(selected):,} selected · Previewing {entry['result']['name']}")
-        if sid:
-            data_browser_ui._render_structure(database, user, record, sid, select_structure=False,
-                                              preview_key="molecular-import-result-view-")
+    previous = st.session_state.get(_SELECTION, [])
+    selected = [key for key in previous if key in entries]
+    if len(previous) != len(selected):
+        st.warning("Some outputs are no longer available and were removed. Check your selection before continuing.")
+    st.session_state[_SELECTION] = selected
+    chosen = set(selected)
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        search, filters = st.columns([3, 2])
+        terms = search.text_input("Find outputs", placeholder="Name, target, tool or ID", on_change=_first_page,
+                                  key=_PICK + "query", persist_state="session").casefold().split()
+        mode = filters.selectbox("Show", ["All outputs", "With coordinates", "Without coordinates", "Selected only"],
+                                 key=_PICK + "filter", on_change=_first_page, persist_state="session")
+        matches = [key for key, entry in entries.items() if
+                   (mode == "All outputs" or (mode == "Selected only" and key in chosen)
+                    or (mode == "With coordinates" and key[-1]) or (mode == "Without coordinates" and not key[-1]))
+                   and (not terms or _matches(entry, terms))]
+        page = _page_of_outputs(matches)
+        if not matches:
+            st.info("No matching outputs. Clear the search or choose All outputs.")
         else:
-            render_components(record, compact=True)
-    if _footer(1).button("Review issues", type="primary", key="molecular-import-review", disabled=not selected):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.caption(f"{len(matches):,} of {len(entries):,} outputs")
+                st.button("Select all matches" if len(matches) > len(page) else "Select all", type="tertiary",
+                          key=_PICK + "all", on_click=_set_selection, disabled=chosen.issuperset(matches),
+                          args=(list(dict.fromkeys([*selected, *matches])),))
+                if len(matches) > len(page):
+                    st.button("Select page", type="tertiary", key=_PICK + "select-page", on_click=_set_selection,
+                              disabled=chosen.issuperset(page), args=(list(dict.fromkeys([*selected, *page])),))
+            rows = _rows([entries[key] for key in page], show_run=show_run)
+            signature = hashlib.sha256(repr(page).encode()).hexdigest()[:16]
+            table_key = f"{_PICK}table-{signature}-{st.session_state.get(_PICK + 'revision', 0)}"
+            st.dataframe(rows, hide_index=True, width="stretch", height=min(325, 40 + 36 * len(page)),
+                         selection_mode="multi-row", on_select=lambda: _checked(table_key, page),
+                         selection_default={"selection": {"rows": [i for i, key in enumerate(page) if key in chosen]}},
+                         key=table_key)
+        if selected:
+            hidden = len(chosen.difference(page))
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.markdown(f"**{len(selected):,} selected**" + (f" · {hidden:,} outside this page" if hidden else ""))
+                st.button("Clear selection", key=_PICK + "clear", type="tertiary", on_click=_set_selection, args=([],))
+            st.caption(selection_summary({key[3] for key in selected},
+                                         {(None, key[3], key[4]) for key in selected if key[4]}))
+        else:
+            st.caption("Check rows to include them. Each model has its own row. Previewing leaves the selection unchanged.")
+    if page:
+        with right:
+            focus = st.session_state.get(_PICK + "focus")
+            preview_key = _PICK + "preview-" + signature
+            follow = st.session_state.pop(_PICK + "follow-check", False)
+            if focus in page and (follow or preview_key not in st.session_state):
+                st.session_state[preview_key] = page.index(focus)
+            pos = st.selectbox("Preview", range(len(page)), key=preview_key,
+                               format_func=lambda i: rows[i]["Name"] + " · " + rows[i]["Structure"])
+            # Follow new checks, while allowing independent browsing from the preview.
+            st.session_state[_PICK + "focus"] = key = page[pos]
+            if key in chosen:
+                st.button("Remove from selection", key=_PICK + "remove", on_click=_set_selection,
+                          args=([item for item in selected if item != key],))
+            else:
+                st.button("Add to selection", key=_PICK + "add", on_click=_set_selection, args=([*selected, key],))
+            _preview(database, user, entries[key])
+    if _footer(1).button("Review selection", type="primary", key="molecular-import-review", disabled=not selected):
         _go(2)
 
 
