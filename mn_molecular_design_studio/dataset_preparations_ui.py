@@ -59,7 +59,7 @@ def _review(database, user, group, info):
             decision = "approved"
         if st.button("Decline", key=key+"-decline"):
             decision = "declined"
-    if pending and user["id"] == group["owner_id"] or not pending:
+    if not pending or user["id"] == group["owner_id"]:
         if not pending:
             st.caption("Withdrawal makes this snapshot personal. Prior exports and captured jobs keep their files.")
         if st.button("Withdraw submission" if pending else "Withdraw from lab", key=key+"-withdraw"):

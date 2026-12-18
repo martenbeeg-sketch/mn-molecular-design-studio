@@ -22,11 +22,16 @@ to find your own shared libraries. Folder labels show access and owner.
 The same visibility controls appear when choosing inputs in tools and
 pipelines. Previously checked members remain selected across picker views.
 
-Use **Filters** to narrow the list by molecule type or availability
-of coordinates. The project menu includes both linked and shared datasets.
-**No project reference** finds datasets with neither a link nor a project share.
-**Clear filters** keeps the search text. Sort by name, most recently updated
-or most members.
+Use **Filters** to combine **Molecule type**, **Origin** and **Structure files**.
+For example, choose **Single proteins** and **Design** to find individual
+designed proteins. Switch to **All complexes** to find designs saved with
+their partners. Studio uses recorded components and origin information.
+Older selections with no recorded method may appear under **Saved result**.
+
+The project menu includes editable references, project shares and the
+source projects of saved results you can access. **No project reference**
+finds datasets without any of those associations. **Clear filters** keeps
+the search text. Sort by name, most recently updated or most members.
 
 **Compact** shows the main columns and keeps folder grouping under **Filters**.
 **Full** adds sequences and SMILES to the table and puts grouping next to
@@ -97,6 +102,28 @@ If the owner and access appear as text, the current view is read-only or
 the collection belongs to a fixed project. Change sharing on the source
 workstation. To share part of a collection, save a separate selection first.
 
+### Compare and approve protein preparations
+
+In **Library**, select the structure and expand **Preparation versions**.
+Choose **Compare with** and **Compare versions in Mol\*** to inspect related
+coordinates side by side. For PDB pairs, select a change to inspect the site
+in both views. **Save personal version** saves the selected structure and
+its member annotations separately. Use it to start your own preparation
+from a read-only dataset.
+
+1. For a structure you own with a recorded preparation history, enter a
+   **Version name** and choose **Submit for lab review**. The private snapshot
+   includes one structure. Its name includes a short file checksum.
+2. An administrator can find submissions under **Filters → Preparation
+   review → Awaiting review**. Inspect the history and coordinates, add an
+   optional note and choose **Approve for lab** or **Decline**. Approval
+   publishes this fixed version, its annotations, history and review note.
+   The original dataset keeps its own visibility.
+3. Submit changes as another version. The submitter or an administrator can
+   **Withdraw from lab** on the source workstation. Other users keep their
+   existing copies and captured jobs. An older version stays available until
+   it is withdrawn separately.
+
 ## Import data
 
 Open **Datasets → Import** and choose a source.
@@ -120,6 +147,15 @@ For structures, inspect the model and choose which chains and ligands to keep.
 entries will be skipped. **Choose destination** opens the last step. Name a
 new dataset or add to a writable dataset for uploaded, pasted or fetched
 data. Results always create a new selection. **Cancel** discards the draft.
+
+If a molecule is already available, expand **Where these molecules appear**.
+A molecule present in three datasets counts once in the library total.
+The destination count shows how many members you would add there. Saving
+reuses existing molecular identities while preserving dataset-specific
+names and properties. A matching sequence can have different coordinates.
+If an existing dataset contains every selected molecule, choose **Open
+existing dataset without saving** to discard the import. This also discards
+any new coordinates, properties and validation report.
 
 ## Inspect and prepare a structure
 
@@ -414,11 +450,14 @@ Studio cannot save the latest report for offline use.
    models, go **Back** and uncheck them. To save only the molecules, clear
    **Include selected 3D structures**. An entry without coordinates can
    supply its sequence or chemical identity to compatible tools.
-4. **Save dataset**. Enter a name or use the suggested one. A project
-   reference helps organise the selection without changing access.
+4. **Save dataset**. Enter a name or use the suggested one. Studio records
+   the source projects of the selected outputs for search. Add another
+   project reference if needed. The selection starts as **Personal**.
    **Create dataset** opens the new selection in **Datasets → From results**.
-   Expand **Source results** there to open an accessible original collection
-   in Data browser. Scores and analyses remain with the original results.
+   Expand **Source results** to check the run ID and tools and open the
+   accessible original collection in Data browser. Scores and analyses
+   remain with the original results. A shared selection stays usable if the
+   source project becomes unavailable to you.
 
 ## Reopen a result selection
 

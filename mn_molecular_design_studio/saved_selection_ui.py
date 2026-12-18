@@ -19,8 +19,10 @@ def _live_sources(database, user, projects, keys):
     matched = {}
     for outcome in outcomes:
         for result in outcome["originals"]:
-            key = datasets.result_source_key(result["run_key"], result["group_id"])
-            if key in keys:
+            candidates = {datasets.result_source_key(result["run_key"], result["group_id"])}
+            if result.get("source_collection_id"):
+                candidates.add(datasets.result_source_key(result["source_run_key"], result["source_collection_id"]))
+            for key in candidates & keys:
                 source = matched.setdefault(key, {**result, "tools": set()})
                 if result.get("tool"):
                     source["tools"].add(tool_label(result["tool"]))

@@ -1285,10 +1285,10 @@ def _render_evaluation_measurements(result, *, compact=False):
 
 
 def result_project_reference(database, user, projects, sources, provenance, key, *, default=""):
-    from mn_molecular_design_studio.datasets import result_projects
+    from mn_molecular_design_studio.datasets import result_collections
 
     groups = set((sources or {}).values()) | {gid for _, gid in provenance.get("result_sources", [])}
-    automatic = result_projects(database, user, groups)
+    automatic, _ = result_collections(database, user, groups)
     labels = sorted(p["name"] for p in projects if p["id"] in automatic)
     if labels:
         st.text("Source project" + ("s" if len(labels) > 1 else "") + " · " + ", ".join(labels))

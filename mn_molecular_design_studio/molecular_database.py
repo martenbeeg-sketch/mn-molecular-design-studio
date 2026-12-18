@@ -559,7 +559,7 @@ class MolecularDatabase:
             raise PermissionError("Some selected structures are missing or inaccessible. Refresh the selection.")
         return found
 
-    def _stage_selection(self, user, selected, source_structures):
+    def _stage_selection(self, user, selected, source_structures, *, linked_results=False):
         # Fetch verified bytes before taking the write lock. Group membership,
         # permissions and file references are checked again inside the transaction.
         with self.connection() as connection:
@@ -582,7 +582,11 @@ class MolecularDatabase:
                 "molecule_index", "dimensions", "source_row", "preparation_run_id",
             ) if key in source}
             context.update(source_group_id=group, source_structure_id=sid, content_sha256=path.stem)
-            if source.get("run_id"):
+            if linked_results:
+                # The saved link resolves the run with live permissions. Do not
+                # embed a private run label in a file that can later be shared.
+                context.pop("source_run_id", None)
+            elif source.get("run_id"):
                 context["source_run_id"] = source["run_id"]
             if path.suffix in COORDINATE_SUFFIXES:
                 context.update(portable=True, portable_sha256=path.stem)
@@ -599,7 +603,8 @@ class MolecularDatabase:
         from mn_molecular_design_studio.molecule_schema import validate_record
 
         if source_structures:
-            originals, files = self._stage_selection(user, set(selected), source_structures)
+            linked = ((origin or {}).get("dataset_registration") or {}).get("result_sources")
+            originals, files = self._stage_selection(user, set(selected), source_structures, linked_results=bool(linked))
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if source_structures and self.selection_structures(connection, user, originals) != originals:

@@ -51,6 +51,7 @@ def test_results_import_exact_structure_and_back(database, monkeypatch, design):
     member, = view.list_molecules(USER)["items"]
     file, = member["structures"]
     assert file["context"]["source_structure_id"] == design["structure"]
+    assert "source_run_id" not in file["context"]
     with database.connection() as connection:
         assert not connection.execute("SELECT 1 FROM molecule_observations WHERE group_id=?", (saved["id"],)).fetchone()
 

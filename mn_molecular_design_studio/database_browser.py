@@ -696,7 +696,15 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
                       if key not in {"validation_acceptance", "distributed_campaign", "acceptance_status"}}
         receipt = outcome_receipt(context, source=source, origin=index["groups"][group_id].get("origin"),
             member=member, native_flags=values.pop("native_flags", None))
-        return {"id": _key([kind, evidence_id]), "kind": kind, "molecule_id": molecule_id,
+        # A replica has a local group ID. Use the owning workstation's reference
+        # for saved links, including runs whose identity includes the group.
+        original = index["groups"][group_id].get("origin", {}).get("_replica_group")
+        link = {}
+        if original and run:
+            reference = run["reference"]
+            link = {"source_collection_id": original,
+                    "source_run_key": run_key if reference[1] else _reference_key((*reference, original))}
+        return {"id": _key([kind, evidence_id]), "kind": kind, "molecule_id": molecule_id, **link,
                 "group_id": group_id, "name": molecule.get("member_names", {}).get(group_id, molecule["name"]), "run_key": run_key,
                 "run_id": run.get("run_id") or context.get("run_id") or "",
                 "tool": context.get("tool") or context.get("source_tool") or ", ".join(sorted(run.get("tools", set()))),
