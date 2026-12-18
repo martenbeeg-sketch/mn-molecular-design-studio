@@ -491,6 +491,11 @@ def saved_results(index, results, *, include_references=False):
     return sorted(project_results(index, outcomes), key=lambda row: (row["activity"], row["name"].casefold(), row["id"]))
 
 
+def scientific_inventory(outcomes):
+    """Reusable inputs and references are browsable folders, never saved outcomes."""
+    return [row for row in outcomes if row["outcome_kind"] not in {"Imported molecule", "Reference molecule"}]
+
+
 def result_label(result):
     if result.get("outcome_kind") == "Dynamics" and result.get("md_label"):
         return result["md_label"]
@@ -646,12 +651,16 @@ def foldseek_membership(inventory, members):
 def matches_search(result, terms):
     if not terms:
         return True
+    text = result_search_text(result)
+    return all(term in text for term in terms)
+
+
+def result_search_text(result):
     md = result["primary"].get("md") or {}
-    text = " ".join([result_label(result), str(result["primary"].get("target_pdb_id") or ""),
+    return " ".join([result_label(result), str(result["primary"].get("target_pdb_id") or ""),
                      *(str(md.get(key) or "") for key in ("compound_id", "source_pose_id", "study_id", "source_tool")),
                      result["name"], result.get("target_name", ""), *result.get("aliases", []), *result["origin_tools"],
                      *(str(row.get(key) or "") for row in result["originals"] for key in ("candidate", "run_id", "collection"))]).casefold()
-    return all(term in text for term in terms)
 
 
 def listed_results(results, *, selection=None, query="", structures=False):

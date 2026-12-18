@@ -8336,7 +8336,7 @@ def _render_legacy_database() -> None:
 
 def _render_database() -> None:
     from mn_molecular_design_studio.data_browser_ui import render_data_browser
-    render_data_browser(CURRENT_USER, _studio_projects(include_archived=True),
+    render_data_browser(CURRENT_USER, _studio_projects(include_archived=True), start_page="Home",
                         workflow_schema=workflow_schema, submit=_submit_cofolding_job)
 
 
