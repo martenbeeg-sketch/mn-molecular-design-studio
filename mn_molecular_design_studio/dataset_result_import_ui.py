@@ -121,7 +121,7 @@ def _choose_run(outcomes, runs, project):
     if _footer(0).button("Choose outputs", key="molecular-import-inspect", type="primary", disabled=not matches):
         if run_id != st.session_state.get("molecular-import-active-run"):
             _set_selection([])
-            for part in ("filter", "query", "page", "focus"):
+            for part in ("filter", "query", "page", "focus", "include", "name"):
                 st.session_state.pop(_PICK + part, None)
         st.session_state["molecular-import-active-run"] = run_id
         _go(1)
@@ -311,6 +311,56 @@ def _inspect(database, user, entries, *, show_run):
         _go(2)
 
 
+def _members(selected, files):
+    """Show one row per saved membership with exactly the retained versions."""
+    retained = {sid for _, _, sid in files}
+    models = defaultdict(dict)
+    labels = _rows(selected, show_run=False)
+    members = {}
+    tools = defaultdict(dict)
+    for entry, label in zip(selected, labels):
+        result = entry["result"]
+        mid = result["molecule_id"]
+        members.setdefault(mid, result["name"])
+        tools[mid][label["Tool"]] = None
+        if entry["structure_id"] in retained:
+            models[mid].setdefault(entry["structure_id"], label["Structure"])
+    return [{"Molecule": name, "Structures": len(models[mid]),
+             "Models to save": ", ".join(models[mid].values()) or "No coordinates",
+             "Source tool": ", ".join(tools[mid])} for mid, name in members.items()]
+
+
+def _review(selected, rows, files, *, show_run, snapshot):
+    if len(rows) < len(selected):
+        st.caption(f"{len(selected):,} outputs share {len(rows):,} unique molecule{'s' if len(rows) != 1 else ''}. "
+                   "Repeated molecules keep the first selected name and metadata."
+                   + (" Each selected file is saved once." if files else ""))
+    if not files:
+        st.caption("This dataset will contain the molecular identities only. Tools that need a 3D structure "
+                   "will need coordinates from another source.")
+    elif any(not row["Structures"] for row in rows):
+        st.caption("Rows marked No coordinates keep their molecular identity. They cannot supply a 3D structure.")
+    st.dataframe(rows, hide_index=True, width="stretch", height=min(325, 40 + 36 * len(rows)),
+                 key=_PICK + "members")
+    with st.expander("Selected outputs and sources"):
+        st.dataframe(_rows(selected, show_run=show_run), hide_index=True, width="stretch",
+                     height=min(286, 40 + 36 * len(selected)))
+    st.caption("Scores and analyses stay with the original results. Use Back to change the selected models.")
+    reviewed = st.session_state.get(_PICK + "reviewed")
+    st.session_state[_PICK + "reviewed"] = snapshot
+    if _footer(2).button("Continue to save", type="primary", key="molecular-import-next"):
+        if reviewed == snapshot:
+            _go(3)
+        st.warning("The selection changed. Check the updated list before continuing.")
+
+
+def _unavailable(message, step, back_to):
+    st.error(message)
+    if _footer(step, back=False).button("Choose run" if back_to == 0 else "Choose outputs",
+                                        key="molecular-import-back", icon=":material/arrow_back:"):
+        _go(back_to)
+
+
 def _save(database, user, projects, project, sources, files):
     name = st.text_input("New dataset name", key="molecular-import-result-name", persist_state="session").strip()
     reference = database_ui._projects(projects, "molecular-import-result-project", default=project,
@@ -322,7 +372,8 @@ def _save(database, user, projects, project, sources, files):
                 source_structures=files, project_ids=[reference] if reference else [], from_results=True)
         except ERRORS as exc:
             st.error(str(exc))
-            st.caption("Your selection is still here. Check the destination or go back to review the results.")
+            st.caption("Your selection is still here. If a file is unavailable, go Back to exclude the "
+                       "structures or choose other outputs.")
             return
         st.session_state["molecular-database-flash"] = f"Saved {name} · {selection_summary(sources, files)}"
         st.session_state["datasets-open-group"] = group["id"]
@@ -336,7 +387,8 @@ def render_result_import(database, user, projects, project, step):
         return
     run = st.session_state["molecular-import-active-run"]
     if run not in runs:
-        raise ValueError("This run is no longer available. Go back and choose another source.")
+        _unavailable("This run is no longer available. Choose another source.", step, 0)
+        return
     name, keys = runs[run]["label"], runs[run]["keys"]
     entries = _entries(outcomes, keys)
     run_ids = {run_label(e["result"]["run_id"]) for e in entries.values()}
@@ -344,25 +396,46 @@ def render_result_import(database, user, projects, project, step):
     if step == 1:
         _inspect(database, user, entries, show_run=len(run_ids) > 1)
         return
-    ids = st.session_state["molecular-import-result-ids"]
+    ids = st.session_state[_SELECTION]
     if not ids or not all(key in entries for key in ids):
-        raise ValueError("Some selected results changed. Go back to inspect the available rows again.")
+        _unavailable("Some selected results changed. Check the remaining outputs again.", step, 1)
+        return
     selected = [entries[key] for key in ids]
     sources = {}
     for entry in selected:
         row = entry["result"]
         sources.setdefault(row["molecule_id"], row["group_id"])
-    files, _ = _chosen_files(database, user, selected, choose=False)
-    st.markdown("**" + selection_summary(sources, files) + "**")
+    include_key = _PICK + "include"
+    has_files = any(entry["structure_id"] for entry in selected)
+    if step == 2 and has_files:
+        summary, choice = st.columns([3, 2])
+        choice.checkbox("Include selected 3D structures", value=True, key=include_key, persist_state="session",
+                        help="Clear this to save just the molecules, including their sequences or chemical identities.")
+    else:
+        summary = st.container()
+    include = has_files and st.session_state.get(include_key, True)
+    # Never infer a different model for a result with no selected coordinates.
+    with_files = [entry for entry in selected if include and entry["structure_id"]]
+    try:
+        files, records = _chosen_files(database, user, with_files, choose=False)
+    except ERRORS as exc:
+        st.error(str(exc))
+        st.caption("Go back to check the selected models or clear Include selected 3D structures on review.")
+        _footer(step)
+        return
+    summary.markdown("**" + selection_summary(sources, files) + "**")
+    # Require another review if the source membership, model or its file
+    # metadata changes between the review page and the final button click.
+    rows = _members(selected, files)
+    digest = hashlib.sha256(repr((ids, rows, files)).encode())
+    for versions in records.values():
+        for version in versions:
+            digest.update(repr((version["label"], version["path"], version["context"])).encode())
+    snapshot = digest.hexdigest()
     if step == 2:
-        if len(sources) < len(selected):
-            st.info("Repeated molecules are saved once with the first selected name and all selected structures.")
-        if not files:
-            st.info("No coordinates are attached. Only the molecular identities will be saved.")
-        st.dataframe(_rows(selected, show_run=len(run_ids) > 1), hide_index=True, width="stretch",
-                     height=min(286, 40 + 36 * len(selected)))
-        st.caption("Scores and analyses stay with the original results.")
-        if _footer(2).button("Choose destination", type="primary", key="molecular-import-next"):
-            _go(3)
+        _review(selected, rows, files, show_run=len(run_ids) > 1, snapshot=snapshot)
+    elif st.session_state.get(_PICK + "reviewed") != snapshot:
+        st.error("The selected outputs changed since review. Go back and check the dataset before saving.")
+        _footer(step)
     else:
         _save(database, user, projects, project, sources, files)

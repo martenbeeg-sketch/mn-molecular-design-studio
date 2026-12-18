@@ -223,3 +223,50 @@ def test_checking_across_pages_and_removing_a_preview(database, monkeypatch, des
     app.button(key=key+"all").click().run()
     assert app.session_state[key+"ids"] == [first, second]
     assert not app.exception
+
+
+def test_review_can_keep_molecules_without_reading_or_copying_files(database, monkeypatch, design):
+    app = _inspect(database, monkeypatch, design)
+    app.checkbox(key="molecular-import-result-include").uncheck().run()
+    table = next(f.value for f in app.dataframe if "Models to save" in f.value.columns)
+    assert table["Models to save"].tolist() == ["No coordinates"]
+    destination(app)
+    app.button(key="molecular-import-back").click().run()
+    assert not app.checkbox(key="molecular-import-result-include").value
+    destination(app)
+    app.text_input(key="molecular-import-result-name").set_value("Identities only").run()
+    def no_reads(*args, **kwargs):
+        raise AssertionError("Saving identities should not fetch structures")
+    monkeypatch.setattr(type(database), "_read_authorized_structure", no_reads)
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.error and not app.exception
+    saved, = datasets.catalog(database, USER, source="results")
+    record, = datasets.DatasetView(database, saved["id"], saved_results=True).list_molecules(USER)["items"]
+    assert record["id"] == design["molecule_id"] and not record["structures"]
+
+
+def test_changed_structure_requires_another_review(database, monkeypatch, design):
+    app = _inspect(database, monkeypatch, design)
+    destination(app)
+    app.text_input(key="molecular-import-result-name").set_value("Checked models").run()
+    with database.connection() as connection:
+        connection.execute("UPDATE molecule_structures SET label='Replacement' WHERE id=?", (design["structure"],))
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and "changed since review" in app.error[0].value
+    assert not datasets.catalog(database, USER, source="results")
+    app.button(key="molecular-import-back").click().run()
+    destination(app)
+    assert app.text_input(key="molecular-import-result-name").value == "Checked models"
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+
+
+def test_review_groups_multiple_models_and_never_infers_unselected_files():
+    from mn_molecular_design_studio.dataset_result_import_ui import _members
+    def output(label, model):
+        return {"result": {"molecule_id": "m", "name": label, "tool": "test", "model": model},
+                "outcome": {"outcome_kind": "Design"}, "structure_id": "s" + model}
+    outputs = [output("First", "1"), output("Alternate", "2"), output("Duplicate", "2")]
+    row, = _members(outputs, [("group", "m", "s1"), ("group", "m", "s2")])
+    assert row == {"Molecule": "First", "Structures": 2, "Models to save": "Model 1, Model 2", "Source tool": "test"}
+    assert _members(outputs, [("group", "m", "s2")])[0]["Models to save"] == "Model 2"
