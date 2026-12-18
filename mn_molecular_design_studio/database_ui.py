@@ -583,6 +583,7 @@ def _import_report_row(row):
         "Review run": (row.get("review") or {}).get("review_run_id") or "",
         "Original validation errors": "; ".join((row.get("review") or {}).get("original_errors") or []),
         "Annotation candidate (review only)": row.get("annotation_stripped_candidate") or "",
+        "Suggested SMILES (review only)": row.get("suggested_smiles") or "",
         "Candidate status": row.get("candidate_status") or "",
         "Duplicate of row": row.get("duplicate_of_row") or None,
         "Stereo variant of row": row.get("stereo_variant_of_row") or None,

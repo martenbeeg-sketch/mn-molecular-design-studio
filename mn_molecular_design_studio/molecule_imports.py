@@ -13,6 +13,8 @@ import zlib
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from mn_molecular_design_studio.smiles_validation import cleanup_candidate, validated_compound_smiles
+
 MAX_ROWS = 100_000
 MAX_COMPOUND_ROWS = 10_000
 MAX_BYTES = 100 * 1024 * 1024
@@ -165,6 +167,8 @@ def read_table(data: bytes, filename: str, *, sheet_name: str = "", string_value
         except (ImportError, OSError, ValueError, zipfile.BadZipFile) as exc:
             raise ValueError(f"Excel workbook could not be read: {exc}") from exc
     else:
+        if b"\x00" in data:
+            raise ValueError("This table contains null characters. Save a clean UTF-8 copy or use the original spreadsheet.")
         sep = _table_separator(data, suffix)
         header = pd.read_csv(io.BytesIO(data), sep=sep, **header_options)
         table = pd.read_csv(io.BytesIO(data), sep=sep, **options)
@@ -254,6 +258,8 @@ def parse_table(
                     continue
                 field = "smiles" if mapping["type"] == "small_molecule" else "sequence"
                 try:
+                    if field == "smiles":
+                        validated_compound_smiles(value)
                     components.append(canonical_component({**mapping, field: value}))
                 except ValueError as exc:
                     raise ValueError(f"Row {index}, column {column}: {exc}") from exc
@@ -336,51 +342,6 @@ def _small_molecule_analysis_row(molecule):
     return canonical, connectivity_smiles, fragments, charge, warnings, descriptors
 
 
-def _annotation_stripped_candidate(source_smiles: str) -> str:
-    """Suggest removal of known vendor dot-annotations without changing input."""
-    parts = []
-    current = []
-    bracket_depth = 0
-    for character in source_smiles:
-        if character == "[":
-            bracket_depth += 1
-        elif character == "]" and bracket_depth:
-            bracket_depth -= 1
-        if character == "." and bracket_depth == 0:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(character)
-    parts.append("".join(current))
-    retained = []
-    for part in parts:
-        token = part.strip()
-        if re.fullmatch(
-            r"\[(?:Z|E|Rotation|\(\+\)|\(-\)|\+|-|"
-            r"(?:\d+(?:\.\d+)?|\d+/\d+)"
-            r"(?:\s+[A-Za-z0-9+\-]+)?)\]",
-            token,
-            flags=re.IGNORECASE,
-        ):
-            continue
-        retained.append(token)
-    return ".".join(retained)
-
-
-def validated_compound_smiles(smiles):
-    from rdkit import Chem, rdBase
-
-    with rdBase.BlockLogs():
-        molecule = Chem.MolFromSmiles(smiles, sanitize=True)
-    if molecule is None:
-        raise ValueError("RDKit could not parse and sanitize the SMILES")
-    if molecule.GetNumHeavyAtoms() < 1:
-        raise ValueError("SMILES contains no heavy atoms")
-    if any(atom.GetAtomicNum() == 0 for atom in molecule.GetAtoms()):
-        raise ValueError("SMILES contains dummy or query atoms")
-    return molecule
-
-
 def analyze_small_molecule_table(
     data: bytes,
     filename: str,
@@ -400,7 +361,7 @@ def analyze_small_molecule_table(
     their first valid source row in ``records``; every source row remains in the
     accompanying audit report.
     """
-    from rdkit import Chem, rdBase
+    from rdkit import Chem
 
     table = read_table(data, filename, sheet_name=sheet_name, string_values=True, compounds=True)
     columns = set(table.columns)
@@ -477,7 +438,7 @@ def analyze_small_molecule_table(
         }
         if not raw:
             row["status"] = "empty"
-            row["errors"].append("SMILES is blank.")
+            row["errors"].append("Blank SMILES. Supply a structure or keep this row in the report only.")
             row["source_data"] = source
             counts["empty_rows"] += 1
             report_rows.append(row)
@@ -529,22 +490,13 @@ def analyze_small_molecule_table(
                 })
         except Exception as exc:
             row["errors"].append(str(exc))
-            candidate = _annotation_stripped_candidate(raw)
-            if candidate and candidate != raw:
-                try:
-                    with rdBase.BlockLogs():
-                        candidate_molecule = Chem.MolFromSmiles(candidate, sanitize=True)
-                    candidate_valid = (
-                        candidate_molecule is not None
-                        and candidate_molecule.GetNumHeavyAtoms() > 0
-                        and not any(atom.GetAtomicNum() == 0 for atom in candidate_molecule.GetAtoms())
-                    )
-                except Exception:
-                    candidate_valid = False
-                if candidate_valid:
+            candidate, reason = cleanup_candidate(raw)
+            if candidate:
+                row["suggested_smiles"] = candidate
+                if reason == "Remove vendor annotation":
                     row["annotation_stripped_candidate"] = candidate
-                    row["candidate_status"] = "Review required; vendor annotation removed"
-                    row["warnings"].append("A possible annotation-stripped candidate is available; it was not imported or substituted automatically.")
+                row["candidate_status"] = reason
+                row["warnings"].append(f"Suggestion for review only. {reason}.")
         if row["errors"]:
             row["status"] = "invalid"
             row["source_data"] = source

@@ -77,8 +77,8 @@ def render_compound_review(original, effective, changes, *, key):
             st.code(original["raw_smiles"] or "Blank SMILES", language=None, wrap_lines=True)
             for issue in original["errors"]:
                 st.caption(issue)
-            if suggestion := original.get("annotation_stripped_candidate"):
-                st.caption("Candidate after removing vendor annotation")
+            if suggestion := original.get("suggested_smiles"):
+                st.caption("Suggestion · " + original["candidate_status"])
                 st.code(suggestion, language=None, wrap_lines=True)
             if review := effective.get("review"):
                 st.caption(f"Accepted replacement · {review['method']}")

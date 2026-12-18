@@ -917,6 +917,8 @@ class MolecularDatabase:
             descriptors["normalized_compound_id"] = row.get("compound_id") or ""
             descriptors["annotation_stripped_candidate"] = row.get("annotation_stripped_candidate") or ""
             descriptors["candidate_status"] = row.get("candidate_status") or ""
+            if row.get("suggested_smiles"):
+                descriptors["suggested_smiles"] = row["suggested_smiles"]
             connection.execute(
                 "INSERT INTO molecule_import_rows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (batch_key, row_number, str(row.get("source_id") or "")[:250], str(row.get("name") or "")[:250],
@@ -1019,6 +1021,7 @@ class MolecularDatabase:
             "source_line": descriptors.get("source_line"),
             "annotation_stripped_candidate": descriptors.get("annotation_stripped_candidate", ""),
             "candidate_status": descriptors.get("candidate_status", ""),
+            "suggested_smiles": descriptors.get("suggested_smiles") or descriptors.get("annotation_stripped_candidate", ""),
             "review": descriptors.get("compound_review"),
             "descriptors": descriptors,
             "source_data": json.loads(row["source_data_json"]),

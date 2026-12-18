@@ -158,6 +158,13 @@ def _sample(records, audit, issues):
             f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank",
         ]))
         if summary["invalid_rows"] or summary["empty_rows"]:
+            from collections import Counter
+
+            problems = Counter(row["errors"][0].partition(". ")[0] for row in audit["rows"] if row["errors"])
+            top = [f"{issue} ({count:,})" for issue, count in problems.most_common(3)]
+            if len(problems) > 3:
+                top.append(f"+{len(problems) - 3} more issue types")
+            st.text(" · ".join(top))
             st.caption("Check the input layout here. You can fix individual SMILES in Review issues.")
         rows = [{"Row": item["row_number"], **({"ID": item["source_id"]} if audit["mapping"]["id_column"] else {}),
                  "Name": item["name"], "SMILES": item["raw_smiles"],

@@ -47,3 +47,29 @@ def test_smi_upload_suggests_layout_and_respects_override(database, monkeypatch)
     app.button(key="molecular-import-back").click().run()
     assert list(app.dataframe[-1].value.Status) == ["invalid", "invalid"]
     assert not app.exception
+
+
+@pytest.mark.parametrize("value, clue", [
+    ("C1CC", "ring 1"), ("[13CH3]C%10CC", "ring %10"), ("C(O", "parenthesis"), ("C[O-", "square bracket"),
+    ("C(F)(F)(F)(F)F", "atom 1 (C)"), ("c1cccc1", "aromaticity"), ("*", "Placeholder"),
+    ("CCO CC", "Extra text"), ("CCO\nCC", "line break"), ("CCO. C", "Extra text"),
+    ("CO>>CC", "reaction"), ("InChI=1S", "identifier"), ("CC☃O", "Unexpected character"),
+])
+def test_explain_invalid_smiles_without_guessing_a_structure(value, clue):
+    from mn_molecular_design_studio.smiles_validation import cleanup_candidate
+
+    with pytest.raises(ValueError) as error:
+        imports.validated_compound_smiles(value)
+    assert clue in str(error.value)
+    assert not cleanup_candidate(value)[0]
+
+
+def test_cleanup_suggestions_are_optional_and_revalidated(database):
+    data = "id,smiles\nA,CCO.[Z].[Na+]\nB,CC\u200bO\nC,‘CCO’\nD,C(.[Z]\nE,CCO CC\nF,CO\n".encode()
+    report = imports.analyze_small_molecule_table(data, "test.csv", smiles_column="smiles", id_column="id")
+    assert [r.get("suggested_smiles") for r in report["rows"]] == ["CCO.[Na+]", "CCO", "CCO", None, None, None]
+    assert report["summary"]["invalid_rows"] == 5 and len(report["records"]) == 1
+    assert report["rows"][4]["raw_smiles"] == "CCO CC"
+    assert imports.validated_compound_smiles("CCO |$a;b;c$|").GetNumAtoms() == 3
+    with pytest.raises(ValueError, match="null characters"):
+        imports.analyze_small_molecule_table(b"smiles\nCCO\x00CC", "test.csv", smiles_column="smiles")
