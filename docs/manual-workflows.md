@@ -76,6 +76,14 @@ unless removed.
   range can disappear simply because of the cut. Reset the chain to undo the cut.
 - **Keep separate residue ranges** replaces the slider for that chain.
   Author-number boundaries include all insertions at that number.
+- **Alternative conformations** appears for positions with alternate atom
+  labels. **Keep all** preserves the deposited alternatives when saving a trim.
+  Some repair tools can select one implicitly. To control this, choose the
+  highest mean occupancy or prefer a label such as B. If the label is absent,
+  the highest occupancy wins, with ties broken alphabetically. **Choose
+  individual sites** overrides this rule. Shared atoms remain in place.
+  Preview, saved variant and job input use the same positions. Review the
+  updated findings in case the chosen position lacks an atom.
 - **Save prepared variant** records the subset and its history separately.
   Use **Structure version** to return to a linked source or variant. A
   change in composition can also create a separate entry in the same dataset.

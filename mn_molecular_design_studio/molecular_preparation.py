@@ -111,7 +111,14 @@ def parse_residue_ranges(text):
     return tuple(ranges)
 
 
-def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, remove_nonpolymer=False, output_format=None):
+def site_id(residue):
+    chain = residue.parent.id.strip() or "_"
+    group, number, insertion = residue.id
+    return (chain, group.strip(), number, insertion.strip())
+
+
+def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, remove_nonpolymer=False,
+                              output_format=None, conformations=None):
     """Trim polymer ranges and apply water and ligand choices independently."""
     from Bio.PDB import MMCIFIO, PDBIO, Select
 
@@ -139,6 +146,19 @@ def prepare_coordinate_subset(data, filename, ranges, *, remove_waters=True, rem
             if _polymer_residue(residue):
                 return any(start <= residue.id[1] <= end for start, end in segments[chain])
             return not remove_nonpolymer
+
+        def accept_atom(self, atom):
+            if not conformations or not atom.altloc.strip():
+                return True
+            choice = conformations.get(site_id(atom.parent))
+            if choice is None:
+                return True
+            if atom.altloc.strip() != choice:
+                return False
+            # This writer owns a fresh parse. A resolved position becomes an ordinary
+            # atom so downstream PDB readers will also retain B or C coordinates.
+            atom.set_altloc(" ")
+            return True
 
     writer = MMCIFIO() if (output_format == "cif" or (output_format is None and cif)) else PDBIO()
     writer.set_structure(structure)

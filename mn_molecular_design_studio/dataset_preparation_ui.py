@@ -9,6 +9,7 @@ import streamlit as st
 
 from mn_molecular_design_studio import dataset_trim_ui, datasets, molecule_imports
 from mn_molecular_design_studio.coordinate_coverage import expected_sequence_coverage
+from mn_molecular_design_studio.dataset_conformations import conformation_controls
 from mn_molecular_design_studio.dataset_health_ui import compare_health, health_report, render_health
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
@@ -140,9 +141,9 @@ def render_coordinate_preview(data, *, key, height=430, report=None, pick_residu
 
 
 @st.cache_data(scope="session", max_entries=4, show_spinner=False)
-def _subset(data, name, chosen, remove_waters, remove_nonpolymer):
+def _subset(data, name, chosen, remove_waters, remove_nonpolymer, conformations=None):
     return prepare_coordinate_subset(data, name, chosen, remove_waters=remove_waters,
-                                     remove_nonpolymer=remove_nonpolymer)
+                                     remove_nonpolymer=remove_nonpolymer, conformations=conformations)
 
 
 def _dismiss_preparation():
@@ -200,13 +201,19 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
         remove_waters = st.checkbox("Remove waters", value=True, key=key + "-waters")
         remove_nonpolymer = st.checkbox("Remove ligands and other non-polymer residues", key=key + "-ligands")
         has_polymer = any(bounds is not None for bounds in chosen.values())
+        changed = _subset(data, path.name, chosen, remove_waters, remove_nonpolymer) if has_polymer else b""
+        conformations, positions = {}, []
+        if changed and len(changed) <= MAX_INLINE_COORDINATE_BYTES:
+            conformations, positions = conformation_controls(changed, path.name, key)
+            if conformations:
+                changed = _subset(data, path.name, chosen, remove_waters, remove_nonpolymer, conformations)
         # Keep a stable, complete polymer for the camera and native sequence.
         # Only the independently serialized subset can be saved or submitted.
         preview_data, preview_report, annotations = b"", None, None
         coordinate_report = {"segments": []}
         if has_polymer:
             full = {chain: ranges[chain] for chain in keep}
-            preview_data = _subset(data, path.name, full, remove_waters, remove_nonpolymer)
+            preview_data = _subset(data, path.name, full, remove_waters, remove_nonpolymer, conformations)
             if len(preview_data) <= MAX_INLINE_COORDINATE_BYTES:
                 annotations = _annotation_source(view, user, selected, parent_history) or (data, path.name)
                 source = health_report(preview_data, path.name, annotations, _coverage_ranges(full, ranges, parent_history),
@@ -220,7 +227,6 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                     st.warning("No polymer coordinates in this range. Include an observed residue to save or run.")
             else:
                 st.caption("Full structure exceeds 50 MB. Showing the selected subset only.")
-        changed = _subset(data, path.name, chosen, remove_waters, remove_nonpolymer) if has_polymer else b""
         can_save = has_polymer
         if has_polymer and len(changed) <= MAX_INLINE_COORDINATE_BYTES:
             annotations = annotations or _annotation_source(view, user, selected, parent_history) or (data, path.name)
@@ -230,13 +236,15 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
             if preview_report:
                 compare_health(source, coordinate_report, "Compare before and after trimming")
             can_save = _render_expected_sequence_check(changed, path.name, record["components"], chosen, record["metadata"], key) is not False
-        st.caption("Save a copy of the trim only. This leaves the original unchanged and skips all repairs.")
+        st.caption("Save a copy with the selected ranges and positions. The original stays unchanged. Repairs run separately.")
         save = st.button("Save prepared variant", disabled=not can_save, key=key + "-save")
         run_tools = submit and can_save and any(
             component["type"] == "protein" and component["chain"] in chosen for component in record["components"])
         if save or run_tools:
             changed_sha = sha256(changed)
             settings = {"ranges": chosen, "remove_waters": remove_waters, "remove_nonpolymer": remove_nonpolymer}
+            if positions:
+                settings["conformations"] = positions
             if annotations:
                 settings["original_deposition_sha256"] = sha256(annotations[0])
             summary = dataset_trim_ui.range_summary(chosen)
@@ -286,7 +294,7 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
                 repair_input = changed
                 if not pdb:
                     repair_input = prepare_coordinate_subset(data, path.name, chosen, remove_waters=remove_waters,
-                        remove_nonpolymer=remove_nonpolymer, output_format="pdb")
+                        remove_nonpolymer=remove_nonpolymer, output_format="pdb", conformations=conformations)
                     history = extend_history(history, changed_sha, sha256(repair_input),
                                              [{"label": "Convert mmCIF to PDB for preparation"}])
                 if annotations:
