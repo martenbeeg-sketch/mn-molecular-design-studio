@@ -89,12 +89,20 @@ def source_revision(group):
     return hashlib.sha256(json.dumps([group["project_id"], group["owner_id"], group.get("origin")], sort_keys=True).encode()).hexdigest()
 
 
+def result_source_key(run_key, group_id):
+    """Match the original workstation/run and collection without copying private labels."""
+    return hashlib.sha256(json.dumps([run_key, group_id]).encode()).hexdigest()
+
+
 def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None,
-                   source_structures=()):
+                   source_structures=(), result_sources=()):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
     origin = input_origin(user, project_ids, source_kind="results" if from_results else "imported")
+    if from_results and result_sources:
+        origin["dataset_registration"]["result_sources"] = sorted({
+            result_source_key(run, group) for run, group in result_sources})
     group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups,
                                                   source_structures=source_structures)
     return writable.group(group_id, user)

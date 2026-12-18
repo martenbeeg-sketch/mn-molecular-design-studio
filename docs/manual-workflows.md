@@ -42,12 +42,10 @@ Open **Datasets → Import** and choose a source.
 - **From identifier** recognises PDB IDs and UniProt accessions. Check the
   provider before choosing **Fetch**. If the download fails, correct the
   identifier or retry without leaving the dialog.
-- **From Results** lists accessible saved run and pipeline outputs. Choose
-  a run and select one or more rows. Each structure has its own row.
-  Scores and analyses stay with their original results. Saved selections
-  open under **Datasets → From results**.
+- **From Results** opens the [saved output picker](#import-from-results).
+  You can also start from **Datasets → From results → Import from Results**.
 
-Use **Inspect data** to check the preview and any suggested column mappings.
+For the other three sources, use **Inspect data** to check the preview and any suggested column mappings.
 For structures, inspect the model and choose which chains and ligands to keep.
 **Review issues** shows what will be included. If some entries failed, go
 **Back** to edit the input or replace files, or explicitly confirm which
@@ -329,6 +327,30 @@ If a connection drops during a refresh, **My results** retains the last
 complete workstation report and shows its synchronization time in UTC when
 available. Current local records remain accessible. A warning indicates when
 Studio cannot save the latest report for offline use.
+
+## Import from Results
+
+1. **Choose run**. Find a run or pipeline by name, ID, project, tool, target
+   or workstation. Check the counts before opening it. If a completed job
+   is missing, expand **Missing a run?** and open **My results**. The picker
+   shows saved outputs available in Data browser. A completed calculation
+   alone does not qualify a design for import.
+2. **Choose outputs**. Use **Preview** to inspect a model, sequence or
+   compound without adding it. Check the rows you want or choose **Add to
+   selection**. Each model has its own row. Checks survive searches and
+   page changes. **Selected only** still respects the search, so clear the
+   search to see every checked row. Choosing a different run starts a new
+   selection.
+3. **Review selection**. Read the row for each unique molecule. Repeated
+   molecules use the first selected name and metadata. To keep fewer
+   models, go **Back** and uncheck them. To save only the molecules, clear
+   **Include selected 3D structures**. An entry without coordinates can
+   supply its sequence or chemical identity to compatible tools.
+4. **Save dataset**. Enter a name or use the suggested one. A project
+   reference helps organise the selection without changing access.
+   **Create dataset** opens the new selection in **Datasets → From results**.
+   Expand **Source results** there to open an accessible original collection
+   in Data browser. Scores and analyses remain with the original results.
 
 ## Reopen a result selection
 

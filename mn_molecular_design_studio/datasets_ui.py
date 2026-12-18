@@ -370,6 +370,7 @@ def _open_import(from_results):
     request_dataset_import(st.session_state, project_id=st.session_state.get("datasets-project", ""))
     if from_results:
         st.session_state["molecular-import-source"] = "From Results"
+        st.session_state["molecular-import-from-saved"] = True
 
 
 def _results_link():
@@ -405,6 +406,10 @@ def render_datasets(user, projects, *, database=None, submit=None):
     if next_view := st.session_state.pop("datasets-next-view", ""):
         st.session_state[view_key] = next_view
     if st.session_state.get("molecular-import-open"):
+        # The Library owns the shared import dialog. Return to the original
+        # view when it closes, unless a newly saved group takes precedence.
+        if st.session_state.get("molecular-import-from-saved"):
+            st.session_state["datasets-next-view"] = "Data from results"
         st.session_state[view_key] = "Imported data"
     elif requested := st.session_state.get("datasets-open-group"):
         st.session_state[view_key] = "Imported data"

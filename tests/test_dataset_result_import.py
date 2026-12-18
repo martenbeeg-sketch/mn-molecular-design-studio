@@ -270,3 +270,50 @@ def test_review_groups_multiple_models_and_never_infers_unselected_files():
     row, = _members(outputs, [("group", "m", "s1"), ("group", "m", "s2")])
     assert row == {"Molecule": "First", "Structures": 2, "Models to save": "Model 1, Model 2", "Source tool": "test"}
     assert _members(outputs, [("group", "m", "s2")])[0]["Models to save"] == "Model 2"
+
+
+def _open_origin(app, saved):
+    app.session_state["saved-selection-sources-" + saved["id"]] = True
+    app.run()
+    assert not app.exception
+
+
+def test_suggested_name_duplicate_warning_and_source_link(database, monkeypatch, design):
+    app = _inspect(database, monkeypatch, design)
+    destination(app)
+    app.button(key="molecular-import-result-suggest").click().run()
+    name = app.text_input(key="molecular-import-result-name").value
+    assert name.endswith(" · Selected outputs")
+    assert not app.button(key="molecular-import-commit").disabled
+    duplicate = datasets.create_dataset(database, USER, name, molecule_ids=[design["molecule_id"]])
+    app.run()
+    assert any("separate dataset" in m.value for m in app.warning)
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.error and not app.exception
+    saved, = [g for g in datasets.catalog(database, USER, source="results") if g["id"] != duplicate["id"]]
+    assert app.selectbox(key="saved-selection-group").value == saved["id"]
+    key, = datasets.registration(saved)["result_sources"]
+    assert len(key) == 64 and "run-1" not in key
+    _open_origin(app, saved)
+    assert any("run-1" in m.value for m in app.text)
+    app.button(key="saved-selection-open-source").click().run()
+    assert app.session_state["page"] == "Data Browser"
+    assert app.session_state["molecular-preselect-group"] == design["source_group_id"]
+
+
+def test_origin_is_resolved_again_and_cancel_returns_to_saved_selection(database, monkeypatch, design):
+    app = _inspect(database, monkeypatch, design)
+    app.checkbox(key="molecular-import-result-include").uncheck().run()
+    destination(app)
+    app.text_input(key="molecular-import-result-name").set_value("Source check").run()
+    app.button(key="molecular-import-commit").click().run()
+    saved, = datasets.catalog(database, USER, source="results")
+    app.button(key="datasets-import").click().run()
+    assert app.segmented_control(key="molecular-import-source").value == "From Results"
+    app.button(key="molecular-import-cancel-0").click().run()
+    assert app.segmented_control(key="datasets-view").value == "Data from results"
+    _pass_design(database, design, status="failed")
+    _open_origin(app, saved)
+    assert any("no longer available" in m.value for m in app.caption)
+    assert not any(b.key == "saved-selection-open-source" for b in app.button)
+    assert not any("run-1" in m.value for m in app.text)

@@ -361,14 +361,31 @@ def _unavailable(message, step, back_to):
         _go(back_to)
 
 
-def _save(database, user, projects, project, sources, files):
-    name = st.text_input("New dataset name", key="molecular-import-result-name", persist_state="session").strip()
+def _use_name(suggestion):
+    st.session_state[_PICK + "name"] = suggestion
+
+
+def _save(database, user, projects, project, sources, files, run_name, selected):
+    suggestion = run_name[:220] + " · Selected outputs"
+    field, action = st.columns([3, 1], vertical_alignment="bottom")
+    name = field.text_input("New dataset name", key=_PICK + "name", persist_state="session",
+                            placeholder=suggestion, max_chars=250).strip()
+    action.button("Use suggested name", key=_PICK + "suggest", on_click=_use_name, args=(suggestion,),
+                  disabled=name == suggestion, width="stretch")
     reference = database_ui._projects(projects, "molecular-import-result-project", default=project,
                                      label="Project reference (optional)", persist_state="session")
-    st.caption("Find this selection in Datasets → From results. A project reference keeps access unchanged.")
+    st.caption("A new dataset will open in Datasets → From results. A project reference keeps access unchanged. "
+               "The original results stay in Data browser.")
+    if name and any(g["name"].casefold() == name.casefold()
+                    for g in datasets.catalog(database, user, source="results",
+                                              summary_cache=st.session_state.setdefault("saved-selection-summary-cache", {}))):
+        st.warning("A saved selection already has this name. Saving creates a separate dataset. "
+                   "Use a different name to tell them apart.")
     if _footer(3).button("Create dataset", type="primary", key="molecular-import-commit", disabled=not name):
         try:
+            origins = {(entry["result"]["run_key"], entry["result"]["group_id"]) for entry in selected}
             group = datasets.create_dataset(database, user, name, molecule_ids=list(sources), source_groups=sources,
+                result_sources=origins,
                 source_structures=files, project_ids=[reference] if reference else [], from_results=True)
         except ERRORS as exc:
             st.error(str(exc))
@@ -438,4 +455,4 @@ def render_result_import(database, user, projects, project, step):
         st.error("The selected outputs changed since review. Go back and check the dataset before saving.")
         _footer(step)
     else:
-        _save(database, user, projects, project, sources, files)
+        _save(database, user, projects, project, sources, files, runs[run]["name"], selected)

@@ -9,6 +9,59 @@ from mn_molecular_design_studio.database_actions_ui import member_selection, ren
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
 
+def _live_sources(database, user, projects, keys):
+    """Resolve labels only through the current user's eligible results."""
+    from mn_molecular_design_studio.dataset_result_import_ui import _runs
+
+    outcomes, _ = _runs(database, user, projects)
+    matched = {}
+    for outcome in outcomes:
+        for result in outcome["originals"]:
+            key = datasets.result_source_key(result["run_key"], result["group_id"])
+            if key in keys:
+                matched[key] = result
+    return matched
+
+
+def _open_source(group_id):
+    st.session_state.pop("data-browser-show-saved-selections", None)
+    st.session_state.update({"page": "Data Browser", "data-browser-view": "Results",
+        "molecular-preselect-group": group_id, "molecular-preselect-molecule": "",
+        "molecular-preselect-collection": "library"})
+
+
+def _source_results(database, user, projects, group):
+    from mn_molecular_design_studio.database_actions_ui import ERRORS
+
+    references = datasets.registration(group).get("result_sources")
+    if not isinstance(references, list) or not references:
+        return
+    panel = st.expander("Source results", key="saved-selection-sources-" + group["id"], on_change="rerun")
+    if not panel.open:
+        return
+    with panel:
+        keys = {key for key in references if isinstance(key, str)}
+        try:
+            matches = _live_sources(database, user, projects, keys)
+        except ERRORS:
+            st.caption("Could not check the original results. The saved molecules remain available here.")
+            return
+        if len(matches) != len(keys):
+            st.caption("Some original results are no longer available to you here. The saved dataset is unchanged.")
+        if not matches:
+            return
+        labels = {key: row["collection"] + " · " + row["run_id"] for key, row in matches.items()}
+        if len(matches) > 1:
+            selected = st.selectbox("Source collection and run ID", list(labels),
+                format_func=lambda key: labels[key] + " · " + key[:6], key="saved-selection-source-" + group["id"])
+        else:
+            selected = next(iter(matches))
+            st.text(labels[selected])
+        st.caption("Open the original collection in Data browser to inspect scores and analyses.")
+        st.button("Open source collection", key="saved-selection-open-source", icon=":material/folder_open:",
+                  on_click=_open_source, args=(matches[selected]["group_id"],))
+
+
 def render_saved_selections(database, user, projects, *, compact=True):
     from mn_molecular_design_studio.data_browser_ui import _render_structure
     from mn_molecular_design_studio.database_actions_ui import ERRORS
@@ -31,6 +84,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
             st.session_state[selection_key] = choice
     group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=selection_key)
     group = lookup[group_id]
+    _source_results(database, user, projects, group)
     if st.session_state.get("saved-selection-current") != group_id:
         st.session_state["saved-selection-current"] = group_id
         st.session_state.pop("saved-selection-query", None)
