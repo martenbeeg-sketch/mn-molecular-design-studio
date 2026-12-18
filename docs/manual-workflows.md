@@ -161,6 +161,13 @@ any new coordinates, properties and validation report.
 
 ## Inspect and prepare a structure
 
+If another workstation holds the coordinates, Studio requests the selected
+version when you open it. If that workstation is offline and no verified
+copy is available here, you can still inspect the molecule details. Choose
+**Retry loading structure** when the workstation reconnects. Your version
+stays selected. Structure preparation becomes available once Studio can
+open the file and you have permission to edit the dataset.
+
 **Structure health** appears at import and when you open a saved structure.
 Open **Findings and suggested actions** for author residue numbers, evidence
 and the limits of each check. A readable file can still have incomplete

@@ -1034,7 +1034,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 with heading:
                     member_heading(record, title, version=input_version, show_name=len(names) == 1 or title != names.get(focus))
                 if record["structures"]:
-                    from mn_molecular_design_studio.data_browser_ui import _render_structure
+                    from mn_molecular_design_studio.data_browser_ui import render_structure_preview
                     from mn_molecular_design_studio.dataset_preparation_ui import COORDINATE_FORMATS
 
                     from mn_molecular_design_studio.dataset_surface_ui import render_surface_overlay, render_surface_results_links
@@ -1056,20 +1056,20 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         if item["id"] in representation_counts else item for item in record["structures"]
                     ]}
                     preferred = input_version or selected_structure or next(iter(representation_counts), "")
-                    chosen_structure = _render_structure(
+                    chosen_structure, opened = render_structure_preview(
                         view, user, structure_record, preferred, render_overlay=surface_overlay, inspect_dataset=True,
                         select_structure=not input_version and len(record["structures"]) > 1, initial_structure=remembered,
                     )
                     render_surface_results_links(links)
                     selected_file = next((item for item in record["structures"] if item["id"] == chosen_structure), {})
                     component_types = {component["type"] for component in record["components"]}
-                    if (selected_file.get("format") in COORDINATE_FORMATS
+                    if (opened and selected_file.get("format") in COORDINATE_FORMATS
                             and {"protein", "small_molecule"} <= component_types):
                         _render_bound_ligand_actions(
                             database, user, selected, record["id"], chosen_structure, read_only=read_only,
                         )
                     selected_context = selected_file.get("context") or {}
-                    if selected_context.get("preparation_run_id") and st.button(
+                    if opened and selected_context.get("preparation_run_id") and st.button(
                             "Compare repair in Mol*", key="compare-repair-" + chosen_structure):
                         from mn_molecular_design_studio.dataset_repair_comparison import show_saved_comparison
 
@@ -1086,12 +1086,12 @@ def render_datasets(user, projects, *, database=None, submit=None):
                                     st.caption("Source run · " + run_id)
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
-                    if can_prepare and chosen_structure and selected_file.get("format") in COORDINATE_FORMATS:
+                    if can_prepare and opened and selected_file.get("format") in COORDINATE_FORMATS:
                         from mn_molecular_design_studio.dataset_preparations_ui import version_controls
 
                         version_controls(database, user, group, record, selected_file, read_only=read_only)
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],
-                                                disabled=not _can_organise(group, user, read_only)):
+                                                disabled=not opened or not _can_organise(group, user, read_only)):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],
                                                                         "structure_id": chosen_structure}
                 render_components(record, compact=compact)

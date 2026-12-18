@@ -859,6 +859,10 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
         _reconcile_owner_qualified_observations(connection)
 
 
+class RemoteStructureUnavailable(FileNotFoundError):
+    """The owning workstation could not provide the selected coordinates."""
+
+
 def fetch_structure(row, user):
     from mn_molecular_design_studio.cluster import config, transport
     from mn_molecular_design_studio.auth import user_input_root
@@ -866,7 +870,7 @@ def fetch_structure(row, user):
     node_id, structure_id = context["_replica_node"], context["_replica_structure"]
     peer = next((peer for peer in config.load().get("peers", []) if peer["id"] == node_id), None)
     if not peer:
-        raise FileNotFoundError("Connect the source workstation to retrieve this structure.")
+        raise RemoteStructureUnavailable("The source workstation is not connected. Ask an administrator to reconnect it.")
     digest = context.get("sha256")
     path = user_input_root(user["id"]) / "database_remote" / ((digest or _id("file-", row["id"])) + "." + row["format"])
     if path.is_file() and (not digest or _digest(path) == digest):
@@ -874,7 +878,11 @@ def fetch_structure(row, user):
     try:
         content = transport.node_request("/molecules/structures/" + structure_id, {"user_id": user["id"]}, method="POST", base_url=peer["url"], raw=True, timeout=60)
     except transport.ClusterUnavailable as exc:
-        raise FileNotFoundError("The source workstation is unavailable. Its molecular metadata remains visible.") from exc
+        name = config.display_name(peer.get("name"))
+        source = name or "the source workstation"
+        raise RemoteStructureUnavailable(
+            f"Could not reach {source}. You can still browse the molecule. Retry when the workstation is online."
+        ) from exc
     if digest and hashlib.sha256(content).hexdigest() != digest:
         raise ValueError("The source structure changed; refresh the molecular records before using it.")
     path.parent.mkdir(parents=True, exist_ok=True)

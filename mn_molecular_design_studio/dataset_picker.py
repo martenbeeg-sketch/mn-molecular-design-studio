@@ -259,14 +259,17 @@ def _preview(database, user, groups, record, key):
     group = groups[record["group_id"]]
     st.markdown("### " + record["name"])
     st.caption(group["name"] + " · " + inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]))
+    unavailable = None
     if record.get("structure_id"):
         from mn_molecular_design_studio.data_browser_ui import _render_structure
 
         view = datasets.DatasetView(database, group["id"], saved_results=group["source_kind"] == "results")
         st.caption("Version · " + record["details"]["Version"])
-        _render_structure(view, user, record, record["structure_id"], select_structure=False,
-                          preview_key=key+"-preview-", inspect_dataset=True)
+        if not _render_structure(view, user, record, record["structure_id"], select_structure=False,
+                                 preview_key=key+"-preview-", inspect_dataset=True):
+            unavailable = record["structure_id"]
     render_components({**record, "structures": record.get("structures", [])})
+    return unavailable
 
 
 def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only):
@@ -347,10 +350,11 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
                 draft.update(ids=[], revision=draft["revision"] + 1)
                 st.rerun()
     with right:
-        _preview(database, user, lookup, focus, key)
+        unavailable = _preview(database, user, lookup, focus, key)
     action = "Use dataset" if group_only else (f"Use selection ({count:,})" if multiple else "Use selection")
     use.button(action, type="primary",
-               key=key+"-use", disabled=not selection, on_click=_finish, args=(key, selection), width="stretch")
+               key=key+"-use", disabled=not selection or unavailable in selection.get("ids", ()),
+               on_click=_finish, args=(key, selection), width="stretch")
 
 
 def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDINATE_FORMATS,
@@ -416,6 +420,8 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
 
 
 def choose(kind, label, *, user=None, database=None, include_metadata=False, **kwargs):
+    from mn_molecular_design_studio.molecular_database_peer import RemoteStructureUnavailable
+
     try:
         user = user or st.session_state.get("_molecular_database_user")
         records, _ = pick_members(kind, label, user=user, database=database, **kwargs)
@@ -425,6 +431,10 @@ def choose(kind, label, *, user=None, database=None, include_metadata=False, **k
                                  row["molecule_id"], row["structure_id"]) for row in records]
             return list(zip(files, records)) if include_metadata else files
         return records
+    except RemoteStructureUnavailable as exc:
+        st.warning(str(exc))
+        st.button("Retry loading structure", key=kwargs["key"] + "-retry", icon=":material/refresh:")
+        return []
     except (OSError, sqlite3.Error, ValueError) as exc:
         st.error(f"Could not open Datasets. {exc}")
         return []

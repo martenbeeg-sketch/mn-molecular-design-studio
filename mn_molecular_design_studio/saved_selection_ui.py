@@ -77,7 +77,7 @@ def _show_full_saved():
 
 
 def render_saved_selections(database, user, projects, *, compact=True):
-    from mn_molecular_design_studio.data_browser_ui import _render_structure
+    from mn_molecular_design_studio.data_browser_ui import render_structure_preview
     from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
     from mn_molecular_design_studio.datasets_ui import (
         _checked_group, _hidden_checks, _library_filters, _organisation, _project_groups, _project_names,
@@ -177,8 +177,10 @@ def render_saved_selections(database, user, projects, *, compact=True):
         member_heading(row, row["name"], show_name=len(members) == 1)
         chosen = None
         if row["structures"]:
-            chosen = _render_structure(view, user, row, "", initial_structure=_remembered_structure(focus),
-                                       select_structure=len(row["structures"]) > 1)
+            chosen, _ = render_structure_preview(
+                view, user, row, "", initial_structure=_remembered_structure(focus),
+                select_structure=len(row["structures"]) > 1,
+            )
         render_components(row, compact=compact)
         with st.expander("Saved identifiers and measurements"):
             render_result_details(st, row["metadata"])

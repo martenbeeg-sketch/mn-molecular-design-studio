@@ -192,8 +192,17 @@ def _result_table_cell(field, value):
     return value
 
 
-def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True,
-                      preparation_first=False, preview_key=None, inspect_dataset=False, initial_structure=None):
+def _render_structure(database, user, record, preferred, **kwargs):
+    """Callers that need a usable structure must only receive a successfully opened ID."""
+    chosen, opened = render_structure_preview(database, user, record, preferred, **kwargs)
+    return chosen if opened else None
+
+
+def render_structure_preview(database, user, record, preferred, *, render_overlay=None, select_structure=True,
+                             preparation_first=False, preview_key=None, inspect_dataset=False, initial_structure=None):
+    """Keep the exact chosen ID separate from whether its coordinates were available."""
+    from mn_molecular_design_studio.molecular_database_peer import RemoteStructureUnavailable
+
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -202,7 +211,7 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
         else:
             st.info("No saved coordinates are attached to this result. This does not mean the molecule has no other structures; "
                 "some calculations contain scores only.")
-        return
+        return None, False
     if record.get("structure_link_status"):
         st.caption("Pose recovered by exact checksum and matching source context; the original legacy reference is retained.")
     lookup = {entry["id"]: entry for entry in structures}
@@ -226,9 +235,13 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
     structure = lookup[chosen]
     if selected_evaluation.get("representation_id") and chosen != selected_evaluation["representation_id"]:
         st.caption("Comparison model: the scores below remain attached to the selected evaluation’s own structure, not these comparison coordinates.")
+    context = structure.get("context") or {}
     try:
-        path = database.structure_file(user, chosen)
-        context = structure.get("context") or {}
+        if context.get("_replica_node"):
+            with st.spinner("Loading saved coordinates…"):
+                path = database.structure_file(user, chosen)
+        else:
+            path = database.structure_file(user, chosen)
         from mn_molecular_design_studio.database_ui import _structure_text
         from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
         from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
@@ -264,7 +277,7 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
                 representation_type=representation)], key=viewer_key, height=viewer_height,
                 show_controls=False, show_structure_tools=False)
         if preview_key:
-            return chosen
+            return chosen, True
         filename = record["name"][:70] + path.suffix
         content = path.read_bytes()
         st.download_button("Download selected structure", content, file_name=filename,
@@ -298,9 +311,14 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
                         key="data-browser-preparation-download-" + chosen)
         elif history_container is not None and context.get("input_version"):
             history_container.caption("No preparation history was recorded for this version.")
-    except (OSError, ValueError, PermissionError) as exc:
+    except RemoteStructureUnavailable as exc:
+        st.warning(str(exc))
+        # A click reruns this same authorised lookup, with the same version selected.
+        st.button("Retry loading structure", key=viewer_key + "-retry", icon=":material/refresh:")
+        return chosen, False
+    except (OSError, ValueError) as exc:
         st.warning("The saved coordinates could not be opened: " + str(exc))
-        return
+        return chosen, False
     if context.get("rfd4_pae") and st.toggle("Show internal refold PAE", key=f"saved-rfd4-pae-{chosen}"):
         from mn_molecular_design_studio.cofolding_results_ui import render_openfold3_pae
 
@@ -310,7 +328,7 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
             render_openfold3_pae(model, pae, key=f"saved-pae-{chosen}")
         except (OSError, ValueError, RuntimeError) as exc:
             st.info(f"The saved OpenFold3 confidence could not be opened. {exc}")
-    return chosen
+    return chosen, True
 
 
 def _render_details(database, user, cache, index, entry):
