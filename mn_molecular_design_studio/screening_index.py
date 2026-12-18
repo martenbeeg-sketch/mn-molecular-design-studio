@@ -22,7 +22,7 @@ from .runtime import app_home, runs_root
 from .workspace import is_studio_job
 
 _LOG = logging.getLogger(__name__)
-_VERSION = 3
+_VERSION = 4
 _DISPLAY_METRICS = (
     "pose_engine", "analysis_status", "qc_status", "shortlist_status", "prediction_iptm",
     "prediction_best_score_kcal_mol", "prediction_estimated_dg_reu", "rosetta_ligand_interface_reu",
@@ -49,6 +49,7 @@ class Campaign:
     files: tuple[Path, ...]
     signature: str
     kind: str
+    peer: str = ""
 
     @property
     def run(self):
@@ -205,6 +206,8 @@ def _build(campaign, connection):
     info = _graph_info(campaign)
     rows = _assessment_rows(campaign, connection)
     connection.executemany("INSERT INTO candidates VALUES (?,?,?,?,?,?,?,?)", rows)
+    from .screening_sync import page_hashes
+    info["pages"] = page_hashes(connection)
     connection.execute("CREATE INDEX by_compound ON candidates(compound, smiles)")
     total, measured, poses = connection.execute("""
         SELECT COUNT(*), SUM(status='measured'), SUM(pose!='{}') FROM candidates""").fetchone()
@@ -307,7 +310,7 @@ def _catalog(user, filters, reference=None):
             yield job
 
 
-def campaigns(database_root, user, filters):
+def campaigns(database_root, user, filters, *, include_peers=True):
     ready, pending, evidence = [], [], []
     for job in _catalog(user, filters):
         path = runs_root() / job["run_relative_path"]
@@ -324,12 +327,18 @@ def campaigns(database_root, user, filters):
         except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
             _LOG.warning("Cannot verify screening campaign %s", job["run_id"], exc_info=True)
             pending.append(job["run_id"])
+    if include_peers:
+        from .screening_sync import visible_replicas
+        for item, info in visible_replicas(database_root, user, filters):
+            (ready if item.kind == "redocking" else evidence).append((item, info))
+        ready.sort(key=lambda pair: pair[0].run, reverse=True)
     return ready, pending, evidence
 
 
 def _check(db, campaign):
     if (not db.execute("SELECT 1 FROM receipt WHERE signature=?", (campaign.signature,)).fetchone()
-            or _signature(campaign.path, campaign.files) != campaign.signature):
+            or (not campaign.peer and _signature(campaign.path, campaign.files) != campaign.signature)):
+
         raise ValueError("Screening results have changed")
 
 
@@ -437,14 +446,14 @@ def main():
     parser.add_argument("--apply", action="store_true", help="Build missing or stale local indexes")
     args = parser.parse_args()
     root = app_home() / "database"
-    ready, pending, evidence = campaigns(root, {"role": "admin"}, {})
+    ready, pending, evidence = campaigns(root, {"role": "admin"}, {}, include_peers=False)
     print(f"{len(ready)} redocking runs and {len(evidence)} analyses ready, {len(pending)} need attention")
     if not args.apply:
         for run in pending:
             print(run, "pending")
     else:
         retry_pending(root, pending)
-        ready, pending, evidence = campaigns(root, {"role": "admin"}, {})
+        ready, pending, evidence = campaigns(root, {"role": "admin"}, {}, include_peers=False)
     for item, info in ready + evidence:
         print(item.run, info["compounds"], "compounds,", info["expected"], "rows,", info["measured"], "measured")
     return int(bool(pending))
