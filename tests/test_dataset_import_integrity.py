@@ -176,7 +176,7 @@ def test_append_and_cancel_show_duplicates_and_clear_staged_content(database, mo
     paste(app, ">Old\nAA\n>New\nCC\n>Repeat\nCC", "Paste sequences")
     destination(app, group=saved["group_id"])
     preview = next(frame.value for frame in app.dataframe if "Status" in frame.value)
-    assert list(preview.Status) == ["Already saved · Original", "New", "Same molecule as entry 2"]
+    assert list(preview.Status) == ["Already saved · Original", "New to destination", "Same molecule as entry 2"]
     app.button(key="molecular-import-cancel-3").click().run()
     assert not app.exception
     assert "molecular-import-destination" not in app.session_state

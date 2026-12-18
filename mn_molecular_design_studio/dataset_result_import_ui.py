@@ -366,6 +366,9 @@ def _use_name(suggestion):
 
 
 def _save(database, user, projects, project, sources, files, run_name, selected):
+    from mn_molecular_design_studio.dataset_import_ui import library_matches
+
+    library_matches(database, user, set(sources), by_id=True)
     suggestion = run_name[:220] + " · Selected outputs"
     field, action = st.columns([3, 1], vertical_alignment="bottom")
     name = field.text_input("New dataset name", key=_PICK + "name", persist_state="session",

@@ -578,7 +578,7 @@ def _preview_members(records, database, user, group_id, *, coordinate_preview, b
         previous = first.setdefault(fingerprint, index)
         status = (f"Same molecule as entry {previous}" if previous != index else
                   "Already saved · " + existing[fingerprint]["name"] if fingerprint in existing else
-                  "Ready" if before_destination else "New")
+                  "Ready" if before_destination else "New to destination")
         source = row.get("import_source", {})
         location = source.get("archive_member") or source.get("source_name", "")
         if line := source.get("source_line"):
@@ -593,7 +593,7 @@ def _preview_members(records, database, user, group_id, *, coordinate_preview, b
         st.markdown("**" + _count(len(unique), "unique molecule", "unique molecules") + "**"
                     + (f" · {duplicates:,} repeated in this import" if duplicates else ""))
     else:
-        st.markdown(f"**{len(unique) - len(existing):,} new** · {len(existing):,} already saved · "
+        st.markdown(f"**{len(unique) - len(existing):,} new to destination** · {len(existing):,} already saved · "
                     f"{duplicates:,} repeated in this import")
     if existing or duplicates:
         st.caption("Each molecule appears once. Existing names and filled properties are kept. "

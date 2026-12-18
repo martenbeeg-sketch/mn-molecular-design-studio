@@ -240,15 +240,43 @@ def _review(database, user, instance):
         _go(3)
 
 
+def library_matches(database, user, identities, *, by_id=False):
+    from mn_molecular_design_studio.dataset_duplicates import matches
+
+    count, found = matches(database, user, identities, by_id=by_id)
+    if not count:
+        return
+    st.markdown(f"**{count:,} already in your library** · {len(identities)-count:,} new to you")
+    st.caption("Saving reuses matching molecules. Each dataset keeps its own names, properties and structure versions.")
+    with st.expander("Where these molecules appear"):
+        st.caption("The same molecule can appear in several datasets. Matching sequences can have different coordinates.")
+        for group, hits in found[:12]:
+            st.text(f"{group['name']} · {group['visibility'].title()} · {hits:,} of {len(identities):,}")
+        if len(found) > 12:
+            st.caption(f"Plus {len(found)-12:,} more matching datasets.")
+        complete = [group for group, hits in found if hits == len(identities)]
+        if complete:
+            options = {g["id"]: f"{g['name']} · {g['visibility'].title()} · {g['id'][:8]}" for g in complete}
+            existing = st.selectbox("Contains all selected molecules", list(options), format_func=options.get,
+                                    key="molecular-import-reuse")
+            if st.button("Open existing dataset without saving", key="molecular-import-open-existing",
+                         help="Discard this import, including any new coordinates, properties and report."):
+                st.session_state["datasets-open-group"] = existing
+                ui._reset_import()
+
+
 def _save(database, user, projects, project, instance):
     records, audit, content, selected = st.session_state["molecular-import-reviewed-data"]
     destination = ui._import_destination(database, user, projects, dataset_mode=True, default_reference_project=project)
     group = destination["group_id"]
+    identities = (set(ui._compound_fingerprints(tuple(r["components"][0]["smiles"] for r in records)).values())
+                  if audit else {imports.canonical_components(r["components"])[1] for r in records})
+    library_matches(database, user, identities)
     if audit:
         matched = ui._compound_matches(database, user, group, records, audit)
         rows = ui._count(audit["summary"]["rows"], "row", "rows")
         if records:
-            st.markdown(f"**{len(records)-len(matched):,} new** · {len(matched):,} already saved · "
+            st.markdown(f"**{len(records)-len(matched):,} new to destination** · {len(matched):,} already saved · "
                         f"{rows} in the validation report")
         else:
             st.markdown(f"**Validation report only** · {rows}. No molecules will be added.")
