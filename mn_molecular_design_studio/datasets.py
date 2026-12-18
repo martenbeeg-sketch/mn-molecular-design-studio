@@ -113,7 +113,7 @@ def result_source_key(run_key, group_id):
 
 
 def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None,
-                   source_structures=(), result_sources=()):
+                   source_structures=(), result_sources=(), member_origins=None):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
@@ -122,7 +122,7 @@ def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), fro
         origin["dataset_registration"]["result_sources"] = sorted({
             result_source_key(run, group) for run, group in result_sources})
     group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups,
-                                                  source_structures=source_structures)
+                                                  source_structures=source_structures, member_origins=member_origins)
     return writable.group(group_id, user)
 
 
@@ -243,7 +243,7 @@ def display_labels(groups, projects):
 
 
 def search_folders(database, groups, query, *, member_kinds=(), surface=None, coordinates=None,
-                   project_names=None, saved_results=False):
+                   project_names=None, saved_results=False, origin_filter=""):
     """Filter authorized catalog entries and specify the remaining search for each table.
 
     A folder-name match opens the whole folder. Otherwise the member table
@@ -252,7 +252,7 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None, co
     """
     from mn_molecular_design_studio import dataset_inventory as inventory
 
-    if not groups or (not query and coordinates is None and (surface is None or not member_kinds)):
+    if not groups or (not query and not origin_filter and coordinates is None and (surface is None or not member_kinds)):
         return {group["id"]: "" for group in groups}
     matches = {}
     with database.connection() as connection:
@@ -264,13 +264,13 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None, co
                      *group.get("entity_properties", {}).values()]
             names.extend((project_names or {}).get(pid, "") for pid in associated_projects(group))
             member_query = "" if any(query.casefold() in str(name).casefold() for name in names) else query
-            if not member_query and coordinates is None and (surface is None or not member_kinds):
+            if not member_query and not origin_filter and coordinates is None and (surface is None or not member_kinds):
                 matches[gid] = ""
                 continue
             view = DatasetView(database, gid, saved_results=saved_results or group.get("source_kind") == "results")
             clause, params, join = view._member_clause(
                 connection, group, labels, inventory.filtered_project_inputs(group), query=member_query, coordinates=coordinates,
-                member_kinds=member_kinds, molecule_ids=list(surface.get(gid, {})) if surface is not None else None)
+                member_kinds=member_kinds, origin_filter=origin_filter, molecule_ids=list(surface.get(gid, {})) if surface is not None else None)
             if connection.execute("SELECT 1 FROM molecule_members mm" + join + " WHERE " + clause + " LIMIT 1", params).fetchone():
                 matches[gid] = member_query
     return matches
@@ -300,7 +300,7 @@ class DatasetView:
         return scope, parameters
 
     def _member_clause(self, connection, group, labels, project_inputs, *, query="", member_kinds=(), molecule_ids=None,
-                       coordinates=None):
+                       coordinates=None, origin_filter=""):
         """Use identical visibility, type and literal search predicates for folders and rows."""
         from mn_molecular_design_studio import dataset_inventory as inventory
         from mn_molecular_design_studio.entity_names import component_id, group_scope
@@ -318,6 +318,10 @@ class DatasetView:
             clause += ("EXISTS (SELECT 1 FROM molecule_structures s "
                        "WHERE s.group_id=mm.group_id AND s.molecule_id=mm.molecule_id" + scope + ")")
             parameters.extend(scope_parameters)
+        if origin_filter:
+            origins = inventory.member_origins_sql(saved_results=self.saved_results, project_inputs=project_inputs)
+            clause += f" AND ? IN (SELECT value FROM json_each({origins}))"
+            parameters.append(origin_filter)
         if member_kinds:
             clause += f" AND ({member_kind}) IN (SELECT value FROM json_each(?))"
             parameters.append(json.dumps(list(member_kinds)))
@@ -370,13 +374,16 @@ class DatasetView:
             clause, parameters, count_join = self._member_clause(
                 connection, group, labels, project_inputs, query=kwargs.get("query"),
                 member_kinds=kwargs.get("member_kinds"), molecule_ids=kwargs.get("molecule_ids"),
-                coordinates=kwargs.get("coordinates"))
+                coordinates=kwargs.get("coordinates"), origin_filter=kwargs.get("origin_filter"))
             total = connection.execute("SELECT count(*) FROM molecule_members mm" + count_join +
                 " WHERE " + clause, parameters).fetchone()[0]
-            rows = connection.execute(f"SELECT m.*,mm.name,mm.metadata,mm.components AS member_components, {member_kind} AS member_kind "
+            origins = inventory.member_origins_sql(saved_results=self.saved_results, project_inputs=project_inputs)
+            rows = connection.execute(f"SELECT m.*,mm.name,mm.metadata,mm.components AS member_components, "
+                f"{member_kind} AS member_kind, {origins} AS member_origins "
                 "FROM molecules m JOIN molecule_members mm ON mm.molecule_id=m.id WHERE " + clause
                 + " ORDER BY mm.added_at,mm.molecule_id LIMIT ? OFFSET ?", [*parameters, limit, offset]).fetchall()
-            records = {row["id"]: {**dict(row), "components": json.loads(row["member_components"]), "metadata": json.loads(row["metadata"]),
+            records = {row["id"]: {**dict(row), "member_origins": json.loads(row["member_origins"]),
+                "components": json.loads(row["member_components"]), "metadata": json.loads(row["metadata"]),
                 "groups": [{"id": group["id"], "name": group["name"]}], "origin": group["origin"], "schema": group["schema"],
                 "structures": [], "sources": [], "scores": {}, "score_sources": {}, "observations": [], "selected_evaluation": None}
                 for row in rows}
@@ -409,7 +416,7 @@ class DatasetView:
         return {"items": list(records.values()), "total": total,
             "next_offset": offset + len(rows) if offset + len(rows) < total else None}
 
-    def matching_ids(self, user, ids, *, query="", member_kinds=(), coordinates=None):
+    def matching_ids(self, user, ids, *, query="", member_kinds=(), coordinates=None, origin_filter=""):
         """Recheck off-page selections without loading their molecules or structures."""
         from mn_molecular_design_studio import dataset_inventory as inventory
         from mn_molecular_design_studio.entity_names import visible_records
@@ -423,7 +430,7 @@ class DatasetView:
             labels = visible_records(connection, {self.group_id: group}, user) if query else []
             clause, parameters, join = self._member_clause(
                 connection, group, labels, project_inputs, query=query, member_kinds=member_kinds,
-                molecule_ids=list(ids), coordinates=coordinates)
+                molecule_ids=list(ids), coordinates=coordinates, origin_filter=origin_filter)
             return {row[0] for row in connection.execute(
                 "SELECT mm.molecule_id FROM molecule_members mm" + join + " WHERE " + clause, parameters)}
 

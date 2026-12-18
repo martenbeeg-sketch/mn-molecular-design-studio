@@ -117,3 +117,22 @@ def test_picker_combines_results_and_library_without_losing_authorised_picks(dat
     _open(app, "demo")
     assert app.button(key="demo-use").disabled
     assert any("no longer available" in w.value for w in app.warning)
+
+
+def test_origin_and_type_apply_to_same_membership_and_off_page_checks(database):
+    from test_database_browser import _record
+    a = _record()
+    b = _record("GQAA")
+    b["components"].append({"chain": "L", "type": "small_molecule", "smiles": "CCO"})
+    saved = database.import_records(USER, [a, b], origin=datasets.input_origin(USER))
+    first, second = saved["molecule_ids"]
+    group = datasets.create_dataset(database, USER, "Prediction", molecule_ids=[first, second],
+        member_origins={first: ["Design", "Prediction"], second: ["Docking"]})
+    groups = datasets.catalog(database, USER)
+    view = datasets.DatasetView(database, group["id"], saved_results=True)
+    for origin in ("Design", "Prediction"):
+        assert list(datasets.search_folders(database, groups, "", origin_filter=origin)) == [group["id"]]
+        assert view.matching_ids(USER, [first, second], origin_filter=origin) == {first}
+        assert not view.list_molecules(USER, member_kinds=["protein_ligand"], origin_filter=origin)["items"]
+    assert view.list_molecules(USER, member_kinds=["protein_ligand"], origin_filter="Docking")["total"] == 1
+    assert datasets.DatasetView(database, saved["group_id"]).list_molecules(USER, origin_filter="Imported")["total"] == 2

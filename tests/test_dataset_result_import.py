@@ -46,6 +46,7 @@ def test_results_import_exact_structure_and_back(database, monkeypatch, design):
     assert app.segmented_control(key="datasets-view").value == "Data from results"
     saved, = datasets.catalog(database, USER, source="results")
     assert saved["name"] == "My results"
+    assert app.dataframe[0].value["Origin"].tolist() == ["Design"]
     view = datasets.DatasetView(database, saved["id"], saved_results=True)
     member, = view.list_molecules(USER)["items"]
     file, = member["structures"]

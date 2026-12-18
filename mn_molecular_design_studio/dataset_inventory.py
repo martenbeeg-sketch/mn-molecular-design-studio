@@ -67,6 +67,31 @@ RESULTS_MEMBER = """EXISTS (
 )"""
 
 
+ORIGINS = ("Imported", "PDB structure", "Project input", "Design", "Prediction", "Docking",
+           "Preparation", "Analysis", "Saved result")
+OUTCOME_ORIGINS = {
+    "Design": "Design", "Design validation": "Prediction", "Structure prediction": "Prediction",
+    "Cofolding": "Prediction", "Binding/docking": "Docking", "Binding affinity": "Analysis",
+    "Analysis": "Analysis", "Preparation": "Preparation",
+}
+
+
+def member_origins_sql(*, saved_results, project_inputs):
+    """Use recorded membership and coordinate evidence, never folder names or other memberships."""
+    fallback = "Saved result" if saved_results else "Project input" if project_inputs else "Imported"
+    return f"""CASE
+      WHEN json_type(mm.metadata,'$.dataset_origins')='array'
+        AND json_array_length(mm.metadata,'$.dataset_origins')>0 THEN json_extract(mm.metadata,'$.dataset_origins')
+      WHEN json_extract(mm.metadata,'$.generating_engine') IS NOT NULL THEN json_array('Design')
+      WHEN EXISTS (SELECT 1 FROM molecule_structures s WHERE s.group_id=mm.group_id
+        AND s.molecule_id=mm.molecule_id AND (json_type(s.context,'$.preparation_history')='object'
+        OR json_extract(s.context,'$.preparation_run_id') IS NOT NULL)) THEN json_array('Preparation')
+      WHEN EXISTS (SELECT 1 FROM molecule_structures s WHERE s.group_id=mm.group_id
+        AND s.molecule_id=mm.molecule_id AND coalesce(json_extract(s.context,'$.pdb_id'),
+        json_extract(s.context,'$.pdb_provenance.pdb_id')) IS NOT NULL) THEN json_array('PDB structure')
+      ELSE json_array('{fallback}') END"""
+
+
 def recorded_project_inputs(group):
     origin = group.get("origin") or {}
     return (

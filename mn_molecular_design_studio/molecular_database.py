@@ -588,7 +588,7 @@ class MolecularDatabase:
         return rows, files
 
     def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None,
-                                  source_structures=()):
+                                  source_structures=(), member_origins=None):
         """Create a collection from the selected memberships in a single database snapshot."""
         selected = list(dict.fromkeys(ids))
         if source_groups is not None and (set(source_groups) != set(selected) or
@@ -623,9 +623,12 @@ class MolecularDatabase:
                     access[source] = self._can_read(row, user)
                 if not access[source]:
                     continue
-                validate_record({"components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}, {})
+                metadata = json.loads(row["metadata"])
+                if member_origins and identifier in member_origins:
+                    metadata["dataset_origins"] = sorted(set(member_origins[identifier]))
+                validate_record({"components": json.loads(row["components"]), "metadata": metadata}, {})
                 connection.execute("INSERT INTO molecule_members VALUES (?,?,?,?,?,?)",
-                    (group_id, identifier, row["name"], row["components"], row["metadata"], stamp))
+                    (group_id, identifier, row["name"], row["components"], _json(metadata), stamp))
                 found.add(identifier)
             if found != set(selected):
                 raise PermissionError("Some selected molecules are missing or inaccessible. Refresh the selection.")

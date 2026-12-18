@@ -84,7 +84,7 @@ def test_filters_keep_the_search_and_respect_literal_compound_ids(database, monk
     app.text_input(key="datasets-member-query").set_value("Sample_1").run()
     app.selectbox(key="datasets-molecule-type").select("Small molecules").run()
     assert _table(app)["Name"].tolist() == ["One"]
-    app.selectbox(key="datasets-molecule-type").select("My proteins").run()
+    app.selectbox(key="datasets-molecule-type").select("Single proteins").run()
     assert _table(app)["Name"].tolist() == ["Sample_1"]
     app.button(key="datasets-reset-filters").click().run()
     assert app.text_input(key="datasets-member-query").value == "Sample_1"

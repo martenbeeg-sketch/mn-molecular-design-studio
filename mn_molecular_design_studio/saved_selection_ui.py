@@ -99,13 +99,13 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if st.session_state.pop("saved-selection-reset-project", False):
         _set_filter("saved-selection-project", "")
     names = _project_names(projects)
-    groups, query, _, kinds, project, _, coordinates, sort = _library_filters(
+    groups, query, _, kinds, project, _, coordinates, sort, origin_filter = _library_filters(
         groups, user, names, compact=compact, saved=True)
     visible = _sort_datasets([group for group in _project_groups(groups, project)
                               if not kinds or set(kinds) & group["member_kinds"].keys()], sort)
     try:
         matches = datasets.search_folders(database, visible, query, member_kinds=kinds, project_names=names,
-                                           coordinates=coordinates, saved_results=True)
+                                           coordinates=coordinates, saved_results=True, origin_filter=origin_filter)
     except ERRORS as exc:
         st.error(f"Could not search saved datasets. {exc}")
         return
@@ -143,7 +143,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
     view = datasets.DatasetView(database, group_id, saved_results=True)
     left, right = st.columns([3, 2])
     with left:
-        filters = dict(query=matches[group_id], member_kinds=kinds, coordinates=coordinates)
+        filters = dict(query=matches[group_id], member_kinds=kinds, coordinates=coordinates, origin_filter=origin_filter)
         scope = hashlib.sha256(repr((group_id, filters)).encode()).hexdigest()[:16]
         try:
             page, members = _member_page(view, user, "saved-" + scope, dataset_size=group["molecule_count"],
