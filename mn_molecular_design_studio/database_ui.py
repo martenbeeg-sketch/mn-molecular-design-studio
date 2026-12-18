@@ -194,10 +194,13 @@ def _sheet_names(content, filename):
 @st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner="Checking compounds…")
 def _compound_preview(content, filename, *, layout=None, **mapping):
     """Cache only source analysis. Destination access and identity checks stay live."""
+    chemistry = {}
     if mapping:
-        return imports.analyze_small_molecule_table(content, filename, **mapping)
-    audit = imports.analyze_smiles_text(content.decode("utf-8-sig"), **({"layout": layout} if layout else {}))
-    audit.update(source_name=Path(filename).name, source_sha256=hashlib.sha256(content).hexdigest())
+        audit = imports.analyze_small_molecule_table(content, filename, _chemistry=chemistry, **mapping)
+    else:
+        audit = imports.analyze_smiles_text(content.decode("utf-8-sig"), layout=layout, _chemistry=chemistry)
+        audit.update(source_name=Path(filename).name, source_sha256=hashlib.sha256(content).hexdigest())
+    audit["_chemistry"] = chemistry
     return audit
 
 
@@ -216,7 +219,7 @@ def _reviewed_preview(content, source_name, batch_id, reviews, pasted, _original
 
     # batch_id identifies the source mapping. Avoid hashing the entire derived
     # descriptor report for every widget click.
-    return apply_reviews(content, _original, reviews, pasted=pasted)
+    return apply_reviews(content, _original, reviews, pasted=pasted, _chemistry=_original.get("_chemistry"))
 
 
 def _choose_model(prefix, name, digest, serials):
@@ -658,6 +661,7 @@ def _review_compounds(database, user, destination_group, records, audit, source_
     records, audit, invalid, changes = _compound_review_state(method, audit, records, source_content, review_key,
         recover_archive=dataset_mode and user.get("role") == "admin")
     audit = {**audit, "summary": dict(audit["summary"]), "rows": [dict(row) for row in audit["rows"]]}
+    audit.pop("_chemistry", None)
     for row in audit["rows"]:
         if changes.get(row["row_number"], {}).get("method") == "Report only":
             row["report_only"] = True

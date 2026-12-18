@@ -353,6 +353,7 @@ def analyze_small_molecule_table(
     corrections: dict[int, str] | None = None,
     input_lines=None,
     include_rows=None,
+    _chemistry=None,
 ) -> dict:
     """Validate every row of a one-SMILES-per-row table and report exact duplicates.
 
@@ -362,8 +363,9 @@ def analyze_small_molecule_table(
     their first valid source row in ``records``; every source row remains in the
     accompanying audit report.
     """
-    from rdkit import Chem
-
+    # This cache belongs to one wizard preview. Only raw, successful structure
+    # analyses may be reused. Decisions, row identities and duplicates are rebuilt.
+    chemistry = {} if _chemistry is None else _chemistry
     table = read_table(data, filename, sheet_name=sheet_name, string_values=True, compounds=True)
     columns = set(table.columns)
     if smiles_column not in columns or (name_column and name_column not in columns) or (id_column and id_column not in columns):
@@ -458,12 +460,16 @@ def analyze_small_molecule_table(
             continue
 
         try:
-            molecule = validated_compound_smiles(raw)
-            canonical, connectivity, fragment_count, charge, warnings, descriptors = _small_molecule_analysis_row(molecule)
-            if not canonical:
-                raise ValueError("RDKit could not generate canonical SMILES")
+            analysis = chemistry.get(raw) if row_number not in corrections else None
+            if analysis is None:
+                analysis = _small_molecule_analysis_row(validated_compound_smiles(raw))
+                if not analysis[0]:
+                    raise ValueError("RDKit could not generate canonical SMILES")
+                if row_number not in corrections:
+                    chemistry[raw] = analysis
+            canonical, connectivity, fragment_count, charge, warnings, descriptors = analysis
             row.update(canonical_smiles=canonical, connectivity_smiles=connectivity,
-                       warnings=warnings, descriptors=descriptors, status="valid")
+                       warnings=list(warnings), descriptors=descriptors, status="valid")
             counts["valid_rows"] += 1
             if row_number in corrections:
                 row["warnings"].append("Validated the user-supplied replacement for this row.")
@@ -471,8 +477,7 @@ def analyze_small_molecule_table(
                 counts["multi_fragment_rows"] += 1
             if charge:
                 counts["charged_rows"] += 1
-            fragment_molecules = Chem.GetMolFrags(molecule, asMols=True)
-            if any(Chem.GetFormalCharge(fragment) for fragment in fragment_molecules):
+            if any(fragment["formal_charge"] for fragment in descriptors["components"]):
                 counts["charged_component_rows"] += 1
             if compound_id != base_id:
                 row["warnings"].append("Duplicate compound ID renamed for a unique source identity.")
@@ -562,7 +567,7 @@ def analyze_small_molecule_table(
     }
 
 
-def analyze_smiles_text(text: str, *, corrections=None, layout=None, include_rows=None) -> dict:
+def analyze_smiles_text(text: str, *, corrections=None, layout=None, include_rows=None, _chemistry=None) -> dict:
     """Row-wise SMILES validation for pasted text or SMI files."""
     import pandas as pd
     if len(str(text).encode("utf-8")) > MAX_BYTES:
@@ -580,7 +585,7 @@ def analyze_smiles_text(text: str, *, corrections=None, layout=None, include_row
     pd.DataFrame(lines).to_csv(table_bytes, index=False)
     audit = analyze_small_molecule_table(
         table_bytes.getvalue(), "pasted-smiles.csv", smiles_column="SMILES", name_column="Name",
-        corrections=corrections, input_lines=positions, include_rows=include_rows
+        corrections=corrections, input_lines=positions, include_rows=include_rows, _chemistry=_chemistry
     )
     audit["mapping"]["line_layout"] = layout or {}
     audit.update(source_name="pasted-smiles.smi", source_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())

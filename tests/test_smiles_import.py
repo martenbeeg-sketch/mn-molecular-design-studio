@@ -4,8 +4,11 @@ import pytest
 from dataset_wizard import paste
 from mn_molecular_design_studio import molecule_imports as imports, smiles_lines
 from mn_molecular_design_studio.compound_import_history import apply_reviews
-from test_database_browser import USER, database
+import test_database_browser
+from test_database_browser import USER
 from test_database_workspace import _app
+
+database = test_database_browser.database
 
 
 @pytest.mark.parametrize("separator", [" ", ",", "\t", ";"])
@@ -236,3 +239,51 @@ def test_existing_structure_is_not_announced_as_new(database, monkeypatch):
     app.button(key="molecular-import-commit").click().run()
     assert any("Added 0 new molecules · 1 already in this dataset" in note.value for note in app.success)
     assert len(database.list_molecules(USER)["items"]) == 1
+
+
+def test_correction_reuses_unchanged_chemistry_but_recomputes_all_row_decisions(monkeypatch):
+    data = b"id,smiles\nA,C(\nA,CCO\nB,CCO\nC,[Na+].[Cl-]\nD,C[C@H](F)Cl\nE,C[C@@H](F)Cl"
+    chemistry = {}
+    original = imports.analyze_small_molecule_table(data, "example.csv", id_column="id",
+                                                     smiles_column="smiles", _chemistry=chemistry)
+    reference = apply_reviews(data, original, {}, manual={1: "CCO"})
+    called = []
+    validate = imports.validated_compound_smiles
+
+    def counted(value):
+        called.append(value)
+        return validate(value)
+
+    monkeypatch.setattr(imports, "validated_compound_smiles", counted)
+    reviewed = apply_reviews(data, original, {}, manual={1: "CCO"}, _chemistry=chemistry)
+    assert called == ["CCO"]  # Even a replacement matching a known SMILES must be revalidated.
+    assert reference == reviewed
+    assert reviewed["summary"]["charged_component_rows"] == 1
+    assert reviewed["summary"]["stereo_variants"] == 1
+    assert reviewed["rows"][2]["duplicate_of_row"] == 1
+    assert not reviewed["rows"][2]["warnings"]
+    assert original["rows"][2]["duplicate_of_row"] == 2
+
+
+def test_large_pasted_list_reuses_original_validations_and_pages_remaining_issues(database, monkeypatch):
+    app = _app(database, monkeypatch, inputs=True)
+    paste(app, "CCO first\nOCC second\n" + "C( incomplete\n" * 102)
+    called = []
+    validate = imports.validated_compound_smiles
+
+    def counted(value):
+        called.append(value)
+        return validate(value)
+
+    monkeypatch.setattr(imports, "validated_compound_smiles", counted)
+    _field(app.text_input, "Replacement SMILES").set_value("CC").run()
+    called.clear()
+    _click(app, "Apply correction")
+    assert "CCO" not in called and "OCC" not in called
+    assert called.count("CC") == 2  # Preview on the button click and independent import validation.
+    assert _field(app.selectbox, "Review row").value == 4
+    page = next(field for field in app.number_input if field.label.startswith("Validation page"))
+    page.set_value(2).run()
+    assert _field(app.selectbox, "Review row").value == 104
+    _click(app, "Keep in report only")
+    assert not any(field.label.startswith("Validation page") for field in app.number_input)

@@ -89,7 +89,7 @@ def archived_reviews(source_bytes, audit, roots):
             if evidence[0] and all(item and item["candidate"] == evidence[0]["candidate"] for item in evidence)}
 
 
-def apply_reviews(source, audit, reviews, *, manual=None, pasted=False):
+def apply_reviews(source, audit, reviews, *, manual=None, pasted=False, _chemistry=None):
     """Revalidate accepted replacements with the same analyzer as the source file."""
     original = {row["row_number"]: row for row in audit["rows"] if row["status"] in {"invalid", "empty"}}
     replacements = {number: evidence["candidate"]["smiles"] for number, evidence in reviews.items() if number in original}
@@ -99,13 +99,15 @@ def apply_reviews(source, audit, reviews, *, manual=None, pasted=False):
     if pasted:
         revised = molecule_imports.analyze_smiles_text(source.decode("utf-8-sig"), corrections=replacements,
                                                       layout=audit["mapping"].get("line_layout"),
-                                                      include_rows=audit["mapping"].get("include_rows"))
+                                                      include_rows=audit["mapping"].get("include_rows"),
+                                                      _chemistry=_chemistry)
         revised.update(source_name=audit["source_name"], source_sha256=audit["source_sha256"])
     else:
         mapping = dict(audit["mapping"])
         previous = {int(number): smiles for number, smiles in mapping.pop("corrections", {}).items()}
         revised = molecule_imports.analyze_small_molecule_table(source, audit["source_name"], **mapping,
-                                                              corrections={**previous, **replacements})
+                                                              corrections={**previous, **replacements},
+                                                              _chemistry=_chemistry)
     if parent := audit["summary"].get("retry_of"):
         revised["summary"]["retry_of"] = parent
     for row in revised["rows"]:

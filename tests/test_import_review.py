@@ -52,9 +52,9 @@ def test_review_search_reuses_only_unchanged_source_and_requires_fresh_confirmat
     calls = []
     original = imports.analyze_smiles_text
 
-    def counted(text):
+    def counted(text, **kwargs):
         calls.append(text)
-        return original(text)
+        return original(text, **kwargs)
 
     monkeypatch.setattr(imports, "analyze_smiles_text", counted)
     app = _app(database, monkeypatch, inputs=True)
