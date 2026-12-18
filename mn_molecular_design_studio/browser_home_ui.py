@@ -25,13 +25,13 @@ def _plain(value):
 def _reset_explorer():
     state = st.session_state
     for key in list(state):
-        if str(key).startswith(("data-browser-activity-", "data-browser-construct-")) or key in {
+        if str(key).startswith(("screen-", "data-browser-activity-", "data-browser-construct-")) or key in {
             "data-browser-folder", "data-browser-scope", "data-browser-entry-v2", "data-browser-scope-path",
             "data-browser-expanded", "data-browser-source-group", "data-browser-foldseek-selection",
             "data-browser-dataset-context", "data-browser-page-selection", "data-browser-back-stack",
             "data-browser-current-view", "data-browser-focus-molecule", "data-browser-model-choice",
             "data-browser-recent-pages", "data-browser-listing", "binderscope-browser-preflight",
-            "data-browser-home-root", "data-browser-home-origin", "data-browser-home-request",
+            "data-browser-home-root", "data-browser-home-origin", "data-browser-home-request", "data-browser-screening",
         }:
             state.pop(key, None)
     state.update({"data-browser-result-query": "", "data-browser-folder-query": "",
@@ -77,13 +77,18 @@ def _change_page(page):
     st.session_state["data-browser-home"]["page"] = page
 
 
-def render_home(database, user, home, items, counts):
+def render_home(database, user, home, items, counts, groups=None):
+    from .screening_browser_ui import launch, shortcuts
+
     st.html(home_style())
     for col, (key, (name, description)) in zip(st.columns(3), VIEWS.items()):
         n = counts[key]
         total = f"{n:,} result" + ("s" if n != 1 else "")
+        screening = key == "small" and groups
+        if screening:
+            total = f"{len(groups):,} redocking set" + ("s" if len(groups) != 1 else "")
         col.button(f"*{total}* **{name}**  \n{description}", key="home-card-" + key,
-                   width="stretch", on_click=_launch, args=(key,),
+                   width="stretch", on_click=launch if screening else _launch, args=() if screening else (key,),
                    help=f"Open {name} for this project filter.")
     pins = favourite_keys(database, user, items)
     if st.session_state.pop("home-pin-error", False):
@@ -110,6 +115,9 @@ def render_home(database, user, home, items, counts):
         home["page"] = 0
     home["category"] = category
     rows = directory(items, category, query, recent, pins)
+    if groups and category in {"all", "results", "campaigns", "ligands"}:
+        if shortcuts(groups, query) and not rows:
+            return
     if not rows:
         if category == "recent":
             st.info("Open a folder or result from Home to find it here again during this session.")
@@ -143,7 +151,7 @@ def render_home(database, user, home, items, counts):
                         on_click=_pin, args=(database, user, item.key, not pinned))
 
 
-def resolve_home(database, user, home, show, cache, index, scopes, scopes_key):
+def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, groups=None):
     state = st.session_state
     request = state.pop("data-browser-home-request", "")
     root = request or state.get("data-browser-home-root", "")
@@ -158,7 +166,7 @@ def resolve_home(database, user, home, show, cache, index, scopes, scopes_key):
     else:
         _, items, counts = cached
     if show:
-        render_home(database, user, home, items, counts)
+        render_home(database, user, home, items, counts, groups)
         return
     if root not in VIEWS and root not in items:
         _reset_explorer()

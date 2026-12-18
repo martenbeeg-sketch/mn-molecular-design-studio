@@ -240,3 +240,43 @@ Arrays/objects occupy JSON-valued cells. Strings that could execute spreadsheet
 formulas receive a leading apostrophe; negative numeric measurements remain
 numbers. The complete CSV is prepared only on request. Normal navigation batches
 SQL reads for the visible page rather than hydrating the whole database.
+
+## Small Molecule Scope and final redocking
+
+Choose **Small Molecule Scope** on Home to compare final redocking results.
+Use **Library results** for the curated collection. Search by compound ID,
+name or a SMILES fragment. Each comparison keeps the recorded engine,
+target, score units, assessment status and original pose reference. The
+pose viewer checks access and verifies the original bytes on demand.
+
+**Check earlier interactions** looks for earlier paired assessments owned by
+the same user in the same project. Matches require both the compound ID and
+the exact SMILES. This shows recorded observations on earlier poses. A match
+alone cannot establish why a compound was selected or what a new pose does.
+
+Completed visual pipelines with a pose redocking node are indexed locally
+on completion and retried on workspace refresh. The index lives under
+`database/screening` on the workstation holding the parent run. It is
+rebuildable from Results. It does not publish library records, change
+collection policy, or add training rounds and preliminary score screens.
+A project member still needs access to a pose's originating job to open it.
+
+If a run needs attention, expand the notice on Home to see its ID. On a
+writable workstation, an administrator can select **Retry indexing** for
+the displayed runs.
+
+On each workstation, an administrator can check existing redocking runs
+using the Studio runtime environment. The first command reports pending
+indexes and exits with status 1 if any need attention. The second builds
+only missing or stale indexes. Both leave the source runs unchanged.
+
+```sh
+python -m mn_molecular_design_studio.screening_index
+python -m mn_molecular_design_studio.screening_index --apply
+```
+
+If a run stays pending, check its ownership, final Results node counts,
+saved compound set, normalized candidates and paired assessment CSV.
+An unmatched candidate, conflicting pose reference or conflicting displayed
+measurement prevents publication of the incomplete index. Rows without a
+measurement remain visible when the source explicitly includes them.

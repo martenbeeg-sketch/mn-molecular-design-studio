@@ -1,0 +1,272 @@
+"""Regression checks for the redocking hand-off to Data Browser."""
+import csv
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+from mn_molecular_design_studio import job_catalog, screening_index as index
+from mn_molecular_design_studio import molecular_database_ingest as ingest
+from mn_molecular_design_studio import scientific_lineage_ingest
+from mn_molecular_design_studio.ligand_compounds import write_compound_set
+from mn_molecular_design_studio.molecular_database import MolecularDatabase
+from mn_molecular_design_studio.workspace import STUDIO_SOURCE_ID
+
+USER = {"id": "owner", "role": "user", "_cluster_project_ids": ["one"]}
+ADMIN = {"id": "admin", "role": "admin"}
+NODE = "00000000-0000-0000-0000-000000000001"
+POSE = b"ATOM 1"
+DIGEST = hashlib.sha256(POSE).hexdigest()
+
+
+def _write(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload))
+
+
+@pytest.fixture
+def database(tmp_path, monkeypatch):
+    for name in ("APP_HOME", "HOME"):
+        monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_" + name, str(tmp_path))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(tmp_path / "runs"))
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    (tmp_path / "cluster").mkdir()
+    (tmp_path / "cluster/node-id").write_text(NODE)
+    database = MolecularDatabase()
+    with database.connection():
+        pass
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("""CREATE TABLE jobs (storage_root_id, task_group, run_id, run_relative_path,
+                      owner_id, project_id, job_type, status, success, hidden, capacity_parent)""")
+    return database
+
+
+def _job(run, group="campaign", project="one"):
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?,1,0,0)",
+                   (job_catalog._root_id(index.runs_root()), group, run, group + "/" + run, "owner",
+                    project, "visual_pipeline", "completed"))
+    return index.runs_root() / group / run
+
+
+def _campaign(run="r2", *, project="one", kind="tile_pose_redocking", target="Target A"):
+    path = _job(run, project=project)
+    _write(path / "metadata.json", dict(run_id=run, status="completed", job_type="visual_pipeline",
+                                       task_group="campaign", studio_owner_id="owner", studio_project_id=project))
+    _write(path / "molecular_design_studio.json", dict(application=STUDIO_SOURCE_ID,
+           studio_owner_id="owner", project_id=project, database_collection_policy="none"))
+    nodes = [{"id": "input", "data": {"kind": "target", "label": target}},
+             {"id": "dock", "data": {"kind": kind}},
+             {"id": "out", "data": {"kind": "results"}}]
+    _write(path / "graph_snapshot.json", dict(nodes=nodes))
+    _write(path / "graph_execution.json", {"nodes": {"out": {"candidate_count": 4}}})
+    artifacts = path / "artifacts"
+    folder = artifacts / "normalized_candidates"
+    folder.mkdir(parents=True)
+    compounds = [{"compound_id": name, "smiles": smiles} for name, smiles in [("A", "CO"), ("B", "CC")]]
+    write_compound_set(artifacts / "pipeline_inputs/compounds/set.json", name="Final two", compounds=compounds,
+                       owner_id="owner", project_id=project, created_at="now")
+    candidates, rows = [], []
+    for engine in ("method1", "method2"):
+        for compound in compounds:
+            code = compound["compound_id"]
+            key = "out:" + engine + ":" + code
+            locator = dict(artifact=f"cluster://{NODE}/ligand-docking/child/artifacts/{code}.pdb",
+                           job_reference="ligand-docking/child", workstation_id=NODE, sha256=DIGEST)
+            metrics = {"pose_engine": engine, "analysis_status": "measured" if code == "A" else "",
+                       "primary_side_chain_hydrogen_bond": code == "A"}
+            rows.append({"candidate_id": key, "compound_id": code, **metrics,
+                         **{"docking_" + k: v for k, v in locator.items()}})
+            smiles = compound["smiles"]
+            raw = dict(compound_id=code, ligand_smiles=[smiles] if engine == "method1" else smiles,
+                       pipeline_source_node="dock", docking_pose_locator=locator)
+            candidates.append(json.dumps(dict(candidate_id=key, source_tool="pose_redocking",
+                                              metrics=metrics, raw_metadata=raw)))
+    (folder / "candidates.jsonl").write_text("\n".join(candidates))
+    with (artifacts / "paired_pose_assessment.csv").open("w") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(reversed(rows))
+    return path
+
+
+def test_completion_is_idempotent_and_does_not_admit_results(database, monkeypatch):
+    path = _campaign()
+    monkeypatch.setattr(ingest, "_record_completed_run", lambda p: None)
+    calls = []
+    monkeypatch.setattr(scientific_lineage_ingest, "capture_completed_run", calls.append)
+    ingest.record_completed_run(path)
+    ready, pending, _ = index.campaigns(database.root, USER, {})
+    assert not pending
+    (item, info), = ready
+    assert (info["compounds"], info["expected"], info["measured"], info["poses"]) == (2, 4, 2, 4)
+    assert info["engines"] == {"method1": 2, "method2": 2}
+    assert info["requested"] == 2
+    original = item.index.stat().st_ino
+    ingest.record_completed_run(path)
+    assert calls == [path, path]
+    assert item.index.stat().st_ino == original
+    with database.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM molecules").fetchone()[0] == 0
+    assert index.compounds(item, "a") == (1, [("A", "CO")])
+    assert index.compounds(item, offset=1, limit=1) == (2, [("B", "CC")])
+    assert {r["status"] for r in index.comparison(ready, ("B", "CC"))} == {"unknown"}
+
+
+def test_only_final_compounds_are_browsable_and_evidence_is_separate(database):
+    earlier = _campaign("r1", kind="tile_hybrid_pose_assessment")
+    assert not index.register_campaign(earlier)
+    assert not index.register_campaign(_campaign("r0", kind="docked_pose_rank"))
+    assert index.register_campaign(_campaign())
+    assert index.register_campaign(_campaign("r3", target="Target B"))
+    ready, pending, evidence = index.campaigns(database.root, USER, {})
+    assert not pending and len(ready) == 2 and len(evidence) == 1
+    assert len({info["cohort"] for _, info in ready}) == 1
+    rows = index.comparison(ready, ("A", "CO"))
+    assert len(rows) == 4 and len({(r["target"], r["engine"]) for r in rows}) == 4
+    assert not index.comparison(ready, ("A", "CC"))
+    facts = index.earlier_interactions(ready[0][0], evidence)
+    assert set(facts) == {("r1", ("A", "CO"), "primary", True), ("r1", ("B", "CC"), "primary", False)}
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "count", "identity", "pose", "missing", "score"])
+def test_failed_capture_is_visible_atomic_and_recoverable(database, monkeypatch, damage):
+    path = _campaign()
+    assert index.register_campaign(path)
+    item = index.source(path, database.root)
+    old = item.index.stat().st_ino
+    file = item.files[0]
+    content = file.read_text()
+    if damage == "missing":
+        file.unlink()
+    elif damage == "duplicate":
+        file.write_text(content + content.splitlines()[1])
+    elif damage == "count":
+        _write(item.files[2], {"nodes": {"out": {"candidate_count": 5}}})
+    elif damage == "score":
+        file.write_text(content.replace("measured", "failed", 1))
+    elif damage == "identity":
+        file.write_text(content.replace(",B,", ",A,", 1))
+    else:
+        file.write_text(content.replace(DIGEST, "bad", 1))
+    monkeypatch.setattr(ingest, "_record_completed_run", lambda p: None)
+    calls = []
+    monkeypatch.setattr(scientific_lineage_ingest, "capture_completed_run", calls.append)
+    ingest.record_completed_run(path)
+    assert calls == [path] and item.index.stat().st_ino == old
+    assert index.campaigns(database.root, USER, {})[:2] == ([], ["r2"])
+    with pytest.raises(ValueError):
+        index.compounds(item)
+    file.write_text(content)
+    _write(item.files[2], {"nodes": {"out": {"candidate_count": 4}}})
+    monkeypatch.setattr(ingest, "migrate_legacy_groups", lambda *args: None)
+    monkeypatch.setattr(ingest, "ingest_run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(job_catalog, "search_jobs", lambda **kwargs: {
+        "items": [{"run_dir": str(path), "run_id": "r2"}], "next_cursor": None})
+    assert not ingest.sync_workspace(USER, database=database, force=True)
+    assert len(index.campaigns(database.root, USER, {})[0]) == 1
+    assert item.index.stat().st_ino != old
+
+
+def test_ownership_revocation_and_personal_scope(database):
+    path = _campaign()
+    index.register_campaign(path)
+    index.register_campaign(_campaign("mine", project=""))
+
+    def visible(user, **filters):
+        return {r.run for r, _ in index.campaigns(database.root, user, filters)[0]}
+
+    assert visible(ADMIN) == {"r2", "mine"}
+    assert visible(USER, scope="mine") == {"mine"}
+    assert visible(USER, project_id="one") == {"r2"}
+    assert visible(dict(USER, _cluster_project_ids=[])) == {"mine"}
+    assert visible(dict(USER, id="student")) == {"r2"}
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("UPDATE jobs SET hidden=1 WHERE run_id='mine'")
+        db.execute("UPDATE jobs SET project_id='other' WHERE run_id='r2'")
+    assert not visible(ADMIN)
+    assert not visible(USER)
+
+
+def test_pose_hash_access_and_remote_identity(database):
+    index.register_campaign(_campaign())
+    ready = index.campaigns(database.root, USER, {})[0]
+    locator = index.comparison(ready, ("A", "CO"))[0]["pose"]
+    file = _job("child", "ligand-docking") / "artifacts/A.pdb"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(POSE)
+    assert index.pose_bytes(USER, locator) == POSE
+    with pytest.raises(PermissionError):
+        index.pose_bytes(dict(USER, _cluster_project_ids=[]), locator)
+    file.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        index.pose_bytes(USER, locator)
+    with pytest.raises(ValueError):
+        index.pose_bytes(USER, dict(locator, artifact=locator["artifact"].replace("A.pdb", "../A.pdb")))
+    (Path(index.app_home()) / "cluster/node-id").write_text("another-node")
+    assert index.pose_bytes(USER, locator, lambda job, path: POSE if path == "artifacts/A.pdb" else None) == POSE
+    with pytest.raises(ValueError):
+        index.pose_bytes(USER, locator, lambda *args: b"unrelated")
+
+
+def test_reconciliation_checks_integrity_without_writing_by_default(database, monkeypatch):
+    import sys
+
+    path = _campaign()
+    item = index.source(path, database.root)
+    monkeypatch.setattr(sys, "argv", ["screening_index"])
+    assert index.main() == 1
+    assert not item.index.exists()
+    monkeypatch.setattr(sys, "argv", ["screening_index", "--apply"])
+    assert index.main() == 0
+    with sqlite3.connect(item.index) as db:
+        db.execute("DELETE FROM candidates WHERE compound='A'")
+    assert index.campaigns(database.root, ADMIN, {})[1] == ["r2"]
+    assert index.main() == 0
+    assert index.summary(item)["compounds"] == 2
+
+
+def test_browser_search_and_access_change(database, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    index.register_campaign(_campaign())
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({USER!r}, [dict(id='one',name='Study')],start_page='Home')",
+        default_timeout=20).run()
+    assert not app.exception
+    app.text_input(key="home-search").set_value("CO").run()
+    app.button(key="home-redocking-r2").click().run()
+    assert not app.exception
+    assert app.text_input(key="screen-query").value == "CO"
+    assert app.selectbox(key="screen-set").value == "r2"
+    assert app.dataframe[0].value["Engine"].tolist() == ["method1", "method2"]
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("UPDATE jobs SET hidden=1")
+    app.run()
+    assert not app.exception and not app.dataframe
+    assert any("No indexed redocking sets" in message.value for message in app.info)
+
+
+def test_pending_registration_can_be_retried_from_home_by_admin(database, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    path = _campaign()
+    app = AppTest.from_string(
+        "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({ADMIN!r}, [], start_page='Home')", default_timeout=20)
+    monkeypatch.setenv("MDS_READ_ONLY_PREVIEW", "1")
+    app.run()
+    assert not app.exception and "screen-retry" not in {b.key for b in app.button}
+    assert not index.source(path, database.root).index.exists()
+    monkeypatch.delenv("MDS_READ_ONLY_PREVIEW")
+    app.run()
+    app.button(key="screen-retry").click().run()
+    assert not app.exception
+    assert index.summary(index.source(path, database.root))["compounds"] == 2
+    assert app.button(key="home-redocking-r2")

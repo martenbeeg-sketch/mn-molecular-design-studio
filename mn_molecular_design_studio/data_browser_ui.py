@@ -530,6 +530,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
               bool(st.session_state.get("data-browser-indexed-history")))
     if destination is not None or st.session_state.get("data-browser-viewer") != viewer:
         st.session_state["data-browser-viewer"] = viewer
+        for key in list(st.session_state):
+            if str(key).startswith("screen-") or key == "data-browser-screening":
+                st.session_state.pop(key, None)
         for key in ("data-browser-home", "data-browser-home-catalogue", "data-browser-home-root",
                     "data-browser-home-origin", "data-browser-home-request", "home-search", "home-category", "home-project"):
             st.session_state.pop(key, None)
@@ -567,9 +570,6 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.button("Back", icon=":material/arrow_back:", key="data-browser-back",
                       on_click=_back, help="Return to the previous folder or Home.")
         render_library_actions(database, user, projects, browser_only=True)
-    if not database.path.is_file():
-        st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
-        return
     if st.session_state["data-browser-view"] == "Home":
         navigation, project_control = st.columns([2, 1], vertical_alignment="center")
     else:
@@ -584,6 +584,21 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         return
     home = st.session_state.setdefault("data-browser-home", {})
     filters = home_filters(projects, home, project_control)
+    groups = {}
+    if mode == "Home" or st.session_state.get("data-browser-screening"):
+        from .screening_browser_ui import available, render_screening
+
+        groups, evidence = available(database, user, filters)
+        if mode == "Results":
+            render_screening(groups, evidence, user, projects)
+            return
+    if not database.path.is_file():
+        if mode == "Home" and groups:
+            from .screening_browser_ui import shortcuts
+            shortcuts(groups, "", latest_only=False)
+        else:
+            st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
+        return
     cache = _cache(database)
     with st.spinner("Opening saved data…"):
         index = cache.get_index(database, user, **filters,
@@ -606,7 +621,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state.pop("data-browser-inventory", None)
         st.session_state.pop("data-browser-inventory-key", None)
     scopes = st.session_state["data-browser-scopes"]
-    resolve_home(database, user, home, mode == "Home", cache, index, scopes, scopes_key)
+    resolve_home(database, user, home, mode == "Home", cache, index, scopes, scopes_key, groups)
     if mode == "Home":
         return
     dataset_context = st.session_state.get("data-browser-dataset-context")

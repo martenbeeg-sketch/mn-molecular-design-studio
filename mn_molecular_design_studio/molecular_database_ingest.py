@@ -2883,6 +2883,13 @@ def sync_workspace(user, *, force=False, database=None):
     while True:
         page = search_jobs(access_owner_id=user["id"], accessible_project_ids=accessible_project_ids(user), access_admin=user.get("role") == "admin", limit=1000, offset=offset)
         for job in page["items"]:
+            if Path(job["run_dir"]).parent.name == "campaign":
+                try:
+                    from mn_molecular_design_studio.screening_index import register_campaign
+                    register_campaign(Path(job["run_dir"]), database_root=database.root)
+                except Exception as exc:
+                    log.exception("Screening index failed for %s", job["run_id"])
+                    errors.append({"run_id": job["run_id"], "error": str(exc)})
             try:
                 ingest_run(Path(job["run_dir"]), database=database, force=force)
             except Exception as exc:
@@ -2970,6 +2977,12 @@ def _record_completed_run(run_dir):
 
 def record_completed_run(run_dir):
     """Capture lineage independently of admission to the reusable library."""
+    if Path(run_dir).parent.name == "campaign":
+        try:
+            from mn_molecular_design_studio.screening_index import register_campaign
+            register_campaign(Path(run_dir))
+        except Exception:
+            log.exception("Screening registration failed for %s; workspace refresh will retry", run_dir)
     try:
         _record_completed_run(run_dir)
     finally:
