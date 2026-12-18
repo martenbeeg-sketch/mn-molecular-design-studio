@@ -434,6 +434,8 @@ class MolecularDatabase:
         row = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
         if not row or not self._can_read(row, user):
             raise PermissionError("This molecule group is not accessible.")
+        if write and json.loads(row["origin"]).get("preparation_release"):
+            raise PermissionError("Review snapshots are immutable. Save a personal version to make changes.")
         if write and row["project_id"]:
             from mn_molecular_design_studio.project_lifecycle import require_mutable_project
             require_mutable_project(row["project_id"])
@@ -602,6 +604,20 @@ class MolecularDatabase:
             connection.execute("BEGIN IMMEDIATE")
             if source_structures and self.selection_structures(connection, user, originals) != originals:
                 raise ValueError("The selected structures changed during save. Refresh the selection.")
+            if release := (origin or {}).get("preparation_release"):
+                if len(selected) != 1 or len(source_structures) != 1:
+                    raise ValueError("A review must cover exactly one structure.")
+                context = json.loads(files[source_structures[0][2]][1])
+                history = context.get("preparation_history")
+                if (context.get("content_sha256") != release["sha256"]
+                        or hashlib.sha256(_json(history).encode()).hexdigest() != release["history_sha256"]):
+                    raise ValueError("The preparation changed before submission.")
+                if connection.execute("""
+                    SELECT 1 FROM molecule_groups WHERE owner_id=?
+                    AND json_extract(origin,'$.preparation_release.sha256')=?
+                    AND json_extract(origin,'$.preparation_release.state') IN ('pending','approved')
+                    LIMIT 1""", (user["id"], release["sha256"])).fetchone():
+                    raise ValueError("You already submitted these exact coordinates.")
             group_id = self._create_group(connection, user, name, project_id=project_id, origin=origin)
             if not selected:
                 return group_id
@@ -1217,6 +1233,9 @@ class MolecularDatabase:
         with self.connection() as connection:
             if not connection.execute("SELECT 1 FROM molecule_members WHERE group_id=? AND molecule_id=?", (group_id, molecule_id)).fetchone():
                 raise ValueError("The structure's molecule must belong to its source group.")
+            if connection.execute("SELECT 1 FROM molecule_groups WHERE id=? AND "
+                                  "json_type(origin,'$.preparation_release')='object'", (group_id,)).fetchone():
+                raise PermissionError("Review snapshots cannot accept additional structures.")
             path = Path(item["path"]) if item.get("path") else self._store_file(item["name"], item["content"])
             structure_context = {**(context or {}), **{key: value for key, value in item.items() if key not in {"path", "content", "name", "label"}}}
             # Coordinate revisions are immutable scientific subjects. A path
@@ -1900,6 +1919,8 @@ class MolecularDatabase:
         selected = list(dict.fromkeys(str(value) for value in ids or []))
         if not selected:
             raise ValueError("Select at least one molecule.")
+        if group["origin"].get("preparation_release"):
+            raise PermissionError("Review snapshots are immutable.")
         if group["origin"].get("_replica_node"):
             from mn_molecular_design_studio.molecular_database_peer import remove_remote_members
             return remove_remote_members(self, user, group, selected)

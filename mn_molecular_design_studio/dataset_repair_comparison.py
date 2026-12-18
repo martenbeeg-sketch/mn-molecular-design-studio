@@ -144,7 +144,7 @@ def _read_pair(source, output, payload, output_name):
     return data
 
 
-def render_comparison(source, output, payload, key, *, output_name=None):
+def render_comparison(source, output, payload, key, *, output_name=None, version_labels=None):
     output_name = output_name or output.name
     try:
         pair = _read_pair(source, output, payload, output_name)
@@ -153,7 +153,7 @@ def render_comparison(source, output, payload, key, *, output_name=None):
         st.warning(f"Comparison unavailable. {exc}")
         return
     key += "-" + sha256(pair[1])
-    title = "**Before and after repair**"
+    title = "**Preparation comparison**" if version_labels else "**Before and after repair**"
     refinement = ((payload.get("protein_repair") or {}).get("pdbfixer") or {}).get("refinement") or {}
     if "ligand_sites" in refinement:
         sites = [f"{s['name']} {s['chain']}{s['residue_number']}{s.get('insertion_code', '')}"
@@ -173,7 +173,8 @@ def render_comparison(source, output, payload, key, *, output_name=None):
         st.markdown("  ·  ".join(legend for kind, legend in LEGEND.items() if kind in kinds))
     else:
         st.caption("No polymer residue or heavy-atom changes detected.")
-    for i, (column, title) in enumerate(zip(st.columns(2), ("Before · job input", "After · " + OUTPUTS[output_name]))):
+    titles = version_labels or ("Before · job input", "After · " + OUTPUTS[output_name])
+    for i, (column, title) in enumerate(zip(st.columns(2), titles)):
         with column:
             count = len(reports[i]["findings"].get("components", []))
             other = f"{count} other component" + ("" if count == 1 else "s")

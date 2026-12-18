@@ -94,6 +94,7 @@ def _clear_filters(prefix="datasets-"):
     _set_filter(prefix + "molecule-type", "All molecules")
     _set_filter(prefix + "coordinates", "Any")
     _set_filter(prefix + "origin", "All origins")
+    _set_filter(prefix + "review-status", "")
     _clear_selected_rows()
 
 
@@ -112,6 +113,10 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
     active = int(st.session_state.get(prefix + "molecule-type", "All molecules") != "All molecules")
     active += int(st.session_state.get(prefix + "coordinates", "Any") != "Any")
     active += int(st.session_state.get(prefix + "origin", "All origins") != "All origins")
+    from mn_molecular_design_studio.dataset_preparations import STATES, release
+
+    status = "" if saved else st.session_state.get(prefix + "review-status", "")
+    active += int(bool(status))
     with st.container(horizontal=True, vertical_alignment="center", key=prefix + "search"):
         query = st.text_input("Search saved datasets and molecules" if saved else "Search datasets and molecules", type="search",
             placeholder="Dataset, owner, project, molecule, PDB ID, sequence or SMILES",
@@ -125,6 +130,9 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
                 persist_state="session", help="How a member was obtained. A design can be a single protein or a complex.")
             structure_filter = _filter_select("Structure files", ["Any", "With coordinates", "Without coordinates"],
                 key=prefix + "coordinates", persist_state="session")
+            if not saved:
+                status = _filter_select("Preparation review", ["", *STATES], key=prefix + "review-status",
+                    persist_state="session", format_func=lambda value: STATES.get(value, "Any status"))
             if active:
                 st.button("Reset filters", key=prefix + "reset-filters", on_click=_clear_filters, args=(prefix,))
             sort = st.selectbox("Sort saved datasets" if saved else "Sort datasets in each folder",
@@ -144,6 +152,9 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
             st.button("Clear filters", type="tertiary", key=prefix + "clear-filters", on_click=_clear_filters, args=(prefix,))
     if active:
         filters = [item for item in (molecule_type, structure_filter, origin) if item not in {"All molecules", "Any", "All origins"}]
+        if status:
+            filters.append(STATES[status])
+            accessible = [g for g in accessible if release(g).get("state") == status]
         st.caption("Filtered by " + " · ".join(filters))
     coordinates = None if structure_filter == "Any" else structure_filter == "With coordinates"
     return accessible, query, molecule_type, type_options.get(molecule_type, ()), project, order, coordinates, sort, ("" if origin == "All origins" else origin)
@@ -321,7 +332,8 @@ def _folder_access(group):
     if not visibility:
         return {}
     return {"access": visibility, "owner": group.get("owner_label", ""),
-            "saved": group.get("source_kind") == "results"}
+            "saved": group.get("source_kind") == "results",
+            "review": (group.get("origin", {}).get("preparation_release") or {}).get("state", "")}
 
 
 def dataset_tree(groups, *, by_project=False, projects=()):
@@ -805,6 +817,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
             reveal_dataset(requested_group, user, "datasets-")
             _set_filter("datasets-molecule-type", "All molecules")
             _set_filter("datasets-origin", "All origins")
+            _set_filter("datasets-review-status", "")
             _set_filter("datasets-coordinates", "Any")
             st.session_state["datasets-member-query"] = ""
             if st.session_state.get("datasets-project") not in datasets.associated_projects(requested_group):
@@ -824,7 +837,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
     groups, query, molecule_type, member_kinds, project, folder_order, coordinates, sort, origin_filter = _library_filters(
         groups, user, project_names, compact=compact)
     if not groups:
-        st.info("No datasets match this visibility and ownership. Choose All or clear the filters.")
+        st.info("No datasets match this combination. Clear the filters to see all accessible datasets.")
         st.session_state.pop("datasets-page-selection", None)
         st.session_state["datasets-selected"] = ""
         return
@@ -1040,6 +1053,10 @@ def render_datasets(user, projects, *, database=None, submit=None):
                                     st.caption("Source run · " + run_id)
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
+                    if can_prepare and chosen_structure and selected_file.get("format") in COORDINATE_FORMATS:
+                        from mn_molecular_design_studio.dataset_preparations_ui import version_controls
+
+                        version_controls(database, user, group, record, selected_file, read_only=read_only)
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],
                                                 disabled=not _can_organise(group, user, read_only)):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],

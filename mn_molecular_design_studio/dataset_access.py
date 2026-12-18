@@ -70,7 +70,8 @@ def describe(group, user, projects=None):
         }}
     can_edit = user.get("role") == "admin" or group["owner_id"] == user["id"]
     group.update(visibility=visibility, shared_projects=list(granted), shared_reader=reader,
-                 read_only=bool(group["origin"].get("_replica_node")) or not can_edit)
+                 read_only=bool(group["origin"].get("_replica_node") or group["origin"].get("preparation_release"))
+                 or not can_edit)
     return group
 
 
@@ -96,7 +97,8 @@ def available_inputs(connection, user, group_ids, project_id):
 def shareable(group):
     """Only independent, user-curated datasets can opt in to sharing."""
     from mn_molecular_design_studio.datasets import is_dataset
-    return (not group["project_id"] and group["import_method"] == "user_uploads"
+    return (not group["project_id"] and not group["origin"].get("preparation_release")
+            and group["import_method"] == "user_uploads"
             and group["origin"].get("type") == "user" and is_dataset(group))
 
 
