@@ -1084,7 +1084,14 @@ def job_artifacts(task_group: str, run_id: str) -> list[dict[str, Any]]:
             run_dir.relative_to(root)
         except ValueError:
             return []
-        if run_dir.is_dir() and (not rows or _mtime(run_dir / "result.json") != job["result_mtime_ns"]):
+        # A project assignment can update the job timestamp without re-indexing
+        # files. A nested worker result is not the top-level completion record.
+        result = run_dir / "result.json"
+        mtime = _mtime(result)
+        missing_result = mtime and not result.is_symlink() and not any(
+            row["relative_path"] == f"{job['run_relative_path']}/result.json" for row in rows
+        )
+        if run_dir.is_dir() and (not rows or mtime != job["result_mtime_ns"] or missing_result):
             _upsert(root, run_dir, refresh_artifacts=True)
             with _connection() as connection:
                 rows = connection.execute(

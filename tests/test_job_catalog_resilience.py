@@ -218,3 +218,22 @@ def test_publishing_status_is_optional_and_cannot_update_a_different_root(tmp_pa
         db.execute("BEGIN IMMEDIATE")
         job_catalog.publish_job_status(run, {"status": "failed"})
         assert db.execute("SELECT status FROM jobs").fetchone()[0] == "queued"
+
+
+def test_project_assignment_after_completion_does_not_hide_final_repair(tmp_path, monkeypatch):
+    root = tmp_path / "runs"
+    run = root / "ligand-preparation" / "sample"
+    _write_json(run / "metadata.json", {"status": "running", "task_group": "ligand-preparation"})
+    _write_json(run / "artifacts/worker/result.json", {"success": True})
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(root))
+    monkeypatch.setattr(job_catalog, "catalog_path", lambda: tmp_path / "catalog.sqlite3")
+    monkeypatch.setattr(job_catalog, "_SCHEMA_READY_PATH", None)
+    monkeypatch.setattr(job_catalog, "_reconcile_for_read", lambda root: None)
+    job_catalog._upsert(root, run, refresh_artifacts=True)
+    _write_json(run / "artifacts/prepared/repair_report.json", {"verified": True})
+    _write_json(run / "result.json", {"success": True})
+    _write_json(run / "molecular_design_studio.json", {"studio_owner_id": "owner"})
+    job_catalog.update_job_project(run)
+    rows = job_catalog.job_artifacts("ligand-preparation", run.name)
+    assert "repair_report.json" in {row["name"] for row in rows}
+    assert [row["name"] for row in rows].count("result.json") == 2
