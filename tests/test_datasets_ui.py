@@ -516,8 +516,8 @@ _pdbx_unobs_or_zero_occ_residues.auth_comp_id
 def test_import_records_explicit_smiles_replacement_and_original(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
     paste(app, "C1CC incomplete\nCCO ethanol")
-    assert not any(item.label == "Replacement SMILES" for item in app.text_input)
-    _select_rows(app, "-review-table-", [], cells=[(0, "Name")])
+    # The first issue opens directly, without clicking a table cell.
+    assert next(item for item in app.text_input if item.label == "Replacement SMILES").value == "C1CC"
     correction = next(item for item in app.text_input if item.label == "Replacement SMILES")
     correction.set_value("C1CC1").run()
     next(button for button in app.button if button.label == "Apply correction").click().run()

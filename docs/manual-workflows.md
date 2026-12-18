@@ -161,9 +161,16 @@ job and its input to retain this view.
 3. Compare **Source rows** with **Unique structures**, **Duplicates** and
    **Invalid or blank**. Use **Check numeric source columns** to spot missing
    values, unexpected ranges or text in a measurement column.
-4. Choose **Rows to correct** to review invalid rows. Search for a name, an
-   identifier or a row such as `#4`. Look under **Duplicates** for the first
-   matching row. Change to **All rows** to search outside the current filter.
+4. **Rows to correct** opens the first problem. Search for a name, ID, SMILES,
+   issue or row such as `#4`. Compare the original with the proposed structure.
+   Edit **Manual SMILES** and press Enter, or choose **Draw** and **Use drawing**.
+   **Suggestion** appears only for a cleanup that passed validation. A PubChem
+   search sends the entered name or CAS number to PubChem.
+   Check the structure, formula and duplicate message before accepting. A
+   successful RDKit check cannot establish which compound you meant.
+   **Keep in report only** skips a row. **Undo** reverses the last decision.
+   Use **Reviewed** or **Report only** to revisit earlier decisions. Select
+   **All rows** to inspect other structures and **Duplicates** to see matches.
 5. Download the validation report. It retains the original IDs and excluded
    rows. Use **Require a duplicate-free source file** to resolve duplicates
    in the original file first.

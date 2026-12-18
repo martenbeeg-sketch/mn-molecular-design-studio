@@ -211,12 +211,12 @@ def _compound_fingerprints(smiles):
 
 
 @st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner="Checking corrections…")
-def _reviewed_preview(content, source_name, batch_id, reviews, manual, pasted, _original):
+def _reviewed_preview(content, source_name, batch_id, reviews, pasted, _original):
     from mn_molecular_design_studio.compound_import_history import apply_reviews
 
     # batch_id identifies the source mapping. Avoid hashing the entire derived
     # descriptor report for every widget click.
-    return apply_reviews(content, _original, reviews, manual=manual, pasted=pasted)
+    return apply_reviews(content, _original, reviews, pasted=pasted)
 
 
 def _choose_model(prefix, name, digest, serials):
@@ -475,95 +475,14 @@ def _compound_review_state(method, audit, records, source_content, key, *, recov
             recovered = _matching_compound_reviews(source_content, audit["mapping"], rejected, roots)
         if recovered:
             st.caption(f"Recovered {len(recovered):,} approved MN-Ligand reviews for this exact source file.")
-    accepted = {number: review for number, review in changes.items() if review["method"] == "PubChem"}
-    manual = {number: review["smiles"] for number, review in changes.items() if review["method"] == "Manual replacement"}
-    if not (recovered or accepted or manual):
-        return records, audit, invalid, changes
-    revised = _reviewed_preview(source_content, audit["source_name"], audit["batch_id"],
-                                {**recovered, **accepted}, manual, method == "SMILES", audit)
-    if revised:
-        return revised.pop("records"), revised, invalid, changes
+    accepted = {number: review for number, review in recovered.items() if number not in changes}
+    accepted.update({number: review for number, review in changes.items() if review.get("candidate")})
+    if accepted:
+        revised = _reviewed_preview(source_content, audit["source_name"], audit["batch_id"],
+                                    accepted, method == "SMILES", audit)
+        if revised:
+            records, audit = revised.pop("records"), revised
     return records, audit, invalid, changes
-
-
-def _render_import_validation(audit, invalid, changes, *, key):
-    from mn_molecular_design_studio.compound_import_history_ui import render_compound_review
-
-    filters = ["Rows to correct", "All rows", "Duplicates", "Reviewed"] if invalid else ["All rows", "Duplicates"]
-    if any(row.get("warnings") for row in audit["rows"]):
-        filters.append("Warnings")
-    if audit["summary"].get("existing_structure_matches"):
-        filters.append("Already saved")
-    view = st.radio("Show rows", filters, horizontal=True, key=key + "-filter")
-    rows = audit["rows"]
-    active_key = key + "-active-row"
-    if view == "Rows to correct":
-        rows = [row for row in rows if row["status"] in {"invalid", "empty"}]
-    elif view == "Duplicates":
-        rows = [row for row in rows if row["status"] == "duplicate"]
-    elif view == "Reviewed":
-        rows = [row for row in rows if row.get("review")]
-    elif view == "Warnings":
-        rows = [row for row in rows if row.get("warnings")]
-    elif view == "Already saved":
-        rows = [row for row in rows if row.get("matched_existing")]
-    query = st.text_input("Find a source row", placeholder="Name, ID, SMILES or #row number",
-                          key=key + "-search").strip().casefold()
-    if query:
-        if query.startswith("#") and query[1:].isdecimal():
-            rows = [row for row in rows if str(row["row_number"]) == query[1:]]
-        else:
-            rows = [row for row in rows if any(query in str(row.get(field, "")).casefold() for field in
-                    ("source_id", "compound_id", "name", "raw_smiles", "corrected_smiles", "canonical_smiles"))]
-    search_key = hashlib.sha256(query.encode()).hexdigest()[:12]
-    size = 100
-    if len(rows) > size:
-        pages = (len(rows) + size - 1)//size
-        page_key = f"{key}-page-{view}-{search_key}"
-        if st.session_state.get(page_key, 1) > pages:
-            st.session_state[page_key] = pages
-        page = st.number_input(f"Validation page (1–{pages} · {len(rows):,} matches)", min_value=1,
-                               max_value=pages, step=1, key=page_key)
-        offset = (int(page) - 1) * size
-        rows = rows[offset:offset + size]
-    numbers = [row["row_number"] for row in rows]
-    if st.session_state.get(active_key) not in numbers:
-        st.session_state.pop(active_key, None)
-    if rows:
-        display = [{"Row": row["row_number"],
-                    **({"File line": row["source_line"]} if row.get("source_line") != row["row_number"] else {}),
-                    "Status": "Reviewed · " + row["status"] if row.get("review") else row["status"],
-                    **({"Source ID": row["source_id"]} if audit["mapping"].get("id_column") else {}),
-                    "Name": row["name"], "Original SMILES": row["raw_smiles"],
-                    "Replacement": row.get("corrected_smiles", ""),
-                    "Issue": " · ".join([
-                        *([f"Duplicate of row {row['duplicate_of_row']}"] if row.get("duplicate_of_row") else []),
-                        *row["errors"], *row["warnings"],
-                    ])} for row in rows]
-        if not any(row["Replacement"] for row in display):
-            for row in display:
-                row.pop("Replacement")
-        if invalid:
-            st.caption("Click an invalid or blank row to review and correct it.")
-        row_set = hashlib.sha256(json.dumps(numbers).encode()).hexdigest()[:12]
-        active = st.session_state.get(active_key)
-        selection = [(numbers.index(active), "Name")] if active in numbers else []
-        selected = st.dataframe(display, hide_index=True, width="stretch", height=min(338, 36 + 36 * len(rows)),
-                                on_select="rerun" if invalid else "ignore", selection_mode="single-cell",
-                                selection_default={"selection": {"cells": selection}} if invalid else None,
-                                key=f"{key}-review-table-{view}-{row_set}")
-        if invalid and selected.selection.cells:
-            index, _ = selected.selection.cells[0]
-            if 0 <= index < len(rows):
-                st.session_state[active_key] = numbers[index]
-    else:
-        st.caption("No rows match this view.")
-    active = st.session_state.get(active_key)
-    if original := invalid.get(active):
-        effective = next(row for row in audit["rows"] if row["row_number"] == active)
-        render_compound_review(original, effective, changes, key=key)
-    elif active:
-        st.caption("This row already has a validated structure. Select an invalid or blank row to correct it.")
 
 
 def _import_report_row(row):
@@ -712,6 +631,8 @@ def _compound_matches(database, user, destination_group, records, audit):
 
 def _review_compounds(database, user, destination_group, records, audit, source_content, method,
                       import_instance, *, dataset_mode):
+    from mn_molecular_design_studio.smiles_review_ui import render_validation
+
     # SMI analysis normalizes comments and spacing into a temporary CSV.
     # Bind corrections and confirmation to the original upload as well.
     source_key = hashlib.sha256(
@@ -722,19 +643,20 @@ def _review_compounds(database, user, destination_group, records, audit, source_
     records, audit, invalid, changes = _compound_review_state(method, audit, records, source_content, review_key,
         recover_archive=dataset_mode and user.get("role") == "admin")
     audit = {**audit, "summary": dict(audit["summary"]), "rows": [dict(row) for row in audit["rows"]]}
+    for row in audit["rows"]:
+        if changes.get(row["row_number"], {}).get("method") == "Report only":
+            row["report_only"] = True
+            row["warnings"] = [*row["warnings"], "Kept in the report only by request."]
     matched_ids = _compound_matches(database, user, destination_group, records, audit)
     summary = audit["summary"]
-    mapping = audit.get("mapping") or {}
-    if method != "SMILES":
-        st.caption(" · ".join(filter(None, (mapping.get("sheet_name"), "SMILES from " + mapping["smiles_column"],
-                                           "IDs from " + mapping["id_column"] if mapping.get("id_column") else ""))))
-    totals = st.columns(4)
-    totals[0].metric("Source rows", f"{summary['rows']:,}")
-    totals[1].metric("Unique structures", f"{summary['unique_structures']:,}")
-    totals[2].metric("Duplicates", f"{summary['duplicate_rows']:,}")
-    totals[3].metric("Invalid or blank", f"{summary['invalid_rows'] + summary['empty_rows']:,}")
-    if summary["invalid_rows"] or summary["empty_rows"]:
-        st.caption("Correct invalid or blank rows below, or keep them in the report only.")
+    summary["report_only_rows"] = sum(bool(row.get("report_only")) for row in audit["rows"])
+    with st.container(gap="xsmall"):
+        totals = st.columns(4)
+        totals[0].metric("Source rows", f"{summary['rows']:,}")
+        totals[1].metric("Unique structures", f"{summary['unique_structures']:,}")
+        totals[2].metric("Duplicates", f"{summary['duplicate_rows']:,}")
+        totals[3].metric("Invalid or blank", f"{summary['invalid_rows'] + summary['empty_rows']:,}")
+        render_validation(audit, invalid, changes, key=review_key)
     if summary.get("numeric_columns"):
         with st.expander("Check numeric source columns"):
             st.caption("Across all source rows, including duplicates. Blank and nonnumeric cells are excluded from the ranges.")
@@ -751,23 +673,23 @@ def _review_compounds(database, user, destination_group, records, audit, source_
         st.caption(f"{summary['charged_component_rows']:,} valid source row(s) contain at least one charged disconnected component.")
     if summary.get("existing_structure_matches"):
         st.caption(f"{summary['existing_structure_matches']:,} unique structure(s) are already in this destination. Existing names and properties will be preserved; new properties will be added where they are blank.")
-    _render_import_validation(audit, invalid, changes, key=review_key)
     st.download_button(
         "Download validation report CSV", lambda: _report_csv(audit["rows"]),
         file_name=Path(audit["source_name"]).stem + "-validation.csv", mime="text/csv",
         key="molecular-import-report-download-" + import_instance + source_key + audit["batch_id"],
     )
 
+    revision = str(st.session_state.get(review_key + "-revision", 0))
     review_confirmed = st.checkbox(
         ("I reviewed the report. Save only valid unique structures and keep every source row in the history."
          if records else "I reviewed the report. Save the validation report only."),
-        key="molecular-import-reviewed-" + import_instance + source_key + audit["batch_id"], persist_state="session",
+        key="molecular-import-reviewed-" + review_key + "-" + revision, persist_state="session",
     )
     block_duplicates = bool(summary["duplicate_rows"]) and st.checkbox(
         "Require a duplicate-free source file",
         value=False,
         disabled=not summary["duplicate_rows"],
-        key="molecular-import-block-duplicates-" + import_instance + source_key + audit["batch_id"], persist_state="session",
+        key="molecular-import-block-duplicates-" + review_key, persist_state="session",
     )
     return records, audit, matched_ids, review_confirmed and (not block_duplicates or not records)
 

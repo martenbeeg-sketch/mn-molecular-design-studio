@@ -73,3 +73,75 @@ def test_cleanup_suggestions_are_optional_and_revalidated(database):
     assert imports.validated_compound_smiles("CCO |$a;b;c$|").GetNumAtoms() == 3
     with pytest.raises(ValueError, match="null characters"):
         imports.analyze_small_molecule_table(b"smiles\nCCO\x00CC", "test.csv", smiles_column="smiles")
+
+
+def _field(widgets, label):
+    return next(field for field in widgets if field.label == label)
+
+
+def _click(app, label):
+    _field(app.button, label).click().run()
+    assert not app.exception
+
+
+def _confirm(app):
+    next(widget for widget in app.checkbox if widget.label.startswith("I reviewed")).check().run()
+    assert not app.button(key="molecular-import-next").disabled
+
+
+def test_suggestion_duplicate_undo_skip_and_saved_decisions(database, monkeypatch):
+    from dataset_wizard import destination
+
+    app = _app(database, monkeypatch, inputs=True)
+    paste(app, "CCO original\nOCC.[Z] extra\nC1CC ring")
+    assert _field(app.selectbox, "Review row").value == 2
+    assert _field(app.radio, "Replacement source").value == "Suggestion"
+    assert any("duplicate of row 1" in item.value for item in app.markdown)
+    assert app.image
+    _confirm(app)
+    _click(app, "Accept suggestion")
+    assert app.button(key="molecular-import-next").disabled
+    assert _field(app.selectbox, "Review row").value == 3
+    assert [field.value for field in app.metric] == ["3", "1", "1", "1"]
+    _click(app, "Undo row 2")
+    assert [field.value for field in app.metric] == ["3", "1", "0", "2"]
+    _field(app.selectbox, "Review row").set_value(2).run()
+    _click(app, "Accept suggestion")
+    _click(app, "Keep in report only")
+    assert any("Review complete" in item.value for item in app.success)
+    _field(app.selectbox, "Show rows").select("Report only").run()
+    assert _field(app.selectbox, "Review row").value == 3
+    _click(app, "Restore original")
+    _field(app.selectbox, "Show rows").select("Rows to correct").run()
+    assert _field(app.text_input, "Replacement SMILES").value == "C1CC"
+    _click(app, "Keep in report only")
+    _confirm(app)
+    destination(app, "Reviewed source")
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+    batch, = database.import_batches(USER, database.groups(USER)[0]["id"])
+    a, b, c = database.import_batch_rows(USER, batch["id"])
+    assert a["molecule_id"] == b["molecule_id"] and b["duplicate_of_row"] == 1
+    assert b["review"]["method"] == "Cleanup suggestion" and b["raw_smiles"] == "OCC.[Z]"
+    assert c["report_only"] and not c["molecule_id"] and c["raw_smiles"] == "C1CC"
+
+
+def test_select_cell_and_validate_manual_correction(database, monkeypatch):
+    from test_database_workspace import _select_rows
+
+    app = _app(database, monkeypatch, inputs=True)
+    paste(app, "ring C1CC\nother C(\nfirst CCO")
+    _select_rows(app, "-review-table-", [], cells=[(1, "Original SMILES")])
+    assert _field(app.selectbox, "Review row").value == 2
+    assert _field(app.text_input, "Replacement SMILES").value == "C("
+    _field(app.text_input, "Replacement SMILES").set_value("CCO CC").run()
+    assert _field(app.button, "Apply correction").disabled
+    assert any("Extra text" in item.value for item in app.warning)
+    _field(app.text_input, "Replacement SMILES").set_value("OCC").run()
+    assert any("Row 3 will be a duplicate of row 2" in item.value for item in app.markdown)
+    _click(app, "Apply correction")
+    assert _field(app.selectbox, "Review row").value == 1
+    _field(app.selectbox, "Show rows").select("Reviewed").run()
+    assert any("Manual replacement" in item.value for item in app.caption)
+    _click(app, "Restore original")
+    assert [field.value for field in app.metric] == ["3", "1", "0", "2"]
