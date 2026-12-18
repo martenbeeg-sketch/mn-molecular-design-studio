@@ -13,7 +13,9 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 from mn_molecular_design_studio import dataset_inventory as inventory, dataset_pins, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
-from mn_molecular_design_studio.dataset_sharing_ui import audience_label, owner_label, sharing_control
+from mn_molecular_design_studio.dataset_sharing_ui import (
+    audience_label, owner_label, reveal_dataset, sharing_control, visibility_filter, with_owners,
+)
 from mn_molecular_design_studio.database_actions_ui import (
     ERRORS, _dismiss_actions, _remove_members, member_selection, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions,
 )
@@ -86,13 +88,15 @@ def _sort_datasets(groups, order):
 
 
 def _clear_filters(prefix="datasets-"):
+    st.session_state[prefix + "visibility"] = "all"
+    st.session_state[prefix + "mine"] = False
     _set_filter(prefix + "project", "")
     _set_filter(prefix + "molecule-type", "All molecules")
     _set_filter(prefix + "coordinates", "Any")
     _clear_selected_rows()
 
 
-def _library_filters(project_names, *, compact, saved=False):
+def _library_filters(groups, user, project_names, *, compact, saved=False):
     prefix = "saved-selection-" if saved else "datasets-"
     type_options = {"All molecules": (), "Small molecules": ("small_molecule",),
                     "DNA and RNA": ("dna", "rna"), "My proteins": ("protein", "protein_protein"),
@@ -101,8 +105,7 @@ def _library_filters(project_names, *, compact, saved=False):
     options = list(project_labels)
     if st.session_state.get(prefix + "project") not in options:
         _set_filter(prefix + "project", "")
-    active = int(bool(st.session_state.get(prefix + "project"))) + int(
-        st.session_state.get(prefix + "molecule-type", "All molecules") != "All molecules")
+    active = int(st.session_state.get(prefix + "molecule-type", "All molecules") != "All molecules")
     active += int(st.session_state.get(prefix + "coordinates", "Any") != "Any")
     with st.container(horizontal=True, vertical_alignment="center", key=prefix + "search"):
         query = st.text_input("Search saved datasets and molecules" if saved else "Search datasets and molecules", type="search",
@@ -115,8 +118,6 @@ def _library_filters(project_names, *, compact, saved=False):
                 help="Proteins include protein-only assemblies. Complexes include assemblies and complexes with ligands.")
             structure_filter = _filter_select("Structure files", ["Any", "With coordinates", "Without coordinates"],
                 key=prefix + "coordinates", persist_state="session")
-            project = _filter_select("Project reference", options, format_func=project_labels.get,
-                key=prefix + "project", persist_state="session")
             if active:
                 st.button("Reset filters", key=prefix + "reset-filters", on_click=_clear_filters, args=(prefix,))
             sort = st.selectbox("Sort saved datasets" if saved else "Sort datasets in each folder",
@@ -127,14 +128,20 @@ def _library_filters(project_names, *, compact, saved=False):
             key="datasets-folder-order", parent=filter_menu if compact else st, persist_state="session",
             label_visibility="visible" if compact else "collapsed", width="stretch" if compact else 185,
             help="Group folders by input type, PDB ID or project reference.")
-    if active:
-        filters = [item for item in (molecule_type, structure_filter, project_labels[project])
-                   if item not in {"All molecules", "Any", "All projects"}]
+    with st.container(horizontal=True, vertical_alignment="center", key=prefix + "access"):
+        accessible = visibility_filter(groups, user, prefix, on_change=_clear_selected_rows)
+        project = _filter_select("Project reference", options, format_func=project_labels.get,
+            key=prefix + "project", persist_state="session", label_visibility="collapsed", width=220,
+            help="Find datasets linked to or shared with a project. Links alone do not grant access.")
+    if active or project or st.session_state.get(prefix + "mine") or st.session_state.get(prefix + "visibility") != "all":
+        filters = [item for item in (molecule_type, structure_filter)
+                   if item not in {"All molecules", "Any"}]
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.caption("Filtered by " + " · ".join(filters))
+            if filters:
+                st.caption("Filtered by " + " · ".join(filters))
             st.button("Clear filters", type="tertiary", key=prefix + "clear-filters", on_click=_clear_filters, args=(prefix,))
     coordinates = None if structure_filter == "Any" else structure_filter == "With coordinates"
-    return query, molecule_type, type_options.get(molecule_type, ()), project, order, coordinates, sort
+    return accessible, query, molecule_type, type_options.get(molecule_type, ()), project, order, coordinates, sort
 
 
 def _project_groups(groups, project):
@@ -303,6 +310,13 @@ def _reference_dialog(database, user, projects, request):
             st.rerun(scope="app")
 
 
+def _folder_access(group):
+    visibility = group.get("visibility", "")
+    if not visibility:
+        return {}
+    return {"access": visibility, "owner": group.get("owner_label", "")}
+
+
 def dataset_tree(groups, *, by_project=False, projects=()):
     names = _project_names(projects)
     buckets, choices = {}, {}
@@ -318,7 +332,7 @@ def dataset_tree(groups, *, by_project=False, projects=()):
             label = group.get("display_label", group["name"])
             if count := group.get("surface_count"):
                 label += f" · {count} surface prediction{'s' if count != 1 else ''}"
-            root["children"].append({"id": identifier, "label": label, "count": group["molecule_count"],
+            root["children"].append({"id": identifier, "label": label, **_folder_access(group), "count": group["molecule_count"],
                                      "countLabel": "member" if group["molecule_count"] == 1 else "members"})
             choices[identifier] = group["id"]
     return sorted(buckets.values(), key=lambda node: (
@@ -355,7 +369,7 @@ def coordinate_tree(groups, entries, surface):
         if counts[(accession, label)] > 1:
             duplicates[(accession, label)] += 1
             label += f" · version {duplicates[(accession, entry['name'])]}"
-        root["children"].append({"id": identifier, "label": label})
+        root["children"].append({"id": identifier, "label": label, **_folder_access(by_id[entry["group_id"]])})
         choices[identifier] = entry
     represented = {entry["group_id"] for entry in entries}
     other_nodes, other_choices = dataset_tree([group for group in groups if group["id"] not in represented])
@@ -771,6 +785,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         requested_group = next((group for group in groups if group["id"] == requested), None)
         if requested_group:
             st.session_state["datasets-selected"] = requested
+            reveal_dataset(requested_group, user, "datasets-")
             _set_filter("datasets-molecule-type", "All molecules")
             _set_filter("datasets-coordinates", "Any")
             st.session_state["datasets-member-query"] = ""
@@ -787,8 +802,13 @@ def render_datasets(user, projects, *, database=None, submit=None):
     groups = [{**group, "display_label": labels[group["id"]],
                "surface_count": sum(sum(representations.values()) for representations in surface.get(group["id"], {}).values())}
               for group in groups]
-    query, molecule_type, member_kinds, project, folder_order, coordinates, sort = _library_filters(
-        project_names, compact=compact)
+    groups, query, molecule_type, member_kinds, project, folder_order, coordinates, sort = _library_filters(
+        with_owners(groups, user), user, project_names, compact=compact)
+    if not groups:
+        st.info("No datasets match this visibility and ownership. Choose All or clear the filters.")
+        st.session_state.pop("datasets-page-selection", None)
+        st.session_state["datasets-selected"] = ""
+        return
     groups = dataset_pins.with_pins(database, user, _sort_datasets(groups, sort))
     only_surface = molecule_type == "With surface predictions"
     project_groups = _project_groups(groups, project)

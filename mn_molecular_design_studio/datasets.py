@@ -259,7 +259,8 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None, co
         labels = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entity_names'").fetchone()
         for group in groups:
             gid = group["id"]
-            names = [group["name"], *group.get("name_aliases", []), *group.get("entity_properties", {}).values()]
+            names = [group["name"], group.get("owner_label", ""), *group.get("name_aliases", []),
+                     *group.get("entity_properties", {}).values()]
             names.extend((project_names or {}).get(pid, "") for pid in associated_projects(group))
             member_query = "" if any(query.casefold() in str(name).casefold() for name in names) else query
             if not member_query and coordinates is None and (surface is None or not member_kinds):

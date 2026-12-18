@@ -11,6 +11,12 @@
 #tree.datasets .count{background:var(--selected,#e5eee7);border-radius:5px;padding:2px 5px}
 #tree.datasets .folder[aria-selected=true] .count{background:var(--hover,#edf2ee)}
 #tree.datasets{container-type:inline-size}
+.folder .access{display:flex;align-items:center;gap:6px;margin-top:3px;font-size:11px;font-weight:400}
+.access span{border-radius:4px;padding:1px 5px;background:var(--selected,#e5eee7)}
+.access .personal{background:var(--personal,#edf0f3);color:var(--personal-text,#3f5265)}
+.access .project{background:var(--project,#e5edf9);color:var(--project-text,#2b5484)}
+.access .lab{background:var(--lab,#dff3e8);color:var(--lab-text,#175e44)}
+.access small{font-size:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.8}
 @container (max-width:145px){
  .datasets ul ul{padding-left:0}
  .datasets .folder{display:block;font-size:12px}
@@ -36,8 +42,15 @@ function draw(){
    if(expandable)button.setAttribute('aria-expanded',String(expanded.has(node.id)));
    const chevron=document.createElement('span');chevron.className='chevron';chevron.textContent=expandable?(expanded.has(node.id)?'▾':'▸'):'·';chevron.setAttribute('aria-hidden','true');
    const label=document.createElement('span');label.className='label';label.textContent=node.label;
+   if(['personal','project','lab'].includes(node.access)){
+    const info=document.createElement('span');info.className='access';
+    const badge=document.createElement('span');badge.className=node.access;
+    badge.textContent=node.access[0].toUpperCase()+node.access.slice(1);info.append(badge);
+    if(node.owner){const owner=document.createElement('small');owner.textContent=node.owner;info.append(owner)}
+    label.append(info);button.title+=", "+badge.textContent+(node.owner?", owner "+node.owner:"");
+   }
    button.append(chevron,label);
-   if(node.count!=null){const count=document.createElement('span');count.className='count';count.textContent=node.count.toLocaleString();button.append(count);button.setAttribute('aria-label',node.label+', '+node.count+' '+(node.countLabel||'saved results'))}
+   if(node.count!=null){const count=document.createElement('span');count.className='count';count.textContent=node.count.toLocaleString();button.append(count);button.setAttribute('aria-label',button.title+', '+node.count+' '+(node.countLabel||'saved results'))}
    button.onclick=event=>{
     if(expandable&&!node.lazy&&(event.target===chevron||args.datasetFolders)){
      if(expanded.delete(node.id))collapsed.add(node.id);
@@ -70,7 +83,12 @@ window.addEventListener('message',event=>{
  }
  for(const identifier of args.expandedIds||[])if(!args.datasetFolders||!collapsed.has(identifier))expanded.add(identifier);
  const theme=event.data.theme||{};if(theme.textColor)document.documentElement.style.setProperty('--text',theme.textColor);
- if(theme.base==='dark'){document.documentElement.style.setProperty('--hover','#26372d');document.documentElement.style.setProperty('--selected','#304c3b')}
+ if(theme.base==='dark'){
+  for(const name of ['lab','personal','project']){
+   document.documentElement.style.setProperty('--'+name,'#30443e');
+   document.documentElement.style.setProperty('--'+name+'-text','#e9f4f0')
+  }
+  document.documentElement.style.setProperty('--hover','#26372d');document.documentElement.style.setProperty('--selected','#304c3b')}
  draw();
  if(args.datasetFolders&&previous!==selected){
   const current=root.querySelector('[aria-selected=true]');

@@ -7,17 +7,45 @@ from mn_molecular_design_studio import auth, dataset_access
 from mn_molecular_design_studio.database_actions_ui import ERRORS, read_only_workspace
 
 
+def with_owners(groups, user):
+    """Resolve labels once, only for owners of the caller's visible datasets."""
+    ids = {g["owner_id"] for g in groups} - {user["id"]}
+    names = {user["id"]: "You"}
+    if ids:
+        try:
+            names.update({u["id"]: u["display_name"] for u in auth.list_users()
+                          if u["id"] in ids and u.get("display_name")})
+        except ERRORS:
+            pass
+    return [{**g, "owner_label": names.get(g["owner_id"], "Account " + g["owner_id"][:8])} for g in groups]
+
+
 def owner_label(group, user):
-    if group["owner_id"] == user["id"]:
-        return "You"
-    try:
-        # Only the selected dataset's owner is displayed.
-        owner = next((u for u in auth.list_users() if u["id"] == group["owner_id"]), None)
-        if owner and owner.get("display_name"):
-            return owner["display_name"]
-    except ERRORS:
-        pass
-    return "Account " + group["owner_id"][:8]
+    return group.get("owner_label") or with_owners([group], user)[0]["owner_label"]
+
+
+def visibility_filter(groups, user, prefix, *, on_change=None):
+    """Select a view of already authorised datasets. Ownership is independent of access."""
+    from collections import Counter
+
+    mine = prefix + "mine"
+    counts = Counter(g["visibility"] for g in groups if not st.session_state.get(mine) or g["owner_id"] == user["id"])
+    counts["all"] = sum(counts.values())
+    visibility = st.segmented_control("Dataset visibility", ["all", "personal", "project", "lab"],
+        format_func=lambda value: f"{value.title()} · {counts[value]:,}", key=prefix + "visibility",
+        default="all", required=True, label_visibility="collapsed", on_change=on_change, persist_state="session")
+    owned = st.toggle("Owned by me", key=mine, on_change=on_change, persist_state="session",
+                      help="Include datasets you own at the selected sharing level, even after sharing them.")
+    return [g for g in groups if (not owned or g["owner_id"] == user["id"])
+            and (visibility == "all" or g["visibility"] == visibility)]
+
+
+def reveal_dataset(group, user, prefix):
+    """Opening a specific dataset should only clear conflicting filters."""
+    if st.session_state.get(prefix + "visibility", "all") not in ("all", group["visibility"]):
+        st.session_state[prefix + "visibility"] = "all"
+    if group["owner_id"] != user["id"]:
+        st.session_state[prefix + "mine"] = False
 
 
 def audience_label(group, names):

@@ -86,7 +86,8 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if not groups:
         st.info("Choose Import from Results to reuse molecules and structures from a saved run or pipeline.")
         return
-    groups = dataset_pins.with_pins(database, user, groups)
+    from mn_molecular_design_studio.dataset_sharing_ui import with_owners
+    groups = with_owners(dataset_pins.with_pins(database, user, groups), user)
     selection_key = "saved-selection-group"
     if choice := st.session_state.pop("saved-selection-open", None):
         if not any(group["id"] == choice for group in groups):
@@ -98,7 +99,8 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if st.session_state.pop("saved-selection-reset-project", False):
         _set_filter("saved-selection-project", "")
     names = _project_names(projects)
-    query, _, kinds, project, _, coordinates, sort = _library_filters(names, compact=compact, saved=True)
+    groups, query, _, kinds, project, _, coordinates, sort = _library_filters(
+        groups, user, names, compact=compact, saved=True)
     visible = _sort_datasets([group for group in _project_groups(groups, project)
                               if not kinds or set(kinds) & group["member_kinds"].keys()], sort)
     try:
