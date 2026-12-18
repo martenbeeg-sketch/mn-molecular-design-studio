@@ -355,7 +355,7 @@ def _saved_protein_inputs(database, user, *, project_id="", query="", sequences=
             ORDER BY mm.added_at DESC, s.id
             """, (json.dumps(list(groups)),),
         ).fetchall()
-        names = visible_records(connection, groups)
+        names = visible_records(connection, groups, user)
 
     options = {}
     for row in rows:

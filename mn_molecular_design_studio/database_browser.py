@@ -166,7 +166,7 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
     with database.connection() as connection:
         connection.execute("BEGIN")
         from mn_molecular_design_studio.entity_names import visible_records
-        entity_names = visible_records(connection, groups)
+        entity_names = visible_records(connection, groups, user)
         members = connection.execute(
             "SELECT m.id,m.components,m.created_at,mm.components AS member_components,mm.group_id,mm.name," +
             _projection("mm.metadata", _MEMBER_FIELDS) + " AS metadata_fields,"

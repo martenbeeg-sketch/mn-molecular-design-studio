@@ -187,7 +187,7 @@ def catalog(database, user, *, project_id="", query="", kind="", source="", summ
         )
         source_kind = inventory.source_kind(group, summary)
         references = project_references(group)
-        if ((project_id and project_id not in references) or (kind and category != kind)
+        if ((project_id and project_id not in references and project_id not in group["shared_projects"]) or (kind and category != kind)
                 or (source == "imported" and source_kind == "results")
                 or (source and source != "imported" and source_kind != source)):
             continue
@@ -232,14 +232,13 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None, co
     discover whether it has a hit.
     """
     from mn_molecular_design_studio import dataset_inventory as inventory
-    from mn_molecular_design_studio.entity_names import visible_records
 
     if not groups or (not query and coordinates is None and (surface is None or not member_kinds)):
         return {group["id"]: "" for group in groups}
     matches = {}
     with database.connection() as connection:
         connection.execute("BEGIN")
-        labels = visible_records(connection, {g["id"]: g for g in groups})
+        labels = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entity_names'").fetchone()
         for group in groups:
             gid = group["id"]
             names = [group["name"], *group.get("name_aliases", []), *group.get("entity_properties", {}).values()]
@@ -327,9 +326,9 @@ class DatasetView:
                 connection.create_function("studio_component_id", 1, component_id, deterministic=True)
                 connection.create_function("studio_dataset_entry", 1, lambda identifier: entry_subject(group, identifier), deterministic=True)
                 match += (" OR EXISTS (SELECT 1 FROM entity_names label WHERE label.scope=? AND (label.name LIKE ? ESCAPE '!' OR label.aliases LIKE ? ESCAPE '!') "
-                    "AND ((label.kind='entry' AND label.subject_id=studio_dataset_entry(mm.molecule_id)) OR (label.kind='target' AND EXISTS "
+                    "AND ((label.kind='entry' AND label.subject_id=studio_dataset_entry(mm.molecule_id)) OR (? AND label.kind='target' AND EXISTS "
                     "(SELECT 1 FROM json_each(mm.components) component WHERE label.subject_id=studio_component_id(component.value)))))")
-                parameters.extend([group_scope(group), needle, needle])
+                parameters.extend([group_scope(group), needle, needle, not group.get("shared_reader")])
             clause += " AND (" + match + ")"
         count_join = " JOIN molecules m ON mm.molecule_id=m.id" if project_inputs or member_kinds else ""
         return clause, parameters, count_join
@@ -347,7 +346,7 @@ class DatasetView:
         member_kind = inventory.member_kind_sql(project_inputs=project_inputs)
         with self.database.connection() as connection:
             connection.execute("BEGIN")
-            labels = visible_records(connection, {group["id"]: group})
+            labels = visible_records(connection, {group["id"]: group}, user)
             clause, parameters, count_join = self._member_clause(
                 connection, group, labels, project_inputs, query=kwargs.get("query"),
                 member_kinds=kwargs.get("member_kinds"), molecule_ids=kwargs.get("molecule_ids"),
@@ -401,7 +400,7 @@ class DatasetView:
         project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
         with self.database.connection() as connection:
             connection.execute("BEGIN")
-            labels = visible_records(connection, {self.group_id: group}) if query else []
+            labels = visible_records(connection, {self.group_id: group}, user) if query else []
             clause, parameters, join = self._member_clause(
                 connection, group, labels, project_inputs, query=query, member_kinds=member_kinds,
                 molecule_ids=list(ids), coordinates=coordinates)

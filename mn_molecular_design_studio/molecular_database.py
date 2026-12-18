@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from mn_molecular_design_studio import molecule_imports as imports
+from mn_molecular_design_studio import dataset_access, molecule_imports as imports
 from mn_molecular_design_studio.preparation_history import COORDINATE_SUFFIXES, validate_history
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.output_vocabulary import PREFIX, normalize_metrics, sql_common_metrics
@@ -416,19 +416,7 @@ class MolecularDatabase:
         if browser_installed:
             _BROWSER_REVISION_SCHEMA_READY.add(browser_key)
 
-    @staticmethod
-    def _can_read(group, user):
-        origin = group["origin"] if "origin" in group.keys() else "{}"
-        origin = json.loads(origin) if isinstance(origin, str) else origin
-        if origin.get("project_deleted"):
-            return False
-        if user.get("role") == "admin":
-            return True
-        project = str(group["project_id"] or "")
-        if project:
-            from mn_molecular_design_studio.auth import accessible_project_ids
-            return project in set(accessible_project_ids(user))
-        return str(group["owner_id"]) == str(user["id"])
+    _can_read = staticmethod(dataset_access.can_read)
 
     def group(self, group_id: str, user: dict, *, write=False) -> dict:
         with self.connection() as connection:
@@ -451,9 +439,8 @@ class MolecularDatabase:
             raise PermissionError("Edit this group on its source workstation, or create a local group from the selection.")
         result = dict(row)
         result["origin"] = json.loads(result["origin"])
-        result["read_only"] = bool(result["origin"].get("_replica_node"))
         result["schema"] = json.loads(result.pop("schema_json"))
-        return result
+        return dataset_access.describe(result, user)
 
     @staticmethod
     def _collection_kind(group) -> str:
@@ -487,7 +474,6 @@ class MolecularDatabase:
         else:
             from mn_molecular_design_studio.auth import accessible_project_ids
             accessible_projects = set(accessible_project_ids(user))
-        user_id = str(user.get("id") or "")
         with self.connection() as connection:
             rows = connection.execute("SELECT g.*, COUNT(mm.molecule_id) AS molecule_count FROM molecule_groups g "
                                       "LEFT JOIN molecule_members mm ON mm.group_id=g.id GROUP BY g.id ORDER BY g.updated_at DESC").fetchall()
@@ -496,18 +482,15 @@ class MolecularDatabase:
         result = []
         for row in rows:
             item = {**dict(row), "origin": json.loads(row["origin"]), "schema": json.loads(row["schema_json"])}
-            item["read_only"] = bool(item["origin"].get("_replica_node"))
-            item["collection_kind"] = self._collection_kind(item)
-            if item["origin"].get("project_deleted"):
+            if not dataset_access.can_read(item, user, accessible_projects):
                 continue
-            row_project = str(row["project_id"] or "")
-            authorized = (accessible_projects is None or
-                          (row_project in accessible_projects if row_project else str(row["owner_id"]) == user_id))
-            if not authorized or (project_id and row["project_id"] != project_id):
+            dataset_access.describe(item, user, accessible_projects)
+            item["collection_kind"] = self._collection_kind(item)
+            if project_id and project_id not in item["shared_projects"]:
                 continue
             if scope == "mine" and (row["owner_id"] != user["id"] or bool(row["project_id"])):
                 continue
-            if scope == "shared" and not row["project_id"]:
+            if scope == "shared" and item["visibility"] == "personal":
                 continue
             if collection == "library":
                 from mn_molecular_design_studio.molecular_database_visibility import is_unreviewed_screening_shortlist
@@ -532,24 +515,16 @@ class MolecularDatabase:
             return set()
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT id,owner_id,project_id FROM molecule_groups "
+                "SELECT id,owner_id,project_id,origin FROM molecule_groups "
                 "WHERE id IN (SELECT value FROM json_each(?))", (_json(requested),)
             ).fetchall()
         found = {str(row["id"]) for row in rows}
         if found != set(requested):
             raise PermissionError("One or more selected Database collections are not accessible.")
-        if user.get("role") == "admin":
-            return found
         from mn_molecular_design_studio.auth import accessible_project_ids
-        accessible = set(accessible_project_ids(user))
-        user_id = str(user.get("id") or "")
-        for row in rows:
-            project_id = str(row["project_id"] or "")
-            if project_id:
-                if project_id not in accessible:
-                    raise PermissionError("One or more selected Database collections are not accessible.")
-            elif str(row["owner_id"] or "") != user_id:
-                raise PermissionError("One or more selected Database collections are not accessible.")
+        projects = None if user.get("role") == "admin" else set(accessible_project_ids(user))
+        if any(not dataset_access.can_read(row, user, projects) for row in rows):
+            raise PermissionError("One or more selected Database collections are not accessible.")
         return found
 
     def create_group(self, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
@@ -998,7 +973,8 @@ class MolecularDatabase:
 
     def import_batches(self, user, group_id):
         with self.connection() as connection:
-            self._group(connection, group_id, user)
+            if self._group(connection, group_id, user)["shared_reader"]:
+                return []
             rows = connection.execute(
                 "SELECT * FROM molecule_import_batches WHERE group_id=? ORDER BY created_at DESC,id DESC", (group_id,)
             ).fetchall()
@@ -1009,7 +985,8 @@ class MolecularDatabase:
         batch = connection.execute("SELECT * FROM molecule_import_batches WHERE id=?", (batch_id,)).fetchone()
         if not batch:
             raise ValueError("Import report not found.")
-        self._group(connection, batch["group_id"], user)
+        if self._group(connection, batch["group_id"], user)["shared_reader"]:
+            raise PermissionError("Sharing a dataset does not share the original import report.")
         return batch
 
     @staticmethod
@@ -1730,9 +1707,15 @@ class MolecularDatabase:
         with self.connection() as connection:
             _finish_projection_upgrade(connection, rebuild_missing)
             from mn_molecular_design_studio.entity_names import component_id, resolve_record, visible_records
-            name_groups = {row["id"]: dict(row) for row in connection.execute(
-                "SELECT id,project_id,owner_id,import_method FROM molecule_groups WHERE id IN (SELECT value FROM json_each(?))", (accessible,))}
-            canonical_names = visible_records(connection, name_groups)
+            name_groups = {row["id"]: {**dict(row), "origin": json.loads(row["origin"])} for row in connection.execute(
+                "SELECT id,project_id,owner_id,import_method,origin FROM molecule_groups WHERE id IN (SELECT value FROM json_each(?))", (accessible,))}
+            canonical_names = visible_records(connection, name_groups, user)
+            shared = [g for g in name_groups.values() if dataset_access.is_reader(g, user)]
+            if shared:
+                from mn_molecular_design_studio.auth import accessible_project_ids
+                projects = set(accessible_project_ids(user))
+                for group in shared:
+                    dataset_access.describe(group, user, projects)
             if query:
                 needle = "%" + query + "%"
                 match = "m.components LIKE ? OR EXISTS (SELECT 1 FROM molecule_members mm WHERE mm.molecule_id=m.id AND mm.group_id IN (SELECT value FROM json_each(?)) AND (mm.name LIKE ? OR mm.metadata LIKE ?))"
@@ -1742,7 +1725,7 @@ class MolecularDatabase:
                     match += (" OR EXISTS (SELECT 1 FROM json_each(m.components) component JOIN entity_names label "
                         "ON label.subject_id=studio_component_id(component.value) AND label.kind='target' "
                         "WHERE (label.name LIKE ? OR label.aliases LIKE ?) AND label.scope IN (SELECT value FROM json_each(?)))")
-                    parameters.extend([needle, needle, _json(sorted({row["scope"] for row in canonical_names}))])
+                    parameters.extend([needle, needle, _json(sorted({row["scope"] for row in canonical_names if row["kind"] == "target"}))])
                 clause += " AND (" + match + ")"
             total = connection.execute("SELECT COUNT(*) FROM molecules m WHERE " + clause, parameters).fetchone()[0]
             ordering_params = []
@@ -1777,7 +1760,7 @@ class MolecularDatabase:
             record = result[member["molecule_id"]]
             record["groups"].append({"id": member["group_id"], "name": member["group_name"]})
             if "name" not in record:
-                record.update(name=member["name"], metadata=json.loads(member["metadata"]), components=json.loads(member["components"]), origin=json.loads(member["origin"]), schema=json.loads(member["schema_json"]))
+                record.update(name=member["name"], metadata=json.loads(member["metadata"]), components=json.loads(member["components"]), origin=name_groups[member["group_id"]]["origin"], schema=json.loads(member["schema_json"]))
         for row in structures:
             result[row["molecule_id"]]["structures"].append({**dict(row), "context": json.loads(row["context"]),
                 "label": labels.get(row["id"], row["label"])})

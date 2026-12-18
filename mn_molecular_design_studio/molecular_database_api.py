@@ -58,6 +58,13 @@ class DatasetProjectsRequest(BaseModel):
     expected_revision: str = Field(min_length=64, max_length=64)
 
 
+class DatasetSharingRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    visibility: str
+    projects: list[str] = Field(default_factory=list)
+    expected_revision: str = Field(min_length=64, max_length=64)
+
+
 class SelectionRequest(BaseModel):
     model_config = {"extra": "forbid"}
     molecule_ids: list[str]
@@ -136,6 +143,14 @@ def install(app, current_user):
         from mn_molecular_design_studio.datasets import save_project_references
         return call(save_project_references, MolecularDatabase(), user, group_id, payload.project_references,
             expected_revision=payload.expected_revision)
+
+    @router.patch("/datasets/{group_id}/sharing")
+    def dataset_sharing(group_id: str, payload: DatasetSharingRequest, user=Depends(current_user)):
+        from mn_molecular_design_studio.dataset_access import save_sharing
+        from mn_molecular_design_studio.datasets import source_revision
+        group = call(save_sharing, MolecularDatabase(), user, group_id, payload.visibility,
+                     payload.projects, expected_revision=payload.expected_revision)
+        return {**group, "reference_revision": source_revision(group)}
 
     @router.get("/output-vocabulary")
     def output_vocabulary(user=Depends(current_user)):

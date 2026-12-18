@@ -251,9 +251,29 @@ def rename_target(database, user, subject_id, scope, name, *, expected_revision,
         return value
 
 
-def visible_records(connection, groups):
-    scopes = {group_scope(group) for group in groups.values()}
-    return [row for row in records(connection) if row["scope"] in scopes]
+def visible_records(connection, groups, user):
+    # A shared dataset admits its own labels, never an owner's other datasets,
+    # private target aliases, result annotations or entries for the same molecule.
+    from mn_molecular_design_studio.dataset_access import is_reader
+    from mn_molecular_design_studio.entity_properties import entry_subject, group_subject
+
+    scopes = {group_scope(g) for g in groups.values() if not is_reader(g, user)}
+    shared = {gid: g for gid, g in groups.items() if is_reader(g, user)}
+    labels = records(connection)
+    visible = [row for row in labels if row["scope"] in scopes]
+    if shared:
+        subjects = {group_subject(g) for g in shared.values()}
+        visible.extend(row for row in labels if row["kind"] == "dataset" and row["subject_id"] in subjects)
+        entries = {row["subject_id"]: row for row in labels if row["kind"] == "entry" and row["scope"] not in scopes}
+        if entries:
+            for gid, mid in connection.execute(
+                "SELECT group_id,molecule_id FROM molecule_members WHERE group_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(shared)),)):
+                if label := entries.pop(entry_subject(shared[gid], mid), None):
+                    visible.append(label)
+                    if not entries:
+                        break
+    return visible
 
 
 def resolve_record(record, labels, groups):
