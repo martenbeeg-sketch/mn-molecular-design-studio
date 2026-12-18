@@ -6658,7 +6658,7 @@ def _render_job_details() -> None:
         if is_complex_preparation and str(job.get("status") or "").casefold() in {"completed", "succeeded"}:
             from mn_molecular_design_studio.dataset_preparation_ui import render_prepared_outputs
 
-            render_prepared_outputs(artifact_paths, run_id, project_id or "", user=CURRENT_USER)
+            render_prepared_outputs(artifact_paths, run_id, project_id or "", user=CURRENT_USER, run_dir=run_dir)
         if analysis_tool == "tmol":
             from mn_molecular_design_studio.tmol_ui import render_results
             render_results(run_dir, run_id)
@@ -7126,7 +7126,8 @@ def _render_job_details() -> None:
                 if metadata_panel.open:
                     with metadata_panel:
                         render_result_details(st, candidate["raw_metadata"])
-        elif not candidates and not csv_loaded and shortlist_csv is None and not has_dedicated_prediction_results and not has_dedicated_surface_results:
+        elif (not candidates and not csv_loaded and shortlist_csv is None and not is_complex_preparation
+              and not has_dedicated_prediction_results and not has_dedicated_surface_results):
             if ensemble_count:
                 st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
             elif no_final_candidates and saved_inputs:

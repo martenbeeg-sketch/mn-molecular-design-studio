@@ -131,6 +131,21 @@ HiQBind ligand checks run separately after geometry validation.
 **Manual edits** provides whole-protein cleaning, sequence substitutions,
 terminal extension and loop modelling as separate operations.
 
+### Compare a repair in Mol*
+
+In **Job details → Results**, select the prepared complex, prepared protein
+or review copy. The two ribbons show the exact job input after trimming and
+the selected output. Choose **Inspect a change** or click a changed residue
+in either sequence or ribbon. Both views focus on that region. A missing
+segment has no coordinates on the input side, so its observed edges are
+marked. **Show atoms at this site** adds sticks only for the selected region.
+Added residues are modelled coordinates. The comparison uses author chain,
+number and insertion code, and checks both files against the repair report.
+
+After saving the output to Datasets, **Compare repair in Mol\*** reopens the
+comparison while the original local job is accessible. Keep access to the
+job and its input to retain this view.
+
 ## Review a compound import
 
 1. Open **Datasets → Import**. Use **Upload files** for a table or **Paste

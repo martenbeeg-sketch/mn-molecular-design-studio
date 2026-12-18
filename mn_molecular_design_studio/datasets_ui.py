@@ -668,6 +668,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
                             database, user, selected, record["id"], chosen_structure, read_only=read_only,
                         )
                     selected_context = selected_file.get("context") or {}
+                    if selected_context.get("preparation_run_id") and st.button(
+                            "Compare repair in Mol*", key="compare-repair-" + chosen_structure):
+                        from mn_molecular_design_studio.dataset_repair_comparison import show_saved_comparison
+
+                        show_saved_comparison(view, user, selected_file)
                     provenance = selected_context.get("run_input") or {}
                     pdb_provenance = selected_context.get("pdb_provenance") or {}
                     if provenance or pdb_provenance:

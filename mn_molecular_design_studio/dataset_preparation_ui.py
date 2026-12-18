@@ -334,13 +334,20 @@ def _render_preparation_options(view, user, record, structures, projects, prefer
         st.error(f"Could not prepare the structure: {exc}")
 
 
-def render_prepared_outputs(artifact_paths, run_id, project_id, *, user=None):
-    names = {"prepared_target.pdb": "Prepared protein", "prepared_complex.pdb": "Prepared complex",
-             "review_complex.pdb": "Complex for review only"}
-    prepared = {path.name: path for _, path in artifact_paths if path.name in names}
-    if not prepared or read_only_workspace():
+def render_prepared_outputs(artifact_paths, run_id, project_id, *, user=None, run_dir=None):
+    from mn_molecular_design_studio.dataset_repair_comparison import OUTPUTS, render_comparison
+
+    # Only use the published outputs. MN-Ligand can have identically named
+    # intermediates, even when Studio only published a complex for review.
+    paths = {path for _, path in artifact_paths}
+    folder = Path(run_dir).resolve() / "artifacts" if run_dir else None
+    prepared = {name: path for name in OUTPUTS for path in paths if path.name == name
+                and (folder is None or path.parent == folder / "prepared")}
+    if not prepared:
         return
-    reports = {item.parent: item for _, item in artifact_paths if item.name == "repair_report.json"}
+    reports = {path.parent: path for path in paths if path.name == "repair_report.json"
+               and (folder is None or path.parent == folder / "prepared")}
+    payload = {}
     for report in reports.values():
         try:
             payload = json.loads(report.read_bytes())
@@ -354,8 +361,14 @@ def render_prepared_outputs(artifact_paths, run_id, project_id, *, user=None):
                 st.warning(f"HiQBind · {check['site']} · {warning}")
             else:
                 st.caption(f"HiQBind · {check['site']} · Ligand SDF checked against {check['reference']}.")
-    selected = st.selectbox("Prepared output", list(prepared), format_func=names.get, key=f"prepared-output-{run_id}")
-    if st.button("Save output in Datasets", key=f"prepared-output-save-{run_id}"):
+    controls, save = st.columns([3, 2], vertical_alignment="bottom")
+    selected = controls.selectbox("Prepared output", list(prepared), format_func=OUTPUTS.get,
+                                  key=f"prepared-output-{run_id}")
+    if folder and folder / "input/source_complex.pdb" in paths and payload:
+        render_comparison(folder / "input/source_complex.pdb", prepared[selected], payload, f"repair-pair-{run_id}")
+    elif folder:
+        st.caption("Comparison needs the original job input and repair report.")
+    if not read_only_workspace() and save.button("Save output in Datasets", key=f"prepared-output-save-{run_id}"):
         path = prepared[selected]
         try:
             with path.open("rb") as handle:
