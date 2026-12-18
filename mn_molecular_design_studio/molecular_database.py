@@ -1064,8 +1064,11 @@ class MolecularDatabase:
             args.append(query[1:])
         elif query:
             where += (" AND (instr(lower(name),lower(?)) OR instr(lower(source_id),lower(?))"
-                      " OR instr(lower(json_extract(descriptors_json,'$.normalized_compound_id')),lower(?)))")
-            args.extend([query] * 3)
+                      " OR instr(lower(json_extract(descriptors_json,'$.normalized_compound_id')),lower(?))"
+                      " OR instr(lower(raw_smiles),lower(?)) OR instr(lower(canonical_smiles),lower(?))"
+                      " OR instr(lower(json_extract(descriptors_json,'$.corrected_smiles')),lower(?))"
+                      " OR instr(lower(errors_json),lower(?)))")
+            args.extend([query] * 7)
         with self.connection() as connection:
             connection.execute("BEGIN")
             self._checked_batch(connection, user, batch_id)

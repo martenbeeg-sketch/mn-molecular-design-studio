@@ -1,7 +1,7 @@
 """SMILES import from the Datasets dialog, including correction and audit."""
 import pytest
 
-from dataset_wizard import paste, source
+from dataset_wizard import paste
 from mn_molecular_design_studio import molecule_imports as imports, smiles_lines
 from mn_molecular_design_studio.compound_import_history import apply_reviews
 from test_database_browser import USER, database
@@ -64,7 +64,7 @@ def test_explain_invalid_smiles_without_guessing_a_structure(value, clue):
     assert not cleanup_candidate(value)[0]
 
 
-def test_cleanup_suggestions_are_optional_and_revalidated(database):
+def test_cleanup_suggestions_are_optional_and_revalidated():
     data = "id,smiles\nA,CCO.[Z].[Na+]\nB,CC\u200bO\nC,‘CCO’\nD,C(.[Z]\nE,CCO CC\nF,CO\n".encode()
     report = imports.analyze_small_molecule_table(data, "test.csv", smiles_column="smiles", id_column="id")
     assert [r.get("suggested_smiles") for r in report["rows"]] == ["CCO.[Na+]", "CCO", "CCO", None, None, None]
@@ -145,3 +145,94 @@ def test_select_cell_and_validate_manual_correction(database, monkeypatch):
     assert any("Manual replacement" in item.value for item in app.caption)
     _click(app, "Restore original")
     assert [field.value for field in app.metric] == ["3", "1", "0", "2"]
+
+
+def test_correct_only_excluded_rows_from_history(database, monkeypatch):
+    from dataset_wizard import destination
+
+    app = _app(database, monkeypatch, inputs=True)
+    table = "id,name,smiles,score\n001,first,CCO,1\n001,second,C1CC,8\n003,third,,3"
+    paste(app, table, method="Table")
+    _click(app, "Keep in report only")
+    _confirm(app)
+    destination(app, "Try again")
+    assert any("2 in the report only" in item.value for item in app.caption)
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception
+    group = database.groups(USER)[0]["id"]
+    batch, = database.import_batches(USER, group)
+    _field(app.toggle, "Show import history").set_value(True).run()
+    _click(app, "Correct excluded rows")
+    assert not app.error
+    assert [field.value for field in app.metric] == ["2", "0", "0", "2"]
+    assert _field(app.selectbox, "Review row").value == 2
+    assert not any(b.label == "Back" for b in app.button)
+    _field(app.text_input, "Replacement SMILES").set_value("C1CC1").run()
+    _click(app, "Apply correction")
+    _confirm(app)
+    destination(app)
+    assert app.selectbox(key="molecular-import-group").value == group
+    app.button(key="molecular-import-commit").click().run()
+    assert not app.exception and not app.error
+    batches = database.import_batches(USER, group)
+    assert len(batches) == 2
+    latest, = [b for b in batches if b["id"] != batch["id"]]
+    assert latest["summary"]["retry_of"] == batch["id"]
+    assert _field(app.selectbox, "Import batch").value == latest["id"]
+    assert latest["summary"]["numeric_columns"][0]["minimum"] == 3
+    assert latest["source_sha256"] == batch["source_sha256"]
+    assert [r["status"] for r in database.import_batch_rows(USER, batch["id"])] == ["valid", "invalid", "empty"]
+    fixed, empty = database.import_batch_rows(USER, latest["id"])
+    assert fixed["compound_id"] == "001__2" and fixed["source_line"] == 3
+    assert fixed["row_number"] == 2 and empty["row_number"] == 3
+    assert database.import_batch_page(USER, latest["id"], query="C1CC1")["total"] == 1
+    assert len(database.list_molecules(USER)["items"]) == 2
+
+
+def test_reopen_saved_smi_checks_original_bytes_and_layout(database):
+    from mn_molecular_design_studio.compound_import_history import reopen_excluded
+    from test_database_browser import OTHER
+
+    source = b"name SMILES\nfirst CCO\n# source\nsecond C(\n"
+    report = imports.analyze_smiles_text(source.decode(), layout={"label_first": True, "header": True})
+    result = database.import_records(USER, report.pop("records"), name="Original SMI", import_audit=report,
+                                     source_content=source)
+    batch, = database.import_batches(USER, result["group_id"])
+    with pytest.raises(PermissionError):
+        reopen_excluded(database, OTHER, batch)
+    records, report, data, _, _, method = reopen_excluded(database, USER, batch)
+    assert not records and method == "SMILES" and report["rows"][0]["name"] == "second"
+    revised = apply_reviews(data, report, {}, manual={4: "CO"}, pasted=True)
+    assert revised["summary"]["rows"] == 1 and revised["records"][0]["source_row_number"] == 4
+    database.import_source_file(USER, batch["id"]).write_bytes(b"other")
+    with pytest.raises(ValueError, match="checksum"):
+        reopen_excluded(database, USER, batch)
+
+
+def test_unique_export_reimports_only_accepted_molecules_and_escapes_names():
+    from mn_molecular_design_studio.database_ui import _report_csv
+
+    data = b"id,name,smiles\n001,=test,CCO\n002,copy,OCC\n003,ring,C1CC\n004,mystery,bad"
+    original = imports.analyze_small_molecule_table(data, "example.csv", id_column="id", smiles_column="smiles",
+                                                     name_column="name")
+    revised = apply_reviews(data, original, {}, manual={3: "C1CC1"})
+    exported = _report_csv(iter(revised["rows"]), unique=True)
+    parsed = imports.analyze_small_molecule_table(exported, "unique.csv", id_column="compound_id",
+                                                  name_column="name", smiles_column="smiles")
+    assert [(r["source_id"], r["name"], r["raw_smiles"]) for r in parsed["rows"]] == [
+        ("001", "'=test", "CCO"), ("003", "ring", "C1CC1")]
+
+
+def test_existing_structure_is_not_announced_as_new(database, monkeypatch):
+    from dataset_wizard import destination
+    from mn_molecular_design_studio import datasets
+
+    group = database.import_records(USER, imports.parse_smiles("CCO first"), name="Stock",
+                                    origin=datasets.input_origin(USER))
+    app = _app(database, monkeypatch, inputs=True)
+    paste(app, "OCC already-there")
+    _confirm(app)
+    destination(app, group=group["group_id"])
+    app.button(key="molecular-import-commit").click().run()
+    assert any("Added 0 new molecules · 1 already in this dataset" in note.value for note in app.success)
+    assert len(database.list_molecules(USER)["items"]) == 1

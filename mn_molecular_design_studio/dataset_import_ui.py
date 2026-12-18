@@ -212,12 +212,19 @@ def _inspect(user, instance, kind):
 
 def _review(database, user, instance):
     records, audit, content, issues, selected, method = st.session_state["molecular-import-preview"]
+    retry = bool(audit and audit["summary"].get("retry_of"))
+    if retry:
+        st.caption("Revisiting excluded rows from a verified upload. Saving creates a separate report "
+                   "and preserves the earlier import.")
     ready = ui._review_issues(issues, records, instance)
     if audit:
         records, audit, _, confirmed = ui._review_compounds(
             database, user, None, records, audit, content, method, instance, dataset_mode=True)
         ready = ready and confirmed
-        if not records:
+        if retry and not records:
+            ready = False
+            st.caption("Apply at least one correction to continue.")
+        elif not records:
             st.warning("There are no valid compounds. Correct the rows or save just the validation report.")
     else:
         if selected is not None:
@@ -227,7 +234,7 @@ def _review(database, user, instance):
             st.success("All entries could be read.")
         ui._preview_members(records, database, user, None, coordinate_preview=selected is not None,
                             before_destination=True)
-    if _footer(2).button("Choose destination", key="molecular-import-next", type="primary", disabled=not ready):
+    if _footer(2, back=not retry).button("Choose destination", key="molecular-import-next", type="primary", disabled=not ready):
         st.session_state["molecular-import-reviewed-data"] = (records, audit, content, selected)
         st.session_state.pop("molecular-import-matches", None)
         _go(3)
@@ -245,6 +252,22 @@ def _save(database, user, projects, project, instance):
                         f"{rows} in the validation report")
         else:
             st.markdown(f"**Validation report only** · {rows}. No molecules will be added.")
+        summary = audit["summary"]
+        excluded = summary["invalid_rows"] + summary["empty_rows"]
+        if excluded or summary.get("reviewed_rows") or summary["duplicate_rows"]:
+            duplicates = ui._count(summary["duplicate_rows"], "duplicate", "duplicates")
+            st.caption(f"{summary.get('reviewed_rows', 0):,} corrected · {duplicates} · {excluded:,} in the report only")
+            with st.expander("Check corrections and exclusions"):
+                changed = [row for row in audit["rows"] if row.get("review") or row["status"] != "valid"]
+                start = 0
+                if len(changed) > 100:
+                    pages = (len(changed) + 99) // 100
+                    page = st.number_input(f"Changes page (1–{pages})", min_value=1, max_value=pages,
+                                           key="molecular-import-changes-page-" + audit["batch_id"])
+                    start = (page - 1) * 100
+                details = [ui._import_report_row(row) for row in changed[start:start + 100]]
+                fields = ("Row", "Name", "Input SMILES", "Replacement SMILES", "Review method", "Outcome")
+                st.dataframe([{k: row[k] for k in fields} for row in details], width="stretch", hide_index=True)
         if matched:
             existing = ui._count(len(matched), "unique structure is", "unique structures are")
             st.caption(f"{existing} already in this destination. Existing names and properties are kept. "
@@ -307,7 +330,7 @@ def render_wizard(database, user, projects, project):
         if step == 0:
             _footer(0)
         else:
-            _footer(step, back=kind != "prepared" or step > 1)
+            _footer(step, back=(kind != "prepared" or step > 1) and (kind != "retry" or step > 2))
         if "Library preparation" in str(exc) and st.button("Open Library preparation", key="molecular-import-large-library"):
             from mn_molecular_design_studio.navigation import open_workflow_tool
             discard_import(st.session_state)

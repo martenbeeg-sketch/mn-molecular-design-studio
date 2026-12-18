@@ -486,10 +486,19 @@ def _compound_review_state(method, audit, records, source_content, key, *, recov
 
 
 def _import_report_row(row):
+    if row.get("status") in {"invalid", "empty"}:
+        outcome = "Report only" if row.get("report_only") else "Excluded"
+    elif row.get("duplicate_of_row"):
+        outcome = f"Duplicate of row {row['duplicate_of_row']}"
+    elif row.get("matched_existing"):
+        outcome = "Already saved"
+    else:
+        outcome = "Unique structure"
     return {
         "Row": row["row_number"],
         "File line": row.get("source_line"),
         "Status": row["status"],
+        "Outcome": outcome,
         "Source ID": row.get("source_id") or "",
         "Compound ID": row.get("compound_id") or "",
         "Name": row.get("name") or "",
@@ -529,14 +538,20 @@ def _import_report_frame(rows):
     return [_import_report_row(row) for row in rows]
 
 
-def _report_csv(rows):
+def _report_csv(rows, *, unique=False):
     import csv
     import io
     from mn_molecular_design_studio.csv_export import spreadsheet_cell
 
     output = io.StringIO(newline="")
     writer = csv.writer(output)
+    if unique:
+        writer.writerow(["compound_id", "name", "smiles"])
     for index, row in enumerate(rows):
+        if unique:
+            if row["status"] == "valid" and row.get("canonical_smiles"):
+                writer.writerow(spreadsheet_cell(row.get(field) or "") for field in ("compound_id", "name", "canonical_smiles"))
+            continue
         record = _import_report_row(row)
         record["Review evidence"] = json.dumps(row["review"], ensure_ascii=False) if row.get("review") else ""
         if index == 0:
@@ -673,12 +688,24 @@ def _review_compounds(database, user, destination_group, records, audit, source_
         st.caption(f"{summary['charged_component_rows']:,} valid source row(s) contain at least one charged disconnected component.")
     if summary.get("existing_structure_matches"):
         st.caption(f"{summary['existing_structure_matches']:,} unique structure(s) are already in this destination. Existing names and properties will be preserved; new properties will be added where they are blank.")
-    st.download_button(
-        "Download validation report CSV", lambda: _report_csv(audit["rows"]),
-        file_name=Path(audit["source_name"]).stem + "-validation.csv", mime="text/csv",
-        key="molecular-import-report-download-" + import_instance + source_key + audit["batch_id"],
-    )
+    with st.container(horizontal=True):
+        stem = Path(audit["source_name"]).stem
+        st.download_button("Download validation report CSV", lambda: _report_csv(audit["rows"]),
+                           file_name=stem + "-validation.csv", mime="text/csv", on_click="ignore",
+                           key=review_key + "-report-" + audit["batch_id"])
+        if records:
+            st.download_button("Download unique SMILES", lambda: _report_csv(audit["rows"], unique=True),
+                               file_name=stem + "-unique.csv", mime="text/csv", on_click="ignore",
+                               key=review_key + "-unique-" + audit["batch_id"],
+                               help="One canonical SMILES per unique structure with its name and compound ID.")
 
+    excluded = summary["invalid_rows"] + summary["empty_rows"]
+    if excluded:
+        skipped = _count(excluded, "invalid or blank row", "invalid or blank rows")
+        message = f"{skipped} will stay in the report only."
+        if dataset_mode:
+            message += " You can reopen these entries from the dataset’s import history."
+        st.caption(message)
     revision = str(st.session_state.get(review_key + "-revision", 0))
     review_confirmed = st.checkbox(
         ("I reviewed the report. Save only valid unique structures and keep every source row in the history."
@@ -691,6 +718,9 @@ def _review_compounds(database, user, destination_group, records, audit, source_
         disabled=not summary["duplicate_rows"],
         key="molecular-import-block-duplicates-" + review_key, persist_state="session",
     )
+    if block_duplicates:
+        st.warning("Duplicates are present. Uncheck the duplicate-free requirement to save one copy of each "
+                   "structure, or remove the repeats in the source.")
     return records, audit, matched_ids, review_confirmed and (not block_duplicates or not records)
 
 
@@ -728,7 +758,11 @@ def _save_import(database, user, destination, records, audit, source_content, im
         if audit and records:
             summary = audit["summary"]
             rows = _count(summary["valid_rows"], "valid row", "valid rows")
-            message = f"Imported {rows} as {saved}."
+            if matched_ids:
+                added = _count(result["unique_count"] - len(matched_ids), "new molecule", "new molecules")
+                message = f"Saved {rows}. Added {added} · {len(matched_ids):,} already in this dataset."
+            else:
+                message = f"Imported {rows} as {saved}."
             excluded = summary["invalid_rows"] + summary["empty_rows"]
             if excluded:
                 message += " The report includes " + _count(excluded, "invalid or blank row", "invalid or blank rows") + "."
@@ -742,6 +776,8 @@ def _save_import(database, user, destination, records, audit, source_content, im
         if dataset_mode:
             from mn_molecular_design_studio.navigation import open_datasets
             molecule_id = ""
+            if audit and audit["summary"].get("retry_of"):
+                st.session_state["datasets-show-import-batch"] = (result["group_id"], result["import_batch_id"])
             if prepare_index is not None:
                 selected = records[prepare_index]
                 _, fingerprint, _ = imports.canonical_components(selected["components"])

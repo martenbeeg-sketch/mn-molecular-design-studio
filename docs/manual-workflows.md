@@ -171,12 +171,14 @@ job and its input to retain this view.
    **Keep in report only** skips a row. **Undo** reverses the last decision.
    Use **Reviewed** or **Report only** to revisit earlier decisions. Select
    **All rows** to inspect other structures and **Duplicates** to see matches.
-5. Download the validation report. It retains the original IDs and excluded
-   rows. Use **Require a duplicate-free source file** to resolve duplicates
+5. Download the validation report. It retains original IDs, replacement
+   methods and excluded rows. **Download unique SMILES** exports a CSV with
+   one canonical SMILES per unique structure, its name and compound ID. Use **Require a duplicate-free source file** to resolve duplicates
    in the original file first.
 6. Confirm any exclusions and click **Choose destination**. Check the counts
-   of new and already saved molecules before **Create dataset** or **Add to
-   dataset**. If no rows are valid, you can still **Save validation report**.
+   of new and already saved molecules. **Check corrections and exclusions**
+   shows the original and accepted values and the outcome for each changed
+   row. Then choose **Create dataset** or **Add to dataset**. If no rows are valid, you can still **Save validation report**.
 
 To try the review without using research data, save this example as
 `review.csv` and choose a new dataset.
@@ -202,10 +204,16 @@ members. Review the selection before changing membership.
 ### Revisit an earlier import
 
 Choose **Show import history** on a dataset and select a batch. Search the
-saved report by name, ID or an exact source row such as `#42`. Use **Show
+saved report by name, ID, SMILES, issue or a source row such as `#42`. Use **Show
 rows** to focus on duplicates, invalid or blank rows, or reviewed replacements.
 The table shows up to 100 matches per page. **Download full validation report**
 includes every row in the selected batch, including rows outside the filter.
+
+To finish a review later, choose **Correct excluded rows**. Studio verifies
+the upload and reopens only the blank or invalid rows from that batch.
+Check the destination before saving. The original dataset is preselected
+when available. A new corrections batch preserves the original row numbers
+and leaves the previous report unchanged.
 
 Choose **Verify original upload** to compare the saved file with its original
 SHA-256 checksum. A match enables **Download original upload**. If the file

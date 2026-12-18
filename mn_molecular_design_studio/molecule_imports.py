@@ -352,6 +352,7 @@ def analyze_small_molecule_table(
     sheet_name: str = "",
     corrections: dict[int, str] | None = None,
     input_lines=None,
+    include_rows=None,
 ) -> dict:
     """Validate every row of a one-SMILES-per-row table and report exact duplicates.
 
@@ -373,15 +374,23 @@ def analyze_small_molecule_table(
     locations = input_lines or _source_lines(data, filename, len(table))
     row_ids = input_lines or range(1, len(table) + 1)
     valid_rows = set(row_ids)
+    if include_rows is not None:
+        if not include_rows or not valid_rows.issuperset(include_rows):
+            raise ValueError("The selected source rows are missing. Check the original file.")
+        valid_rows = set(include_rows)
     if any(not isinstance(number, int) or number not in valid_rows or not value.strip()
            for number, value in corrections.items()):
         raise ValueError("Each correction needs an existing row number and a replacement SMILES.")
 
+    mapping = {"smiles_column": smiles_column, "name_column": name_column,
+               "id_column": id_column, "sheet_name": sheet_name}
+    if corrections:
+        mapping["corrections"] = corrections
+    if include_rows is not None:
+        mapping["include_rows"] = sorted(valid_rows)
     batch_id = hashlib.sha256(
         Path(filename).name.encode("utf-8") + b"\0" + data + b"\0" +
-        json.dumps({"smiles_column": smiles_column, "name_column": name_column,
-                    "id_column": id_column, "sheet_name": sheet_name,
-                    **({"corrections": corrections} if corrections else {})}, sort_keys=True).encode("utf-8")
+        json.dumps(mapping, sort_keys=True).encode("utf-8")
     ).hexdigest()[:32]
     result_records = []
     report_rows = []
@@ -392,7 +401,7 @@ def analyze_small_molecule_table(
     reserved_ids = set(table[id_column].str.strip()) if id_column else set()
     used_ids = set()
     next_suffix = {}
-    counts = {"rows": len(table), "valid_rows": 0, "unique_structures": 0, "invalid_rows": 0,
+    counts = {"rows": len(valid_rows), "valid_rows": 0, "unique_structures": 0, "invalid_rows": 0,
               "empty_rows": 0, "duplicate_rows": 0, "stereo_variants": 0,
               "multi_fragment_rows": 0, "charged_rows": 0, "charged_component_rows": 0,
               "duplicate_id_rows": 0}
@@ -411,8 +420,12 @@ def analyze_small_molecule_table(
                 suffix += 1
             compound_id = f"{base_id}__{suffix}"
             next_suffix[base_id] = suffix + 1
-            counts["duplicate_id_rows"] += 1
         used_ids.add(compound_id)
+        # Allocate identities in file order even when revisiting only rejected rows.
+        if row_number not in valid_rows:
+            continue
+        if compound_id != base_id:
+            counts["duplicate_id_rows"] += 1
         name = str(source.get(name_column, "") or "").strip() if name_column else ""
         name = name or compound_id
         row = {
@@ -505,6 +518,8 @@ def analyze_small_molecule_table(
 
     import pandas as pd
     weights = [row["descriptors"]["molecular_weight"] for row in report_rows if row["status"] in {"valid", "duplicate"}]
+    if include_rows is not None:
+        table = table.loc[[number in valid_rows for number in row_ids]]
     extra_fields = [column for column in table.columns if column not in excluded]
     numeric_columns = []
     for field in extra_fields:
@@ -540,16 +555,14 @@ def analyze_small_molecule_table(
         "batch_id": batch_id,
         "source_name": Path(filename).name,
         "source_sha256": hashlib.sha256(data).hexdigest(),
-        "mapping": {"smiles_column": smiles_column, "name_column": name_column,
-                    "id_column": id_column, "sheet_name": sheet_name,
-                    **({"corrections": corrections} if corrections else {})},
+        "mapping": mapping,
         "summary": counts,
         "rows": report_rows,
         "records": result_records,
     }
 
 
-def analyze_smiles_text(text: str, *, corrections=None, layout=None) -> dict:
+def analyze_smiles_text(text: str, *, corrections=None, layout=None, include_rows=None) -> dict:
     """Row-wise SMILES validation for pasted text or SMI files."""
     import pandas as pd
     if len(str(text).encode("utf-8")) > MAX_BYTES:
@@ -567,10 +580,9 @@ def analyze_smiles_text(text: str, *, corrections=None, layout=None) -> dict:
     pd.DataFrame(lines).to_csv(table_bytes, index=False)
     audit = analyze_small_molecule_table(
         table_bytes.getvalue(), "pasted-smiles.csv", smiles_column="SMILES", name_column="Name",
-        corrections=corrections, input_lines=positions
+        corrections=corrections, input_lines=positions, include_rows=include_rows
     )
-    if layout:
-        audit["mapping"]["line_layout"] = layout
+    audit["mapping"]["line_layout"] = layout or {}
     audit.update(source_name="pasted-smiles.smi", source_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
     return audit
 
