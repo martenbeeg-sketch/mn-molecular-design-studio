@@ -14,7 +14,8 @@ all its members within the current filters. A molecule match narrows the
 table to matching rows. Choose **Show full dataset** to see the rest.
 
 Use **Filters** to narrow the list by molecule type, project or availability
-of coordinates. **No project reference** finds independent datasets.
+of coordinates. The project filter includes both linked and shared datasets.
+**No project reference** finds datasets with neither a link nor a project share.
 **Clear filters** keeps the search text. Sort by name, most recently updated
 or most members.
 
@@ -54,6 +55,38 @@ changing filters. These actions start a fresh selection.
 - Open **Details** beside a library name for linked results. In **From results**,
   use **Edit name and tags** beside the project control and expand **Source
   results** to return to an available source collection.
+
+### Share a dataset
+
+In **Library** or **From results**, select a dataset and open **Sharing** beside
+**Pin**. The button shows the current access level. Review the owner and
+audience, choose who can use the dataset, then select **Save sharing**.
+
+| Access | Who can use the dataset |
+| --- | --- |
+| **Personal** | The owner and administrators. New reusable datasets, including saved selections from Results, start here. |
+| **Project** | The owner, administrators and current members of the selected projects. An owner can select several of their projects. |
+| **Lab** | All active Studio accounts, including future students. Only an administrator can publish to the lab. |
+
+For example, to reuse one prepared structure in two courses, the owner can
+choose **Project** and select both course projects. The structure stays in
+one dataset. Students can select it in tools and pipelines for their course.
+**Link projects** helps organise the library and leaves access unchanged.
+
+Sharing includes the dataset's saved structures, member annotations and
+future additions. Readers can use, copy and export the data. Only the owner
+and administrators can edit the original. Source jobs have their own access
+rules. Sharing leaves original table uploads and rejected rows private.
+
+To withdraw access, remove a project or choose **Personal** and save.
+Leaving a project removes access through that project. Deleting a project
+preserves the independent dataset and its other shares. Changes reach other
+workstations when they synchronise. Existing copies, exports and captured
+job inputs remain available to their holders.
+
+If the owner and access appear as text, the current view is read-only or
+the collection belongs to a fixed project. Change sharing on the source
+workstation. To share part of a collection, save a separate selection first.
 
 ## Import data
 

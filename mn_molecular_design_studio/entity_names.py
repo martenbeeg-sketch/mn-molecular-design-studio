@@ -262,14 +262,20 @@ def visible_records(connection, groups, user):
     labels = records(connection)
     visible = [row for row in labels if row["scope"] in scopes]
     if shared:
-        subjects = {group_subject(g) for g in shared.values()}
-        visible.extend(row for row in labels if row["kind"] == "dataset" and row["subject_id"] in subjects)
-        entries = {row["subject_id"]: row for row in labels if row["kind"] == "entry" and row["scope"] not in scopes}
+        # Resolve the source workstation once per dataset, even for large libraries.
+        shared = {gid: {**g, "properties_subject_id": group_subject(g)} for gid, g in shared.items()}
+        subjects = {(group_scope(g), group_subject(g)) for g in shared.values()}
+        shared_scopes = {scope for scope, _ in subjects}
+        visible.extend(row for row in labels if row["kind"] == "dataset"
+                       and (row["scope"], row["subject_id"]) in subjects)
+        entries = {(row["scope"], row["subject_id"]): row for row in labels
+                   if row["kind"] == "entry" and row["scope"] in shared_scopes}
         if entries:
             for gid, mid in connection.execute(
                 "SELECT group_id,molecule_id FROM molecule_members WHERE group_id IN (SELECT value FROM json_each(?))",
                 (json.dumps(list(shared)),)):
-                if label := entries.pop(entry_subject(shared[gid], mid), None):
+                group = shared[gid]
+                if label := entries.pop((group_scope(group), entry_subject(group, mid)), None):
                     visible.append(label)
                     if not entries:
                         break

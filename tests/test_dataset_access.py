@@ -92,7 +92,8 @@ def test_only_independent_inputs_can_be_shared_and_bad_grants_fail_closed(databa
     for gid in (bound, generated):
         with pytest.raises(ValueError):
             _share(database, database.group(gid, ADMIN), "lab", actor=ADMIN)
-    assert database.group(bound, dict(OTHER, _cluster_project_ids=[project]))["visibility"] == "project"
+    legacy = database.group(bound, dict(OTHER, _cluster_project_ids=[project]))
+    assert legacy["visibility"] == "project" and legacy["read_only"]
     group = _library(database)
     for malformed in (None, {}, {"visibility": "lab"}, {"version": 1, "visibility": "project", "projects": "all"}):
         group["origin"]["dataset_registration"]["sharing"] = malformed
@@ -163,3 +164,83 @@ def test_shared_compounds_exclude_original_upload_and_rejected_rows(database):
         database.import_batch_rows(OTHER, batch)
     with pytest.raises(PermissionError):
         database.import_source_file(OTHER, batch)
+
+
+def test_grants_follow_one_read_only_replica_and_local_project_membership(database, tmp_path, monkeypatch):
+    from mn_molecular_design_studio.cluster.replication import Replica
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from test_molecular_database_peer import _sync_all
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    a, b = projects()
+    owner = dict(USER, _cluster_project_ids=[a, b])
+    reader = dict(OTHER, _cluster_project_ids=[a])
+    group = _library(database, owner, [b])
+    peer = MolecularDatabase(tmp_path / "peer")
+    transport = Replica()
+    _sync_all(transport, database, peer)
+    assert not datasets.catalog(peer, reader)
+    group = _share(database, group, "project", [a, b], owner)
+    _sync_all(transport, database, peer)
+    mirrored, = datasets.catalog(peer, reader)
+    gid = mirrored["id"]
+    assert mirrored["owner_id"] == owner["id"] and mirrored["read_only"]
+    assert mirrored["shared_projects"] == [a]
+    assert b not in str(mirrored)
+    assert datasets.DatasetView(peer, gid).list_molecules(reader)["total"] == 1
+    assert not datasets.catalog(peer, OTHER)
+    with pytest.raises(PermissionError, match="source workstation"):
+        _share(peer, mirrored, "lab", actor=ADMIN)
+    group = _share(database, group, "lab", actor=ADMIN)
+    _sync_all(transport, database, peer)
+    assert peer.group(gid, OTHER)["visibility"] == "lab"
+    _share(database, group, "personal", actor=owner)
+    _sync_all(transport, database, peer)
+    reopened = MolecularDatabase(peer.root)
+    assert not reopened.groups(reader) and not reopened.groups(OTHER)
+    with pytest.raises(PermissionError):
+        datasets.DatasetView(reopened, gid).list_molecules(reader)
+    only, = datasets.catalog(reopened, owner)
+    assert only["id"] == gid and only["molecule_count"] == 1 and only["read_only"]
+
+
+def test_project_reader_can_keep_a_personal_selection_but_cannot_change_source(database):
+    a, b = projects()
+    owner = dict(USER, _cluster_project_ids=[a, b])
+    reader = dict(OTHER, _cluster_project_ids=[a])
+    group = _share(database, _library(database, owner), "project", [a], owner)
+    gid = group["id"]
+    mid = datasets.DatasetView(database, gid).list_molecules(reader)["items"][0]["id"]
+    with pytest.raises(PermissionError):
+        database.update_metadata(reader, gid, mid, {}, name="Changed")
+    saved = datasets.create_dataset(database, reader, "My selection", molecule_ids=[mid],
+                                    source_groups={mid: gid}, from_results=False)
+    assert saved["visibility"] == "personal" and saved["owner_id"] == reader["id"]
+    assert len(datasets.catalog(database, owner)) == 1
+    _share(database, group, "project", [b], owner)
+    assert [g["id"] for g in datasets.catalog(database, reader)] == [saved["id"]]
+    with pytest.raises(PermissionError):
+        datasets.create_dataset(database, reader, "Another copy", molecule_ids=[mid], source_groups={mid: gid})
+    with database.connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM molecules").fetchone()[0] == 1
+
+
+def test_shared_entry_names_stay_in_the_owner_scope(database, monkeypatch):
+    from mn_molecular_design_studio.cluster import config
+
+    group = _share(database, _library(database), "lab", actor=ADMIN)
+    gid = group["id"]
+    mid = datasets.DatasetView(database, gid).list_molecules(USER)["items"][0]["id"]
+    # A previous naming scope for this same dataset must not follow it.
+    with database.connection() as connection:
+        for kind, subject in [("entry", entity_properties.entry_subject(group, mid)),
+                              ("dataset", entity_properties.group_subject(group))]:
+            entity_names._write(connection, kind, subject, "project:private", "Old private name", USER, "")
+        entity_names._write(connection, "entry", "unrelated", entity_names.group_scope(group), "Unrelated", USER, "")
+        # The general Database browser supplies raw groups without precomputed subjects.
+        raw = {k: v for k, v in group.items() if k != "properties_subject_id"}
+        identity = config.identity()
+        calls = []
+        monkeypatch.setattr(config, "identity", lambda: calls.append(True) or identity)
+        assert not entity_names.visible_records(connection, {gid: raw}, OTHER)
+        assert len(calls) == 1

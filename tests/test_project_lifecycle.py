@@ -403,3 +403,36 @@ def test_unindexed_owned_run_and_conflicting_marker_block_project_deletion(fixtu
     (directory / 'molecular_design_studio.json').write_text(json.dumps({'project_id': 'other-project'}))
     operation = coordinator.prepare(ADMIN, project['id'], mode='delete', include_collections=True)
     assert any('disagree' in problem for problem in operation['blocked'])
+
+
+def test_deletion_withdraws_only_that_project_grant_even_after_late_peer_sync(fixture):
+    from mn_molecular_design_studio import dataset_access, datasets
+    from mn_molecular_design_studio.molecular_database_peer import apply_record
+
+    home, _, project, database, _, coordinator, _, _ = fixture
+    deleted = project["id"]
+    kept = workspace.create_project("Other team", home=home, owner_id=ADMIN["id"])["id"]
+    old_member = {"id": "former", "role": "user", "_cluster_project_ids": [deleted]}
+    current_member = {"id": "current", "role": "user", "_cluster_project_ids": [kept]}
+
+    def share(projects):
+        group = datasets.create_dataset(database, ADMIN, "Reusable")
+        return dataset_access.save_sharing(database, ADMIN, group["id"], "project", projects,
+                                           expected_revision=datasets.source_revision(group))
+
+    first, both = share([deleted]), share([deleted, kept])
+    assert len(datasets.catalog(database, old_member)) == 2
+    with database.connection() as connection:
+        snapshot = dict(connection.execute("SELECT * FROM molecule_groups WHERE id=?", (first["id"],)).fetchone())
+    result = confirm(coordinator, coordinator.prepare(ADMIN, deleted, mode="delete"))
+    assert result["status"] == "completed", result.get("error")
+    assert not datasets.catalog(database, old_member)
+    assert database.group(first["id"], ADMIN)["visibility"] == "personal"
+    assert database.group(both["id"], current_member)["shared_projects"] == [kept]
+    with pytest.raises(datasets.DatasetConflictError):
+        dataset_access.save_sharing(database, ADMIN, both["id"], "personal", [],
+                                    expected_revision=datasets.source_revision(both))
+    apply_record("molecule_group", "molecule_group:remote:" + first["id"],
+                 {"node_id": "remote", "group": snapshot}, "remote", database=database)
+    assert not database.groups(old_member)
+    assert len(database.groups(ADMIN)) == 3
