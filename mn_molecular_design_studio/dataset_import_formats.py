@@ -39,6 +39,8 @@ def text_format(text):
         return None
     if lines[0].startswith(">"):
         return "Paste sequences"
+    if re.fullmatch(r"\S+ +\|[^|]*\|(?:\s+.*)?", lines[0]):
+        return "SMILES"
     fields = [name.strip('" ') for name in re.split(r"[\t;,]", lines[0])]
     if any(column_kind(name) for name in fields) and (len(lines) > 1 or len(fields) > 1):
         return "Table"

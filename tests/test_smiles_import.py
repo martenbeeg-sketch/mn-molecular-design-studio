@@ -287,3 +287,22 @@ def test_large_pasted_list_reuses_original_validations_and_pages_remaining_issue
     assert _field(app.selectbox, "Review row").value == 104
     _click(app, "Keep in report only")
     assert not any(field.label.startswith("Validation page") for field in app.number_input)
+
+
+def test_extended_smiles_separate_names_only_in_lists():
+    from mn_molecular_design_studio.dataset_import_formats import text_format
+
+    cx = 'CCO |$a;b;c$|'
+    assert text_format(cx + " ethanol") == "SMILES"
+    assert smiles_lines.layout_hint(cx + " ethanol")[0] == ""
+    report = imports.analyze_smiles_text(cx + " ethanol")
+    row, = report["rows"]
+    assert (row["name"], row["raw_smiles"], row["canonical_smiles"]) == ("ethanol", cx, "CCO")
+    reversed_report = imports.analyze_smiles_text("sample one " + cx, layout={"label_first": True})
+    assert reversed_report["rows"][0]["raw_smiles"] == cx
+    assert reversed_report["rows"][0]["name"] == "sample one"
+    table = f"id,smiles\n001,{cx}\n002,{cx} CO\n".encode()
+    accepted, extra = imports.analyze_small_molecule_table(table, "import.csv", smiles_column="smiles")["rows"]
+    assert accepted["canonical_smiles"] == "CCO"
+    assert extra["status"] == "invalid" and "CXSMILES" in extra["errors"][0]
+    assert not extra.get("suggested_smiles")

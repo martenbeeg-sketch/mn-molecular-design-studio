@@ -22,6 +22,18 @@ def _fields(line, separator, label_first=False):
         if len(fields) > 2:
             raise ValueError("This line has more than two fields. Use a table with headers to keep extra columns.")
         return [v.strip() for v in fields]
+    # Spaces and punctuation inside an extended SMILES belong to the
+    # structure. Only split the optional name outside that block.
+    if " |" in line:
+        before, _, suffix = line.strip().partition(" |")
+        block, end, after = suffix.partition("|")
+        if end:
+            if label_first and not after:
+                fields = before.rsplit(None, 1)
+                fields[-1] += " |" + block + "|"
+                return fields
+            if len(before.split()) == 1 and (not after or after[0].isspace()):
+                return [before + " |" + block + "|"] + ([after.strip()] if after else [])
     return line.rsplit(None, 1) if label_first else line.split(None, 1)
 
 
@@ -32,7 +44,8 @@ def layout_hint(text):
     sample = list(islice(entries(text), 12))
     if not sample:
         raise ValueError("Enter at least one SMILES string.")
-    separator = next((s for s in ("\t", ";", ",") if s in sample[0][1]), "")
+    outside_cx = re.sub(r" \|[^|]*\|", "", sample[0][1])
+    separator = next((s for s in ("\t", ";", ",") if s in outside_cx), "")
     header = False
     label_first = False
     first = [re.sub(r"[ -]", "_", v.strip().casefold()) for v in _fields(sample[0][1], separator)]

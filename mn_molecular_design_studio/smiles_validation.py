@@ -59,6 +59,10 @@ def validated_compound_smiles(smiles):
         raise ValueError("Invisible character. Check the copied text for hidden formatting.")
     if any(c in smiles for c in "\n\r\x00"):
         raise ValueError("Unexpected line break or control character. Use one SMILES per cell.")
+    # RDKit can accept a trailing name after a CXSMILES block even with
+    # parseName disabled. Only the list reader may split off a name.
+    if "|" in smiles and not re.fullmatch(r"[^\s|]+[ \t]+\|[^|]*\|", smiles):
+        raise ValueError("Check the CXSMILES block. End the structure at the closing | and put names in a separate field.")
     if not smiles.partition(" |")[0].isascii():
         raise ValueError("Unexpected character. Check for typographic quotes or nonstandard symbols.")
     params = Chem.SmilesParserParams()
