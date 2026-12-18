@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 import pandas as pd
 import streamlit as st
 
-from . import config, progress as job_progress, transport
+from . import config, progress as job_progress, result_history, result_history_ui, transport
 from .workstation_access import activity as _activity
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_value_text
@@ -1961,11 +1961,12 @@ def _refresh_results_snapshot(user, token, local_search):
     known = {(r.get("node_id"), r.get("task_group"), r.get("run_id")): i for i, r in enumerate(rows)}
     for row in local:
         key = (local_id, row["task_group"], row["run_id"])
-        item = dict(row, node_id=local_id, node_name=local_name, availability="online")
+        item = dict(row, node_id=local_id, node_name=local_name, availability="online", data_state="present")
         if _is_bindcraft2_job(item):
             item["progress"] = _row_progress(item)
         if key in known:
             rows[known[key]] = rows[known[key]] | item
+            rows[known[key]].pop("migration_target", None)
         else:
             rows.append(item)
     for row in rows:
@@ -2533,11 +2534,16 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     status_key = "cluster-results-status-filter"
     if not set(st.session_state.get(status_key, [])).issubset(status_options):
         st.session_state[status_key] = []
-    group_pipeline_runs = True
-    group_campaign_batches = True
-    st.caption("One Run contains its distributed jobs and named result outputs. Individual jobs are available under Execution details.")
-    view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                key="cluster-results-view", persist_state="session")
+    record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
+    history_view = record_kind != "Current"
+    targets = result_history.replacements(rows) if history_view and not stale else {}
+    group_pipeline_runs = not history_view
+    group_campaign_batches = not history_view
+    view = "Table"
+    if not history_view:
+        st.caption("One Run contains its distributed jobs and named result outputs. Individual jobs are available under Execution details.")
+        view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
+                                    key="cluster-results-view", persist_state="session")
     controls = st.columns([0.38, 0.21, 0.21] if view == "Calendar" else [0.38, 0.21, 0.21, 0.20])
     search_col, machine_col, status_col = controls[:3]
     query = search_col.text_input("Search runs", placeholder="Name, engine, or run ID", key="cluster-results-query",
@@ -2610,11 +2616,13 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if query or project or machine or statuses:
         st.button("Clear filters", key="cluster-results-clear-filters", on_click=clear_filters, kwargs={"cluster": True})
     filters_key = (query, machine, project, tuple(sorted(statuses)), sort_by, show_removed,
-                   group_pipeline_runs, group_campaign_batches)
+                   record_kind)
     if st.session_state.get("cluster-results-filter-state") != filters_key:
         st.session_state["cluster-results-filter-state"] = filters_key
         st.session_state["cluster-results-page"] = 1
-    pipeline_groups, row_to_group = _visual_pipeline_groups(rows)
+        st.session_state["cluster-results-history-page"] = 1
+    rows = record_rows
+    pipeline_groups, row_to_group = _visual_pipeline_groups(rows) if group_pipeline_runs else ({}, {})
     campaign_groups, row_to_campaign, campaign_labels = _logical_run_groups(
         rows, excluded_references=row_to_group,
     ) if group_campaign_batches else ({}, {}, {})
@@ -2622,6 +2630,8 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     def matches_run_search(row):
         group_label = campaign_labels.get(row_to_campaign.get(_results_job_reference(row)), "")
         values = [group_label, *(str(row.get(k) or "") for k in ("campaign_name", "pipeline_name", "run_id", "tool", "job_code"))]
+        if history_view and (target := result_history.replacement(row, targets)):
+            values.extend(str(target.get(key) or "") for key in ("campaign_name", "run_id"))
         text = " ".join(values)
         return query in (text + " " + config.display_text(text)).casefold()
 
@@ -2669,6 +2679,29 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             ),
             reverse=True,
         )
+    if history_view:
+        st.session_state["cluster-results-selected"] = {}
+
+        def open_replacement(original, expected):
+            # Recheck both identities and the viewer's access after a cached
+            # display. Use normal job navigation, never a path from the index.
+            try:
+                fresh = _refresh_results_snapshot(user, token, local_search)
+            except (OSError, ValueError, transport.ClusterUnavailable, sqlite3.Error):
+                st.warning("Could not verify access to this replacement. Refresh and try again.")
+                return
+            st.session_state["cluster-results-catalog-snapshot"] = fresh
+            original_id = result_history.identity(original)
+            source = next((job for job in fresh["items"] if result_history.identity(job) == original_id), None)
+            target = result_history.replacement(source, result_history.replacements(fresh["items"])) if source else None
+            if (fresh["stale"] or not target or (source.get("hidden") and not show_removed)
+                    or result_history.identity(target) != result_history.identity(expected)):
+                st.warning("The replacement is no longer available. Refresh the job list.")
+                return
+            _navigate_to_job_details(_job_details_reference(target))
+
+        result_history_ui.render_records(record_kind, chosen, project_names, targets, user, stale, open_replacement)
+        return
     selected_jobs = st.session_state.setdefault("cluster-results-selected", {})
     row_by_ref = {_results_job_reference(row): row for row in rows}
     for reference in list(selected_jobs):

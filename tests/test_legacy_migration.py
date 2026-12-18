@@ -187,6 +187,12 @@ def test_apply_migration_plan_copies_runs_and_reuses_existing_groups(tmp_path, m
     assert len(summary["targets"]) == 1
     aggregate_index = json.loads((results / "_mn_ligand_migration" / "aggregate_index.json").read_text())
     assert aggregate_index["aggregate_job_count"] == len(DATASET_PROJECTS)
+    from mn_molecular_design_studio.cluster.result_history import fingerprint, migration_targets
+
+    targets = migration_targets("owner")
+    assert targets["protein-import/protein-1"] == "prerequisite"
+    for run, replacement in aggregate_index["source_run_to_job"].items():
+        assert targets["docking/" + run] == fingerprint("owner", replacement["path"])
     for dataset in DATASET_PROJECTS:
         group = next(group for group in database.groups(user, scope="all") if group["name"] == dataset.group_names[0])
         assert group["project_id"] == summary["projects"][dataset.project_name]

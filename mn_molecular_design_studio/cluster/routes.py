@@ -420,7 +420,8 @@ def install(app, current_user, admin_user):
 
     @router.post("/node/heartbeat")
     def heartbeat(payload: dict = Body(...), actor=Depends(node), store=Depends(coordinator)):
-        call(store.heartbeat, actor["id"], payload.get("snapshot", {}), payload.get("jobs", []), payload.get("known_references"))
+        call(store.heartbeat, actor["id"], payload.get("snapshot", {}), payload.get("jobs", []),
+             payload.get("known_references"), migration_targets=payload.get("migration_targets"))
         from mn_molecular_design_studio.workspace import load_organization
         return {"status": "ok", "organization": load_organization(), "node_id": actor["id"], "reference_probes": store.reference_probes()}
 

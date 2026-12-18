@@ -389,6 +389,25 @@ Use **View** to open a job. Returning to the list retains the page. A selection
 can span several pages, so review the listed job references before confirming
 a bulk action.
 
+When a workstation reports missing job folders, **Job records** separates
+historical entries from **Current** runs. The counts are individual jobs before
+filters. Search by original run ID or narrow the list by workstation or project.
+The original execution status stays visible.
+
+- **Migrated** means the owning workstation verified a copy in Studio’s workdir.
+  **Open replacement** opens the current job containing the replicate if it is
+  online and you have access. Retained prerequisites have no separate job.
+- **Retired** means an administrator confirmed intentional retirement.
+- **Test** covers verified temporary runs and jobs an administrator marked as tests.
+- **Unavailable** means the original folder was missing at the last storage
+  check and the reason is unknown. A temporarily offline computer alone does
+  not move its jobs here.
+
+For an unresolved job, administrators can use **Change label** to mark it
+retired or test. **Clear label** reverses the choice. These labels apply to
+everyone using this Studio installation and leave files and project access
+unchanged. A returning folder appears under **Current** on the next refresh.
+
 In the pipeline steps view, **Inspect first issue** opens the first step with
 a recorded problem, including a failed worker batch. For five or more steps,
 use **Find a step** or **Step status**. Download the steps CSV to keep a record

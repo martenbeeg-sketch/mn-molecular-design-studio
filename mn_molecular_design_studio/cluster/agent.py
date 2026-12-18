@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import bundles, capabilities, config, context, progress as job_progress, tool_presets, transport, workstation_access as access
+from .result_history import migration_targets
 from mn_molecular_design_studio.native_filter_metrics import native_filter_evidence
 
 log = logging.getLogger(__name__)
@@ -420,6 +421,7 @@ class Agent:
             body = {"snapshot": snapshot, "jobs": batch}
             if storage_online and index == len(batches) - 1:
                 body["known_references"] = sorted(self._known_references)
+                body["migration_targets"] = migration_targets(self.node_id)
             response = transport.node_request("/heartbeat", body, method="POST", timeout=45)
             for row in batch:
                 self._published[row["task_group"] + "/" + row["run_id"]] = tuple(row["_signature"])
@@ -462,7 +464,8 @@ class Agent:
         for index in range(0, max(1, len(jobs)), 1000):
             batch = jobs[index:index+1000]
             known = sorted(self._known_references) if index + 1000 >= len(jobs) and self.storage_online() else None
-            store.heartbeat(self.node_id, snapshot, batch, known)
+            targets = migration_targets(self.node_id) if known is not None else None
+            store.heartbeat(self.node_id, snapshot, batch, known, migration_targets=targets)
             for row in batch:
                 self._published[row["task_group"] + "/" + row["run_id"]] = tuple(row["_signature"])
         with locked():

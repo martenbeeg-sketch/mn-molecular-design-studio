@@ -17,6 +17,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from . import config
+from .result_history import valid_target
 from .store import Store, encoded
 
 _mutex = threading.RLock()
@@ -155,7 +156,7 @@ class Replica:
         from mn_molecular_design_studio.molecular_database import MolecularDatabase
         with Store().connect() as db:
             rows = db.execute(
-                "SELECT j.id,j.local_ref,j.created_at,s.origin_node,"
+                "SELECT j.id,j.local_ref,j.created_at,j.data_state,j.migration_target,s.origin_node,"
                 "json_remove(j.payload,'$.request_summary','$.artifacts','$.scientific_lineage') AS payload "
                 "FROM jobs j LEFT JOIN submissions s ON s.job_id=j.id "
                 "WHERE (j.node_id=? AND j.local_ref IS NOT NULL) "
@@ -211,7 +212,9 @@ class Replica:
                     put_snapshot(MolecularDatabase(), snapshot, author=own, rebuild=True)
         current, current_pages = {}, {}
         for row in rows:
-            value = json.loads(row['payload'])
+            # Mirror the owning catalog's current availability, independent
+            # of the last job report, including when missing files reappear.
+            value = Store._catalog_payload(row)
             # Keep full requests and file manifests on their owning/coordinator
             # store. Peer mirrors need status and count summaries; sending the
             # artifact path catalog on every heartbeat copied over 100 MB per
@@ -597,12 +600,19 @@ class Replica:
                                 or superseded['project_id'] != project_id):
                             raise PermissionError("Synchronization found a conflicting identity for this workstation run.")
                         db.execute("DELETE FROM jobs WHERE id=?", (superseded['id'],))
+                data_state = value.get('data_state', 'present')
+                if data_state not in ('present', 'not_found'):
+                    raise ValueError("Invalid job data state.")
+                target = value.get('migration_target')
+                if target is not None and (not accepted or data_state != 'not_found' or not valid_target(target)):
+                    raise ValueError("Invalid job migration target.")
                 db.execute(
-                    "INSERT INTO jobs (id,node_id,local_ref,owner_id,project_id,payload,created_at) "
-                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                    "node_id=excluded.node_id,local_ref=excluded.local_ref,payload=excluded.payload",
+                    "INSERT INTO jobs (id,node_id,local_ref,owner_id,project_id,payload,created_at,data_state,migration_target) "
+                    "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "node_id=excluded.node_id,local_ref=excluded.local_ref,payload=excluded.payload,"
+                    "data_state=excluded.data_state,migration_target=excluded.migration_target",
                     (identifier, value.get('node_id'), local_ref, owner_id, project_id,
-                    encoded(value), value.get('created_at','')),
+                     encoded(value), value.get('created_at',''), data_state, target),
                 )
             if value.get('scientific_lineage') is not None:
                 from mn_molecular_design_studio.molecular_database import MolecularDatabase

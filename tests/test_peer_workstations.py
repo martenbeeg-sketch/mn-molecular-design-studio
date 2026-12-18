@@ -389,6 +389,48 @@ def test_other_workstation_cannot_delete_an_owned_execution(peers):
             assert connection.execute('SELECT count(*) FROM conflicts WHERE key=?', ('job:' + job_id,)).fetchone()[0] == 1
 
 
+def test_missing_job_history_and_recovery_follow_owner_across_peers(peers):
+    from mn_molecular_design_studio.cluster.result_history import fingerprint, replacement, replacements
+
+    nodes, on = peers
+    node = nodes[0]["id"]
+    shared = {"role": "user", "id": "reader", "project_ids": ["one"]}
+    admin = {"role": "admin"}
+    old = dict(task_group="analysis", run_id="original", project_id="one", status="completed")
+    new = dict(old, run_id="mnligand-new", project_id="two")
+    old_ref, new_ref = "analysis/original", "analysis/mnligand-new"
+    jid = config.job_id(node, old_ref)
+    targets = {old_ref: fingerprint(node, new_ref)}
+    with on(0):
+        store = Store()
+        store.heartbeat(node, SNAPSHOT, [old, new])
+        with store.connect() as db:
+            before = db.execute("SELECT payload FROM jobs WHERE id=?", (jid,)).fetchone()[0]
+        store.heartbeat(node, SNAPSHOT, [], [new_ref], migration_targets=targets)
+        assert all("migration_targets" not in peer["snapshot"] for peer in store.nodes())
+        with store.connect() as db:
+            assert db.execute("SELECT payload FROM jobs WHERE id=?", (jid,)).fetchone()[0] == before
+        Replica().capture_jobs()
+    transfer(on, 0, 1)
+    with on(1):
+        store = Store()
+        store.heartbeat(node, SNAPSHOT, [])
+        job = store.job(jid, shared)
+        assert job["status"] == "completed" and job["availability"] == "files_unavailable"
+        assert job["migration_target"] == fingerprint(node, new_ref)
+        limited = store.search(shared)["items"]
+        assert len(limited) == 1 and "mnligand-new" not in json.dumps(limited)
+        assert replacement(job, replacements(limited)) is None
+        assert replacement(job, replacements(store.search(admin)["items"]))["run_id"] == new["run_id"]
+    with on(0):
+        Store().heartbeat(node, SNAPSHOT, [], [old_ref, new_ref], migration_targets=targets)
+        Replica().capture_jobs()
+    transfer(on, 0, 1)
+    with on(1):
+        recovered = Store().job(jid, shared)
+        assert recovered["data_state"] == "present" and "migration_target" not in recovered
+
+
 def test_job_replication_omits_large_local_request_payload(peers):
     nodes,on=peers
     with on(0):
