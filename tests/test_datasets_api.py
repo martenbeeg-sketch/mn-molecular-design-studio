@@ -104,3 +104,50 @@ def test_compound_import_cap_rejects_input_before_creating_a_dataset(preserved_a
     response = case["client"].post("/api/v1/molecules/imports", headers=headers(case), json=payload)
     assert response.status_code == 422
     assert {group["id"] for group in database.groups(case["actor"], collection="all")} == groups_before
+
+
+def test_import_rejects_damaged_gzip_and_requires_an_exact_archive_model(preserved_api):
+    import base64
+    import gzip
+    from test_dataset_import_integrity import _ensemble, _zip
+
+    case = preserved_api
+    client, database, actor = case["client"], case["database"], case["actor"]
+    address = "/api/v1/molecules/imports"
+    before = {g["id"] for g in database.groups(actor, collection="all")}
+
+    def upload(method, name, content, **fields):
+        return client.post(address, headers=headers(case), json={
+            "method": method, "reusable_dataset": True, "filename": name,
+            "content_base64": base64.b64encode(content).decode(), **fields})
+
+    bad = upload("structure", "broken.pdb.gz", gzip.compress(_ensemble())[:-5])
+    assert bad.status_code == 422 and "broken.pdb.gz" in bad.json()["detail"]
+    assert upload("structure", "two.pdb", _ensemble(), model_number=True).status_code == 422
+    member = "folder/two.pdb"
+    archive = _zip(**{member: _ensemble()})
+    for choices in ({}, {member: 0}, {member: 3}, {member: False}):
+        assert upload("zip", "models.zip", archive, archive_model_numbers=choices).status_code == 422
+    assert {g["id"] for g in database.groups(actor, collection="all")} == before
+    response = upload("zip", "models.zip", archive, archive_model_numbers={member: 2}, include_ligands=False)
+    assert response.status_code == 201, response.text
+    view = datasets.DatasetView(database, response.json()["group_id"])
+    item, = view.list_molecules(actor)["items"]
+    assert [c["chain"] for c in item["components"]] == ["C"]
+    source, = item["sources"]
+    assert (source["source_name"], source["archive_member"], source["source_model_id"]) == ("models.zip", member, 12)
+
+
+def test_strict_text_uploads_keep_original_filename_and_line_number(preserved_api):
+    import base64
+    case = preserved_api
+    for method, name, data in [("smiles", "input.smi", b"# comment\n\nCCO 0007\n"),
+                               ("fasta", "input.fa", b"\n\n>0007\nACD\n")]:
+        response = case["client"].post("/api/v1/molecules/imports", headers=headers(case), json={
+            "method": method, "reusable_dataset": True, "filename": name,
+            "content_base64": base64.b64encode(data).decode()})
+        assert response.status_code == 201, response.text
+        view = datasets.DatasetView(case["database"], response.json()["group_id"])
+        item, = view.list_molecules(case["actor"])["items"]
+        source, = item["sources"]
+        assert (source["source_name"], source["source_id"], source["source_line"]) == (name, "0007", 3)

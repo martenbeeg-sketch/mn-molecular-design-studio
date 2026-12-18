@@ -26,6 +26,8 @@ def database(tmp_path, monkeypatch):
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(tmp_path / "workspace"))
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path / "workspace"))
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(tmp_path / "runs"))
+    # Project setup recalculates RUN_DIR from the results parent.
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RESULTS_PARENT", str(tmp_path / "results"))
     return MolecularDatabase(tmp_path / "database")
 
 

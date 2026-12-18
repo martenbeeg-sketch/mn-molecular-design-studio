@@ -327,6 +327,8 @@ from mn_molecular_design_studio import ligand_tools_ui as ui
 
 st.session_state["_molecular_database_user"] = {USER!r}
 
+st.session_state["ligand-tool-compound-set-ligand.affinity.nesso"] = "example-imatinib"
+
 def submit(schema, workflow, parameters, project, settings, title):
     st.session_state["test-nesso-submission"] = {{"workflow": workflow, "parameters": parameters}}
 
@@ -338,8 +340,11 @@ ui.render_setup(
 )
 ''').run()
     assert not app.exception
-    receptor = next(field for field in app.selectbox if field.label == "Target protein structure (PDB) *")
-    receptor.select(receptor.options[0]).run()
+    from test_pipeline_saved_inputs import _open, _pick, _use
+    key = "ligand-tool-target-ligand.affinity.nesso"
+    _open(app, key)
+    _pick(app, key)
+    _use(app, key)
     assert not app.exception
     run_button = app.button(key="ligand-tool-run-ligand.affinity.nesso")
     assert not run_button.disabled

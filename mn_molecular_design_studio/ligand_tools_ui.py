@@ -157,7 +157,7 @@ def _render_vina_setup(
 def _save_reference_ligand_upload(owner_id: str, name: str, content: bytes) -> Path:
     suffix = Path(name).suffix.lower()
     if suffix != ".sdf":
-        raise ValueError("Upload the reference ligand as an SDF file.")
+        raise ValueError("Choose an SDF reference ligand from Datasets.")
     digest = hashlib.sha256(content).hexdigest()[:20]
     ligand = user_input_root(owner_id) / "ligand_tools" / "reference_ligands" / f"reference-{digest}.sdf"
     ligand.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -421,7 +421,7 @@ def render_setup(
         }
         st.write(generation_descriptions[generator_engine])
         if is_lddm:
-            st.caption("Uses the MIT-licensed CD+BB checkpoint. Upload a coordinate-bearing reference ligand in SDF format.")
+            st.caption("Uses the MIT-licensed CD+BB checkpoint. Select a coordinate-bearing reference ligand in SDF format.")
         elif is_pgmg:
             st.caption("Upload a PGMG .posp file with one to eight supported pharmacophore points. Generated structures are also normalized into a Database-ready compound set.")
         elif generator_engine in {"conditar", "paopt"}:
@@ -440,20 +440,12 @@ def render_setup(
 
     project_id = project_selector(f"ligand-tool-{workflow_id}")
     selected_set = None
-    if uses_compound_set and compound_sets:
-        group_ids = [str(item["group_id"]) for item in compound_sets]
-        selected_group = st.selectbox(
-            "Database compound set *",
-            group_ids,
-            format_func=lambda key: next(
-                f"{item['name']} · {item['compound_count']:,} compounds"
-                for item in compound_sets if str(item["group_id"]) == key
-            ),
-            key=f"ligand-tool-compound-set-{workflow_id}",
-        )
-        selected_set = next((item for item in compound_sets if str(item["group_id"]) == selected_group), None)
-    elif uses_compound_set:
-        st.info("Import a compound set from CSV, TSV, SMI, or SDF in Database before starting this tile.")
+    if uses_compound_set:
+        from mn_molecular_design_studio.dataset_picker import choose_compounds
+
+        key = f"ligand-tool-compound-set-{workflow_id}"
+        current = next((row for row in compound_sets if row["group_id"] == st.session_state.get(key)), None)
+        selected_set = choose_compounds(key=key, project_id=project_id, current=current)
     pending_md = st.session_state.get("database-pending-md-selection") or {}
     database_md = pending_md if is_md and pending_md.get("workflow") == workflow_id else None
     if database_md:
@@ -498,15 +490,15 @@ def render_setup(
                 st.warning("No non-water bound ligand residues were found in this complex PDB.")
         except (OSError, ValueError) as exc:
             st.error(f"Could not inspect the complex PDB: {exc}")
-    uploaded_md_ligand = st.file_uploader(
+    uploaded_md_ligand = select_dataset_files(
         "Matching bound-ligand coordinates (SDF) *",
-        type=["sdf"],
+        formats=("sdf",), project_id=project_id,
         key=f"ligand-tool-md-ligand-{workflow_id}",
     ) if is_md and not database_md else None
-    uploaded_pocket = select_dataset_files('Pocket-only structure (PDB) *' if needs_pocket else 'Pocket-only structure (PDB, optional)', formats=['pdb', 'ent'], key=f'ligand-tool-pocket-{workflow_id}') if (needs_pocket or generator_engine == "omtra") else None
-    uploaded_reference = st.file_uploader(
+    uploaded_pocket = select_dataset_files('Pocket-only structure (PDB) *' if needs_pocket else 'Pocket-only structure (PDB, optional)', formats=['pdb', 'ent'], project_id=project_id, key=f'ligand-tool-pocket-{workflow_id}') if (needs_pocket or generator_engine == "omtra") else None
+    uploaded_reference = select_dataset_files(
         "Reference ligand coordinates (SDF) *" if needs_reference else "Reference ligand coordinates (SDF)" if (is_rosetta or generator_engine == "omtra") else "Reference ligand coordinates (SDF)",
-        type=["sdf"],
+        formats=("sdf",), project_id=project_id,
         key=f"ligand-tool-reference-{workflow_id}",
     ) if (needs_reference or is_rosetta or generator_engine == "omtra") else None
     uploaded_pharmacophore = st.file_uploader(
@@ -532,7 +524,7 @@ def render_setup(
             key="ligand-rosetta-protocol",
         )
         if reference_mode == "reference_guided":
-            st.caption("Upload a coordinate-bearing ligand SDF that defines the placement anchor.")
+            st.caption("Select a coordinate-bearing ligand SDF that defines the placement anchor.")
         center_cols = st.columns(3)
         center = {
             f"center_{axis}": center_cols[index].number_input(f"Pocket center {axis.upper()} (Å)", value=0.0, step=1.0, key=f"ligand-rosetta-center-{axis}")
@@ -645,15 +637,15 @@ def render_setup(
                 "Align a reference ligand's longest axis with global X",
                 value=False,
                 key=f"ligand-{tool_key}-align-axis-x",
-                help="Rotate the receptor and docking box together around the uploaded ligand's centroid.",
+                help="Rotate the receptor and docking box together around the selected ligand's centroid.",
             )
             unidock_reference_required = is_unidock and unidock_mode in {"hybrid", "ligand_based"}
             if align_longest_axis_to_x or unidock_reference_required:
-                alignment_ligand_upload = st.file_uploader(
+                alignment_ligand_upload = select_dataset_files(
                     "Reference ligand SDF for UniDock Pro docking and alignment *" if unidock_reference_required and align_longest_axis_to_x else
                     "Reference ligand SDF for UniDock Pro docking *" if unidock_reference_required else
                     "Coordinate-bearing alignment ligand (SDF) *",
-                    type=["sdf"],
+                    formats=("sdf",), project_id=project_id,
                     key=f"ligand-{tool_key}-alignment-ligand",
                     help="Hybrid uses both receptor and reference ligand. Ligand-based mode uses the ligand as a placement reference. If axis alignment is enabled, the same transform is applied to this ligand.",
                 )

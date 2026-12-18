@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from mn_molecular_design_studio.pipeline_graph import (
-    NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, fingerprint,
+    NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES, fingerprint,
     rfd4_node_options, scope_root, validate_graph,
 )
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, read_json, update_status, utc_now, write_json
@@ -241,6 +241,36 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
         raise ValueError("Connect Molecular inputs set to Protein–ligand complex for Boltz-2 affinity.")
     if isinstance(direct_input, dict):
         task_input = copy.deepcopy(direct_input)
+        from mn_molecular_design_studio.batching import MAX_PREDICTION_ITEMS, prediction_collection_tasks
+        from mn_molecular_design_studio.pipeline_molecule_inputs import target_sequence_records
+
+        targets = target_sequence_records(task_input)
+        partners = task_input.get("partner_sequence_records") or []
+        if targets and profile.get("input_kind") == "boltzgen":
+            raise ValueError("BoltzGen Fold uses a fixed target structure. Connect a collection to Partner sequences.")
+        if targets or partners:
+            from itertools import product
+
+            template = {key: value for key, value in task_input.items()
+                        if key not in {"sequence_file", "target_sequence_records", "partner_sequence_records"}}
+            if max(1, len(targets)) * max(1, len(partners)) > MAX_PREDICTION_ITEMS:
+                raise ValueError(f"{profile['label']} accepts up to {MAX_PREDICTION_ITEMS} predictions per step.")
+            tasks = []
+            for target, partner in product(targets or [{}], partners or [{}]):
+                values = dict(template)
+                if target:
+                    values["target_protein_sequences"] = target["protein_sequences"]
+                if partner:
+                    values["partner_protein_sequences"] = partner["protein_sequences"]
+                if task_input.get("cyclic_partner") and ":" in values["partner_protein_sequences"]:
+                    raise ValueError("Each macrocyclic prediction accepts one cyclic partner chain.")
+                label = "_".join(row["name"] for row in (target, partner) if row)
+                for item in _optimized_prediction_tasks(engine, {**source, "molecule_task": values}, params):
+                    item["name"] = label if item["name"] == "cofold_task" else f"{label}_{item['name']}"
+                    tasks.append(item)
+                if len(tasks) > MAX_PREDICTION_ITEMS:
+                    raise ValueError(f"{profile['label']} accepts up to {MAX_PREDICTION_ITEMS} predictions per step.")
+            return tasks
         task_type = str(task_input.get("task_type") or "")
         target_sequences = str(task_input.get("target_protein_sequences") or "")
         partner_sequences = str(task_input.get("partner_protein_sequences") or "")
@@ -248,6 +278,11 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
         if _sequence_only_target(task_input):
             target_pdb = ""
         target_chain = str(task_input.get("target_chain_id") or "A").strip()
+        wired_template = source.get("target") or {}
+        if wired_template.get("target_pdb") and params.get("use_target_template", True) and not _sequence_only_target(wired_template):
+            target_pdb = wired_template["target_pdb"]
+            chains = wired_template.get("target_chains") or []
+            target_chain = chains if isinstance(chains, str) else ",".join(chains)
         if profile.get("input_kind") == "boltzgen":
             if not target_pdb or not partner_sequences:
                 raise ValueError("BoltzGen Fold needs a target PDB path and a protein partner sequence.")
@@ -352,11 +387,7 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
                     "query_chain_id": query_ids[index], "template_chain_id": chain_id,
                 })
             task["structure_templates"] = templates
-        from mn_molecular_design_studio.batching import prediction_collection_tasks
-        tasks = prediction_collection_tasks(
-            task, compound_set_file=task_input.get("compound_set_file"),
-            sequence_file=task_input.get("sequence_file"),
-        )
+        tasks = prediction_collection_tasks(task, compound_set_file=task_input.get("compound_set_file"))
         if predict_affinity:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import (
                 _assign_molecule_chain_ids, _parse_ligands, _parse_proteins,
@@ -406,7 +437,7 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
     requires_structure = profile["api_engine"] == "boltzgen_fold_opt_msa"
     use_template = not sequence_only and profile.get("supports_templates") and (
         requires_structure or params.get("use_target_template", True))
-    templates = connected_reference_templates(target) if use_template else {}
+    reference_templates = connected_reference_templates(target) if use_template else {}
     if requires_structure and sequence_only:
         raise ValueError("BoltzGen Fold requires target coordinates and cannot use a sequence-only target.")
     for candidate in rows:
@@ -419,11 +450,11 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
             task = component_prediction_task(
                 candidate, run_dir, target_use_msa=bool(params.get("target_use_msa", True)),
             )
-            if templates:
+            if reference_templates:
                 contract = task["scientific_contract"]
                 chain_map = contract["chain_map"]
                 target_ids = set(contract["target_protein_ids"])
-                task["structure_templates"] = match_reference_templates(templates, {
+                task["structure_templates"] = match_reference_templates(reference_templates, {
                     row["chain"]: row["sequence"] for row in contract["components"]
                     if chain_map[row["chain"]] in target_ids
                 }, chain_map)
@@ -436,7 +467,7 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
                 raise ValueError("Generator binder sequence differs from structure; cannot predict a mismatched VHH.")
         target_chains = list(info["target_chains"])
         binder_chains = list(info["binder_chains"])
-        if not target_chains:
+        if not target_chains and (requires_structure or set(binder_chains) != set(info["chains"])):
             raise ValueError(f"Candidate {candidate_id} has no identified target chain for {profile['label']} cofolding.")
         ordered = [*target_chains, *binder_chains]
         if len(ordered) > len(chain_ids):
@@ -446,9 +477,9 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
             if len(target_chains) != 1:
                 raise ValueError("BoltzGen Fold needs exactly one target chain; select a single target chain before connecting this node.")
             target_chain = target_chains[0]
-            if templates:
+            if reference_templates:
                 matched = match_reference_templates(
-                    templates, {target_chain: design_validation.sequence(info["chains"][target_chain])}, chain_map,
+                    reference_templates, {target_chain: design_validation.sequence(info["chains"][target_chain])}, chain_map,
                 )[0]
                 target_chain = matched["template_chain_id"]
                 structure_path = _path(target["target_pdb"])
@@ -485,11 +516,11 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
             "source_candidate_id": candidate_id,
             "source_run_dir": str(run_dir),
         }
-        if templates:
-            task["structure_templates"] = match_reference_templates(templates, {
+        if reference_templates and target_chains:
+            task["structure_templates"] = match_reference_templates(reference_templates, {
                 chain: design_validation.sequence(info["chains"][chain]) for chain in target_chains
             }, chain_map)
-        elif use_template:
+        elif use_template and target_chains:
             structure = design_validation.read_structure(info["structure_path"])
             templates = []
             for chain in target_chains:
@@ -511,14 +542,10 @@ def _optimized_prediction_tasks(engine: str, source: dict, params: dict) -> list
     return tasks
 
 
-def _af3_pipeline_tasks(source: dict, params: dict) -> list[dict]:
-    """Convert connected candidate complexes into official AF3 tasks."""
-    return _optimized_prediction_tasks("alphafold3", source, params)
-
-
 def _optimized_prediction_request(engine: str, params: dict, source: dict, name: str) -> dict:
     """Build a shared prediction request for a direct molecule task or design candidates."""
     from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+    from mn_molecular_design_studio.prediction_configuration import prediction_sample_defaults
 
     if engine == "boltz2":
         from mn_molecular_design_studio.prediction_configuration import boltz_settings
@@ -535,12 +562,13 @@ def _optimized_prediction_request(engine: str, params: dict, source: dict, name:
     }
     if engine == "boltz2":
         engine_options["write_full_pae"] = True
+        engine_options["use_msa_server"] = bool(params.get("target_use_msa", True))
     msa_setting = "target_use_msa" if "target_use_msa" in params else "use_target_msa"
     if "use_msa" in option_keys:
         engine_options["use_msa"] = bool(params.get(msa_setting, True))
     ligand_only = engine == "boltz2" and source.get("target", {}).get("pipeline_task") in {"ligand_binder", "motif_ligand"}
     if ligand_only:
-        engine_options["use_msa"] = False
+        engine_options.update(use_msa=False, use_msa_server=False)
     if engine == "alphafold3":
         engine_options["model"] = params.get("model", "alphafold3")
     terms_accepted = bool(params.get("accept_alphafold3_terms", False))
@@ -552,9 +580,9 @@ def _optimized_prediction_request(engine: str, params: dict, source: dict, name:
             "optimization_mode": params.get("optimization_mode", "off"),
             "job_name": name,
             "seed": int(params.get("seed", 0)),
-            "samples": int(params.get("samples", profile.get("default_samples", 1))),
+            "samples": int(params.get("samples", prediction_sample_defaults(profile)[0])),
             "num_recycles": int(params.get("num_recycles", profile.get("default_recycles", 10))),
-            "cpu_cores": 4,
+            "cpu_cores": int(params.get("cpu_cores", 4)),
             **({"source_run_dir": source["run_dir"], "candidates_jsonl": source["candidates_jsonl"],
                 "validation_mode": "complex", "validation_require_passing": bool(source.get("require_native_passing"))}
                if source.get("deferred_run_source") else {"tasks": _optimized_prediction_tasks(engine, source, params)}),
@@ -624,7 +652,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     if kind in RFD4_DESIGN_NODES or kind in RFD4_FOLDING_NODES:
         from mn_molecular_design_studio import design_validation
         target=source.get("target") or {}
-        p["target_structure"]=p.get("target_structure") or target.get("target_pdb") or None
+        p["target_structure"]=target.get("target_pdb") or p.get("target_structure") or None
         p["job_name"]=name
         if kind in RFD4_FOLDING_NODES:
             from mn_molecular_design_studio.rfd4_proteina_input import folding_sampling_overrides
@@ -632,11 +660,18 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             sampling = folding_sampling_overrides(p.pop("sampling_options", {}), cuda=kind == "rfd4_fold_cuda")
             if sampling:
                 p["options"] = sampling
+            if target.get("target_pdb"):
+                p["protein_sequences"] = ""
+            if source.get("structure_paths"):
+                p.update(input_files=source["structure_paths"], target_structure=None, protein_sequences="")
             if source.get("molecule_task"):
                 task=source["molecule_task"]
+                if any(task.get(key) for key in ("sequence_file", "target_sequence_records", "partner_sequence_records")):
+                    raise ValueError("RFD4's direct sequence mode accepts one complex. Connect a structure or candidate collection for a batch.")
                 if any(task.get(k) for k in ("dna_sequences","rna_sequences","ligand_smiles","ligand_ccd_codes")):
                     raise ValueError("The RFD4 protein folding node accepts protein sequences; use the design tool for RNA or molecule-conditioned tasks.")
                 p["protein_sequences"]=":".join(str(task.get(k) or "").strip() for k in ("target_protein_sequences","partner_protein_sequences") if task.get(k))
+                p["target_structure"] = None
             if source.get("candidates_jsonl"):
                 rows=_absolute_candidates(source)
                 p["input_files"]=[str(design_validation.candidate_description(_path(source["run_dir"]),row)["structure_path"]) for row in rows]
@@ -648,12 +683,20 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                     p.setdefault("options", {})["source_candidates"] = dict(zip(
                         (Path(path).name for path in p["input_files"]), parents, strict=True))
                 p["target_structure"]=None
+                p["protein_sequences"] = ""
         else:
             p["options"] = rfd4_node_options(kind, p.pop("options_json", "{}"))
             p["input_files"]=[x.strip() for x in str(p.get("input_files") or "").splitlines() if x.strip()]
             chains=target.get("target_chains") or []
             p["target_chains"]=[x for x in re.split(r"[,;\s]+",chains) if x] if isinstance(chains,str) else chains
             p["hotspots"]=target.get("hotspots","")
+            if p["task"] in {"unconditional", "rna_design"}:
+                p.update(target_structure=None, target_chains=[], hotspots="")
+            if (p["task"] != "cyclic_peptide_binder" and (p["input_mode"] == "annotated_cif" or p["task"] == "score_structures")
+                    and not p["input_files"] and target.get("target_pdb")):
+                p["input_files"] = [target["target_pdb"]]
+            if kind in RFD4_ORIGINAL_DESIGN_NODES and p["task"] != "protein_binder":
+                p.update(avoid_structures=[], also_bind_structures=[])
             if p.get("task") in {"antibody", "tcr"} and p.get("input_mode") == "guided":
                 design_chains = p["options"].get("design_chains") or []
                 if not design_chains or not p["options"].get("cdr_residues"):
@@ -693,26 +736,43 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     if isinstance(source.get("molecule_task"), dict):
         molecule_task = source["molecule_task"]
         if kind == "af2":
+            from mn_molecular_design_studio.prediction_configuration import af2_input_settings
+
+            p = af2_input_settings(p, molecular_input=True)
             if p.get("use_binder_template") or p.get("use_interface_template"):
                 raise ValueError("Target-only evaluation cannot use binder or interface templates.")
             if p.get("af2_validation_mode") == "conditioned_self_consistency":
                 raise ValueError("Conditioned self-consistency requires a designed complex. Choose target_only for a target plus binder sequence.")
             target_pdb = str(molecule_task.get("target_pdb") or "").strip()
             partner_sequence = str(molecule_task.get("partner_protein_sequences") or "").strip()
-            if not target_pdb or not partner_sequence:
+            partner_records = molecule_task.get("partner_sequence_records") or []
+            if molecule_task.get("target_sequence_records") or molecule_task.get("sequence_file"):
+                raise ValueError("AlphaFold2 uses a fixed target structure. Connect a collection to Partner sequences.")
+            if not target_pdb or not (partner_sequence or partner_records):
                 raise ValueError("AlphaFold2 Initial Guess needs a target PDB path and partner protein sequence.")
             target_chains = [value for value in re.split(r"[,;\s]+", str(molecule_task.get("target_chain_id") or "A")) if value]
+            target_inputs = {"input_mode": "target_template", "target_pdb": str(_path(target_pdb)),
+                             "target_chains": target_chains}
+            if partner_records:
+                if len(partner_records) > 32:
+                    raise ValueError("AlphaFold2 Initial Guess accepts up to 32 independent inputs per batch.")
+                if any(not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", row["protein_sequences"])
+                       for row in partner_records):
+                    raise ValueError("Each AlphaFold2 partner record must be one chain using standard amino-acid letters.")
+                target_inputs = {"batch_inputs": [
+                    {**target_inputs, "partner_sequence": row["protein_sequences"]} for row in partner_records
+                ]}
+            else:
+                target_inputs["partner_sequence"] = partner_sequence
             return {
                 "schema_version": 1,
                 "workflow": "refolding.af2_initial_guess_input",
                 "parameters": {
-                    "input_mode": "target_template", "job_name": name,
-                    "target_pdb": str(_path(target_pdb)), "target_chains": target_chains,
-                    "partner_sequence": partner_sequence,
+                    "job_name": name, **target_inputs,
                     "num_recycles": int(p.get("num_recycles", 3)),
                     "model_count": int(p.get("model_count", 1)),
                     "multimer": bool(p.get("multimer", True)),
-                    "msa_source": p.get("msa_source", "single_sequence"), "msa_max_depth": int(p.get("msa_max_depth", 256)),
+                    "msa_source": p["msa_source"], "msa_max_depth": int(p.get("msa_max_depth", 1024)),
                     "seed": int(p.get("seed", 0)),
                 },
             }
@@ -729,13 +789,13 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
     if kind == "surface_analysis":
         target = source.get("target") or {}
         target_pdb = target.get("target_pdb")
-        chains = target.get("target_chains") or []
+        chains = p.get("chain_ids") or target.get("target_chains") or []
         chains = [value for value in re.split(r"[,;\s]+", chains) if value] if isinstance(chains, str) else list(chains)
         if not target_pdb or not chains:
             raise ValueError("Protein Surface Analysis needs a connected target with selected protein chains.")
         masif_chain_id = str(p.get("masif_chain_id") or chains[0])
         if masif_chain_id not in chains:
-            raise ValueError("Choose a MaSIF-seed chain from the connected target chains.")
+            raise ValueError("Choose a MaSIF-seed chain from the chains selected for surface analysis.")
         return {
             "schema_version": 1,
             "workflow": workflow,
@@ -763,12 +823,16 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         p.pop('optimization_enabled', None)
         if source.get("candidates_jsonl"):
             p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        elif source.get("structure_paths"):
+            p["structure_paths"] = source["structure_paths"]
         else:
             target = source.get("target") or {}
             p["structure_path"] = target.get("target_pdb")
             if not p.get("design_chains"):
                 chains = target.get("target_chains") or []
                 p["design_chains"] = chains if isinstance(chains, str) else ",".join(chains)
+        if kind == "caliby" and not p.get("constraints_csv"):
+            p.pop("constraints_csv", None)
         p["job_name"] = name
         return {"schema_version": 1, "workflow": workflow, "parameters": p}
     from mn_molecular_design_studio import generator_input
@@ -776,7 +840,7 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         inherited=source.get('target') or {}
         own=bool(p.get('target_pdb'))
         p['target_pdb']=p.get('target_pdb') or inherited.get('target_pdb') or None
-        chains=p.get('target_chains') if own else inherited.get('target_chains',p.get('target_chains'))
+        chains = p.get("target_chains") if own or p.get("task") == "multichain" else inherited.get("target_chains", p.get("target_chains"))
         p['target_chains']=[v for v in re.split(r'[,;\s]+',chains) if v] if isinstance(chains,str) else list(chains or [])
         if not own and not p.get('hotspots'):p['hotspots']=inherited.get('hotspots','')
         if NODE_CATALOG[kind].get('hotspot_support') == 'unsupported':
@@ -786,10 +850,10 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             if key in p:p[key]=p[key] or None
         p['campaign_name']=name
         return {'schema_version':1,'workflow':workflow,'parameters':p}
-    if kind=='complexa_generator':
+    if kind in {"complexa", "complexa_generator"}:
         target=_generation_target(p,source)
         p.update(target_pdb=target.get('target_pdb',''),target_chains=target['target_chains'],hotspots=target.get('hotspots',''),campaign_name=name)
-        if p['pipeline_task']!='protein_binder':p.update(target_chains=[],hotspots='')
+        if p.get('pipeline_task', 'protein_binder') != 'protein_binder':p.update(target_chains=[],hotspots='')
         return {"schema_version":1,"workflow":workflow,"parameters":p}
     if NODE_CATALOG[kind]["category"] in {"Design engine", "Design pipeline"}:
         target = source.get("target") or {}
@@ -818,6 +882,8 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             match = re.fullmatch(r"(\d+)(?:-(\d+))?", length)
             if not match or int(match[1]) < 1 or int(match[2] or match[1]) < int(match[1]):
                 raise ValueError("Binder length must be a positive length or range, such as 74 or 60-100.")
+            if not p.get("ori_token"):
+                p.pop("ori_token", None)
             p.update(task="protein_binder", target_structure=p.pop("target_pdb"), length_min=int(match[1]), length_max=int(match[2] or match[1]), job_name=p.pop("campaign_name"))
         elif kind == "rfdiffusion":
             from mn_molecular_design_studio.engine.workflow_engine.workflows.design import default_target_contig
@@ -829,33 +895,55 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             p["run_mode"] = "generation_only" if kind == "genie3" else "full_vanilla_pipeline"
         elif kind in {"pxdesign", "pxdesign_pipeline"}:
             p["run_mode"] = "generation_only" if kind == "pxdesign" else "pipeline"
-        elif kind in {"bindcraft2", "turbocraft2"}:
+        elif native_bindcraft:
             from mn_molecular_design_studio.pipeline_graph import bindcraft2_native_overrides
+
             overrides = bindcraft2_native_overrides(p)
             p.pop("engine_overrides_json", None)
             if not str(p.get("scaffold_edits") or "").strip():
                 p.pop("scaffold_edits", None)
             if overrides:
                 p["engine_overrides"] = overrides
-            attempts = int(p.pop("num_designs"))
-            limit = int(p.pop("max_trajectories", 0)) or attempts
+            modality = p["modality"]
+            objective = p.pop("conformational_objective", "none")
+            if objective != "none":
+                p["modality"] = [modality, objective]
+            if modality != "homo_oligomer":
+                p.pop("binder_copies", None)
+            if modality != "multidomain":
+                p.pop("number_of_domains", None)
+            second = p.pop("second_target", {})
+            if second.get("second_target_pdb") and objective == "none" and not target.get("target_sequence"):
+                p["second_target_pdb"] = second["second_target_pdb"]
+                p.update({f"second_target_{key}": second[key]
+                          for key in ("chains", "hotspots", "coldspots", "goal", "strength") if key in second})
             if p.get("workers_per_gpu") == "auto":
                 p.pop("workers_per_gpu")
-            p.update(number_of_final_designs=attempts, max_trajectories=limit)
-            campaign=p.get("distributed_campaign")
+            count = int(p.pop("num_designs"))
+            if kind == "bindcraft2_generator":
+                p.update(number_of_final_designs=1, max_trajectories=count)
+            else:
+                limit = int(p.pop("max_trajectories", 0)) or count
+                p.update(number_of_final_designs=count, max_trajectories=limit)
+            campaign = p.get("distributed_campaign")
             if campaign is not None:
-                campaign={**campaign,"generator_id":"bindcraft2"}
-                campaign.setdefault("seed",int(p.get("campaign_seed") or 0))
+                campaign = {**campaign, "generator_id": "bindcraft2"}
+                campaign.setdefault("seed", int(p.get("campaign_seed") or 0))
                 from mn_molecular_design_studio.engine.workflow_engine.workflows.distributed_campaign import validate_campaign_config
-                p["distributed_campaign"]=validate_campaign_config(campaign)
-        elif kind == "bindcraft2_generator":
-            if not str(p.get("scaffold_edits") or "").strip():
-                p.pop("scaffold_edits", None)
-            trajectories = int(p.pop("num_designs")); p.update(number_of_final_designs=1, max_trajectories=trajectories)
-        elif kind == "boltzgen_generator":
-            # The generator workflow pins the generation-only contract in the
-            # workflow API adapter; this node exposes only generation controls.
-            p.pop("budget", None)
+                p["distributed_campaign"] = validate_campaign_config(campaign)
+        elif kind in {"boltzgen", "boltzgen_generator"}:
+            if kind == "boltzgen_generator":
+                p.pop("budget", None)
+            else:
+                p["budget"] = p.get("budget") or p["num_designs"]
+            if p["task"] == "redesign":
+                if not p["hotspots"]:
+                    raise ValueError("Select at least one residue to redesign.")
+                p.update(redesign_residues=p["hotspots"], hotspots="", non_binding_residues="", binder_length="1")
+            elif p["task"] in {"nanobody", "cyclotide"}:
+                p["binder_length"] = "1" if p["task"] == "nanobody" else "32"
+            if not p["hotspots"] and "filter_binding_site_adherence" in p:
+                p["filter_binding_site_adherence"] = False
         elif kind == "protpardelle_pipeline":
             p["num_mpnn_seqs"] = int(p.pop("sequences"))
         elif kind == "esm_binder":
@@ -863,54 +951,22 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             if len(chains) != 1:
                 raise ValueError("ESMFold2 Binder Design currently accepts one target chain.")
             p["target_chain"] = chains[0]
-    elif kind == "af3":
-        p = {
-            "engine": "alphafold3",
-            "optimization_mode": p["optimization_mode"],
-            "job_name": name,
-            "seed": 0,
-            "samples": int(p["samples"]),
-            "num_recycles": int(p["num_recycles"]),
-            "cpu_cores": 4,
-            "accept_alphafold3_terms": bool(p["accept_alphafold3_terms"]),
-            "tasks": _af3_pipeline_tasks(source, p),
-            "engine_options": {"model": p["model"], "use_msa": bool(p["target_use_msa"])},
-            "use_target_template": bool(p["use_target_template"]),
-            "target_use_msa": bool(p["target_use_msa"]),
-        }
-    elif kind in OPTIMIZED_PREDICTION_NODE_ENGINES:
-        from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+            p["hotspots"] = params.get("hotspots", "")
+    elif kind == "af3" or kind in OPTIMIZED_PREDICTION_NODE_ENGINES:
+        engine = "alphafold3" if kind == "af3" else OPTIMIZED_PREDICTION_NODE_ENGINES[kind]
+        return _optimized_prediction_request(engine, p, source, name)
+    elif kind in {"abmpnn", "ligandmpnn", "foundry_mpnn"}:
+        from mn_molecular_design_studio import mpnn_input
 
-        engine = OPTIMIZED_PREDICTION_NODE_ENGINES[kind]
-        profile = ENGINE_PROFILES[engine]
-        if engine == "localfold":
-            from mn_molecular_design_studio import localfold
-            profile = localfold.profile_for(profile, str(p.get("model", "alphafold3")))
-        option_keys = {setting["key"] for setting in profile.get("settings", ())}
-        engine_options = {
-            setting["key"]: p[setting["key"]]
-            for setting in profile.get("settings", ())
-            if setting["key"] in p and setting["key"] not in {"use_msa", "use_msa_server"}
-        }
-        if "use_msa" in option_keys:
-            engine_options["use_msa"] = bool(p.get("target_use_msa", True))
-        p = {
-            "engine": engine,
-            "optimization_mode": p.get("optimization_mode", "off"),
-            "job_name": name,
-            "seed": int(p.get("seed", 0)),
-            "samples": int(p.get("samples", profile.get("default_samples", 1))),
-            "num_recycles": int(p.get("num_recycles", profile.get("default_recycles", 10))),
-            "cpu_cores": 4,
-            "tasks": _optimized_prediction_tasks(engine, source, p),
-            "engine_options": engine_options,
-            "use_target_template": bool(p.get("use_target_template", profile.get("requires_target_template", False))),
-            "target_use_msa": bool(p.get("target_use_msa", True)),
-        }
-    else:
-        p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        if source.get("candidates_jsonl"):
+            p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        else:
+            target = source.get("target") or {}
+            if _sequence_only_target(target) or not target.get("target_pdb"):
+                raise ValueError("Connect a structure or candidate collection to this sequence design step.")
+            p["structure_path"] = str(_path(target["target_pdb"]))
+            p["design_chains"] = p.get("design_chains") or ",".join(mpnn_input.chain_list(target.get("target_chains")))
         if kind == "abmpnn":
-            from mn_molecular_design_studio import mpnn_input
             p["num_seq_per_target"] = int(p.pop("sequences", 1))
             p["cdr_regions"] = [
                 region for region, enabled in (
@@ -925,19 +981,21 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
             p["job_name"] = name
             # Validate common sequence-design controls; the dedicated workflow
             # pins the model to AbMPNN and derives fixed framework residues from SAbR.
-            p = mpnn_input.prepare(p | {"model_type": "ab_mpnn", "backend": "shared_ligandmpnn"})
+            p = mpnn_input.prepare(p | {"model_type": "ab_mpnn", "backend": "shared_ligandmpnn"}, require_input=True)
             from mn_molecular_design_studio.engine.workflow_engine.workflows.mpnn import run_abmpnn_sequence_design
             allowed = inspect.signature(run_abmpnn_sequence_design).parameters
             p = {key: value for key, value in p.items() if key in allowed}
-        elif kind in {"foundry_mpnn", "ligandmpnn"}:
-            from mn_molecular_design_studio import mpnn_input
+        else:
             p["num_seq_per_target"] = int(p.pop("sequences")) * int(p.pop("number_of_batches", 1))
             p["noise_level"] = float(p["noise_level"]) if p.get("noise_level") not in (None, "") else None
-            p = mpnn_input.prepare(p)
+            p["job_name"] = name
+            p = mpnn_input.prepare(p, require_input=True)
             from mn_molecular_design_studio.engine.workflow_engine.workflows.mpnn import run_mpnn_sequence_design
             allowed = inspect.signature(run_mpnn_sequence_design).parameters
             p = {k: v for k, v in p.items() if k in allowed}
-        elif kind in {"rf3", "boltz2", "af2", "protenix"}:
+    else:
+        p.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        if kind in {"rf3", "boltz2", "af2", "protenix"}:
             p["require_monomer_success"] = False
             if kind == "rf3":
                 target = source.get("target") or {}
@@ -946,7 +1004,9 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                 elif p.get("use_target_template") and target.get("target_pdb") and target.get("pipeline_task") not in {"ligand_binder", "motif_ligand"}:
                     p["target_template"] = {key: target.get(key) for key in ("target_pdb", "target_chains")}
             if kind == "af2":
-                from mn_molecular_design_studio.prediction_configuration import af2_mode
+                from mn_molecular_design_studio.prediction_configuration import af2_input_settings, af2_mode
+
+                p = af2_input_settings(p)
                 p["af2_validation_mode"], p["use_initial_guess"] = af2_mode(
                     p.get("af2_validation_mode"), p.get("use_initial_guess"), legacy_initial_guess=True)
             if kind == "boltz2":
@@ -978,18 +1038,25 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
     request["resources"] = {**request.get("resources", {}), "gpu_device": "none" if cpu_analysis or workflow in {"design.kejia_idr", "design.peptide_trap"} else gpu_device}
     if not uses_parallel_cpu(workflow):
         request["resources"].setdefault("cpu_cores", 4)
+    if node.get("data", {}).get("kind") in RFD4_DESIGN_NODES | RFD4_FOLDING_NODES:
+        request["resources"]["cpu_cores"] = request["parameters"].get("cpu_cores", 8)
+    if node.get("data", {}).get("kind") in {"rfd3", "rfdiffusion_beta_pairing", "bindcraft2", "bindcraft2_generator", "turbocraft2"}:
+        request["resources"]["cpu_cores"] = request["parameters"].get("cpu_cores", 4)
     if tile:
         if request["parameters"].get("cpu_cores") is not None:
             request["resources"]["cpu_cores"] = request["parameters"]["cpu_cores"]
-        if tile.cpu or request["parameters"].get("use_gpu") is False:
+        tile_device = request["parameters"].get("gpu_device")
+        if tile.cpu or request["parameters"].get("use_gpu") is False or tile_device in {"cpu", "none"}:
             request["resources"]["gpu_device"] = "none"
-        elif gpu_device == "all" and request["parameters"].get("gpu_device") is not None:
-            request["resources"]["gpu_device"] = str(request["parameters"]["gpu_device"])
+        elif tile_device is not None and (gpu_device == "all" or gpu_device == "auto" and tile_device != "all"):
+            request["resources"]["gpu_device"] = str(tile_device)
         if "gpu_device" in request["parameters"]:
             request["parameters"]["gpu_device"] = request["resources"]["gpu_device"]
     if request["resources"]["gpu_device"] == "none":
         request["resources"]["min_vram_gb"] = 0
     parameters = request.get("parameters", {})
+    if workflow in {"refolding.optimized_prediction", "refolding.esmfold_monomer"}:
+        request["resources"]["cpu_cores"] = int(parameters.get("cpu_cores", 4))
     if workflow == "ligand.md.analysis" and isinstance(parameters, dict):
         request["resources"]["cpu_cores"] = int(parameters.get("cpu_cores") or request["resources"].get("cpu_cores", 8))
     distributed_campaign = parameters.get("distributed_campaign") if isinstance(parameters, dict) else None
@@ -1022,9 +1089,21 @@ def _submit(request: dict, parent: Path, node: dict, *, owner_id: str, project_i
         if runtime_profiles and selector not in {'all', 'auto', 'any'} and any(i not in eligible for i in selector.removeprefix('device=').split(',')):
             raise ValueError('The selected GPU does not satisfy the installed CUDA binary targets.')
         if selector in {'auto', 'any'} and runtime_profiles and set(eligible) != set(devices):
-            request['resources']['gpu_device'] = eligible[int(node.get('batch_offset', 0)) % len(eligible)]
+            from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+            count = workflow_gpu_count(workflow, parameters)
+            if len(eligible) < count:
+                raise ValueError(f'This step requires {count} GPUs compatible with the installed CUDA runtimes.')
+            offset = int(node.get('batch_offset', 0)) % len(eligible)
+            request['resources']['gpu_device'] = ','.join((eligible[offset:] + eligible[:offset])[:count])
         elif selector == 'all' and runtime_profiles and set(eligible) != set(devices):
             raise ValueError('The requested GPU group includes an incompatible CUDA architecture.')
+    if request["resources"]["gpu_device"] in {"auto", "any"}:
+        from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+        request["resources"]["gpu_count"] = workflow_gpu_count(workflow, parameters)
+    else:
+        request["resources"].pop("gpu_count", None)
     path = parent / "requests" / f"{node['id']}.json"
     # Workflow submission resolves relative paths against the request file's
     # parent directory. `write_json` stores managed paths relative to the
@@ -1427,7 +1506,7 @@ def cancel_graph_children(run_dir: Path) -> None:
             stop_job(child, reason="Parent pipeline was cancelled")
 
 
-def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, project_id: str, reuse_completed=True, gpu_device="all") -> Path:
+def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, project_id: str, reuse_completed=True, gpu_device="auto") -> Path:
     from mn_molecular_design_studio.engine.workflow_engine.core.workflow_queue import enqueue_workflow_call
     from mn_molecular_design_studio.collection_policy import collection_scope
     from mn_molecular_design_studio import grouped_dataset_inputs
@@ -1461,7 +1540,9 @@ def enqueue_graph_pipeline(graph: dict, *, pipeline_name: str, owner_id: str, pr
             kwargs={"graph": graph, "pipeline_name": pipeline_name, "owner_id": owner_id, "project_id": project_id, "reuse_completed": reuse_completed, "gpu_device": gpu_device}, cpu_cores=1, gpu_device="none")
 
 
-def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str, reuse_completed: bool = True, gpu_device: str = "all") -> Path:
+def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_id: str, reuse_completed: bool = True, gpu_device: str = "auto") -> Path:
+    from mn_molecular_design_studio.binder_pipeline import apply_step_interface, native_interface_parameters, step_interface_overrides
+
     plan = validate_graph(graph, require_inputs=True)
     graph = plan["graph"]
     from mn_molecular_design_studio.candidate_pipeline import preflight
@@ -1502,6 +1583,14 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     screening = connected_ligand_screen.screen_execution_plan(plan)
     state = read_json(parent / "graph_execution.json") or {"nodes": {}, "graph_id": graph["id"]}
     node_states, outputs = state["nodes"], {}
+    if history := state.get("recovery_history"):
+        from mn_molecular_design_studio.pipeline_recovery import preserved_outputs
+
+        outputs = preserved_outputs(state, history[-1]["kept"])
+        for key in history[-1]["previous"]:
+            if node_states[key].get("batches") and node_states[key].get("status") == "pending":
+                node_states[key]["status"] = "running"
+        state["status"] = "running"
     nodes = {n["id"]: n for n in graph["nodes"]}
     cache_root = scope_root(owner_id, project_id) / "cache"
     cache_root.mkdir(parents=True, exist_ok=True)
@@ -1526,6 +1615,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         state["updated_at"] = utc_now(); write_json(parent / "graph_execution.json", state)
     result_node_ids = {node_id for node_id, node in nodes.items() if node["data"]["kind"] == "results"}
     group_by_node = {node_id: group for group in run_groups for node_id in group["nodes"]}
+    interface_overrides = {node_id: values for node_id, node in nodes.items()
+                           if (values := step_interface_overrides(node["data"]))}
+
     def ancestors_of(node_id):
         pending, ancestors = list(plan["incoming"][node_id]), set()
         while pending:
@@ -1541,6 +1633,14 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         handle = edge.get("sourceHandle", "out")
         branch = ports.get(handle)
         if branch is None:
+            overrides = interface_overrides.get(edge["target"])
+            if overrides and nodes[edge["source"]]["data"]["kind"] in {"target", "binder_context"}:
+                target = source.get("target") or {}
+                destination = nodes[edge["target"]]["data"]
+                selected = apply_step_interface(target, overrides, destination["kind"], destination["params"])
+                if selected is not target:
+                    return {**source, "target": selected,
+                            "fingerprint": fingerprint("interface_overrides", overrides, [source["fingerprint"]])}
             return source
         if not branch.get("fingerprint"):
             branch["fingerprint"] = fingerprint("canvas_port_output", {
@@ -1590,7 +1690,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         from mn_molecular_design_studio.candidate_execution import data_hashes
         references = {k: output.get(k) for k in (
             "candidates_jsonl", "review_candidates_jsonl", "candidate_set_manifest", "target",
-            "molecule_task", "analysis_runs", "analysis_run", "port_outputs",
+            "molecule_task", "structure_paths", "analysis_runs", "analysis_run", "port_outputs",
         )}
         records = candidate_sets.iter_candidates(output) if output.get("candidates_jsonl") else ()
         checksums = (data_hashes(references, records=records) if output.get("candidate_set_manifest")
@@ -1772,7 +1872,12 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                    if edge["source"] in parents and edge["source"] in outputs]
                     upstream = [output_for_edge(edge) for edge in input_edges]
                     source = upstream[0] if upstream else {}
-                    if kind in pipeline_tile_workflows.TILES:
+                    target_input = source.get("target") or {}
+                    if ((overrides := interface_overrides.get(node_id)) and target_input.get("target_pdb")
+                            and not target_input.get("target_sequence")
+                            and nodes[input_edges[0]["source"]]["data"]["kind"] in {"target", "binder_context"}):
+                        params = native_interface_parameters(kind, params, overrides)
+                    if kind in pipeline_tile_workflows.TILES or kind == "cofold_input":
                         by_port = {edge.get("targetHandle", "in"): item for edge, item in zip(input_edges, upstream)}
                         source = {**source, "workflow_inputs": by_port}
                     if kind == "prediction_af3_cuda":
@@ -1930,10 +2035,20 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         settings = execution_policy({**settings, "mode": "sharded", "placement": "auto"})
                     if ((kind in candidate_sets.KINDS and not source.get("run_sources"))
                             or (kind == "results" and not benchmark_results and source.get("candidate_set_manifest"))):
-                        expected = {nodes[p]["data"].get("evidence_namespace", p): dict(kind=nodes[p]["data"]["kind"], enabled=nodes[p]["data"].get("enabled", True),
-                                             retained=bool(nodes[p]["data"].get("retained_run_dir")),
-                                             status=node_states.get(p, {}).get("status"), params=nodes[p]["data"]["params"])
-                                    for p in plan["incoming"][node_id] if NODE_CATALOG[nodes[p]["data"]["kind"]]["category"] == "Structure prediction"}
+                        expected = {}
+                        if kind == "candidate_analyzer":
+                            for predictor_id in plan["incoming"][node_id]:
+                                predictor = nodes[predictor_id]["data"]
+                                if NODE_CATALOG[predictor["kind"]]["category"] != "Structure prediction":
+                                    continue
+                                predictor_status = node_states.get(predictor_id, {}).get("status")
+                                expected[predictor.get("evidence_namespace", predictor_id)] = {
+                                    "kind": predictor["kind"],
+                                    "enabled": predictor.get("enabled", True),
+                                    "retained": bool(predictor.get("retained_run_dir")),
+                                    "status": "completed" if predictor_status == "cached" else predictor_status,
+                                    "params": predictor["params"],
+                                }
                         handoff_revision = {}
                         if kind == "results" and len(upstream) > 1:
                             handoff_revision["results_collection_version"] = 2
@@ -2070,7 +2185,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         from mn_molecular_design_studio import cofolding_results, output_vocabulary, candidate_selection, measurement_status
                         key_params["scientific_results_revision"] = [file_digest(Path(module.__file__)) for module in
                             (output_vocabulary, candidate_selection, measurement_status, cofolding_results)]
-                    if kind == "target" or kind == 'cofold_input' and params.get('target_pdb') or kind=='complexa_generator' and params.get('target_pdb'):
+                    if kind in {"target", "complexa_generator"} and params.get("target_pdb"):
                         target_path = _path(params["target_pdb"])
                         key_params["structure_digest"] = file_digest(target_path)
                     target_numbering = None
@@ -2087,6 +2202,18 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             target_numbering_issue = str(exc)
                         if target_numbering:
                             key_params["target_numbering"] = candidate_sets.identity(target_numbering)
+                    if kind == "cofold_input":
+                        from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task
+
+                        task = molecular_task(params, source["workflow_inputs"], resolve_path=_path)
+                        for field in ("target_pdb", "compound_set_file", "sequence_file"):
+                            if task.get(field):
+                                key_params[f"{field}_digest"] = file_digest(Path(task[field]))
+                    if kind == "structure_set_input":
+                        from mn_molecular_design_studio.pipeline_molecule_inputs import structure_collection
+
+                        structure_paths = structure_collection(params["structure_paths"], require_files=True)
+                        key_params["structure_digests"] = [file_digest(Path(path)) for path in structure_paths]
                     if kind == "compound_set_input":
                         key_params["compound_set_digest"] = file_digest(_path(params["compound_set_file"]))
                     if kind == "ligand_sdf_input":
@@ -2183,12 +2310,24 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         key_params["runtime_identity"] = runtime_identities[identity_key]
                         # Cache the effective request, excluding run-local transport
                         # paths whose scientific contents are covered by upstream keys.
-                        key_params["effective_parameters"] = {k: v for k, v in effective.items() if k not in
-                            {"source_run_dir", "candidates_jsonl", "job_name", "campaign_name", "target_pdb", "target_structure"}}
+                        transport_fields = {"source_run_dir", "candidates_jsonl", "job_name", "campaign_name",
+                                            "target_pdb", "target_structure"}
+                        structure_source = source.get("workflow_inputs", {}).get("structures") or source
+                        connected_paths = structure_source.get("structure_paths") or []
+                        if connected_paths:
+                            transport_fields.update({"structure_paths", "input_files"})
+                        effective_key = {k: v for k, v in effective.items() if k not in transport_fields}
+                        if effective_request["workflow"] == "refolding.af2_initial_guess_input" and effective_key.get("batch_inputs"):
+                            effective_key["batch_inputs"] = [
+                                {k: v for k, v in row.items() if k != "target_pdb"} for row in effective_key["batch_inputs"]
+                            ]
                         if specification_source is not source:
-                            key_params["effective_parameters"].pop("tasks", None)
+                            effective_key.pop("tasks", None)
+                        key_params["effective_parameters"] = effective_key
                         if kind in pipeline_tile_workflows.TILES:
-                            key_params["tool_input_contents"] = pipeline_tile_workflows.input_digests(effective, parent)
+                            digests = pipeline_tile_workflows.input_digests(effective, parent)
+                            key_params["tool_input_contents"] = {path: digest for path, digest in digests.items()
+                                                                 if path not in connected_paths}
                         if "seed" in effective:
                             seed_key = fingerprint(kind, key_params, [o["fingerprint"] for o in upstream])
                             seed_file = cache_root / (seed_key + ".seed.json")
@@ -2306,8 +2445,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         continue
                     cached = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
                     if cached and not params.get("attach_surface_predictions") and not benchmark_results and _cache_valid(cached):
-                        if NODE_CATALOG[kind]["category"] == "Structure prediction":
-                            cached = _attach_refold_input_references(cached, source, parent, node_id)
+                        # Completed prediction outputs already include the refold input and native execution provenance.
                         complete(node_id, cached, key, "cached");progressed=True;continue
                     if kind == "target":
                         chains = [x for x in re.split(r"[\s,;]+", params["target_chains"]) if x]
@@ -2364,16 +2502,27 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         complete(node_id, {"tile_artifact": {"path": str(staged)}}, key)
                         progressed = True
                         continue
-                    if kind == 'cofold_input':
-                        task = {key: copy.deepcopy(params.get(key, '')) for key in (
-                            'task_type', 'target_protein_sequences', 'partner_protein_sequences',
-                            'dna_sequences', 'rna_sequences', 'ligand_input_type', 'ligand_ccd_codes', 'ligand_smiles',
-                            'cyclic_partner', 'target_chain_id', 'compound_name',
-                        )}
-                        for field in ('target_pdb', 'compound_set_file', 'sequence_file'):
-                            value = str(params.get(field) or '').strip()
-                            task[field] = str(_path(value)) if value else ''
-                        complete(node_id, {'molecule_task': task}, key);progressed=True;continue
+                    if kind == "sequence_set_input":
+                        from mn_molecular_design_studio.pipeline_molecule_inputs import sequence_collection
+
+                        complete(node_id, {"sequence_set": sequence_collection(params["sequences"])}, key)
+                        progressed = True
+                        continue
+                    if kind == "structure_set_input":
+                        staged_paths = []
+                        for index, (path, digest) in enumerate(zip(structure_paths, key_params["structure_digests"], strict=True)):
+                            staged = parent / "artifacts" / "pipeline_inputs" / node_id / f"{index}-{digest[:16]}" / Path(path).name
+                            staged.parent.mkdir(parents=True, exist_ok=True)
+                            if not staged.exists():
+                                shutil.copy2(path, staged)
+                            staged_paths.append(str(staged))
+                        complete(node_id, {"structure_paths": staged_paths}, key)
+                        progressed = True
+                        continue
+                    if kind == "cofold_input":
+                        complete(node_id, {"molecule_task": task}, key)
+                        progressed = True
+                        continue
                     if kind == "binder_context":
                         target = copy.deepcopy(source.get("target") or {})
                         if not target.get("target_pdb") or not target.get("target_chains"):
@@ -2701,6 +2850,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if uses_parallel_cpu(request["workflow"]):
                         cpu_cores = request.get("parameters", {}).get("cpu_cores") or settings["cpu_cores"]
                         request.setdefault("resources", {}).setdefault("cpu_cores", cpu_cores)
+                    request.setdefault("resources", {}).setdefault("min_vram_gb", settings["min_vram_gb"])
                     child = _submit(request, parent, node, owner_id=owner_id, project_id=project_id,
                                     gpu_device=settings.get('gpu_device', gpu_device),
                                     **({"numbering": numbering} if numbering else {}))

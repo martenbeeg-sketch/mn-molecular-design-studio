@@ -440,3 +440,45 @@ def test_score_profiles_follow_numeric_residue_order_and_drop_infinity():
         "pesto", None,
     )
     assert list(surface_ui._ordered_score_table(table)["Residue ID"]) == ["A1", "A2", "A2B", "A10"]
+
+
+def test_masif_canvas_preview_and_request_follow_the_selected_connected_chain(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_node_ui, pipeline_tile_workflows
+
+    target = tmp_path / "target.pdb"
+    chain_a = "ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C"
+    chain_b = "ATOM      2  CA  ALA B   1       1.000   0.000   0.000  1.00 20.00           C"
+    target.write_text(f"{chain_a}\n{chain_b}\nEND\n")
+    monkeypatch.setattr(pipeline_node_ui, "readable_input_path", lambda value: target if value == str(target) else None)
+    molview = []
+    monkeypatch.setattr(
+        "mn_molecular_design_studio.target_editor.molstar_custom_component",
+        lambda structures, **kwargs: molview.append(structures[0]),
+    )
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+source = {"id": "target", "data": {"kind": "target", "label": "Target", "params": {
+    "target_pdb": st.session_state["path"], "target_chains": "A,B",
+}}}
+node = {"id": "surface", "data": {"kind": "tile_detection_masif_seed", "label": "MaSIF-seed"}}
+graph = {"nodes": [source, node], "edges": [{"source": "target", "target": "surface", "targetHandle": "target"}]}
+st.session_state["settings"], _ = _render_tile_workflow_settings(TILES["tile_detection_masif_seed"], {}, node, graph, "masif")
+""")
+    app.session_state["path"] = str(target)
+    app.run()
+    assert not app.exception
+    assert chain_a in molview[-1].pdb and chain_b not in molview[-1].pdb
+    app.selectbox(key="masif-masif-chain").select("B").run()
+    assert not app.exception
+    assert chain_b in molview[-1].pdb and chain_a not in molview[-1].pdb
+    assert molview[-1].representation_type == "molecular-surface"
+    request = pipeline_tile_workflows.workflow_request(
+        pipeline_tile_workflows.TILES["tile_detection_masif_seed"], app.session_state["settings"],
+        {"target": {"target": {"target_pdb": str(target), "target_chains": ["A", "B"]}}}, "Surface",
+    )
+    assert request["parameters"] == {"target_pdb": str(target), "chain_id": "B"}

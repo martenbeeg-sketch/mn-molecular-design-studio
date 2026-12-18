@@ -172,6 +172,39 @@ def remodel_observed_loop(source: str, options: dict, work_dir: Path):
     raise ValueError("MODELLER did not produce a loop with matching atom identifiers and valid protein geometry.")
 
 
+def prepare_ligand(source, key, reference, output_dir, index):
+    """Use MN-Ligand's own HiQBind port. Never promote an uncertain match to an input."""
+    from mn_ligand.workflows.bound_ligand_md import _build_ligand_sdf_artifacts, extract_ligand_pdb
+
+    code = key.split("|")[0]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"site_{index}"
+    result = {"site": key, "reference": "supplied SMILES" if reference else "RCSB CCD", "files": {}}
+    try:
+        artifacts = _build_ligand_sdf_artifacts(
+            ligand_pdb=extract_ligand_pdb(source, key), ligand_resname=code,
+            output_dir=output_dir, file_prefix=prefix, reference_smiles=reference,
+        )
+        identity = artifacts.get("ligand_fix_identity_status")
+        result["identity"] = identity
+        if identity == 2:
+            result["warning"] = "Formula and bond count agree, but the molecular graphs differ. Review the candidate SDF."
+        elif identity not in (0, 1) or not artifacts.get("reference_smiles_found") or not artifacts.get("ligand_refined_sdf"):
+            result["warning"] = "MN-Ligand could not verify the ligand. Check the reference and observed atoms."
+    except (ValueError, RuntimeError) as exc:
+        result["warning"] = f"MN-Ligand could not verify the ligand. {exc}"
+    for role, suffix in (("raw", "raw.sdf"), ("reference", "ref.smi"), ("refined", "refined.sdf")):
+        path = output_dir / f"{prefix}_ligand_{suffix}"
+        if path.is_file() and path.stat().st_size:
+            if role == "refined" and result.get("warning"):
+                role = "review"
+                path = path.rename(output_dir / f"{prefix}_ligand_review.sdf")
+            result["files"][role] = path.name
+    if "refined" not in result["files"] and not result.get("warning"):
+        result["warning"] = "No refined SDF was produced."
+    return result
+
+
 def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     from mn_ligand.core.artifacts import ArtifactRef, write_artifact_manifest
     from mn_ligand.core.jobs import JobRecord
@@ -190,15 +223,22 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     from mn_ligand.workflows.terminal_repair import create_terminal_repair_job
 
     from mn_molecular_design_studio.preparation_history import parse_history_text
-    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, observed_chains, parse_options, substitution_sites
+    from mn_molecular_design_studio.preparation_findings import (
+        catalogue, parse_preparation_options, selected_atom_output, validate_selection,
+    )
+    from mn_molecular_design_studio.protein_modelling import MAX_MODELED_GAP, observed_chains, substitution_sites
 
     params = json.loads(params_path.read_text(encoding="utf-8"))
-    modelling = parse_options(params.get("modelling_options"))
+    modelling = parse_preparation_options(params)
+    selected = modelling.get("findings")
     source_bytes = input_path.read_bytes()
     source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     history_text = params.pop("input_preparation_history_text", "")
     input_history = parse_history_text(history_text, source_sha256) if history_text else None
     source_data = source_bytes.decode("utf-8", errors="replace")
+    if selected is not None or "openmm_ligands" in modelling:
+        available = catalogue(source_data)
+        validate_selection(modelling, available)
     import_job = create_protein_import_job(
         source_data,
         filename=input_path.name,
@@ -213,6 +253,9 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
         replacements = None
         map_modified = bool(params.get("map_modified_residues", True))
         max_internal_gap = int(params.get("max_internal_gap", 15))
+        if selected is not None:
+            replacements = [{"key": key, "target": available["modified"][key]}
+                            for key in selected.get("modified", [])]
         if confirmed_gaps:
             gap_definitions = _confirmed_gap_definitions(source_data, confirmed_gaps)
             max_internal_gap = max(max_internal_gap, MAX_MODELED_GAP)
@@ -233,9 +276,11 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             refine_rebuilt_positions=bool(params.get("refine_rebuilt_positions", True)),
             preserve_original_backbone=bool(params.get("preserve_original_backbone", False)),
             preserve_nonwater_heterogens=False,
+            openmm_ligands=modelling.get("openmm_ligands"),
             noncanonical_replacements=replacements,
             internal_gap_definitions=gap_definitions,
-            confirmed_gaps_only=bool(gap_definitions),
+            confirmed_gaps_only=selected is not None or bool(gap_definitions),
+            separate_open_gaps=selected is not None or input_history is not None,
         )
         if repair_job.status != "completed" or not native_payload.get("success"):
             raise RuntimeError(
@@ -247,13 +292,15 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             raise FileNotFoundError(repaired_ref.path)
         complex_path = repair_job.run_dir / "artifacts" / "prepared" / "studio_prepared_complex.pdb"
         complex_path.parent.mkdir(parents=True, exist_ok=True)
-        complex_path.write_text(
-            _merge_repaired_protein_with_source_heterogens(
-                repaired_path.read_text(encoding="utf-8", errors="replace"),
-                source_data,
-            ),
-            encoding="utf-8",
-        )
+        repaired = repaired_path.read_text(encoding="utf-8", errors="replace")
+        if selected is not None:
+            # MN-Ligand applies selected replacements and confirmed gaps before cleaning.
+            # Use that exact intermediate as the baseline, retaining only requested atom additions.
+            baseline = repair_job.run_dir / "artifacts" / "modeller" / "repaired_source.pdb"
+            complex_data = selected_atom_output(baseline.read_text(), repaired, selected["atoms"], available)
+        else:
+            complex_data = _merge_repaired_protein_with_source_heterogens(repaired, source_data)
+        complex_path.write_text(complex_data, encoding="utf-8")
         complex_ref = ArtifactRef.from_path(
             repair_job.run_dir,
             complex_path,
@@ -331,6 +378,24 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
         extension_report = dict(extension_job.result)
 
     gap_report = {"enabled": False}
+    site_report = {"enabled": False}
+    if repair_job is None and selected and selected.get("modified"):
+        from mn_ligand.workflows.protein_preparation import (
+            repair_noncanonical_residues_with_modeller, synchronize_repaired_sequence_records,
+        )
+
+        replacements = [{"key": key, "target": available["modified"][key]} for key in selected["modified"]]
+        complex_data, site_report = repair_noncanonical_residues_with_modeller(
+            complex_data, replacements, work_dir=output_dir / "selected_replacements",
+        )
+        complex_data, _ = synchronize_repaired_sequence_records(complex_data, site_report["replacements"])
+    if selected and selected.get("modified"):
+        observed = observed_chains(complex_data)
+        for replacement in replacements:
+            _, chain, number, insertion = replacement["key"].split("|")
+            residue = observed.get(chain, {}).get(number + insertion.strip("_"))
+            if residue is None or residue.resname != replacement["target"]:
+                raise ValueError(f"MODELLER did not return the selected replacement at {replacement['key']}.")
     if confirmed_gaps and repair_job is None:
         complex_data, gap_report = rebuild_confirmed_gaps(
             complex_data, confirmed_gaps, output_dir / "confirmed_gaps",
@@ -359,14 +424,45 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
         complex_data, trim_report = trim_pdb_data(complex_data, trim_ranges)
         trim_report["enabled"] = True
 
-    prepared_target_data, target_validation = prepare_target_for_publication(_protein_only(complex_data))
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "prepared_complex.pdb").write_text(complex_data, encoding="utf-8")
-    (output_dir / "prepared_target.pdb").write_text(prepared_target_data, encoding="utf-8")
+    # A partial Datasets plan can leave a gap or modified site in the complex.
+    # Do not advertise a receptor when validation fails or protein-only export would lose those sites.
+    review = ""
+    if repair_report.get("cleaning_fragments"):
+        review = "The protein was cleaned in separate fragments. An open gap remains."
+    if selected is not None:
+        remaining = catalogue(complex_data)
+        pending = [f"{len(remaining[kind])} {label}" for kind, label in (
+            ("modified", "modified sites"), ("gaps", "numbering gaps"), ("atoms", "incomplete sites")
+        ) if remaining[kind]]
+        if pending:
+            review = "Remaining protein findings · " + " · ".join(pending)
+    protein = _protein_only(complex_data)
+    try:
+        prepared_target_data, target_validation = prepare_target_for_publication(protein)
+    except ValueError as exc:
+        if selected is None and not review:
+            raise
+        # A protein-only export would omit modified HETATM sites and can report
+        # spurious breaks there. Preserve the full diagnostic in the report.
+        review = review or str(exc)
+        target_validation = {"valid": False, "error": str(exc)}
+    if review:
+        outputs = {"review_complex.pdb": complex_data}
+    else:
+        outputs = {"prepared_complex.pdb": complex_data, "prepared_target.pdb": prepared_target_data}
+    for name, content in outputs.items():
+        (output_dir / name).write_text(content, encoding="utf-8")
+    ligand_checks = [
+        prepare_ligand(complex_data, key, modelling.get("ligand_references", {}).get(key, ""), output_dir, index)
+        for index, key in enumerate((selected or {}).get("ligands", []), 1)
+    ]
     report = {
+        "hiqbind_ligands": ligand_checks,
+        "review_only": review,
         "source_sha256": source_sha256,
         "output_sha256": {name: hashlib.sha256((output_dir / name).read_bytes()).hexdigest()
-                          for name in ("prepared_complex.pdb", "prepared_target.pdb")},
+                          for name in outputs},
         "source_import": {
             "run_id": import_job.run_id,
             "source_artifact": source_ref.to_dict(),
@@ -374,6 +470,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             "receptor": import_job.metadata.get("receptor") or {},
         },
         "protein_repair": repair_report,
+        "selected_replacements": site_report,
         "terminal_extension": extension_report,
         "confirmed_gap_repair": gap_report,
         "loop_remodelling": loop_report,
@@ -389,6 +486,21 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--check-ligand"]:
+        from tempfile import TemporaryDirectory
+
+        request = json.load(sys.stdin)
+        if not request["reference"].strip():
+            raise ValueError("A local preview needs an explicit reference.")
+        with TemporaryDirectory() as temp:
+            result = prepare_ligand(request["source"], request["key"], request["reference"], Path(temp), 1)
+            print(json.dumps({key: value for key, value in result.items() if key != "files"}))
+        return 0
+    if args == ["--findings"]:
+        from mn_molecular_design_studio.preparation_findings import catalogue
+
+        print(json.dumps(catalogue(sys.stdin.read())))
+        return 0
     if len(args) == 2 and args[0] == "--inspect":
         print(json.dumps(describe_gaps(Path(args[1]).read_text(encoding="utf-8"))))
         return 0

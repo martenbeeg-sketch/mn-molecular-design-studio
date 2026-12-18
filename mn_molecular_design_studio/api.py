@@ -1152,11 +1152,15 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
             chains = [c for c in re.split(r"[,;\s]+", params["target_chains"]) if c]
             if not chains or not set(chains).issubset(available):
                 raise HTTPException(status_code=422, detail="Select existing chains from the target structure.")
+        from mn_molecular_design_studio.binder_pipeline import (
+            apply_step_interface, effective_interface_constraints, native_interface_parameters, step_interface_overrides,
+        )
         from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
         from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
+        from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task, sequence_collection, structure_collection
         from mn_molecular_design_studio.pipeline_tile_workflows import TILES
         nodes = {n["id"]: n for n in graph["nodes"]}
-        target_contexts = {}
+        target_contexts, known_inputs, molecular_tasks = {}, {}, {}
         for node_id in plan["order"]:
             current = nodes[node_id]
             current_kind = current["data"]["kind"]
@@ -1173,30 +1177,79 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
                 if current_params.get("target_input") == "idr":
                     target["target_sequence"] = current_params["target_sequence"]
             elif current_kind == "binder_context":
-                if current_params.get("clear_unselected"):
-                    target["hotspots"] = current_params.get("hotspots", "")
-                    target["coldspots"] = current_params.get("coldspots", "")
-                else:
-                    target["hotspots"] = current_params.get("hotspots") or target.get("hotspots", "")
-                    target["coldspots"] = current_params.get("coldspots") or target.get("coldspots", "")
+                target.update(effective_interface_constraints(current_params, target))
             target_contexts[node_id] = target
-        for node in graph["nodes"]:
-            kind = node["data"]["kind"]
-            if node["data"].get("enabled") is False or node["data"].get("retained_run_dir"):
+            if current["data"].get("enabled") is False:
                 continue
+            if current_kind in {"target", "binder_context"} and node_id != grouped_target and target.get("target_pdb"):
+                known_inputs[node_id] = {"target": target}
+            elif current_kind == "compound_set_input":
+                known_inputs[node_id] = {"tile_artifact": {"path": current_params["compound_set_file"]}}
+            elif current_kind == "sequence_set_input":
+                known_inputs[node_id] = {"sequence_set": _call(sequence_collection, current_params["sequences"])}
+            elif current_kind == "structure_set_input":
+                paths = _call(structure_collection, current_params["structure_paths"], require_files=True)
+                known_inputs[node_id] = {"structure_paths": paths}
+            elif current_kind == "cofold_input":
+                links = plan["incoming_edges"][node_id]
+                if all(edge["source"] in known_inputs for edge in links):
+                    inputs = {edge["targetHandle"]: known_inputs[edge["source"]] for edge in links}
+                    molecular_tasks[node_id] = _call(
+                        molecular_task, current_params, inputs,
+                        resolve_path=lambda value: resolve_stored_path(value, must_exist=True) or Path(value),
+                    )
+        for node in graph["nodes"]:
+            data = node["data"]
+            kind, params = data["kind"], data["params"]
+            if data.get("enabled") is False or data.get("retained_run_dir"):
+                continue
+            overrides = step_interface_overrides(data)
             if not grouped and kind in TILES and TILES[kind].workflow.startswith("design."):
-                inputs = {
-                    "target": {"target": target_contexts[edge["source"]]}
-                    for edge in plan["incoming_edges"][node["id"]] if edge.get("targetHandle") == "target"
-                }
-                child_request = _call(node_request, kind, node["data"]["params"], {"workflow_inputs": inputs}, graph["name"])
+                inputs = {}
+                for edge in plan["incoming_edges"][node["id"]]:
+                    if edge.get("targetHandle") != "target":
+                        continue
+                    target = apply_step_interface(target_contexts[edge["source"]], overrides, kind, params)
+                    inputs["target"] = {"target": target}
+                    if not target.get("target_sequence"):
+                        params = native_interface_parameters(kind, params, overrides)
+                child_request = _call(node_request, kind, params, {"workflow_inputs": inputs}, graph["name"])
                 _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
+                continue
+            structure_input = next((known_inputs.get(edge["source"]) for edge in plan["incoming_edges"][node["id"]]
+                                    if nodes[edge["source"]]["data"]["kind"] == "structure_set_input"), None)
+            if structure_input:
+                source = {"workflow_inputs": {"structures": structure_input}} if kind in TILES else structure_input
+                child_request = _call(node_request, kind, params, source, graph["name"])
+                _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
+                continue
+            if NODE_CATALOG[kind]["category"] == "Structure prediction":
+                incoming = plan["incoming_edges"][node["id"]]
+                molecular = next((edge["source"] for edge in incoming if edge["targetHandle"] == "in"), None)
+                if molecular in molecular_tasks:
+                    from mn_molecular_design_studio.localfold import apply_user_terms_acceptance
+
+                    source = {"molecule_task": molecular_tasks[molecular]}
+                    template = next((edge for edge in incoming if edge.get("targetHandle") == "target"), None)
+                    if template and params.get("use_target_template"):
+                        source["target"] = target_contexts[template["source"]]
+                    child_request = _call(node_request, kind, params, source, graph["name"])
+                    child_request = apply_user_terms_acceptance(child_request, user_id=str(user["id"]), record=False)
+                    _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
+                continue
+            if NODE_CATALOG[kind]["category"] == "Sequence design" and target_contexts[node["id"]].get("target_pdb"):
+                parents = plan["incoming"][node["id"]]
+                if parents and nodes[parents[0]]["data"]["kind"] in {"target", "binder_context"}:
+                    child_request = _call(node_request, kind, params, {"target": target_contexts[node["id"]]}, graph["name"])
+                    _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
                 continue
             if NODE_CATALOG[kind]["category"] not in {"Design engine", "Design pipeline"} and kind != "surface_analysis":
                 continue
-            parents=plan["incoming"][node["id"]]
-            target = dict(target_contexts.get(parents[0], {})) if parents else {}
-            params = node["data"]["params"]
+            target = dict(target_contexts[node["id"]])
+            if plan["incoming"][node["id"]]:
+                target = apply_step_interface(target, overrides, kind, params)
+                if not target.get("target_sequence"):
+                    params = native_interface_parameters(kind, params, overrides)
             if not target.get("target_pdb") and params.get("target_pdb"):
                 target["target_pdb"] = params["target_pdb"]
                 target["target_chains"] = [c for c in re.split(r"[,;\s]+", params.get("target_chains", "")) if c]
@@ -1210,7 +1263,7 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
                     child_request = _call(node_request, kind, params, {"target": target}, graph["name"])
                     _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
                 continue
-            child_request = _call(node_request, node["data"]["kind"], node["data"]["params"], {"target": target}, graph["name"])
+            child_request = _call(node_request, kind, params, {"target": target}, graph["name"])
             _with_request_file(child_request, validate_workflow_request, base_dir=str(_request_directory(user, None)))
     return graph, project_id, request
 

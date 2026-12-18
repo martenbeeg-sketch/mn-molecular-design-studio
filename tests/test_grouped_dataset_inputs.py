@@ -105,9 +105,16 @@ def test_grouped_selection_resolves_owner_ids_on_peer(library):
         grouped.resolve_groups(database, {"id": "another-user", "role": "member"}, remote)
 
 
-def test_api_accepts_grouped_target_without_an_uploaded_structure(library, tmp_path, monkeypatch):
+@pytest.fixture
+def studio_api():
+    # The API binds auth functions on import. Load it before the library fixture
+    # replaces per-user paths and project access for these synthetic datasets.
     from mn_molecular_design_studio import api
+    return api
 
+
+def test_api_accepts_grouped_target_without_an_uploaded_structure(studio_api, library, tmp_path, monkeypatch):
+    api = studio_api
     _, selector, _, _ = library
     monkeypatch.setattr(api, "_request_payload_and_project", lambda payload, _: (payload, PROJECT))
     monkeypatch.setattr(api, "_request_directory", lambda *_: tmp_path)
@@ -256,14 +263,21 @@ def test_target_selector_includes_exact_matches_and_can_select_one_target(librar
     database, selector, _, _ = library
     monkeypatch.setattr(grouped_dataset_inputs_ui, "MolecularDatabase", lambda: database)
     monkeypatch.setattr(grouped_dataset_inputs_ui, "actor", lambda *args, **kwargs: USER)
-    monkeypatch.setattr(grouped_dataset_inputs_ui, "load_organization", lambda: {})
     app = AppTest.from_string("""
 import streamlit as st
 from mn_molecular_design_studio.grouped_dataset_inputs_ui import render
 st.session_state["selection"] = render("groups", "bae0", "grouped-tests", {})
 """).run()
-    app.selectbox(key="groups-target_dataset_id").select(selector["target_dataset_id"]).run()
-    app.selectbox(key="groups-design_dataset_id").select(selector["design_dataset_id"]).run()
+    from test_pipeline_saved_inputs import _open, _use
+    for field, name in (("target_dataset_id", "Example targets"), ("design_dataset_id", "Original complexes")):
+        key = "groups-" + field
+        _open(app, key)
+        assert app.button(key=key+"-use").disabled
+        app.text_input(key=key+"-find-dataset").set_value(name)
+        _open(app, key)
+        assert app.button(key=key+"-use").label == "Use dataset"
+        _use(app, key)
+        assert app.session_state[key+"-dataset-picked"] == {"group": selector[field]}
     assert not app.exception
     assert len(app.session_state["selection"]["groups"]) == 2
     prefix = f"groups-{selector['target_dataset_id']}-{selector['design_dataset_id']}"

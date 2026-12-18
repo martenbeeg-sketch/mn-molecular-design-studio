@@ -22,17 +22,18 @@ molecule sets imported or created through Molecular Design Studio.
 ### Datasets: reusable inputs
 
 **Datasets** is the home for small-molecule libraries, sequence collections and
-reference structures. **Import data** is visible in the page header. A project
-is not required: new datasets belong to their owner, with optional references
-to several projects, not a project-owned copy of every molecule. A Projects
-shortcut preselects a project reference without making that project the owner.
+reference structures. Use **Import** to upload files, paste data, fetch an
+identifier or select saved results. [Inspect the data and review any issues](docs/manual-workflows.md#import-data)
+before choosing where to save.
+New datasets belong to their owner. You can reference the same dataset from
+several projects. A Projects shortcut preselects a project reference.
 
-Browse datasets by input type or project references; search and select members,
-including members without coordinates. Input previews and exports do not borrow
-another run's scores or pose. Properties edits use canonical SQL labels and
-aliases. Library actions retains metadata columns and confirmed member removal.
-The page shows an input-library and project-reference summary, not calculation
-results. Connected-result links leave Datasets and open Data browser.
+Search the library by dataset or molecule name, PDB ID, compound ID, sequence
+or SMILES. Select rows to save, reuse or export molecules, including those
+without coordinates. Input previews and exports stay scoped to the dataset.
+Open **Details** for properties, project references and linked results in
+Data browser. **Manage** contains dataset creation, membership and column
+settings. See the [browsing guide](docs/manual-workflows.md#browse-datasets).
 Existing project-shared datasets keep their access rules. Project references
 never grant access, transfer ownership or duplicate scientific identities.
 Deleting a source project is blocked if its older project-bound dataset has

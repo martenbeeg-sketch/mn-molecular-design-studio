@@ -136,7 +136,7 @@ def _canvas_specs():
             **{key: spec[key] for key in (
                 "key", "label", "category", "description", "palette", "color", "workflow", "workflow_aliases",
                 "inputs", "outputs", "hidden", "screening_stage", "coldspot_support", "hotspot_support",
-                "target_context_support",
+                "target_context_support", "molecule_tasks", "ligand_input_formats", "requires_target_structure",
             ) if key in spec},
             "fields": [{key: field[key] for key in ("name", "label", "default") if key in field}
                        for field in spec["fields"]],
@@ -160,7 +160,9 @@ def editor_connections():
     handoffs = {}
     for row in _handoffs():
         handoffs.setdefault(row["source"], []).append(row)
-    return {"wires": wires, "handoffs": handoffs, "screening_feedback": SCREENING_FEEDBACK}
+    from mn_molecular_design_studio.binder_pipeline import SEQUENCE_TARGET_STEPS
+    return {"wires": wires, "handoffs": handoffs, "screening_feedback": SCREENING_FEEDBACK,
+            "sequence_target_steps": sorted(SEQUENCE_TARGET_STEPS)}
 
 
 def connection_catalog(*, view: ConnectionView, query: str, operation: str, direction: ConnectionDirection,

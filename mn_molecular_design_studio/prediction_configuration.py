@@ -16,6 +16,17 @@ def af2_mode(mode=None, use_initial_guess=None, *, legacy_initial_guess=False):
     return mode, initial_guess
 
 
+def af2_input_settings(settings, *, molecular_input=False):
+    """Apply the tile's AF2 defaults for the structure form on this edge."""
+    mode = settings.get("af2_validation_mode")
+    if mode == "auto" or mode is None and settings.get("use_initial_guess") is None:
+        mode = "target_only" if molecular_input else "conditioned_self_consistency"
+    msa_source = settings.get("msa_source", "auto")
+    if msa_source == "auto":
+        msa_source = "reference_then_colabfold" if molecular_input else "single_sequence"
+    return {**settings, "af2_validation_mode": mode, "msa_source": msa_source}
+
+
 def boltz_settings(settings, *, saved_graph=False):
     """Canonical aliases, with explicit handling of the shipped inactive controls.
 
@@ -52,3 +63,9 @@ def boltz_settings(settings, *, saved_graph=False):
         if notices:
             result['configuration_migration'] = list(dict.fromkeys(notices))
     return result
+
+
+def prediction_sample_defaults(profile):
+    """Output count and limits used by the standalone and pipeline editors."""
+    maximum = int(profile.get("max_samples", 5))
+    return int(profile.get("default_samples", maximum)), maximum

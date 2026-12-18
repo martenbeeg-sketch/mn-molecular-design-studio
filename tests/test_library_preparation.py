@@ -237,10 +237,20 @@ render_setup({'schema_version': 1}, user={'role':'admin'}, project_selector=lamb
 def test_library_workflow_bypasses_bulk_peer_staging(monkeypatch, tmp_path):
     from mn_molecular_design_studio.cluster import service, config, bundles
     from mn_molecular_design_studio.cluster.agent import Agent
-    monkeypatch.setattr(config, "load", lambda: {"mode": "peer", "default_placement": "auto"})
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    peer = {"mode": "peer", "default_placement": "auto", "accept_jobs": True}
+    monkeypatch.setattr(config, "load", lambda: peer)
     monkeypatch.setattr(Agent, "storage_online", lambda _: True)
     monkeypatch.setattr(bundles, "pack", lambda *a, **kw: pytest.fail("Bulk library must not enter a peer input bundle"))
     payload = {"workflow": "library.prepare", "execution": {"placement": "local"}}
-    assert service.submit_from_api(payload, {"role": "admin"}, request_dir=tmp_path, token="", authorize_path=lambda _: None) is None
+
+    def submit(role):
+        return service.submit_from_api(payload, {"id": "test-" + role, "role": role}, request_dir=tmp_path,
+                                       token="", authorize_path=lambda _: None)
+
+    assert submit("admin") is None
     with pytest.raises(PermissionError):
-        service.submit_from_api(payload, {"role": "user"}, request_dir=tmp_path, token="", authorize_path=lambda _: None)
+        submit("user")
+    peer["accept_jobs"] = False
+    with pytest.raises(PermissionError):
+        submit("admin")

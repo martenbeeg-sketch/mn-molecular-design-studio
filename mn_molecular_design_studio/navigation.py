@@ -51,8 +51,10 @@ def render_workspace_navigation(user, *, development=False):
                      type="primary" if active else "tertiary", use_container_width=True):
             if current == "Datasets" and page != current:
                 st.session_state.pop("dataset-import-return", None)
-                st.session_state.pop("molecular-import-open", None)
+                discard_import(st.session_state)
             st.session_state["page"] = page
+            if page == "My runs":
+                st.session_state["cluster-results-force-refresh"] = True
             if page == "All tools":
                 st.session_state.pop("selected_workflow", None)
                 st.session_state.pop("selected_workflow_group", None)
@@ -76,7 +78,7 @@ def open_project_results(state, project_id):
         "cluster-results-query": "", "cluster-results-machine": "",
         "cluster-results-status-filter": [], "results-page": 0,
         "cluster-results-show-removed": False,
-        "cluster-results-page": 1, "results-selected-jobs": {},
+        "cluster-results-page": 1, "cluster-results-force-refresh": True, "results-selected-jobs": {},
         "cluster-results-selected": {}, "cluster-results-reset-selection": True,
     })
     for key in list(state):
@@ -103,18 +105,23 @@ def open_project_database(state, project_id):
 def open_datasets(state, *, project_id="", group_id="", molecule_id=""):
     state.update({"page": "Datasets", "datasets-next-view": "Imported data",
         "datasets-project": project_id, "datasets-open-group": group_id,
-        "datasets-focus-molecule": molecule_id, "datasets-query": "", "datasets-member-query": ""})
+        "datasets-focus-molecule": molecule_id, "datasets-member-query": ""})
     state.pop("datasets-page-selection", None)
+
+
+def discard_import(state):
+    """Release staged uploads, selections and corrections, preserving the return route."""
+    for key in list(state):
+        if str(key).startswith(("molecular-import-", "compound-import-", "import-structure-")):
+            state.pop(key, None)
 
 
 def request_dataset_import(state, kind="", *, project_id="", return_to=""):
     if state.get("page") != "Datasets":
         open_datasets(state, project_id=project_id)
+    discard_import(state)
     state.update({"molecular-import-open": True, "molecular-import-step": 0,
                   "molecular-import-kind": kind})
-    for key in ("molecular-import-destination", "molecular-import-group", "molecular-import-group-name",
-                "molecular-import-method", "molecular-import-project", "molecular-import-fetched", "molecular-import-prepared"):
-        state.pop(key, None)
     if return_to:
         state["dataset-import-return"] = return_to
 

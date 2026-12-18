@@ -53,6 +53,13 @@ def _structure_fields(p, prefix, owner, *, single_chain=False, allow_non_protein
         if not abmpnn_only:
             p["designed_residues"] = st.text_input("Designed Residues", value=p["designed_residues"], disabled=True, key=prefix + "-field-unloaded-residues")
         return p, "Choose a saved structure from Datasets."
+    return render_structure_selection(
+        source, p, prefix, owner, single_chain=single_chain, abmpnn_only=abmpnn_only,
+    )
+
+
+def render_structure_selection(source, p, prefix, owner, *, single_chain=False, abmpnn_only=False, allow_trimming=True):
+    """Use the same chain, residue, and MolView controls for a selected input."""
     p["structure_path"] = str(source.path)
     info = inputs.inventory(source.path)
     chains = [c for c, rows in info["chains"].items() if rows["kind"] == "protein"]
@@ -67,7 +74,7 @@ def _structure_fields(p, prefix, owner, *, single_chain=False, allow_non_protein
         chosen = st.multiselect("Designed Chains", chains, default=default, key=key + "-chains",
                                help="Only these chains are redesigned. All other chain sequences remain fixed.")
     p["design_chains"] = ",".join(chosen)
-    if source.path.suffix.lower() in {".pdb", ".ent"} and st.checkbox("Trim PDB", key=key + "-trim", disabled=not chosen):
+    if allow_trimming and source.path.suffix.lower() in {".pdb", ".ent"} and st.checkbox("Trim PDB", key=key + "-trim", disabled=not chosen):
         from mn_molecular_design_studio.target_editor import (
             TargetDesignInput, _render_target_trimming, _protein_residue_ids_by_chain,
             _trim_target_chain_ranges, _derived_target_storage_path,
@@ -99,21 +106,22 @@ def _structure_fields(p, prefix, owner, *, single_chain=False, allow_non_protein
             st.error(str(exc))
         st.caption(f"{source.name} · {len(chosen)} designed chain(s) · " + (f"{len(selected)} selected residues" if selected else "all residues in those chains"))
     with st.expander("Structure & residue selection", expanded=True):
-        a, b, _ = st.columns([1, 1, 3])
-        if a.button("Select all", key=key + "-all", use_container_width=True):
-            st.session_state[pending] = " ".join(r["label"] for c in chosen for r in info["chains"][c]["residues"])
-            st.rerun()
-        if b.button("Clear", key=key + "-clear", use_container_width=True):
-            st.session_state[pending] = ""
-            st.rerun()
+        if not abmpnn_only:
+            a, b, _ = st.columns([1, 1, 3])
+            if a.button("Select all", key=key + "-all", use_container_width=True):
+                st.session_state[pending] = " ".join(r["label"] for c in chosen for r in info["chains"][c]["residues"])
+                st.rerun()
+            if b.button("Clear", key=key + "-clear", use_container_width=True):
+                st.session_state[pending] = ""
+                st.rerun()
         value = molstar_custom_component([StructureVisualization(pdb=source.path.read_text(), color="chain-id",
             representation_type="cartoon", highlighted_selections=selected)], key=key + "-viewer",
-            height=400, show_controls=True, show_structure_tools=False, selection_mode=True,
+            height=400, show_controls=True, show_structure_tools=False, selection_mode=not abmpnn_only,
             force_reload=int(hashlib.sha256(p["designed_residues"].encode()).hexdigest()[:7], 16))
         signature = json.dumps(value, sort_keys=True, default=str)
         seen = st.session_state.get(key + "-seen")
         st.session_state[key + "-seen"] = signature
-        if seen is not None and signature != seen:
+        if not abmpnn_only and seen is not None and signature != seen:
             from mn_molecular_design_studio.target_editor import _selected_viewer_residues, _residue_map
             picked = _selected_viewer_residues(value, _residue_map(source.path.read_text(), source.path))
             labels = [f"{c}{n}" for c, n in sorted(picked) if c in chosen and f"{c}{n}" in info["residues"]]
@@ -149,7 +157,7 @@ def render_sequence_seed(initial, *, key):
                            step=1, key=key, placeholder="Random seed", help="Leave blank to draw a random seed.")
 
 
-def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn_only=False):
+def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, connected_structure=None, abmpnn_only=False):
     p = inputs.defaults() | copy.deepcopy(initial or {})
     if abmpnn_only:
         p.update(model_type="ab_mpnn", auto_detect_cdrs=True)
@@ -157,7 +165,11 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn
         p.update(st.session_state.get(key_prefix + "-preset", {}))
     error = None
     prefix = key_prefix
-    if not connected:
+    if connected_structure is not None:
+        p, error = render_structure_selection(
+            connected_structure, p, prefix, owner_id, allow_trimming=False, abmpnn_only=abmpnn_only,
+        )
+    elif not connected:
         st.markdown("**PDB File**")
         p, error = _structure_fields(p, prefix, owner_id, abmpnn_only=abmpnn_only)
     else:
@@ -172,8 +184,10 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn
     if abmpnn_only:
         model = "ab_mpnn"
         p["model_type"] = model
-        p["cdr_regions"] = render_cdr_regions(p.get("cdr_regions") or ["CDR1", "CDR2", "CDR3"],
+        p["cdr_regions"] = render_cdr_regions(p.get("cdr_regions", ["CDR1", "CDR2", "CDR3"]),
                                               key=prefix + "-field-cdr-regions")
+        if not p["cdr_regions"]:
+            error = "Choose at least one CDR region."
         p["sabr_chain_type"] = "auto"
         p["sabr_mode"] = "sabr"
         p["sabr_noise_level"] = 0.0
@@ -225,37 +239,38 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, abmpnn
             p["noise_level"] = None
         p["omit_aas"] = render_amino_acid_omissions(p["omit_aas"], key=prefix + "-field-omit")
         p["seed"] = render_sequence_seed(p["seed"], key=prefix + "-field-seed")
-        p["bias_aa"] = st.text_area("Bias AA", value=p["bias_aa"], placeholder="W:3.0,P:3.0,C:3.0,A:-3.0", key=prefix + "-field-bias")
-        for field, label, hint in [("bias_aa_per_residue", "Bias AA per Residue", '{"A12": {"G": -0.3, "P": 2.0}}'), ("omit_aa_per_residue", "Omit AA per Residue", '{"A12": "CP", "A13": "CW"}')]:
-            raw = p[field]
-            p[field] = st.text_area(label, value=json.dumps(raw) if isinstance(raw, dict) and raw else raw or "", placeholder=hint, key=prefix + "-field-" + field)
-        p["homo_oligomer"] = int(st.number_input("Homo Oligomer", min_value=0, max_value=62, value=int(p["homo_oligomer"]), key=prefix + "-field-homo",
-            help="Number of existing designed-chain copies to tie (2 = dimer, 3 = trimer). Copies must already be in the input and have matching residue counts. 0/1 disables tying."))
-        p["fixed_residues"] = st.text_input("Fixed Residues", value=p["fixed_residues"], key=prefix + "-field-fixed", help="These residues and all upstream fixed motifs retain their sequence.")
-        p["fix_interface_residues"] = st.checkbox(
-            "Fix interface residues",
-            value=p["fix_interface_residues"],
-            key=prefix + "-field-fix-interface",
-            disabled=p["sequence_stage"] == "soluble_optimization",
-            help="Fix binder residues with a target heavy-atom contact at the selected cutoff. Requires explicit chain roles and matching sequence/structure; ambiguous candidates are rejected.",
-        )
-        p["interface_cutoff"] = st.number_input("Interface heavy-atom cutoff (Å)", min_value=0.1, max_value=20.0,
-            value=float(p["interface_cutoff"]), step=0.5, key=prefix + "-field-interface-cutoff")
-        if model == "global_label_membrane_mpnn":
-            p["global_transmembrane_label"] = st.checkbox("Transmembrane protein", value=p["global_transmembrane_label"], key=prefix + "-field-global-membrane")
-        if model == "per_residue_label_membrane_mpnn":
-            p["transmembrane_buried"] = st.text_input("Membrane-buried Residues", value=p["transmembrane_buried"], key=prefix + "-field-buried")
-            p["transmembrane_interface"] = st.text_input("Membrane-interface Residues", value=p["transmembrane_interface"], key=prefix + "-field-interface")
-        if model == "ligand_mpnn":
-            p["use_side_chain_context"] = st.checkbox("Use fixed side chains as atomic context", value=p["use_side_chain_context"], key=prefix + "-field-side-context")
-        else:
-            p["use_side_chain_context"] = False
-        p["pack_side_chains"] = st.checkbox("Pack designed side chains", value=p["pack_side_chains"], key=prefix + "-field-packing")
-        if p["pack_side_chains"]:
-            p["number_of_packs_per_design"] = int(st.number_input("Packing samples per sequence", 1, 100, max(1, int(p["number_of_packs_per_design"])), key=prefix + "-field-pack-count"))
-        p["backend"] = st.selectbox("Execution backend", ["auto", "shared_ligandmpnn", "foundry"], index=["auto", "shared_ligandmpnn", "foundry"].index(p["backend"]),
-            format_func=lambda v: {"auto": "Automatic", "shared_ligandmpnn": "Shared MPNN", "foundry": "Foundry MPNN"}[v], key=prefix + "-field-backend",
-            help="Automatic uses the native Foundry path for compatible CIF backbones and the shared MPNN image for other model families.")
+        if not abmpnn_only:
+            p["bias_aa"] = st.text_area("Bias AA", value=p["bias_aa"], placeholder="W:3.0,P:3.0,C:3.0,A:-3.0", key=prefix + "-field-bias")
+            for field, label, hint in [("bias_aa_per_residue", "Bias AA per Residue", '{"A12": {"G": -0.3, "P": 2.0}}'), ("omit_aa_per_residue", "Omit AA per Residue", '{"A12": "CP", "A13": "CW"}')]:
+                raw = p[field]
+                p[field] = st.text_area(label, value=json.dumps(raw) if isinstance(raw, dict) and raw else raw or "", placeholder=hint, key=prefix + "-field-" + field)
+            p["homo_oligomer"] = int(st.number_input("Homo Oligomer", min_value=0, max_value=62, value=int(p["homo_oligomer"]), key=prefix + "-field-homo",
+                help="Number of existing designed-chain copies to tie (2 = dimer, 3 = trimer). Copies must already be in the input and have matching residue counts. 0/1 disables tying."))
+            p["fixed_residues"] = st.text_input("Fixed Residues", value=p["fixed_residues"], key=prefix + "-field-fixed", help="These residues and all upstream fixed motifs retain their sequence.")
+            p["fix_interface_residues"] = st.checkbox(
+                "Fix interface residues",
+                value=p["fix_interface_residues"],
+                key=prefix + "-field-fix-interface",
+                disabled=p["sequence_stage"] == "soluble_optimization",
+                help="Fix binder residues with a target heavy-atom contact at the selected cutoff. Requires explicit chain roles and matching sequence/structure; ambiguous candidates are rejected.",
+            )
+            p["interface_cutoff"] = st.number_input("Interface heavy-atom cutoff (Å)", min_value=0.1, max_value=20.0,
+                value=float(p["interface_cutoff"]), step=0.5, key=prefix + "-field-interface-cutoff")
+            if model == "global_label_membrane_mpnn":
+                p["global_transmembrane_label"] = st.checkbox("Transmembrane protein", value=p["global_transmembrane_label"], key=prefix + "-field-global-membrane")
+            if model == "per_residue_label_membrane_mpnn":
+                p["transmembrane_buried"] = st.text_input("Membrane-buried Residues", value=p["transmembrane_buried"], key=prefix + "-field-buried")
+                p["transmembrane_interface"] = st.text_input("Membrane-interface Residues", value=p["transmembrane_interface"], key=prefix + "-field-interface")
+            if model == "ligand_mpnn":
+                p["use_side_chain_context"] = st.checkbox("Use fixed side chains as atomic context", value=p["use_side_chain_context"], key=prefix + "-field-side-context")
+            else:
+                p["use_side_chain_context"] = False
+            p["pack_side_chains"] = st.checkbox("Pack designed side chains", value=p["pack_side_chains"], key=prefix + "-field-packing")
+            if p["pack_side_chains"]:
+                p["number_of_packs_per_design"] = int(st.number_input("Packing samples per sequence", 1, 100, max(1, int(p["number_of_packs_per_design"])), key=prefix + "-field-pack-count"))
+            p["backend"] = st.selectbox("Execution backend", ["auto", "shared_ligandmpnn", "foundry"], index=["auto", "shared_ligandmpnn", "foundry"].index(p["backend"]),
+                format_func=lambda v: {"auto": "Automatic", "shared_ligandmpnn": "Shared MPNN", "foundry": "Foundry MPNN"}[v], key=prefix + "-field-backend",
+                help="Automatic uses the native Foundry path for compatible CIF backbones and the shared MPNN image for other model families.")
     try:
         p = inputs.prepare(p)
     except (ValueError, TypeError, OSError) as exc:

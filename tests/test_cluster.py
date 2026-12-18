@@ -380,6 +380,32 @@ def test_pending_artifact_actions_reuse_the_same_command(cluster):
     assert store.job(job["cluster_job_id"], user)["status"] == "running"
 
 
+def test_pipeline_preview_routes_to_results_owner_without_a_submission(cluster):
+    store, nodes, user, _, snapshot, _, _ = cluster
+    origin, owner = (node["node_id"] for node in nodes[:2])
+    reference = "campaign/finished-pipeline"
+    job_id = config.job_id(owner, reference)
+    store.heartbeat(owner, {**snapshot, "accept_jobs": False}, [{
+        "task_group": "campaign", "run_id": "finished-pipeline", "owner_id": user["id"],
+        "project_id": "project-a", "status": "completed", "tool": "visual_pipeline",
+    }])
+    query = {"pipeline": "a" * 32, "outputs": [{"step": "filter", "port": "fail", "lineage": "b" * 64}]}
+    preview = store.action(job_id, "pipeline_structure_preview", query, user)
+    assert preview["node_id"] == owner
+    assert store.action(job_id, "pipeline_structure_preview", query, user) == preview
+    assert store.claim(origin) is None
+    command = store.claim(owner)
+    assert command["kind"] == "pipeline_structure_preview"
+    assert command["payload"]["local_reference"] == reference
+    store.finish(owner, command["id"], command["lease_token"], response={"outputs": []})
+    assert store.command(command["id"], user)["status"] == "completed"
+    with pytest.raises(LookupError):
+        store.command(command["id"], {**user, "id": "another-project-member"})
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM submissions").fetchone()[0] == 0
+    assert store.job(job_id, user)["status"] == "completed"
+
+
 def test_synchronized_running_job_reserves_its_gpu_for_automatic_placement(cluster):
     store, nodes, user, needs, snapshot, request, _ = cluster
     busy = copy.deepcopy(snapshot)

@@ -233,28 +233,18 @@ def test_target_picker_uses_input_memberships_and_separates_sequence_targets(tmp
 
 
 def test_target_source_materializes_selected_database_structure_without_reimport(tmp_path, monkeypatch):
-    from contextlib import nullcontext
-    from mn_molecular_design_studio import molecular_database, target_editor
+    from mn_molecular_design_studio import dataset_picker, target_editor
+    from mn_molecular_design_studio.dataset_structure_input import DatasetFile
 
     structure_path = tmp_path / "saved-target.pdb"
     structure_path.write_text("TARGET STRUCTURE")
-    option = {"molecule_id": "mol-pdl1", "structure_id": "structure-pdl1",
-              "name": "PD-L1 benchmark", "label": "PD-L1 benchmark · chain A · PDB",
-              "format": "pdb", "chains": ["A"]}
-    monkeypatch.setattr(target_editor.st, "session_state", {"_molecular_database_user": {"id": "user-1"}})
-    monkeypatch.setattr(target_editor.st, "expander", lambda *_args, **_kwargs: nullcontext())
-    monkeypatch.setattr(target_editor.st, "caption", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(target_editor.st, "text_input", lambda *_args, **_kwargs: "")
-    monkeypatch.setattr(target_editor.st, "selectbox", lambda _label, _choices, **_kwargs: "structure-pdl1")
-    monkeypatch.setattr(target_editor, "_saved_target_options", lambda *_args: [option])
+    option = DatasetFile("saved-target.pdb", structure_path, "mol-pdl1", "structure-pdl1")
 
-    def structure_file(self, user, structure_id, *, materialize=False):
-        assert user == {"id": "user-1"}
-        assert structure_id == "structure-pdl1"
-        assert materialize is True
-        return structure_path
+    def choose(kind, label, **kwargs):
+        assert kind == "structure" and kwargs["include_metadata"]
+        return [(option, {"name": "PD-L1 benchmark"})]
 
-    monkeypatch.setattr(molecular_database.MolecularDatabase, "structure_file", structure_file)
+    monkeypatch.setattr(dataset_picker, "choose", choose)
 
     source = target_editor.render_target_source(
         key_prefix="target-test", label="Target", owner_id="user-1", allow_cif=True,
@@ -308,8 +298,8 @@ def test_rfd4_binder_campaign_legacy_template_is_generic_and_exposes_tile_settin
 def test_foundry_template_has_explicit_generation_sequence_and_prediction():
     plan=graph.validate_graph(graph.new_graph())
     kinds = [n["data"]["kind"] for n in plan["graph"]["nodes"]]
-    assert kinds == ["target", "binder_context", "rfd3", "foundry_mpnn", "rf3", "results"]
-    assert len(plan["order"]) == 6
+    assert kinds == ["target", "rfd3", "foundry_mpnn", "rf3", "results"]
+    assert len(plan["order"]) == 5
 
 
 def test_ipsae_analysis_accepts_design_only_and_design_to_cofold_inputs():
@@ -977,11 +967,10 @@ def test_all_generators_template_has_two_sequence_stages_and_boltz2_analysis():
     by_id = {n["id"]: n["data"]["kind"] for n in g["nodes"]}
     incoming = plan["incoming"]
     target_id = next(n["id"] for n in g["nodes"] if n["data"]["kind"] == "target")
-    context_id = next(n["id"] for n in g["nodes"] if n["data"]["kind"] == "binder_context")
     mpnn_id = next(n["id"] for n in g["nodes"] if n["data"]["kind"] == "ligandmpnn")
     assert len(incoming[mpnn_id]) == len(generators)
-    assert incoming[context_id] == [target_id]
-    assert all(incoming[node_id] == [context_id] for node_id, kind in by_id.items() if kind in generators)
+    assert "binder_context" not in kinds
+    assert all(incoming[node_id] == [target_id] for node_id, kind in by_id.items() if kind in generators)
     downstream = [by_id[node_id] for node_id in plan["order"] if by_id[node_id] in {"ligandmpnn", "boltz2", "ipsae", "rosetta_metrics", "results"}]
     assert downstream == ["ligandmpnn", "ligandmpnn", "boltz2", "ipsae", "rosetta_metrics", "results"]
     boltz = next(n for n in g["nodes"] if n["data"]["kind"] == "boltz2")
@@ -1015,8 +1004,7 @@ def test_filter_keeps_upstream_type_and_format_constraints():
     g=graph.new_graph()
     by_kind={n["data"]["kind"]:n["id"] for n in g["nodes"]}
     g["nodes"].append(node("filter","f"))
-    g["edges"]=[edge(by_kind["target"],by_kind["binder_context"]),
-                 edge(by_kind["binder_context"],by_kind["rfd3"]),
+    g["edges"]=[edge(by_kind["target"],by_kind["rfd3"]),
                  edge(by_kind["rfd3"],"f"),edge("f",by_kind["foundry_mpnn"]),
                  edge(by_kind["foundry_mpnn"],by_kind["rf3"]),
                  edge(by_kind["rf3"],by_kind["results"])]
@@ -1026,8 +1014,7 @@ def test_filter_keeps_upstream_type_and_format_constraints():
     # The common MPNN adapter can use a shared PDB backend through a filter too.
     graph.validate_graph(g)
     g["nodes"][index]=node("rfd3",by_kind["rfd3"])
-    g["edges"]=[edge(by_kind["target"],by_kind["binder_context"]),
-                 edge(by_kind["binder_context"],by_kind["rfd3"]),edge(by_kind["rfd3"],"f"),
+    g["edges"]=[edge(by_kind["target"],by_kind["rfd3"]),edge(by_kind["rfd3"],"f"),
                  edge("f",by_kind["rf3"]),edge(by_kind["rf3"],by_kind["results"])]
     g["nodes"]=[n for n in g["nodes"] if n["data"]["kind"]!="foundry_mpnn"]
     with pytest.raises(ValueError,match="required"):graph.validate_graph(g)
@@ -1212,10 +1199,13 @@ def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execu
     p1=runner.run_graph_pipeline(g,"first","owner","project")
     assert calls==["rfd3","foundry_mpnn","rf3"]
     original=(p1/"result.json").read_bytes();snapshot=(p1/"graph_snapshot.json").read_bytes()
-    moved=copy.deepcopy(g);next(n for n in moved["nodes"] if n["data"]["kind"]=="binder_context")["position"]["y"]+=400
+    moved=copy.deepcopy(g);next(n for n in moved["nodes"] if n["data"]["kind"]=="rfd3")["position"]["y"]+=400
     p2=runner.run_graph_pipeline(moved,"moved","owner","project")
     assert len(calls)==3
     cached = json.loads((p2/"graph_execution.json").read_text())["nodes"]
+    original_prediction = json.loads((p1/"graph_execution.json").read_text())["nodes"]["rf3-4"]["output"]
+    assert cached["rf3-4"]["output"]["candidates_jsonl"] == original_prediction["candidates_jsonl"]
+    assert cached["rf3-4"]["output"]["fingerprint"] == original_prediction["fingerprint"]
     assert {node for node, state in cached.items() if state["status"] == "cached"} == {
         "rfd3-2", "foundry_mpnn-3", "rf3-4", "results-5",
     }
@@ -1228,6 +1218,96 @@ def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execu
     assert rerun["results-5"]["status"] == "completed"
     assert rerun["results-5"]["fingerprint"] != cached["results-5"]["fingerprint"]
     assert (p1/"result.json").read_bytes()==original and (p1/"graph_snapshot.json").read_bytes()==snapshot
+
+
+def test_inline_overrides_match_legacy_input_and_stay_on_their_branch(execution_harness, monkeypatch):
+    original, _, _ = execution_harness
+    target, generator = original["nodes"][:2]
+    target["data"]["params"]["hotspots"] = "A1"
+    generator["data"]["interface_overrides"] = {"hotspots": "A2"}
+    sibling = copy.deepcopy(generator)
+    sibling["id"] = "sibling"
+    sibling["data"].pop("interface_overrides")
+    result = node("results", "sibling-results")
+    original["nodes"].extend([sibling, result])
+    original["edges"].extend([edge(target["id"], sibling["id"]), edge(sibling["id"], result["id"])])
+    submit = runner._submit
+    hotspots = {}
+
+    def record(request, parent, step, **kwargs):
+        if step["data"]["kind"] == "rfd3":
+            hotspots[step["id"]] = request["parameters"]["hotspots"]
+        return submit(request, parent, step, **kwargs)
+
+    monkeypatch.setattr(runner, "_submit", record)
+    run = runner.run_graph_pipeline(original, "inline", "owner", "project", reuse_completed=False)
+    assert hotspots == {generator["id"]: "A2", sibling["id"]: "A1"}
+    snapshot = json.loads((run / "graph_snapshot.json").read_text())
+    assert snapshot["nodes"][1]["data"]["interface_overrides"] == {"hotspots": "A2"}
+
+    legacy = copy.deepcopy(original)
+    annotation = node("binder_context", "annotation")
+    annotation["data"]["params"]["hotspots"] = "A2"
+    legacy["nodes"].append(annotation)
+    legacy["nodes"][1]["data"].pop("interface_overrides")
+    legacy["edges"][0]["source"] = annotation["id"]
+    legacy["edges"].append(edge(target["id"], annotation["id"]))
+    runner.run_graph_pipeline(legacy, "legacy", "owner", "project", reuse_completed=False)
+    assert hotspots == {generator["id"]: "A2", sibling["id"]: "A1"}
+
+    original["nodes"][1]["data"]["interface_overrides"]["hotspots"] = ""
+    runner.run_graph_pipeline(original, "clear", "owner", "project")
+    assert hotspots == {generator["id"]: "", sibling["id"]: "A1"}
+
+
+def test_connected_design_steps_select_their_own_interface(execution_harness, monkeypatch):
+    draft, _, _ = execution_harness
+    target, generator = draft["nodes"][:2]
+    generator["data"]["interface_overrides"] = {"target_chains": "A", "hotspots": "A2"}
+    sibling = copy.deepcopy(generator)
+    sibling["id"] = "sibling"
+    sibling["data"]["interface_overrides"]["hotspots"] = ""
+    draft["nodes"].extend([sibling, node("results", "sibling-results")])
+    draft["edges"].extend([edge(target["id"], sibling["id"]), edge(sibling["id"], "sibling-results")])
+    submit = runner._submit
+    selections = {}
+
+    def record(request, parent, step, **kwargs):
+        if step["data"]["kind"] == "rfd3":
+            params = request["parameters"]
+            selections[step["id"]] = (params["target_structure"], params["target_chains"], params["hotspots"])
+        return submit(request, parent, step, **kwargs)
+
+    monkeypatch.setattr(runner, "_submit", record)
+    run = runner.run_graph_pipeline(draft, "per-step", "owner", "project", reuse_completed=False)
+    structure, chains, hotspots = selections[generator["id"]]
+    assert (chains, hotspots) == (["A"], "A2")
+    assert selections[sibling["id"]] == (structure, ["A"], "")
+    snapshot = json.loads((run / "graph_snapshot.json").read_text())
+    assert snapshot["nodes"][0]["data"]["params"]["hotspots"] == ""
+
+
+def test_preflight_validates_the_inline_selection_and_can_clear_unsupported_annotations(design_source_factory, monkeypatch):
+    from mn_molecular_design_studio.candidate_pipeline import preflight
+    from mn_molecular_design_studio.engine.workflow_engine.services import workflow_automation
+
+    source, _ = design_source_factory()
+    target, generator, collection = (node("target", "target"), node("rfd3", "generator"), node("candidate_merge", "collection"))
+    target["data"]["params"].update(target_pdb=str(source / "designed.cif"), target_chains="A", hotspots="A1", coldspots="A5")
+    draft = {**graph.new_graph("blank"), "nodes": [target, generator, collection],
+             "edges": [edge("target", "generator"), edge("generator", "collection")]}
+    plan = {"order": ["target", "generator", "collection"],
+            "incoming": {"target": [], "generator": ["target"], "collection": ["generator"]}}
+    requests = []
+    monkeypatch.setattr(workflow_automation, "validate_workflow_request",
+                        lambda path: requests.append(json.loads(path.read_text())))
+    with pytest.raises(ValueError, match="Clear inherited coldspots"):
+        preflight(draft, plan, "project")
+    generator["data"]["interface_overrides"] = {"hotspots": "A2", "coldspots": ""}
+    preflight(graph.clean_graph(draft), plan, "project")
+    request, = requests
+    assert request["parameters"]["hotspots"] == "A2"
+    assert target["data"]["params"]["coldspots"] == "A5"
 
 
 def test_parallel_branches_collect_distinct_candidate_ids(execution_harness):
@@ -1392,6 +1472,39 @@ def test_refolded_result_includes_target_aligned_binder_rmsd(tmp_path, design_so
     assert scored["metrics"]["target_aligned_binder_rmsd_status"] == "ok"
 
 
+def test_pipeline_recovery_keeps_upstream_even_with_cross_run_reuse_off(execution_harness, monkeypatch):
+    from types import SimpleNamespace
+    from mn_molecular_design_studio import pipeline_recovery as recovery
+    from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+
+    draft, calls, _ = execution_harness
+    original = runner._submit
+
+    def fail_second(request, parent, node, **kwargs):
+        child = original(request, parent, node, **kwargs)
+        if len(calls) == 2:
+            jobs.write_json(child / "metadata.json", {"status": "failed", "parent_run_id": parent.name,
+                                                      "graph_node_id": node["id"]})
+            jobs.write_json(child / "result.json", {"success": False})
+        return child
+
+    monkeypatch.setattr(runner, "_submit", fail_second)
+    folder = runner.run_graph_pipeline(draft, "test", "owner", "project", reuse_completed=False)
+    assert len(calls) == 2
+    state = jobs.read_json(folder / "graph_execution.json")
+    plan = recovery.recovery_plan(jobs.read_json_raw(folder / "graph_snapshot.json"), state)
+    upstream = copy.deepcopy(state["nodes"]["rfd3-2"])
+    recovery._prepare(folder, state, plan)
+    jobs.write_json(folder / "graph_execution.json", state)
+    monkeypatch.setattr(runner, "create_job", lambda *a, **k: SimpleNamespace(run_dir=folder))
+    monkeypatch.setattr(runner, "_submit", original)
+    runner.run_graph_pipeline(draft, "test", "owner", "project", reuse_completed=False)
+    after = jobs.read_json(folder / "graph_execution.json")
+    assert after["status"] == "completed"
+    assert after["nodes"]["rfd3-2"] == upstream
+    assert calls == ["rfd3", "foundry_mpnn", "foundry_mpnn", "rf3"]
+
+
 def test_failure_blocks_descendants_without_submitting_them(execution_harness,monkeypatch):
     g,calls,_=execution_harness
     def fail(*a,**k):raise ValueError("test engine failure")
@@ -1427,7 +1540,7 @@ def test_parent_is_queued_once_as_a_cpu_coordinator(monkeypatch,tmp_path):
     result=runner.enqueue_graph_pipeline(g,pipeline_name="test",owner_id="owner",project_id="project")
     assert result==tmp_path and len(calls)==1
     assert calls[0][1]["gpu_device"]=="none" and calls[0][1]["job_type"]=="visual_pipeline"
-    assert calls[0][1]["kwargs"]["gpu_device"]=="all"
+    assert calls[0][1]["kwargs"]["gpu_device"]=="auto"
 
 
 def test_api_saves_and_validates_without_queuing_jobs(monkeypatch,tmp_path):
@@ -1604,10 +1717,168 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "projec
     }
     assert app.button(key=prefix + "-submit-run").disabled
     draft = app.session_state[prefix + "-graph"]
+    docking = next(node for node in draft["nodes"] if node["data"]["kind"] == "active_docking")
+    assert "Compounds per distributed batch · 2,000" in [item.value for item in app.caption]
+    app.button(key=f"{prefix}-run-tool-batch-{docking['id']}").click().run()
+    assert app.session_state[prefix + "-editor"]["node_id"] == docking["id"]
     target = next(node for node in draft["nodes"] if node["data"]["kind"] == "active_target")
     app.button(key=prefix + "-run-input-" + target["id"]).click().run()
     assert not app.exception
     assert app.session_state[prefix + "-editor"]["node_id"] == target["id"]
+
+
+def test_run_setup_previews_wired_inputs_without_submitting(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import dataset_structure_input
+    from mn_molecular_design_studio.ligand_compounds import write_compound_set
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+
+    compounds = tmp_path / "compounds.json"
+    write_compound_set(
+        compounds, name="Demo compounds", owner_id="owner", project_id="project", created_at="2026-01-01",
+        compounds=[{"compound_id": "ethanol", "smiles": "CCO"}, {"compound_id": "acetamide", "smiles": "CC(=O)N"}],
+    )
+
+    def read_path(value, formats):
+        assert value == str(compounds) and "json" in formats
+        return compounds
+
+    monkeypatch.setattr(dataset_structure_input, "readable_input_path", read_path)
+    draft, sequences = add_block(blank_program(), "sequence_set_input")
+    draft["nodes"][-1]["data"]["params"]["sequences"] = ">first\nACDE\n>second\nGHIK\n"
+    draft, compound_set = add_block(draft, "compound_set_input")
+    draft["nodes"][-1]["data"]["params"]["compound_set_file"] = str(compounds)
+    draft, molecules = add_block(draft, "cofold_input", source=sequences, target_port="sequences")
+    draft["nodes"][-1]["data"]["params"].update(task_type="protein_ligand", compound_set_file="ignored.json")
+    draft = connect_blocks(draft, compound_set, "out", molecules, "compounds")
+    draft, prediction = add_block(draft, "boltz2", source=molecules)
+    draft, structures = add_block(draft, "structure_set_input")
+    draft["nodes"][-1]["data"]["params"]["structure_paths"] = ["first.pdb", "second.cif"]
+    draft, design = add_block(draft, "esm_if1", source=structures)
+    draft, score = add_block(draft, "tile_tmol", source=structures, target_port="structures")
+    draft, results = add_block(draft, "results", source=prediction)
+    draft = connect_blocks(draft, design, "out", results, "in")
+    draft = connect_blocks(draft, score, "out", results, "in")
+
+    from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
+    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+
+    review = review_pipeline(draft)
+    facts = canvas_facts(review, read_path=read_path)
+    assert facts[sequences]["sequence"] == "ACDE"
+    assert facts[compound_set]["name"] == "Demo compounds"
+    assert facts[molecules]["counts"] == ["4 sequence–compound pairs"]
+    assert facts[prediction]["counts"] == ["4 sequence–compound pairs in", "20 predictions requested", "1 planned job"]
+    assert facts[design]["counts"][0] == facts[score]["counts"][0] == "2 structures in"
+    assert facts[results]["counts"] == ["3 sources"]
+    assert str(tmp_path) not in str(facts)
+    # A cached compound summary must not bypass a different account's file access.
+    restricted = canvas_facts(review, read_path=lambda *_: None)
+    assert not restricted[compound_set]["counts"] and not restricted[prediction]["counts"]
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+
+def submit(*args):
+    raise AssertionError("Opening Run setup must not submit or validate a run")
+
+_render_pipeline_run_setup("test", "project", st.session_state["graph"], submit, True)
+""")
+    app.session_state["graph"] = draft
+    app.run()
+
+    assert not app.exception
+    assert not app.button(key="test-submit-run").disabled
+    titles = [item.label for item in app.expander]
+    assert len(titles) == 3
+    assert any("4 sequence–compound pairs" in title and "20 samples requested" in title for title in titles)
+    assert sum("2 structures" in title and "1 job" in title for title in titles) == 2
+    assert "8 steps · 3 branches · 1 shared structure input" in [item.value for item in app.caption]
+    app.toggle(key=f"test-all-steps-{draft['id']}").set_value(True).run()
+    assert not app.exception
+    assert len(app.expander) == len(draft["nodes"])
+    captions = [item.value for item in app.caption]
+    assert "4 sequence–compound pairs · 5 samples per input" in captions
+    assert "Target sequence source · connected sequence collection" in captions
+    assert "Requested prediction samples · 20" in captions
+    assert "first + ethanol · first + acetamide · second + ethanol · second + acetamide" in captions
+    assert captions.count("first.pdb · second.cif") == 3
+    assert "Input details resolve when the source step runs." in captions
+    connections = [item.value for item in app.text]
+    assert "Target sequences ← Sequence collection · Sequence collection" in connections
+    assert "Compounds ← Compound set · Compound set" in connections
+    assert "Starting structures ← Structure collection · Structure collection" in connections
+    assert not any(button.label == "Edit scheduler batching" for button in app.button)
+
+
+def test_run_setup_edits_scheduler_batches_independently_for_connected_steps():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+
+    draft, inputs = add_block(blank_program(), "cofold_input")
+    draft["nodes"][-1]["data"]["params"].update(target_protein_sequences="ACDE", partner_protein_sequences="GHIK")
+    draft, predictor = add_block(draft, "boltz2", source=inputs)
+    draft, first = add_block(draft, "esm_if1", source=predictor)
+    draft["nodes"][-1]["data"]["execution"] = {"mode": "sharded", "batch_size": 25}
+    draft, second = add_block(draft, "ligandmpnn", source=predictor)
+    draft, evaluation = add_block(draft, "ipsae", source=first)
+    draft, results = add_block(draft, "results", source=evaluation)
+    draft = connect_blocks(draft, second, "out", results, "in")
+    draft["nodes"].reverse()
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup, _show_pipeline_resources
+
+def submit(*args):
+    raise AssertionError("This view should not submit a run")
+
+_render_pipeline_run_setup("test", "project", st.session_state["test-graph"], submit, True)
+_show_pipeline_resources("test", "owner", None, submit)
+""")
+    app.session_state["test-graph"] = draft
+    app.run()
+    assert not app.exception
+    assert "25 candidates per scheduler batch · Step override" in [item.value for item in app.caption]
+    batch_key = f"test-{draft['id']}"
+    app.button(key=f"test-run-scheduler-batch-{second}").click().run()
+    assert app.selectbox(key=batch_key + "-scheduled-step").value == second
+    evaluate_key = f"{batch_key}-{evaluation}-scheduler-size-inherited"
+    assert app.number_input(key=f"{evaluate_key}-25").value == 25
+    app.number_input(key=f"{batch_key}-{first}-scheduler-size").set_value(10_000).run()
+    assert app.number_input(key=f"{evaluate_key}-10000").value == 10_000
+    app.number_input(key=f"{batch_key}-{second}-scheduler-size").set_value(50).run()
+    app.button(key=batch_key + "-resources-apply").click().run()
+
+    assert not app.exception
+    evaluation_data = next(item["data"] for item in app.session_state["test-graph"]["nodes"] if item["id"] == evaluation)
+    assert not evaluation_data.get("execution")
+    titles = [item.label for item in app.expander]
+    assert any("**10,000 inherited**" in title for title in titles)
+    assert any("**50**" in title for title in titles)
+    assert {item.value for item in app.caption} >= {
+        "10,000 candidates per scheduler batch · Step override",
+        "50 candidates per scheduler batch · Step override",
+    }
+    app.button(key=f"test-run-scheduler-batch-{evaluation}").click().run()
+    app.number_input(key=f"{evaluate_key}-10000").set_value(7).run()
+    assert app.number_input(key=f"{batch_key}-{evaluation}-scheduler-size").value == 7
+    app.button(key=f"{batch_key}-{evaluation}-inherit").click().run()
+    assert app.number_input(key=f"{evaluate_key}-10000").value == 10_000
+    app.number_input(key=f"{batch_key}-{first}-scheduler-size").set_value(63).run()
+    app.button(key=batch_key + "-resources-apply").click().run()
+    assert not app.exception
+    assert any("63 candidates per scheduler batch · Inherited from" in item.value for item in app.caption)
+
+
+def test_run_setup_reads_native_batch_sizes_from_registered_tool_settings():
+    from mn_molecular_design_studio.pipeline_run_preview import step_batching
+
+    data = {"kind": "tile_generation_conditar", "params": {"workflow_parameters": {}}}
+    assert step_batching({}, data, {"target"}) == ([('Native batch size', 8)], "", "")
+    data["params"]["workflow_parameters"]["batch_size"] = 50
+    assert step_batching({}, data, {"target"}) == ([('Native batch size', 50)], "", "")
 
 
 @pytest.mark.parametrize(("job", "reference", "manual_check"), [
@@ -1717,6 +1988,52 @@ def test_canvas_settings_open_after_a_failed_autosave(monkeypatch, tmp_path, act
         assert any(button.label == "Save step" for button in app.button)
     else:
         assert any(button.label == "Apply pipeline settings" for button in app.button)
+
+
+def test_mixed_canvas_run_opens_review_even_if_autosave_fails(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    calls = []
+
+    def component(**props):
+        updated = copy.deepcopy(props["graph"])
+        updated["nodes"][-1]["position"]["x"] += 120
+        return {"graph": updated, "action": {"id": "open-mixed-run", "type": "run"}}
+
+    def fail_save(endpoint, payload):
+        calls.append(endpoint)
+        raise RuntimeError("Project storage unavailable")
+
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: component)
+    app = AppTest.from_function(_render_mixed_pipeline, args=(fail_save,)).run()
+    assert not app.exception
+    assert calls == ["/api/v1/pipelines/save"]
+    assert app.session_state["visual-pipeline-project-view"] == "run-setup"
+    assert not app.session_state["visual-pipeline-project-resources-open"]
+    assert any("Project storage unavailable" in item.value for item in app.warning)
+
+
+def _render_mixed_pipeline(submit):
+    import streamlit as st
+    from mn_molecular_design_studio.pipeline_blocks import add_block
+    from mn_molecular_design_studio.pipeline_graph import new_graph
+    from mn_molecular_design_studio.pipeline_graph_ui import _activate_graph, render_pipeline_builder
+
+    prefix = "visual-pipeline-project"
+    if prefix + "-graph" not in st.session_state:
+        draft = new_graph("unidock_active_learning")
+        draft.pop("template_id")
+        draft.pop("template_version")
+        draft, source = add_block(draft, "cofold_input")
+        draft["nodes"][-1]["data"]["params"].update(task_type="protein", target_protein_sequences="ACDE")
+        draft, predictor = add_block(draft, "boltz2", source=source)
+        draft, _ = add_block(draft, "results", source=predictor)
+        _activate_graph(prefix, draft)
+        st.session_state[prefix + "-resources-open"] = True
+    render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "project",
+        submit_api=submit, search_jobs=lambda **kwargs: {"items": []})
 
 
 def test_canvas_edits_preserve_trusted_parameters_for_every_tool_kind():
@@ -1975,8 +2292,10 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _: "test-p
     assert copy_id != source_id
 
 
-def test_pipeline_resource_dialog_updates_graph_level_scheduler_policy():
+def test_pipeline_resource_dialog_updates_graph_level_scheduler_policy(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import new_graph
@@ -1999,7 +2318,7 @@ _show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
     policy = app.session_state["resource-test-graph"]["candidate_execution"]
     assert policy["mode"] == "sharded"
     assert policy["placement"] == "local"
-    assert policy["gpu_device"] == "all"
+    assert policy["gpu_device"] == "auto"
     assert policy["one_batch_per_workstation"] is True
     assert policy["cpu_cores"] == 16
 
@@ -2047,6 +2366,31 @@ _render_pipeline_runs("test", "project-1", lambda **kwargs: {{"items": [local]}}
     assert app.session_state["opened-result"] == expected_reference
 
 
+def test_new_remote_submission_never_displays_an_old_local_monitor(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.cluster import config
+
+    monkeypatch.setattr(config, "identity", lambda: "here")
+    app = AppTest.from_string('''
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_runs
+
+local = dict(task_group="campaign", run_id="old", run_dir="/local/runs/campaign/old", job_code="OLD")
+remote = dict(cluster_job_id="new", node_id="elsewhere", job_code="NEW", run_dir="cluster://elsewhere/new")
+if "test-last-job" not in st.session_state:
+    st.session_state["test-last-job"] = remote
+    st.session_state["test-run-notice"] = "NEW"
+_render_pipeline_runs("test", "project", lambda **kwargs: {"items": [local]}, None)
+''').run()
+    assert not app.exception
+    assert app.selectbox(key="test-run-progress").value is None
+    assert any("follow NEW" in item.value for item in app.info)
+    assert app.button(key="test-results-cluster:new")
+    app.button(key="test-monitor-campaign/old").click().run()
+    assert not app.exception
+    assert app.selectbox(key="test-run-progress").value == "campaign/old"
+
+
 def test_canvas_campaign_dialog_keeps_shared_objective_editor_available():
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_string('''
@@ -2065,31 +2409,34 @@ _show_pipeline_campaign(prefix, None, lambda *args: {})
     assert not app.exception
 
 
-def test_pipeline_settings_store_step_execution_override_and_node_reports_it():
+def test_pipeline_settings_store_step_execution_override_and_node_reports_it(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_blocks import add_block
 from mn_molecular_design_studio.pipeline_graph_ui import _show_pipeline_resources
 from mn_molecular_design_studio.pipeline_node_ui import _render_step_execution
 prefix = "test"
 if prefix + "-graph" not in st.session_state:
-    st.session_state[prefix + "-graph"] = new_graph("cofold_protein_protein")
+    graph = new_graph("cofold_protein_protein")
+    predictor = next(item["id"] for item in graph["nodes"] if item["data"]["kind"] == "boltz2")
+    graph, _ = add_block(graph, "esm_if1", source=predictor)
+    st.session_state[prefix + "-graph"] = graph
     st.session_state[prefix + "-resources-open"] = True
 _show_pipeline_resources(prefix, "test-user", None, lambda *args: {})
 graph = st.session_state[prefix + "-graph"]
-node = next(item for item in graph["nodes"] if item["data"]["kind"] == "boltz2")
+node = next(item for item in graph["nodes"] if item["data"]["kind"] == "esm_if1")
 if not st.session_state[prefix + "-resources-open"]:
     _render_step_execution(node, graph, "step-test")
 ''').run()
     assert not app.exception
     graph_data = app.session_state["test-graph"]
     prefix = f"test-{graph_data['id']}"
-    node_id = next(item["id"] for item in graph_data["nodes"] if item["data"]["kind"] == "boltz2")
-    app.selectbox(key=prefix + "-scheduled-step").set_value(node_id).run()
-    app.checkbox(key=f"{prefix}-{node_id}-execution-override").set_value(True).run()
-    app.checkbox(key=f"{prefix}-{node_id}-execution-sharded").set_value(True).run()
-    app.number_input(key=f"{prefix}-{node_id}-execution-batch-size").set_value(7).run()
+    node_id = next(item["id"] for item in graph_data["nodes"] if item["data"]["kind"] == "esm_if1")
+    app.number_input(key=f"{prefix}-{node_id}-scheduler-size").set_value(7).run()
     app.button(key=prefix + "-resources-apply").click().run()
     assert not app.exception
     saved = next(item["data"]["execution"] for item in app.session_state["test-graph"]["nodes"] if item["id"] == node_id)
@@ -2167,9 +2514,13 @@ def test_passing_objective_references_optional_format_aware_filter_node():
     assert graph.validate_graph(saved)['graph']['shared_campaign'] == saved['shared_campaign']
     definition['shared_campaign'] = {'enabled': True, 'objective_type': 'generated',
                                      'generator_nodes': ['generator'], 'generated_target': 10, 'max_attempts': 10}
+    generator['data']['params']['num_designs'] = 10
     scope = graph.validate_graph(definition)['graph']['shared_campaign']
     assert 'acceptance_node' not in scope
     assert scope['validation_stages'] == []  # Optional filter remains an ordinary pipeline node.
+    generator['data']['params']['num_designs'] = 9
+    with pytest.raises(ValueError, match='target exceeds the sum of selected per-branch design targets'):
+        graph.validate_graph(definition)
 
 
 def test_campaign_stop_compiles_filter_and_limits_to_existing_native_rfd4_controller():

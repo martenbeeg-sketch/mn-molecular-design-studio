@@ -93,7 +93,8 @@ def collection_harness(tmp_path, monkeypatch):
         for node in data["nodes"]:
             if node["data"]["kind"] in {"boltz2", "prediction_protenix_v2"}:
                 node["data"].update(enabled=True, execution=dict(mode="sharded", batch_size=5, max_in_flight=2, retries=1, failure_policy="partial"))
-                node["data"]["params"].update(seed=42)
+                # The fixture worker returns one prediction per task.
+                node["data"]["params"].update(seed=42, samples=1)
         return data
     failures = set()
     def submit(request, parent, node, **kwargs):
@@ -150,6 +151,7 @@ def test_real_graph_collection_sizes_and_predictor_matrix(collection_harness, si
     for branch in ("predictor-0", "predictor-1"):
         batches = execution["nodes"][branch]["batches"]
         assert [b["unit_count"] for b in batches] == [min(5, size - i) for i in range(0, size, 5)]
+        assert all(b["expected_output_count"] == b["returned_output_count"] == b["unit_count"] for b in batches)
         ids = [v for b in batches for v in read_json(Path(b["manifest"]))["input_candidate_ids"]]
         assert len(ids) == len(set(ids)) == size
     assert all(s[1]["data"]["kind"] not in {"ligandmpnn", "foundry_mpnn"} for s in h.submissions)

@@ -137,11 +137,13 @@ class StreamlitWrapper extends StreamlitComponentBase<State> {
             <>
                 <div
                     id={divName}
-                    className={[sequenceHighlightColor ? "mnpd-sequence-highlight" : "", minimalViewer ? "vina-minimal-viewer" : ""].filter(Boolean).join(" ")}
+                    className={[this.props.args.preparationMarks ? "dataset-inspection" : "", sequenceHighlightColor ? "mnpd-sequence-highlight" : "", minimalViewer ? "vina-minimal-viewer" : ""].filter(Boolean).join(" ")}
                     style={{ height: requestedHeight, width: effectiveWidth, "--mnpd-sequence-highlight-color": sequenceHighlightColor ?? "#2563eb" } as React.CSSProperties}
                 >
                     <MolstarCustomComponent structures={structures} divName={divName} showControls={showControls}
                         showStructureTools={showStructureTools}
+                        componentNames={this.props.args.componentNames}
+                        preparationMarks={this.props.args.preparationMarks}
                         minimalViewer={minimalViewer}
                         contigs={allContigsParsed} highlightedContig={this.state.highlightedContig}
                         selectionMode={selectionMode} pickResidue={pickResidue}

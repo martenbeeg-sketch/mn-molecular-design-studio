@@ -325,15 +325,21 @@ def render_setup(schema, *, user, project_selector, submit):
         _render_native_setup(schema, project_selector=project_selector, submit=submit)
 
 
-def render_native_settings(initial, *, key):
+def render_native_settings(initial, *, key, target_connected=False, pipeline_project=None):
     """Render the saved campaign and reference controls in both editors."""
     directories = st.text_area("Native campaign folders · one absolute path per line",
                                value="\n".join(initial.get("native_run_dirs") or []), key=key + "-native-folders")
     values = {"native_run_dirs": [value.strip() for value in directories.splitlines() if value.strip()]}
-    target = st.text_input("Original input target PDB / mmCIF", value=initial.get("target_pdb") or "",
-                           key=key + "-native-target")
-    values["target_pdb"] = target.strip() or None
-    for name, label in (("reference_cif", "Full-reference structure"), ("reference_chain", "Reference target chain"),
+    from mn_molecular_design_studio.dataset_picker import choose
+
+    for field, label in (("target_pdb", "Original input target PDB / mmCIF"), ("reference_cif", "Full-reference structure")):
+        if field == "target_pdb" and target_connected:
+            continue
+        files = choose("structure", label, project_id=pipeline_project, key=key+"-native-"+field)
+        values[field] = str(files[0].path) if files else initial.get(field)
+        if not files and values[field]:
+            st.caption(f"Keeping the saved {label.lower()}.")
+    for name, label in (("reference_chain", "Reference target chain"),
                         ("profile_path", "BinderScope profile JSON"), ("uniprot", "Target UniProt accession"),
                         ("reference_data_dir", "Offline BinderScope reference-data folder")):
         value = st.text_input(label, value=initial.get(name) or "", key=f"{key}-native-{name}")
@@ -350,7 +356,7 @@ def _render_native_setup(schema, *, project_selector, submit):
     st.caption("For original campaign funnels, rejected attempts and scaffold/reference evidence. This is not a second set of admitted designs, "
                "and running it does not import outputs into SQL.")
     project_id = project_selector("binderscope")
-    parameters = {name: value for name, value in render_native_settings({}, key="binderscope").items()
+    parameters = {name: value for name, value in render_native_settings({}, key="binderscope", pipeline_project=project_id).items()
                   if value is not None}
     st.caption("The runtime is offline. Specificity requires supplied/cached records. ConSurf is not enabled.")
     ready = bool(project_id and parameters["native_run_dirs"] and parameters.get("target_pdb"))

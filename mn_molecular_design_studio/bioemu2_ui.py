@@ -78,12 +78,12 @@ def _parse_sequences(text: str) -> list[str]:
     return sequences
 
 
-def render_pipeline_inputs(settings, *, connected, owner_id, key):
+def render_pipeline_inputs(settings, *, connected, owner_id, key, project_id=""):
     values = dict(settings)
     mode = settings.get("mode", "propagate")
     if connected:
         mode = "propagate"
-        st.caption("Propagate Structure uses the connected project designs as starting structures.")
+        st.caption("Propagate Structure uses the connected starting structures.")
     else:
         modes = list(BIOEMU2_MODES)
         mode = st.selectbox("BioEmu-2 mode", modes, index=modes.index(mode) if mode in modes else modes.index("propagate"),
@@ -117,10 +117,14 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
         else:
             for field in ("structure_paths", "source_run_dir", "candidates_jsonl", "lag_time_ns", "ligand_ccd_overrides"):
                 values.pop(field, None)
-            sequences = st.text_area("Protein chain sequences", value="\n".join(settings.get("protein_sequences") or []),
-                                     help="Use one sequence per line or paste FASTA records. The chains form one system.",
-                                     key=key + "-bioemu2-sequences")
-            values["protein_sequences"] = _parse_sequences(sequences)
+            from mn_molecular_design_studio.dataset_picker import choose
+
+            records = choose("protein", "Protein chain sequences", key=key+"-bioemu2-sequences",
+                             project_id=project_id, multiple=True, help="The chains form one system.")
+            if records:
+                values["protein_sequences"] = [chain for row in records for chain in row["sequence"].split(":")]
+            elif values.get("protein_sequences"):
+                st.caption("Keeping the current protein chains.")
         has_structures = bool(connected or values.get("structure_paths")
                               or values.get("source_run_dir") and values.get("candidates_jsonl"))
         validate_mode_inputs(mode, has_structures=has_structures, protein_count=len(values.get("protein_sequences") or []))
@@ -328,18 +332,15 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
     sequences: list[str] = []
     selected_paths: list[str] = []
     source_run_reference = None
-    selected_database_ids: list[str] = []
-    database = None
-    database_structures: dict[str, dict] = {}
     ligand_ccd_overrides = ""
     if mode == "propagate":
         source = st.pills(
             "Starting structures",
-            ["Project designs", "Molecular database", "Saved structures"],
+            ["Saved structures", "Project designs"],
             selection_mode="single",
-            default="Project designs",
+            default="Saved structures",
             key="bioemu2-starting-structure-source",
-        ) or "Project designs"
+        ) or "Saved structures"
         with st.container(border=True):
             st.subheader("Starting proteins and complexes")
             if source == "Saved structures":
@@ -351,72 +352,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                 has_structures = bool(uploads)
                 if uploads:
                     st.caption(f"{len(uploads)} starting complex(es)")
-            elif source == "Molecular database":
-                try:
-                    from mn_molecular_design_studio.molecular_database import MolecularDatabase
-
-                    database = MolecularDatabase()
-                    groups = database.groups(user, scope="all", collection="library", hide_smoke_test=True)
-                    groups = [group for group in groups if int(group.get("molecule_count") or 0) > 0]
-                except (OSError, ValueError, PermissionError) as exc:
-                    groups = []
-                    st.warning(f"Could not load molecular database structures: {exc}")
-                if not groups:
-                    st.info("No accessible molecular database groups are available. Structures saved in the Database library will appear here after synchronization.")
-                    has_structures = False
-                else:
-                    selected_group = st.selectbox(
-                        "Database group",
-                        groups,
-                        format_func=lambda group: f"{group['name']} · {group['molecule_count']} molecules",
-                        key="bioemu2-database-group",
-                    )
-                    try:
-                        records = database.list_molecules(
-                            user,
-                            group_id=selected_group["id"],
-                            scope="all",
-                            collection="library",
-                            sort="name",
-                            descending=False,
-                            limit=100_000,
-                        )["items"]
-                    except (OSError, ValueError, PermissionError) as exc:
-                        records = []
-                        st.warning(f"Could not read this database group: {exc}")
-                    for record in records:
-                        for structure in record.get("structures") or []:
-                            if structure.get("group_id") != selected_group["id"]:
-                                continue
-                            if str(structure.get("format") or "").lower() not in {"pdb", "ent", "cif", "mmcif"}:
-                                continue
-                            structure_id = str(structure.get("id") or "")
-                            if not structure_id:
-                                continue
-                            database_structures[structure_id] = {
-                                "record": record,
-                                "structure": structure,
-                            }
-                    if not database_structures:
-                        st.info("This database group has no saved PDB or mmCIF structures.")
-                        has_structures = False
-                    else:
-                        selected_database_ids = st.multiselect(
-                            "Structures to propagate",
-                            list(database_structures),
-                            format_func=lambda structure_id: (
-                                f"{database_structures[structure_id]['record']['name']} · "
-                                f"{database_structures[structure_id]['structure']['label']}"
-                            ),
-                            key="bioemu2-database-structures",
-                            help="Select saved proteins or protein–ligand complexes from the Database.",
-                        )
-                        has_structures = bool(selected_database_ids)
-                        if len(selected_database_ids) > 32:
-                            st.error("Select at most 32 starting structures per BioEmu-2 batch.")
-                            has_structures = False
-                        elif has_structures:
-                            st.caption(f"{len(selected_database_ids)} database structure(s) selected")
             else:
                 try:
                     sources = source_job_options(project_id) if project_id else []
@@ -439,6 +374,12 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         with st.container(border=True):
             st.subheader("Protein chain sequences")
             st.caption("Provide one protein chain per entry. Multiple sequences are treated as chains in the same system.")
+            from mn_molecular_design_studio.dataset_picker import choose
+
+            records = choose("protein", "Saved sequences", key="bioemu2-sequences", project_id=project_id or "",
+                             multiple=True, consume=True)
+            if records:
+                _replace_sequence_components([chain for row in records for chain in row["sequence"].split(":")])
             if "bioemu2-component-ids" not in st.session_state:
                 _replace_sequence_components([""])
             component_ids = list(st.session_state.setdefault("bioemu2-component-ids", []))
@@ -480,24 +421,10 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                     if clean_sequence:
                         st.caption(f"{len(clean_sequence)} residues")
                         sequences.extend([clean_sequence] * int(copies))
-            action_cols = st.columns([1.2, 1.2, 1.1, 1.1])
+            action_cols = st.columns(2)
             with action_cols[0]:
                 st.button("＋ Add component", key="bioemu2-add-component", on_click=_add_sequence_component, use_container_width=True)
             with action_cols[1]:
-                with st.popover("Import FASTA", use_container_width=True):
-                    fasta_file = st.file_uploader(
-                        "FASTA file", type=["fasta", "fa", "faa", "txt"],
-                        key="bioemu2-fasta-upload",
-                        help="Upload one or more protein sequences. FASTA headers split chains.",
-                    )
-                    if fasta_file and st.button("Load sequences", key="bioemu2-load-fasta", use_container_width=True):
-                        try:
-                            fasta_text = fasta_file.getvalue().decode("utf-8")
-                            _replace_sequence_components(_parse_sequences(fasta_text))
-                            st.rerun()
-                        except UnicodeDecodeError:
-                            st.error("The FASTA file must be UTF-8 text.")
-            with action_cols[2]:
                 st.button("Clear all", key="bioemu2-clear-components", on_click=_replace_sequence_components, args=([],), use_container_width=True)
             if sequences:
                 st.caption(f"{len(sequences)} chain(s) · {sum(map(len, sequences)):,} total residues")
@@ -539,7 +466,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         try:
             structure_paths = (
                 _store_structures(uploads, owner_id) if uploads
-                else [str(database.structure_file(user, structure_id, materialize=True)) for structure_id in selected_database_ids] if selected_database_ids and database
                 else selected_paths if mode == "propagate"
                 else []
             )

@@ -738,6 +738,9 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
                 validate_schema(schema)
             except (AttributeError, TypeError, ValueError) as exc:
                 raise ValueError("Invalid molecular group schema.") from exc
+            if not project_id:
+                from mn_molecular_design_studio.dataset_access import without_deleted_projects
+                raw_origin = without_deleted_projects(connection, raw_origin)
             origin = {**raw_origin, "_replica_node": author, "_replica_group": original_group}
             exists = _owned_group(connection, group_id, author, original_group)
             if exists:

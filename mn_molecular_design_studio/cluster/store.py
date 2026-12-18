@@ -16,6 +16,7 @@ from pathlib import Path
 from mn_molecular_design_studio.auth import job_in_scope, job_scope_sql
 
 from . import config, workstation_access as access
+from .result_history import valid_target
 
 TERMINAL = {"completed", "failed", "cancelled", "succeeded"}
 ACTIVE_RESOURCE_STATUSES = {
@@ -54,7 +55,7 @@ class Store:
                     id TEXT PRIMARY KEY, node_id TEXT, local_ref TEXT,
                     owner_id TEXT NOT NULL, project_id TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL,
-                    data_state TEXT NOT NULL DEFAULT 'present',
+                    data_state TEXT NOT NULL DEFAULT 'present', migration_target TEXT,
                     UNIQUE(node_id,local_ref));
                 CREATE TABLE IF NOT EXISTS submissions (
                     job_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
@@ -135,6 +136,9 @@ class Store:
                 CREATE INDEX IF NOT EXISTS cluster_commands_candidate_page_expiry
                     ON commands(created_at)
                     WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled');
+                CREATE INDEX IF NOT EXISTS cluster_commands_pipeline_preview_expiry
+                    ON commands(created_at)
+                    WHERE kind='pipeline_structure_preview' AND status IN ('completed','failed','cancelled');
                 CREATE INDEX IF NOT EXISTS cluster_submissions_waiting
                     ON submissions(job_id)
                     WHERE command_id IS NULL AND cancelled=0;
@@ -167,7 +171,10 @@ class Store:
                 )
             if "cancelled" not in {row[1] for row in db.execute("PRAGMA table_info(submissions)")}:
                 db.execute("ALTER TABLE submissions ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
-            if "data_state" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+            job_columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+            if "migration_target" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN migration_target TEXT")
+            if "data_state" not in job_columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN data_state TEXT NOT NULL DEFAULT 'present'")
                 # One-time migration only. Heartbeats now reconcile this
                 # compact field without reparsing artifact-heavy job payloads.
@@ -225,9 +232,11 @@ class Store:
             result.append(item)
         return result
 
-    def heartbeat(self, node_id, snapshot, jobs, known_references=None):
+    def heartbeat(self, node_id, snapshot, jobs, known_references=None, *, migration_targets=None):
         if not isinstance(snapshot, dict) or not isinstance(jobs, list) or len(jobs) > 1000:
             raise ValueError("Invalid workstation heartbeat.")
+        if migration_targets is not None and not isinstance(migration_targets, dict):
+            raise ValueError("Invalid migration report.")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("UPDATE nodes SET snapshot=?,last_seen=? WHERE id=? AND disabled=0",
@@ -293,6 +302,7 @@ class Store:
                         row["hidden"] = True
                     if previous.get("cancel_requested") or superseded_payload.get("cancel_requested"):
                         row["cancel_requested"] = True
+                row.pop("migration_target", None)
                 row.update(cluster_job_id=jid, node_id=node_id, local_reference=local_ref,
                            run_dir=config.artifact_uri(node_id, group, run), location=row.get("location") or raw.get("run_dir"),
                            data_state="present", wait_reason="")
@@ -300,7 +310,7 @@ class Store:
                     "INSERT INTO jobs (id,node_id,local_ref,owner_id,project_id,payload,created_at,data_state) "
                     "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
                     "local_ref=excluded.local_ref,owner_id=excluded.owner_id,project_id=excluded.project_id,"
-                    "payload=excluded.payload,data_state=excluded.data_state",
+                    "payload=excluded.payload,data_state=excluded.data_state,migration_target=NULL",
                     (jid, node_id, local_ref, str(row.get("owner_id") or ""), str(row.get("project_id") or ""),
                      encoded(row), row.get("created_at") or stamp(self.clock()), str(row.get("data_state") or "present")),
                 )
@@ -319,15 +329,23 @@ class Store:
                 # keep availability in its own column so reconciliation does
                 # not parse every full payload or rewrite unchanged jobs.
                 for old in db.execute(
-                    "SELECT id,local_ref,data_state "
+                    "SELECT id,local_ref,data_state,migration_target "
                     "FROM jobs WHERE node_id=? AND local_ref IS NOT NULL",
                     (node_id,),
                 ):
                     state = "present" if old["local_ref"] in known else "not_found"
-                    if old["data_state"] != state:
+                    target = None
+                    if state == "not_found":
+                        # Older agents omit this field. Only a complete report
+                        # can invalidate an earlier migration match.
+                        reported = (migration_targets.get(old["local_ref"]) if migration_targets is not None
+                                    else old["migration_target"])
+                        if valid_target(reported):
+                            target = reported
+                    if old["data_state"] != state or old["migration_target"] != target:
                         db.execute(
-                            "UPDATE jobs SET data_state=? WHERE id=?",
-                            (state, old["id"]),
+                            "UPDATE jobs SET data_state=?,migration_target=? WHERE id=?",
+                            (state, target, old["id"]),
                         )
             self._reconcile_dependency_cancellations(db, scopes)
         self.dispatch()
@@ -369,10 +387,18 @@ class Store:
             ).fetchone()
         if not visible(row, user):
             raise LookupError("Job not found.")
-        item = json.loads(row["payload"])
-        item["data_state"] = row.get("data_state") or item.get("data_state") or "present"
+        item = self._catalog_payload(row)
         node = next((n for n in (self.nodes() if nodes is None else nodes) if n["id"] == row["node_id"]), None)
         return self._present_job(item, node, transfer)
+
+    @staticmethod
+    def _catalog_payload(row):
+        item = json.loads(row["payload"])
+        item["data_state"] = row["data_state"]
+        item.pop("migration_target", None)
+        if row["data_state"] == "not_found" and row["migration_target"]:
+            item["migration_target"] = row["migration_target"]
+        return item
 
     @staticmethod
     def _present_job(item, node, transfer=None):
@@ -428,16 +454,15 @@ class Store:
             count_source = "job_search_index s JOIN jobs j ON j.id=s.job_id" if task_group else "job_search_index s"
             total = int(db.execute("SELECT count(*) FROM " + count_source + where, db_values).fetchone()[0])
             rows = db.execute(
-                "SELECT j.id,j.node_id,j.local_ref,j.owner_id,j.project_id,j.created_at,j.data_state,"
+                "SELECT j.id,j.node_id,j.local_ref,j.owner_id,j.project_id,j.created_at,j.data_state,j.migration_target,"
                 "json_extract(j.payload,'$.request_summary.graph.id') AS pipeline_graph_id,"
                 "json_remove(j.payload,'$.artifacts','$.request_summary') AS payload "
                 "FROM job_search_index s JOIN jobs j ON j.id=s.job_id" + where
                 + " ORDER BY s.created_at DESC,s.job_id DESC LIMIT ? OFFSET ?",
                 db_values + (limit, offset),
             ).fetchall()
-        page = [(dict(raw), json.loads(raw["payload"])) for raw in rows]
+        page = [(dict(raw), self._catalog_payload(raw)) for raw in rows]
         for row, item in page:
-            item["data_state"] = row.get("data_state") or item.get("data_state") or "present"
             if row.get("pipeline_graph_id") and item.get("tool") == "visual_pipeline":
                 item["pipeline_graph_id"] = row["pipeline_graph_id"]
         nodes = {node["id"]: node for node in self.nodes()}
@@ -892,7 +917,7 @@ class Store:
 
     def action(self, jid, kind, payload, user):
         if kind not in {"inspect", "artifact", "cancel", "hide", "restore", "retry", "change_gpu", "purge", "md_source_options",
-                        "collect_accepted_designs", "candidate_table"}:
+                        "collect_accepted_designs", "candidate_table", "pipeline_structure_preview"}:
             raise ValueError("Unsupported workstation action.")
         job = self.job(jid, user)
         if kind == "cancel":
@@ -987,6 +1012,10 @@ class Store:
             from mn_molecular_design_studio.candidate_table import TableQuery
 
             payload = TableQuery.model_validate(payload).model_dump()
+        if kind == "pipeline_structure_preview":
+            from mn_molecular_design_studio.pipeline_preview_transfer import PreviewQuery
+
+            payload = PreviewQuery.model_validate(payload).model_dump(exclude_none=True)
         if kind == "artifact":
             artifact_path = str(payload.get("path") or "")
             if not artifact_path:
@@ -1028,7 +1057,7 @@ class Store:
         command_id = str(uuid.uuid4())
         with self.connect() as db:
             body = encoded(payload | {"local_reference": job["local_reference"]})
-            if kind == "candidate_table":
+            if kind in {"candidate_table", "pipeline_structure_preview"}:
                 db.execute("BEGIN IMMEDIATE")
                 pending = db.execute(
                     "SELECT id,status FROM commands WHERE job_id=? AND node_id=? AND owner_id=? AND kind=? "
@@ -1315,16 +1344,19 @@ class Store:
             row = db.execute("SELECT * FROM commands WHERE id=?", (command_id,)).fetchone()
         if not row or not visible(dict(row), user):
             raise LookupError("Operation not found.")
+        if row["kind"] == "pipeline_structure_preview" and row["owner_id"] != user["id"]:
+            raise LookupError("Operation not found.")
         return {"command_id": row["id"], "status": row["status"], "response": json.loads(row["response"] or "{}"), "error": row["error"]}
 
     def cleanup_transfers(self, *, max_age_seconds=86400):
         """Expire temporary downloads and table pages while retaining active operations."""
         with self.connect() as db:
             pending = db.execute("SELECT s.request FROM submissions s LEFT JOIN commands c ON c.id=s.command_id WHERE s.cancelled=0 AND (s.command_id IS NULL OR c.status IN ('queued','claimed'))").fetchall()
-            query = "WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled') AND created_at < ?"
             cutoff = (stamp(self.clock() - max_age_seconds),)
-            if db.execute("SELECT 1 FROM commands " + query + " LIMIT 1", cutoff).fetchone():
-                db.execute("DELETE FROM commands " + query, cutoff)
+            for kind in ("candidate_table", "pipeline_structure_preview"):
+                query = f"WHERE kind='{kind}' AND status IN ('completed','failed','cancelled') AND created_at < ?"
+                if db.execute("SELECT 1 FROM commands " + query + " LIMIT 1", cutoff).fetchone():
+                    db.execute("DELETE FROM commands " + query, cutoff)
         keep = {json.loads(r["request"]).get("bundle_id") for r in pending}
         removed = 0
         for path in (self.root / "transfer-cache").glob("*"):

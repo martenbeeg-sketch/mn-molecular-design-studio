@@ -42,7 +42,7 @@ def source_choices(kind, *, database_available=False):
     if kind in SAVED_DESIGN_REFOLDERS | {"tile_tmol"} or spec["category"] in {"Analysis", "Collection", "Antibody analysis"}:
         sources = {source: label for source, label in SAVED_SOURCES.items() if _port(source, kind)}
         if database_available and kind in DATABASE_SEQUENCE_TOOLS and _port("molecule_source", kind):
-            sources["molecule_source"] = "Saved database entries"
+            sources["molecule_source"] = "Dataset members"
         return sources
     return {}
 

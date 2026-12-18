@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeNodes, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
+import {guidedHint, pendingSteps, stepContext, connectionProblem, arrangeNodes, monitorLayout, downwardWire, fitsCanvas, freePosition, matchesStep, missingInputs, nextStepPosition, pasteOffset, uid, wireActionAnchor} from '../src/canvasTools.js';
 
 const step = (id, y, height = 220) => ({
   id, position: {x: 100, y}, measured: {height}, data: {kind: 'test'},
@@ -123,7 +123,7 @@ test('report splits preserve the upstream source and both outcome branches', () 
 });
 
 test('presets only narrow additions, retaining the catalog for placed nodes', async () => {
-  const {canAddTool, libraryTools} = await import('../src/canvasTools.js');
+  const {canAddTool, canCopySteps, libraryTools} = await import('../src/canvasTools.js');
   const catalog = Object.freeze({a:{key:'a'}, b:{key:'b'}, old:{key:'old',hidden:true}});
   const preset = {nodes:['b','old','missing']};
   const branch = {inlets:{a:[],old:[]}};
@@ -136,6 +136,10 @@ test('presets only narrow additions, retaining the catalog for placed nodes', as
   assert.equal(canAddTool(catalog.old,preset),false);
   assert.equal(canAddTool(undefined,preset),false);
   assert.equal(canAddTool(catalog.b,preset),true);
+  const copies = [{data:{kind:'b'}}, {data:{kind:'a'}}];
+  assert.equal(canCopySteps(copies,preset),false);
+  assert.equal(canCopySteps(copies.slice(0,1),preset),true);
+  assert.equal(canCopySteps(copies,null),true);
   assert.ok(catalog.a && !catalog.a.hidden);
 });
 
@@ -148,4 +152,131 @@ test('decision starters never insert controls outside the selected view', () => 
   assert.deepEqual(starter(1,2,'',[]),{nodes:[],edges:[]});
   assert.deepEqual(visibleDecisions({decisions:['report','while']}),['while','report']);
   assert.ok(starter(1,2,'',visibleDecisions(null)).nodes.some(n => n.kind==='if'));
+});
+
+test('disabled and reused steps do not request open inputs', () => {
+  const nodes = [step('a'), step('b')];
+  nodes[0].data.enabled = false;
+  nodes[1].data.retained_run_dir = 'existing';
+  assert.deepEqual(missingInputs(nodes, [], {test: {capabilities: {inputs: [{id:'in',required:true}]}}}), []);
+});
+
+test('wire feedback distinguishes type, duplicate, occupancy and cycle and uses registered sequence support', () => {
+  const nodes = [step('a'), step('b'), step('c')];
+  nodes[0].data = {kind:'target', params:{target_input:'idr'}};
+  const catalog = {test:{capabilities:{inputs:[{id:'in', artifact_types:['x'], label:'Input'}]}}};
+  const matrix = {wires:{target:{out:{test:{in:'x'}}}}, sequence_target_steps:[]};
+  const wire = {source:'a', target:'b', sourceHandle:'out', targetHandle:'in'};
+  const problem = (edges=[], type='x') => connectionProblem(wire, nodes, edges, catalog, matrix, () => [type]);
+  assert.match(problem(), /needs a structure/);
+  matrix.sequence_target_steps.push('test');
+  assert.equal(problem(), '');
+  assert.match(problem([], 'y'), /cannot supply/);
+  assert.match(problem([wire]), /already connected/);
+  assert.match(problem([{...wire,source:'c'}]), /one wire/);
+  assert.match(problem([{source:'b',target:'a'}]), /cycle/);
+  assert.equal(problem([{source:'b',target:'a',loop_back:true}]), '');
+});
+
+test('inspecting a step traces only direct connections and keeps both sides of the branch', () => {
+  const edges = [{id:'ab',source:'a',target:'b'}, {id:'bc',source:'b',target:'c'},
+    {id:'bd',source:'b',target:'d'}, {id:'de',source:'d',target:'e'}];
+  const context = stepContext('b', edges);
+  assert.deepEqual([...context.wires], ['ab','bc','bd']);
+  assert.deepEqual(context.neighbors, new Set(['a','b','c','d']));
+});
+
+test('step search includes port labels and authoritative issues replace pending wire hints', () => {
+  const node=step('a');
+  const pending=pendingSteps([node], [{node,port:{label:'Input'}}], {a:{issues:['Choose a file']}});
+  assert.deepEqual(pending.get('a'),['Choose a file']);
+  assert.equal(matchesStep(node,'file',{},pending), true);
+  assert.equal(matchesStep(node,'ligand',{test:{capabilities:{inputs:[{label:'Ligand file'}]}}},pending), true);
+});
+
+test('adding a source uses registered outputs and places it above the receiving step', async () => {
+  const {compatibleSources} = await import('../src/canvasTools.js');
+  const output = {id:'records',artifact_types:['table']};
+  const source = {key:'source',capabilities:{outputs:[output,{id:'chart',artifact_types:['chart']}]}};
+  const catalog = {source, other:{...source,key:'other'}, hidden:{...source,key:'hidden',hidden:true}};
+  const ports = {records:{sink:{data:true}},chart:{sink:{data:true}}};
+  const wires = {source:ports, hidden:ports};
+  const matches = compatibleSources(catalog,wires,'sink',{id:'data',artifact_types:['table']});
+  assert.deepEqual(matches,{source:[output]});
+  const sink = step('sink',500);
+  const position = nextStepPosition(sink,[sink,step('block',210)],true);
+  assert.ok(position.y < 500);
+  assert.notEqual(position.x,sink.position.x);
+});
+
+test('direct tool name matches rank above substring and description matches', async () => {
+  const {toolRank} = await import('../src/canvasTools.js');
+  const rank = label => toolRank({key:'example',label},' Results ');
+  assert.ok(rank('Results') < rank('Results viewer'));
+  assert.ok(rank('Results viewer') < rank('Collect results'));
+  assert.ok(rank('Collect results') < rank('Analysis'));
+});
+
+test('overview keeps batch sizes, rules and requested or actual counts distinct', async () => {
+  const {overviewLines} = await import('../src/canvasTools.js');
+  const facts = {counts:['4 sequence–compound pairs in','20 predictions requested','1 planned job']};
+  assert.deepEqual(overviewLines({facts}),['4 pairs in','20 requested']);
+  assert.deepEqual(overviewLines({facts,count:15}),['15 candidates','20 requested']);
+  assert.deepEqual(overviewLines({facts,readiness:{status:'Disabled'}}),['Disabled']);
+  assert.deepEqual(overviewLines({batching:['Compounds per distributed batch · 10,000']}),['10,000 per batch']);
+  assert.deepEqual(overviewLines({batching:['50 candidates per scheduler batch · Inherited from parent']}),['50 per batch']);
+  assert.deepEqual(overviewLines({kind:'filter',facts:{name:'Model',settings:['score > 0.8']}}),['Model','score > 0.8']);
+});
+
+test('overlap guidance ignores group frames, hidden steps and cards sharing an edge', async () => {
+  const {cardsOverlap} = await import('../src/canvasTools.js');
+  const nodes = [step('a',100),step('b',320),{...step('frame',90),type:'frame'},{...step('h',102),hidden:true}];
+  assert.equal(cardsOverlap(nodes),false);
+  nodes[0].measured.height += 2;
+  assert.equal(cardsOverlap(nodes),true);
+  nodes[1].position.x += 278;
+  assert.equal(cardsOverlap(nodes),false);
+});
+
+test('tool and placed step searches share aliases and rank public engine names above internal keys',async()=>{
+  const {searchMatches,toolRank,taskProblem}=await import('../src/canvasTools.js');
+  const spec={label:'AlphaFold3 JAX · OpenFold3 P2 weights',key:'prediction_openfold3_jax'};
+  for(const [name,alias] of [[spec.label,'AF3 JAX'],['RFD4-Proteina','RF4'],['RF4','RFD4'],
+    ['Rosetta Ligand','RosettaLigand'],['Uni-Dock Pro','UniDock'],['AlphaFold 3 (CUDA)','af3 cuda']]){
+    assert.ok(searchMatches([name],alias));
+    assert.ok(matchesStep({id:'s',data:{kind:'model',label:'Renamed'}},alias,{model:{label:name}},new Map()));
+  }
+  assert.ok(toolRank(spec,'AF3 JAX') < toolRank({key:'tile_af3_jax',label:'ColabFold'},'AF3 JAX'));
+  const exact={label:'BoltzGen Fold'},variant={label:'BoltzGen Fold · candidate refolding',tile_labels:[exact.label]};
+  assert.ok(toolRank(exact,exact.label)<toolRank(variant,exact.label));
+  const model={label:'Model',molecule_tasks:['protein_ligand'],ligand_input_formats:['ccd']};
+  assert.match(taskProblem({task_type:'protein'},model),/does not support/);
+  const params={task_type:'protein_ligand',ligand_input_type:'ccd'};
+  assert.equal(taskProblem(params,model),'');
+  assert.match(taskProblem(params,model,[{targetHandle:'compounds'}]),/SMILES/);
+});
+
+test('monitor keeps parallel tools above the merge without modifying the saved draft', () => {
+  const nodes = ['a','b','c','join','predict','score','result'].map((id,i)=>({
+    id, position:{x:i,y:0}, width:232, height:92,
+  }));
+  const edges = [['a','join'],['b','join'],['join','predict'],['c','score'],
+                 ['predict','result'],['score','result']].map(([source,target])=>({source,target}));
+  const placed = Object.fromEntries(monitorLayout(nodes,edges).map(n=>[n.id,n.position]));
+  assert.equal(placed.score.y, placed.predict.y);
+  assert.notEqual(placed.predict.x, placed.score.x);
+  assert.ok(edges.every(e=>placed[e.source].y < placed[e.target].y));
+  assert.ok(nodes.every(n=>n.position.y===0));
+});
+
+test('compact guidance uses the next actionable problem before offering review', () => {
+  const node = {id:'item',data:{label:'Source'}};
+  const problems = new Map([['item', ['Select data.']]]);
+  assert.equal(guidedHint([],[],problems,[],false),null);
+  const missing = [{node,port:{label:'a structure'}}];
+  assert.equal(guidedHint([node],missing,problems,[],false).action,'connect');
+  assert.equal(guidedHint([node],[],problems,[],false).action,'configure');
+  assert.equal(guidedHint([node],[],new Map(),['Invalid connection'],true).action,'issues');
+  assert.equal(guidedHint([node],[],new Map(),[],false).action,'steps');
+  assert.equal(guidedHint([node],[],new Map(),[],true).action,'review');
 });

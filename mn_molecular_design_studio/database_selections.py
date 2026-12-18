@@ -6,7 +6,7 @@ import uuid
 from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 
 
-def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection"):
+def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection", memberships=None):
     from pathlib import Path
     import shutil
     from mn_molecular_design_studio.auth import require_project_access
@@ -14,7 +14,25 @@ def freeze_protein_selection(database, user, ids, project_id, *, name="Database 
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import write_candidates
     from mn_molecular_design_studio.workspace import mark_studio_job
     require_project_access(user, project_id)
-    records = database.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
+    if memberships is None:
+        records = database.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
+    else:
+        from collections import defaultdict
+        from mn_molecular_design_studio import datasets
+
+        groups = {g["id"]: g for g in datasets.catalog(database, user)
+                  if datasets.in_scope(g, user, project_id)}
+        members = defaultdict(list)
+        for identifier in ids:
+            group_id = memberships.get(identifier)
+            if group_id not in groups:
+                raise PermissionError("A selected dataset is no longer available.")
+            members[group_id].append(identifier)
+        scoped = {}
+        for group_id, identifiers in members.items():
+            view = datasets.DatasetView(database, group_id, saved_results=groups[group_id]["source_kind"] == "results")
+            scoped.update({row["id"]: row for row in view.molecules_by_ids(user, identifiers)})
+        records = [scoped[identifier] for identifier in ids]
     by_id = {row["id"]: row for row in records}
     if set(ids) != set(by_id):
         raise PermissionError("Some selected molecules are inaccessible.")
@@ -174,11 +192,16 @@ def editor_model(record):
 
 
 def set_editor_selection(prefix, record):
+    set_editor_model(prefix, editor_model(record))
+
+
+def set_editor_model(prefix, model):
+    """Refresh the editor component after an explicit selection from outside the iframe."""
     import streamlit as st
     for key in list(st.session_state):
         if key == prefix + "-editor" or key.startswith(prefix + "-editor-library-"):
             st.session_state.pop(key, None)
-    st.session_state[prefix + "-editor-model"] = editor_model(record)
+    st.session_state[prefix + "-editor-model"] = model
     st.session_state[prefix + "-library-epoch"] = st.session_state.get(prefix + "-library-epoch", 0) + 1
 
 

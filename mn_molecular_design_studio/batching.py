@@ -64,7 +64,9 @@ def prediction_collection_tasks(shared, *, compound_set_file=None, sequence_file
     context = copy.deepcopy(shared)
     tasks = [context]
     if sequence_file:
-        tasks = [{**context, **row} for row in sequence_tasks(Path(sequence_file).read_text())]
+        sequence_key = "target_protein_sequences" if "target_protein_sequences" in context else "protein_sequences"
+        tasks = [{**context, "name": row["name"], sequence_key: row["protein_sequences"]}
+                 for row in sequence_tasks(Path(sequence_file).read_text())]
     if compound_set_file:
         compounds = load_compound_set(Path(compound_set_file))["compounds"]
         if len(tasks) * len(compounds) > MAX_PREDICTION_ITEMS:

@@ -4,21 +4,19 @@ from streamlit.testing.v1 import AppTest
 from mn_molecular_design_studio import datasets, molecule_imports, workspace
 from mn_molecular_design_studio.dataset_structure_input import options
 from mn_molecular_design_studio.datasets_ui import dataset_tree
+from dataset_wizard import destination, identify, paste
 from test_database_browser import USER, database
-from test_database_workspace import _app, _library, _select_rows
+from test_database_workspace import _app, _library, _saved_selector, _select_rows
 
 
 def test_visible_import_requires_no_project_and_preserves_chemical_identity(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
     assert not app.exception
     assert app.title[0].value == "Datasets"
-    app.button(key="datasets-import").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("General screening compounds").run()
-    assert app.selectbox(key="molecular-import-project").value == ""
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("SMILES").run()
-    app.text_area(key="molecular-import-smiles").set_value("CCO ethanol\nCCO duplicate").run()
+    paste(app, "CCO ethanol\nCCO duplicate")
     next(item for item in app.checkbox if item.label.startswith("I reviewed the report")).set_value(True).run()
+    destination(app, "General screening compounds")
+    assert app.selectbox(key="molecular-import-project").value == ""
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception
     group = database.groups(USER)[0]
@@ -32,12 +30,9 @@ def test_project_shortcut_prefills_reference_without_owning_new_dataset(database
     project = workspace.create_project("Docking project", owner_id=USER["id"])
     monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
     app = _app(database, monkeypatch, inputs=True, state={"datasets-project": project["id"]}, projects=[project])
-    app.button(key="datasets-import").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Reusable inputs").run()
+    paste(app, ">Target\nACDEFGHIKLMNPQRSTVWY", "Paste sequences")
+    destination(app, "Reusable inputs")
     assert app.selectbox(key="molecular-import-project").value == project["id"]
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("Paste sequences").run()
-    app.text_area(key="molecular-import-sequences").set_value(">Target\nACDEFGHIKLMNPQRSTVWY").run()
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception
     group = database.groups(USER)[0]
@@ -115,18 +110,18 @@ def test_pdb_browser_opens_exact_coordinate_entry_across_imports_and_historical_
         assert kwargs["selected_id"] == pdb["children"][1]["id"]
 
     monkeypatch.setattr("mn_molecular_design_studio.datasets_ui.render_tree", select_prepared)
-    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    app = _app(database, monkeypatch, inputs=True, projects=[project], state={"datasets-folder-order": "PDB ID"})
     assert not app.exception
     assert app.session_state["datasets-selected"] == recovered["group_id"]
     table = next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id)
     assert table.value["PDB ID"].tolist() == ["1MEL"]
     assert table.value["Structures"].tolist() == [1]
-    saved = next(box for box in app.selectbox if box.label == "Saved structure")
-    assert saved.options == ["Prepared receptor"]
+    assert not any(box.label == "Saved structure" for box in app.selectbox)
+    assert any("Prepared receptor" in item.value for item in app.caption)
     group_view = datasets.DatasetView(database, recovered["group_id"])
     expected, = [item for record in group_view.list_molecules(USER)["items"] for item in record["structures"]
                 if item["context"].get("pdb_id") == "1MEL"]
-    assert saved.value == expected["id"]
+    assert any(button.proto.id.endswith(expected["id"]) for button in app.get("download_button"))
     assert all(row["label"].startswith("1MEL ·") for row in options(database, USER, search="1mel"))
     assert len(options(database, USER, search="1mel")) == 2
     assert imported["group_id"] != recovered["group_id"]
@@ -196,7 +191,8 @@ def test_saved_reference_structure_is_rendered_as_cartoon_without_result_scores(
     monkeypatch.setattr(molstar_viewer, "molstar_custom_component", lambda visualizations, **kwargs: rendered.extend(visualizations))
     app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": imported["group_id"]})
     assert not app.exception
-    assert any(item.label == "Saved structure" and item.value == structure for item in app.selectbox)
+    assert not any(item.label == "Saved structure" for item in app.selectbox)
+    assert any(button.proto.id.endswith(structure) for button in app.get("download_button"))
     assert len(rendered) == 1 and rendered[0].representation_type == "cartoon"
     assert app.get("download_button")
     assert not any("Original result scores" in item.value for item in app.markdown)
@@ -253,8 +249,8 @@ def test_input_ligand_preview_excludes_docked_poses(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True, state={"datasets-focus-molecule": imported["molecule_ids"][0]})
     assert not app.exception
     assert len(rendered) == 1 and rendered[0].representation_type == "ball-and-stick"
-    structure = next(item for item in app.selectbox if item.label == "Saved structure")
-    assert structure.value == reference and structure.options == ["Imported ligand"]
+    assert any("Imported ligand" in item.value for item in app.caption)
+    assert any(button.proto.id.endswith(reference) for button in app.get("download_button"))
 
 
 def test_pose_analysis_accepts_saved_result_dataset_members(database, monkeypatch):
@@ -272,6 +268,7 @@ def test_pose_analysis_accepts_saved_result_dataset_members(database, monkeypatc
     monkeypatch.setattr(auth, "require_project_access", lambda user, project: None)
     project = workspace.create_project("Ligand pose analysis", owner_id=USER["id"])
     source = freeze_ligand_selection(view, USER, original["molecule_ids"], project["id"])
+    assert source.is_relative_to(database.root.parent / "results")
     candidate, = read_candidates(source)
     assert candidate["raw_metadata"]["ligand_smiles"] == "CC"
     assert candidate["raw_metadata"]["saved_pose"]["group_id"] == original["group_id"]
@@ -286,12 +283,8 @@ def test_protein_import_is_registered_and_automatic_reference_groups_are_hidden(
     monkeypatch.setattr("mn_molecular_design_studio.molecule_imports.fetch_identifier",
         lambda identifier, source, *, structure_format: (identifier.lower() + ".pdb", _pdb_acd().encode()))
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-protein").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Imported protein").run()
-    app.button(key="molecular-import-next").click().run()
-    assert app.radio(key="molecular-import-method").value == "PDB accession"
-    app.text_input(key="molecular-import-identifier").set_value("1LYZ").run()
-    app.button(key="molecular-import-fetch").click().run()
+    identify(app, "1LYZ")
+    destination(app, "Imported protein", inspect=True)
     assert not app.button(key="molecular-import-commit").disabled
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception
@@ -328,12 +321,14 @@ def test_structure_picker_uses_registered_inputs_and_keeps_the_original_bytes(da
     options = dataset_structure_input.options(database, USER)
     assert len(options) == 1
     assert options[0]["name"] == "public-example.pdb"
-    app.selectbox[0].set_value(options[0]["id"]).run()
+    from test_pipeline_saved_inputs import _open, _pick, _use
+    _open(app, "coordinates")
+    assert len(app.dataframe[0].value) == 1
+    assert "input_bytes" not in app.session_state
+    _pick(app, "coordinates")
+    _use(app, "coordinates")
     assert not app.exception and app.session_state["input_bytes"] == content
-
-    app.button(key="coordinates-datasets").click().run()
-    assert app.session_state["page"] == "Datasets"
-    assert app.session_state["molecular-import-kind"] == "structure"
+    assert "page" not in app.session_state
 
 
 def test_pdb_import_opens_preparation_for_the_selected_chain(database, monkeypatch):
@@ -344,11 +339,7 @@ def test_pdb_import_opens_preparation_for_the_selected_chain(database, monkeypat
     monkeypatch.setattr(molecule_imports, "fetch_identifier",
                         lambda *args, **kwargs: ("example.pdb", (annotations + _pdb_efg_acd_complex()).encode()))
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-protein").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Import and prepare fixture").run()
-    app.button(key="molecular-import-next").click().run()
-    app.text_input(key="molecular-import-identifier").set_value("1LYZ").run()
-    app.button(key="molecular-import-fetch").click().run()
+    identify(app, "1LYZ")
     chains = next(item for item in app.multiselect if item.label == "Chains and ligands to keep")
     assert set(chains.value) == {"A", "B"}
     chains.set_value(["A"]).run()
@@ -356,10 +347,12 @@ def test_pdb_import_opens_preparation_for_the_selected_chain(database, monkeypat
     assert report.to_dict("records") == [{"Chain": "A", "Residues": "4", "Location": "After observed region",
                                            "Finding": "Unobserved"}]
     assert not database.groups(USER)
+    destination(app, "Import and prepare fixture", inspect=True)
     app.button(key="molecular-import-prepare").click().run()
     assert not app.exception and not app.error
     assert any(slider.label == "Chain A residue range" for slider in app.slider)
     assert not any(slider.label == "Chain B residue range" for slider in app.slider)
+    assert any("Unobserved" in item.value and "4" in item.value for item in app.markdown)
     request = app.session_state["datasets-prepare-request"]
     record, = datasets.DatasetView(database, request["group_id"]).list_molecules(USER)["items"]
     structure, = record["structures"]
@@ -405,6 +398,8 @@ def test_preparation_saves_a_separate_trim_with_original_residue_numbers(
     if separate_ranges:
         next(item for item in app.text_input if item.label == "Chain A ranges").set_value(separate_ranges).run()
     next(item for item in app.checkbox if item.label == "Remove waters").set_value(False).run()
+    assert next(item for item in app.button if item.label == "Run preparation").disabled
+    next(item for item in app.checkbox if " · add " in item.label).check().run()
     next(item for item in app.checkbox if item.label == "Refine rebuilt atoms with OpenMM").set_value(False).run()
     next(item for item in app.button if item.label == "Run preparation").click().run()
     assert not app.exception and not app.error
@@ -503,11 +498,9 @@ _pdbx_unobs_or_zero_occ_residues.auth_comp_id
     assert gap_table.iloc[0]["Missing sequence"] == "C"
     assert gap_table.iloc[0]["Evidence"] == "mmCIF deposition"
     assert any("2/3 sequence positions mapped" in warning.value for warning in app.warning)
-    app.selectbox(key=f"dataset-prepare-{selected}-operation").set_value("Rebuild missing residues or a loop").run()
+    assert not any(widget.label == "Preparation operation" for widget in app.selectbox)
+    next(widget for widget in app.checkbox if " · rebuild " in widget.label).check().run()
     assert not app.exception and not app.error, [message.value for message in app.error]
-    gaps = next((widget for widget in app.multiselect if widget.label == "Missing segments to rebuild"), None)
-    assert gaps is not None, ([widget.value for widget in app.selectbox], [message.value for message in app.info])
-    gaps.set_value(gaps.options).run()
     assert next(widget for widget in app.text_input if widget.label == "Missing amino-acid sequence").value == "C"
     submit = next(widget for widget in app.button if widget.label == "Run preparation")
     assert submit.disabled
@@ -522,18 +515,15 @@ _pdbx_unobs_or_zero_occ_residues.auth_comp_id
 
 def test_import_records_explicit_smiles_replacement_and_original(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-compound").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Corrected screening compounds").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("SMILES").run()
-    app.text_area(key="molecular-import-smiles").set_value("C1CC incomplete\nCCO ethanol").run()
-    assert not any(item.label == "Replacement SMILES" for item in app.text_input)
-    _select_rows(app, "-review-table-", [], cells=[(0, "Name")])
+    paste(app, "C1CC incomplete\nCCO ethanol")
+    # The first issue opens directly, without clicking a table cell.
+    assert next(item for item in app.text_input if item.label == "Replacement SMILES").value == "C1CC"
     correction = next(item for item in app.text_input if item.label == "Replacement SMILES")
     correction.set_value("C1CC1").run()
     next(button for button in app.button if button.label == "Apply correction").click().run()
     assert not app.exception and not app.error
     next(item for item in app.checkbox if item.label.startswith("I reviewed the report")).set_value(True).run()
+    destination(app, "Corrected screening compounds")
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
     with database.connection() as connection:
@@ -550,11 +540,7 @@ def test_pubchem_component_review_is_saved_with_dataset_member(database, monkeyp
         "cid": 123, "smiles": "CCO.[Na+]", "molecular_formula": "C2H6NaO", "query": "fixture", "query_type": "name",
     }])
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import-compound").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("Reviewed compounds").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("SMILES").run()
-    app.text_area(key="molecular-import-smiles").set_value("C1CC fixture").run()
+    paste(app, "C1CC fixture")
     _select_rows(app, "-review-table-", [], cells=[(0, "Original SMILES")])
     next(item for item in app.radio if item.label == "Replacement source").set_value("PubChem").run()
     next(item for item in app.button if item.label == "Search PubChem").click().run()
@@ -563,6 +549,7 @@ def test_pubchem_component_review_is_saved_with_dataset_member(database, monkeyp
     next(item for item in app.button if item.label == "Accept selected structure").click().run()
     assert not app.exception and not app.error
     next(item for item in app.checkbox if item.label.startswith("I reviewed the report")).set_value(True).run()
+    destination(app, "Reviewed compounds")
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
     group_id = database.groups(USER)[0]["id"]
@@ -606,8 +593,7 @@ def test_completed_preparation_can_be_saved_in_datasets_without_reupload(databas
     ).run()
     app.button(key="prepared-output-save-repair-1").click().run()
     assert not app.exception
-    app.text_input(key="molecular-import-group-name").set_value("Repaired targets").run()
-    app.button(key="molecular-import-next").click().run()
+    destination(app, "Repaired targets", inspect=True)
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception and not app.error
     group_id = database.groups(USER)[0]["id"]
@@ -689,18 +675,18 @@ def test_imported_view_and_saved_result_selections_open_separately(database, mon
     assert app.segmented_control(key="datasets-view").value == "Imported data"
     app.segmented_control(key="datasets-view").set_value("Data from results").run()
     assert not app.exception
-    assert app.selectbox(key="saved-selection-group").value == result["id"]
+    assert _saved_selector(app).value == result["id"]
     assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]
     app.segmented_control(key="datasets-view").set_value("Imported data").run()
     assert app.session_state["datasets-selected"] == imported["group_id"]
     app = _app(database, monkeypatch)
     app.segmented_control(key="data-browser-view").set_value("Saved selections").run()
     assert not app.exception
-    assert app.selectbox(key="saved-selection-group").value == result["id"]
+    assert _saved_selector(app).value == result["id"]
     assert sorted(app.dataframe[0].value["Name"].tolist()) == ["Ethanol", "Methanol"]
 
 
-def test_my_proteins_includes_protein_only_complexes_in_the_selected_project(database, monkeypatch):
+def test_single_proteins_excludes_assemblies_in_the_selected_project(database, monkeypatch):
     from test_molecular_database_policy import _pdb_acd_efg_complex
     from mn_molecular_design_studio.molecule_imports import parse_structure
 
@@ -709,13 +695,15 @@ def test_my_proteins_includes_protein_only_complexes_in_the_selected_project(dat
     record, = parse_structure(_pdb_acd_efg_complex().encode(), "assembly.pdb")
     saved = database.import_records(USER, [record], name="Assembly inputs", project_id=project["id"])
     app = _app(database, monkeypatch, inputs=True, projects=[project], state={
-        "datasets-project": project["id"], "datasets-molecule-type": "My proteins",
+        "datasets-project": project["id"], "datasets-molecule-type": "Protein–protein complexes",
     })
     assert not app.exception
     assert app.session_state["datasets-selected"] == saved["group_id"]
     assert app.dataframe[0].value["Type"].tolist() == ["Protein–protein complex"]
 
-    app.selectbox(key="datasets-molecule-type").set_value("My complexes").run()
+    app.selectbox(key="datasets-molecule-type").set_value("Single proteins").run()
+    assert not app.dataframe and app.button(key="datasets-clear-empty-type")
+    app.selectbox(key="datasets-molecule-type").set_value("All complexes").run()
     assert app.dataframe[0].value["Type"].tolist() == ["Protein–protein complex"]
 
     app.selectbox(key="datasets-molecule-type").set_value("With surface predictions").run()
@@ -732,11 +720,52 @@ def test_saved_selections_keep_same_names_distinct_and_clear_old_search(database
                      for identifier in imported["molecule_ids"]]
     app = _app(database, monkeypatch, inputs=True)
     app.segmented_control(key="datasets-view").set_value("Data from results").run()
-    selector = app.selectbox(key="saved-selection-group")
+    selector = _saved_selector(app)
     assert len(set(selector.options)) == 2
     other = first if selector.value != first["id"] else second
     app.text_input(key="saved-selection-query").set_value("no matching entry").run()
     assert any("No molecules match your search." in caption.value for caption in app.caption)
-    app.selectbox(key="saved-selection-group").select(other["id"]).run()
+    _saved_selector(app).select(other["id"]).run()
     assert app.text_input(key="saved-selection-query").value == ""
     assert len(app.dataframe[0].value) == 1 and not app.exception
+
+
+def test_structure_version_switch_preserves_exact_source_and_labels_in_pickers(database, monkeypatch):
+    from mn_molecular_design_studio import dataset_picker
+    from mn_molecular_design_studio.molecular_preparation import prepare_coordinate_subset
+    from mn_molecular_design_studio.preparation_history import extend_history, sha256
+    from test_molecular_database_policy import _pdb_acd
+
+    data = _pdb_acd().encode()
+    original, = molecule_imports.parse_structure(data, "target.pdb")
+    imported = database.import_records(USER, datasets.input_records([original]), name="Versioned inputs",
+                                       origin=datasets.input_origin(USER))
+    group_id = imported["group_id"]
+    view = datasets.DatasetView(database, group_id)
+    original, = view.list_molecules(USER)["items"]
+    source = original["structures"][0]["id"]
+    subset = prepare_coordinate_subset(data, "target.pdb", {"A": (2, 3)})
+    trimmed, = molecule_imports.parse_structure(subset, "trim.pdb")
+    history = extend_history(None, sha256(data), sha256(subset),
+                             [{"label": "Trim structure", "summary": "A 2–3", "details": {"ranges": {"A": [2, 3]}}}])
+    trimmed["files"][0].update(label="Prepared structure", derived_from_structure_id=source, preparation_history=history)
+    database.import_records(USER, datasets.input_records([trimmed]), group_id=group_id)
+    versions = {row["id"]: row for row in view.preparation_versions(USER, [source])}
+    assert len(versions) == 2
+    child, = set(versions) - {source}
+    label = versions[child]["label"]
+    assert label.startswith("Prepared · A 2–3")
+    assert datasets.DatasetView(database, group_id, structure_ids=[source]).preparation_versions(USER, [source]) == []
+    assert dataset_picker.options(database, USER, "", "structure")[child]["details"]["Version"] == label
+    assert label in next(item["label"] for item in options(database, USER) if item["id"] == child)
+    app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": group_id,
+                                                         "datasets-focus-molecule": original["id"]})
+    assert not app.exception
+    selector = next(item for item in app.selectbox if item.label == "Structure version")
+    assert selector.value == source
+    selector.set_value(child).run()
+    assert not app.exception and any(item.proto.id.endswith(child) for item in app.get("download_button"))
+    assert any("Compare with source" in item.label for item in app.expander)
+    next(item for item in app.selectbox if item.label == "Structure version").set_value(source).run()
+    assert not app.exception and any(item.proto.id.endswith(source) for item in app.get("download_button"))
+    assert view.structure_file(USER, source).read_bytes() == data

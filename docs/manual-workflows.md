@@ -5,22 +5,282 @@ Choose **Datasets** to work on reusable inputs, **Pipelines** to build a draft,
 measurements saved in the database. A dataset can have several project
 references. Those references leave ownership and access unchanged.
 
+## Browse datasets
+
+Open **Datasets → Library** to search imports, project inputs and saved
+selections together. **From results** focuses on saved outputs. Search by
+dataset name, owner, tag, project, molecule name, PDB ID, compound ID,
+sequence or SMILES. A dataset or project match shows all its members
+within the current filters. A molecule match narrows the table to matching
+rows. Choose **Show full dataset** to see the rest.
+
+Choose **All**, **Personal**, **Project** or **Lab** to browse by visibility.
+The counts include only datasets you can access, before search and project
+filters. **Owned by me** narrows these counts to your datasets, including
+ones you shared. For example, choose **Project** and switch on **Owned by me**
+to find your own shared libraries. Folder labels show access and owner.
+The same visibility controls appear when choosing inputs in tools and
+pipelines. Previously checked members remain selected across picker views.
+
+Use **Filters** to combine **Molecule type**, **Origin** and **Structure files**.
+For example, choose **Single proteins** and **Design** to find individual
+designed proteins. Switch to **All complexes** to find designs saved with
+their partners. Studio uses recorded components and origin information.
+Older selections with no recorded method may appear under **Saved result**.
+
+The project menu includes editable references, project shares and the
+source projects of saved results you can access. **No project reference**
+finds datasets without any of those associations. **Clear filters** keeps
+the search text. Sort by name, most recently updated or most members.
+
+**Compact** shows the main columns and keeps folder grouping under **Filters**.
+**Full** adds sequences and SMILES to the table and puts grouping next to
+the search field. The view is shared with Studio for your current tool preset.
+On narrow screens the library folders sit above the table and preview.
+Choose **Input type**, **Project references** or **PDB ID** to group folders.
+A search or the **Without coordinates** filter temporarily leaves PDB grouping
+so you can find members that have no structure file.
+
+### Choose members across pages
+
+Use **Preview member** to inspect a molecule without checking it. Check rows
+to collect members. When a molecule has several saved structures, choose the
+version you want in its preview. Your checks and chosen versions stay with
+you as you change pages. **Select page** adds the visible page. **Clear**
+removes checks on every page.
+
+Choose **Use selection** to review the checked members, save them, open a
+compatible tool or export. Check which structures to retain before downloading
+a ZIP. Save your selection before switching datasets, searching again or
+changing filters. These actions start a fresh selection.
+
+### Organise datasets
+
+- **Pin** keeps a dataset at the top for your account on this workstation.
+  Library shows a **Pinned** folder under **Input type**. In **From results**,
+  starred selections appear first. **Unpin** restores the usual ordering.
+- Choose **Link projects** or the existing project name to edit references.
+  A single dataset can appear under several projects without copying its
+  members or changing access.
+- In Library, open **Manage → Organise datasets** to edit the current dataset
+  or find another. Choose **Edit name and tags**, **Edit project references**
+  or **Add metadata column**. Expand **Remove members** only when needed.
+  **Manage** also contains **New dataset** and **Column widths**.
+- Open **Details** beside a library name for linked results. In **From results**,
+  use **Edit name and tags** beside the project control and expand **Source
+  results** to return to an available source collection.
+
+### Share a dataset
+
+In **Library** or **From results**, select a dataset and open **Sharing** beside
+**Pin**. The button shows the current access level. Review the owner and
+audience, choose who can use the dataset, then select **Save sharing**.
+
+| Access | Who can use the dataset |
+| --- | --- |
+| **Personal** | The owner and administrators. New reusable datasets, including saved selections from Results, start here. |
+| **Project** | The owner, administrators and current members of the selected projects. An owner can select several of their projects. |
+| **Lab** | All active Studio accounts, including future students. Only an administrator can publish to the lab. |
+
+For example, to reuse one prepared structure in two courses, the owner can
+choose **Project** and select both course projects. The structure stays in
+one dataset. Students can select it in tools and pipelines for their course.
+**Link projects** helps organise the library and leaves access unchanged.
+
+Sharing includes the dataset's saved structures, member annotations and
+future additions. Readers can use, copy and export the data. Only the owner
+and administrators can edit the original. Source jobs have their own access
+rules. Sharing leaves original table uploads and rejected rows private.
+
+To withdraw access, remove a project or choose **Personal** and save.
+Leaving a project removes access through that project. Deleting a project
+preserves the independent dataset and its other shares. Changes reach other
+workstations when they synchronise. Existing copies, exports and captured
+job inputs remain available to their holders.
+
+If the owner and access appear as text, the current view is read-only or
+the collection belongs to a fixed project. Change sharing on the source
+workstation. To share part of a collection, save a separate selection first.
+
+### Compare and approve protein preparations
+
+In **Library**, select the structure and expand **Preparation versions**.
+Choose **Compare with** and **Compare versions in Mol\*** to inspect related
+coordinates side by side. For PDB pairs, select a change to inspect the site
+in both views. **Save personal version** saves the selected structure and
+its member annotations separately. Use it to start your own preparation
+from a read-only dataset.
+
+1. For a structure you own with a recorded preparation history, enter a
+   **Version name** and choose **Submit for lab review**. The private snapshot
+   includes one structure. Its name includes a short file checksum.
+2. An administrator can find submissions under **Filters → Preparation
+   review → Awaiting review**. Inspect the history and coordinates, add an
+   optional note and choose **Approve for lab** or **Decline**. Approval
+   publishes this fixed version, its annotations, history and review note.
+   The original dataset keeps its own visibility.
+3. Submit changes as another version. The submitter or an administrator can
+   **Withdraw from lab** on the source workstation. Other users keep their
+   existing copies and captured jobs. An older version stays available until
+   it is withdrawn separately.
+
+## Import data
+
+Open **Datasets → Import** and choose a source.
+
+- **Upload files** accepts one spreadsheet, SMILES file or sequence file,
+  or several structure files together. For a workbook, choose a worksheet.
+- **Paste data** accepts sequences, FASTA, SMILES and tables with headers.
+  Check **Read as** when Studio suggests a format. If the text could be
+  either SMILES or a sequence, choose the intended format. You can also
+  open the drawing editor here.
+- **From identifier** recognises PDB IDs and UniProt accessions. Check the
+  provider before choosing **Fetch**. If the download fails, correct the
+  identifier or retry without leaving the dialog.
+- **From Results** opens the [saved output picker](#import-from-results).
+  You can also start from **Datasets → From results → Import from Results**.
+
+For the other three sources, use **Inspect data** to check the preview and any suggested column mappings.
+For structures, inspect the model and choose which chains and ligands to keep.
+**Review issues** shows what will be included. If some entries failed, go
+**Back** to edit the input or replace files, or explicitly confirm which
+entries will be skipped. **Choose destination** opens the last step. Name a
+new dataset or add to a writable dataset for uploaded, pasted or fetched
+data. Results always create a new selection. **Cancel** discards the draft.
+
+If a molecule is already available, expand **Where these molecules appear**.
+A molecule present in three datasets counts once in the library total.
+The destination count shows how many members you would add there. Saving
+reuses existing molecular identities while preserving dataset-specific
+names and properties. A matching sequence can have different coordinates.
+If an existing dataset contains every selected molecule, choose **Open
+existing dataset without saving** to discard the import. This also discards
+any new coordinates, properties and validation report.
+
+## Inspect and prepare a structure
+
+**Structure health** appears at import and when you open a saved structure.
+Open **Findings and suggested actions** for author residue numbers, evidence
+and the limits of each check. A readable file can still have incomplete
+coordinates. A numbering jump by itself does not establish a missing sequence.
+
+In **Prepare structure**, the Mol* ribbon and the sequence above it use the
+same author sites. Orange marks the observed edges of a deposited gap.
+The intervening residues have no 3D positions. Purple marks modified or
+nonstandard amino acids. Pink marks incomplete backbone or zero occupancy.
+Protein sticks are off. Other components such as bound ligands remain visible
+unless removed.
+
+- Click a letter or the ribbon, then choose **Set start** or **Set end**.
+  Drag across letters to **Keep selected range** or **Trim selection**.
+- Gray residues are excluded. Check the counts and author ranges, or choose
+  **Compare before and after trimming**. A finding outside the retained
+  range can disappear simply because of the cut. Reset the chain to undo the cut.
+- **Keep separate residue ranges** replaces the slider for that chain.
+  Author-number boundaries include all insertions at that number.
+- **Alternative conformations** appears for positions with alternate atom
+  labels. **Keep all** preserves the deposited alternatives when saving a trim.
+  Some repair tools can select one implicitly. To control this, choose the
+  highest mean occupancy or prefer a label such as B. If the label is absent,
+  the highest occupancy wins, with ties broken alphabetically. **Choose
+  individual sites** overrides this rule. Shared atoms remain in place.
+  Preview, saved variant and job input use the same positions. Review the
+  updated findings in case the chosen position lacks an atom.
+- **Save prepared variant** records the subset and its history separately.
+  Use **Structure version** to return to a linked source or variant. A
+  change in composition can also create a separate entry in the same dataset.
+
+Under **Repair findings**, use **Show** to locate a site on the sequence
+and ribbon without choosing a repair. Clicking a residue in Mol* also
+identifies its row. Check only the changes you want. Changing the trim
+resets the checklist. The original stays in Datasets.
+
+- **Missing atoms** uses PDBFixer to check the protein. Only missing heavy
+  atoms at checked sites are added to the complex. OpenMM refinement of
+  rebuilt positions is optional. **Select all sites** selects all incomplete
+  residues in this group, including those with missing side-chain atoms.
+  It leaves modification, gap and ligand choices alone.
+- **Modified residues** lists the proposed replacement for each site.
+  MODELLER changes the selected residues. Check the original modification
+  records before accepting a change of identity.
+- **Missing segments** highlights the observed edges. A numbering jump
+  alone is insufficient evidence. Confirm both edges and the sequence.
+  MN-Ligand requires resolution of modified sites before reconstructing
+  internal gaps. New coordinates are predictions.
+- **Bound ligands** optionally runs MN-Ligand’s HiQBind-style bond order
+  and identity checks. Supply a reference SMILES or use the local CCD.
+  Without either, Run requests the selected component code from RCSB
+  when available. Generic ligands need a supplied reference. The original
+  pose stays in the complex. Uncertain matches carry a warning and any
+  candidate SDF is labelled for review.
+
+Choose a project or **New project**, then **Run preparation** to submit one
+job. Unresolved protein findings or failed geometry checks prevent receptor
+publication. A complex marked **for review only** can be saved back to
+Datasets for further work. PDBFixer cleans disconnected fragments separately
+when a numbering gap also has separated flanks. Author chain IDs are restored
+before the final geometry check.
+
+**Run order** shows the selected operations. Trimming happens first. MODELLER
+applies requested replacements and inserts confirmed gaps. PDBFixer then
+checks missing atoms, followed by optional OpenMM refinement. **Ligands for
+OpenMM** starts with the first bound ligand. Choose any combination of sites
+or clear the field for protein-only refinement. The selected poses stay fixed
+and the other ligands remain in the complex. If a selected pose cannot be
+used, the job reports an error. The repair report records the sites used.
+HiQBind ligand checks run separately after geometry validation.
+
+**Manual edits** provides whole-protein cleaning, sequence substitutions,
+terminal extension and loop modelling as separate operations.
+
+### Compare a repair in Mol*
+
+In **Job details → Results**, select the prepared complex, prepared protein
+or review copy. The two ribbons show the exact job input after trimming and
+the selected output. Choose **Inspect a change** or click a changed residue
+in either sequence or ribbon. Both views focus on that region. A missing
+segment has no coordinates on the input side, so its observed edges are
+marked. **Show atoms at this site** adds sticks only for the selected region.
+Added residues are modelled coordinates. The comparison uses author chain,
+number and insertion code, and checks both files against the repair report.
+
+After saving the output to Datasets, **Compare repair in Mol\*** reopens the
+comparison while the original local job is accessible. Keep access to the
+job and its input to retain this view.
+
 ## Review a compound import
 
-1. Open **Datasets → Import compounds**. Choose a destination and continue.
-2. Upload a table or paste SMILES. For a workbook, choose the worksheet. Check
-   the ID, display name and SMILES mappings. Use a text column in the source
-   spreadsheet if leading zeros carry meaning.
+1. Open **Datasets → Import**. Use **Upload files** for a table or **Paste
+   data** for SMILES. For a list, enter one molecule per line, such as
+   `CCO ethanol`. Two columns can also use tabs, commas or semicolons.
+   Use a table with headers for additional properties.
+2. Choose **Inspect data**. For a list, check **Line order** and
+   **First entry is a header** against the preview. A name can come
+   before or after the SMILES. Lines starting with `#` are comments.
+   For a table, check **Column mapping** for the ID, display
+   name and SMILES columns. Use a text column in the source spreadsheet if
+   leading zeros carry meaning. Choose **Review issues**.
 3. Compare **Source rows** with **Unique structures**, **Duplicates** and
    **Invalid or blank**. Use **Check numeric source columns** to spot missing
    values, unexpected ranges or text in a measurement column.
-4. Choose **Rows to correct** to review invalid rows. Search for a name, an
-   identifier or a row such as `#4`. Look under **Duplicates** for the first
-   matching row. Change to **All rows** to search outside the current filter.
-5. Download the validation report. Review the proposed changes, then confirm
-   and choose **Import molecules**. The report retains the original source
-   IDs and excluded rows. Use **Require a duplicate-free source file** when
-   you want to resolve duplicates in the original file first.
+4. **Rows to correct** opens the first problem. Search for a name, ID, SMILES,
+   issue or row such as `#4`. Compare the original with the proposed structure.
+   Edit **Manual SMILES** and press Enter, or choose **Draw** and **Use drawing**.
+   **Suggestion** appears only for a cleanup that passed validation. A PubChem
+   search sends the entered name or CAS number to PubChem.
+   Check the structure, formula and duplicate message before accepting. A
+   successful RDKit check cannot establish which compound you meant.
+   **Keep in report only** skips a row. **Undo** reverses the last decision.
+   Use **Reviewed** or **Report only** to revisit earlier decisions. Select
+   **All rows** to inspect other structures and **Duplicates** to see matches.
+5. Download the validation report. It retains original IDs, replacement
+   methods and excluded rows. **Download unique SMILES** exports a CSV with
+   one canonical SMILES per unique structure, its name and compound ID. Use **Require a duplicate-free source file** to resolve duplicates
+   in the original file first.
+6. Confirm any exclusions and click **Choose destination**. Check the counts
+   of new and already saved molecules. **Check corrections and exclusions**
+   shows the original and accepted values and the outcome for each changed
+   row. Then choose **Create dataset** or **Add to dataset**. If no rows are valid, you can still **Save validation report**.
 
 To try the review without using research data, save this example as
 `review.csv` and choose a new dataset.
@@ -46,10 +306,16 @@ members. Review the selection before changing membership.
 ### Revisit an earlier import
 
 Choose **Show import history** on a dataset and select a batch. Search the
-saved report by name, ID or an exact source row such as `#42`. Use **Show
+saved report by name, ID, SMILES, issue or a source row such as `#42`. Use **Show
 rows** to focus on duplicates, invalid or blank rows, or reviewed replacements.
 The table shows up to 100 matches per page. **Download full validation report**
 includes every row in the selected batch, including rows outside the filter.
+
+To finish a review later, choose **Correct excluded rows**. Studio verifies
+the upload and reopens only the blank or invalid rows from that batch.
+Check the destination before saving. The original dataset is preselected
+when available. A new corrections batch preserves the original row numbers
+and leaves the previous report unchanged.
 
 Choose **Verify original upload** to compare the saved file with its original
 SHA-256 checksum. A match enables **Download original upload**. If the file
@@ -123,6 +389,27 @@ Use **View** to open a job. Returning to the list retains the page. A selection
 can span several pages, so review the listed job references before confirming
 a bulk action.
 
+When a workstation reports missing job folders, **Job records** separates
+historical entries from **Current** runs. The counts are individual jobs before
+filters. Search by original run ID or narrow the list by workstation or project.
+The original execution status stays visible.
+
+- **Migrated** means the owning workstation verified a copy in Studio’s workdir.
+  **Open replacement** opens the current job containing the replicate if it is
+  online and you have access. Retained prerequisites have no separate job.
+- **Retired** means an administrator confirmed intentional retirement.
+- **Test** covers verified temporary runs and jobs an administrator marked as tests.
+- **Unavailable** means the original folder was missing at the last storage
+  check and the reason is unknown. A temporarily offline computer alone does
+  not move its jobs here.
+
+For an unresolved job, administrators can use **Change label** to mark it
+retired or test. **Clear label** reverses the choice. Other workstations get
+these changes on their next successful sync, including after reconnecting.
+Reopen **My results** or use **Refresh** to see changes. Only people with
+access to the job see its label. Files, job status and project access stay
+unchanged. A returning folder appears under **Current** on the next refresh.
+
 In the pipeline steps view, **Inspect first issue** opens the first step with
 a recorded problem, including a failed worker batch. For five or more steps,
 use **Find a step** or **Step status**. Download the steps CSV to keep a record
@@ -166,11 +453,38 @@ complete workstation report and shows its synchronization time in UTC when
 available. Current local records remain accessible. A warning indicates when
 Studio cannot save the latest report for offline use.
 
+## Import from Results
+
+1. **Choose run**. Find a run or pipeline by name, ID, project, tool, target
+   or workstation. Check the counts before opening it. If a completed job
+   is missing, expand **Missing a run?** and open **My results**. The picker
+   shows saved outputs available in Data browser. A completed calculation
+   alone does not qualify a design for import.
+2. **Choose outputs**. Use **Preview** to inspect a model, sequence or
+   compound without adding it. Check the rows you want or choose **Add to
+   selection**. Each model has its own row. Checks survive searches and
+   page changes. **Selected only** still respects the search, so clear the
+   search to see every checked row. Choosing a different run starts a new
+   selection.
+3. **Review selection**. Read the row for each unique molecule. Repeated
+   molecules use the first selected name and metadata. To keep fewer
+   models, go **Back** and uncheck them. To save only the molecules, clear
+   **Include selected 3D structures**. An entry without coordinates can
+   supply its sequence or chemical identity to compatible tools.
+4. **Save dataset**. Enter a name or use the suggested one. Studio records
+   the source projects of the selected outputs for search. Add another
+   project reference if needed. The selection starts as **Personal**.
+   **Create dataset** opens the new selection in **Datasets → From results**.
+   Expand **Source results** to check the run ID and tools and open the
+   accessible original collection in Data browser. Scores and analyses
+   remain with the original results. A shared selection stays usable if the
+   source project becomes unavailable to you.
+
 ## Reopen a result selection
 
 Select the rows in **Data browser**, then choose **Data actions → Save
 result selection**. Name the selection and choose **Save selection**.
-Look for it under **Datasets → Data from results** or **Data browser →
+Look for it under **Datasets → From results** or **Data browser →
 Saved selections**. If the same molecule appears several times, Studio
 keeps one membership with the first selected row’s name and metadata. For
 the individual measurements, keep a separate results table export.

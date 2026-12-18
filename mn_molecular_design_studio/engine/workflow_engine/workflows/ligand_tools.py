@@ -999,9 +999,10 @@ def _pdb_polymer_chain_ranges(pdb_data: str) -> dict[str, dict[str, Any]]:
 
 def _validate_complex_preparation_request(parameters: dict[str, Any], *, require_files: bool) -> None:
     from mn_molecular_design_studio.preparation_history import parse_history_text, sha256, validate_history
-    from mn_molecular_design_studio.protein_modelling import loop_residues, observed_chains, parse_options, substitution_sites
+    from mn_molecular_design_studio.preparation_findings import parse_preparation_options, validate_selection
+    from mn_molecular_design_studio.protein_modelling import loop_residues, observed_chains, substitution_sites
 
-    options = parse_options(parameters.get("modelling_options"))
+    options = parse_preparation_options(parameters)
     max_gap = parameters.get("max_internal_gap", 15)
     if type(max_gap) is not int or not 0 <= max_gap <= 100:
         raise ValueError("Maximum internal gap must be an integer from 0 to 100 residues.")
@@ -1031,7 +1032,9 @@ def _validate_complex_preparation_request(parameters: dict[str, Any], *, require
             validate_history(history, sha256(source_bytes))
         pdb_data = source_bytes.decode("utf-8", errors="replace")
         chains = _pdb_polymer_chain_ranges(pdb_data)
-        if options:
+        if "findings" in options or "openmm_ligands" in options:
+            validate_selection(options, inspect_preparation_findings(source_bytes))
+        if options.get("substitutions") or "loop" in options:
             observed = observed_chains(pdb_data)
             if options.get("substitutions"):
                 substitution_sites(observed, options["substitutions"])
@@ -1139,16 +1142,37 @@ def run_ligand_complex_prepare(
         complex_path = prepared_dir / "prepared_complex.pdb"
         target_path = prepared_dir / "prepared_target.pdb"
         report_path = prepared_dir / "repair_report.json"
-        success = process.returncode == 0 and complex_path.is_file() and target_path.is_file() and report_path.is_file()
         report = read_json(report_path) if report_path.is_file() else {}
-        artifact_outputs = [
-            {"name": "prepared_complex", "type": "protein_ligand_complex/pdb/v1", "path": "artifacts/prepared/prepared_complex.pdb"},
-            {"name": "prepared_target", "type": "protein_structure/pdb/v1", "path": "artifacts/prepared/prepared_target.pdb"},
-            {"name": "repair_report", "type": "complex_preparation_report/v1", "path": "artifacts/prepared/repair_report.json"},
-        ] if success else []
+        review_only = bool(report.get("review_only"))
+        required = (prepared_dir / "review_complex.pdb",) if review_only else (complex_path, target_path)
+        success = process.returncode == 0 and report_path.is_file() and all(path.is_file() for path in required)
+        artifact_outputs = []
+        if success:
+            if review_only:
+                artifact_outputs.append({"name": "review_complex", "type": "complex_review/pdb/v1",
+                                         "path": "artifacts/prepared/review_complex.pdb"})
+            else:
+                artifact_outputs.extend([
+                    {"name": "prepared_complex", "type": "protein_ligand_complex/pdb/v1",
+                     "path": "artifacts/prepared/prepared_complex.pdb"},
+                    {"name": "prepared_target", "type": "protein_structure/pdb/v1",
+                     "path": "artifacts/prepared/prepared_target.pdb"},
+                ])
+            artifact_outputs.append({"name": "repair_report", "type": "complex_preparation_report/v1",
+                                     "path": "artifacts/prepared/repair_report.json"})
+        checks = report.get("hiqbind_ligands", []) if success else []
+        formats = {"reference": "ligand_reference/smiles/v1", "raw": "ligand_raw/sdf/v1",
+                   "refined": "ligand_coordinates/sdf/v1", "review": "ligand_review/sdf/v1"}
+        for index, check in enumerate(checks, 1):
+            for role, filename in check["files"].items():
+                artifact_outputs.append({"name": f"ligand_{index}_{role}", "type": formats[role],
+                                         "path": f"artifacts/prepared/{Path(filename).name}"})
         finish_job(job.run_dir, success, {
             "outputs": {"artifacts": artifact_outputs},
             "metrics": {
+                "protein_review_required": review_only,
+                "ligands_checked": len(checks),
+                "ligands_needing_review": sum(bool(item.get("warning")) for item in checks),
                 "repair_enabled": bool(repair),
                 "openmm_refinement_requested": bool(repair and refine_rebuilt_positions),
                 "terminal_extension_enabled": bool(str(extension_sequence).strip()),
@@ -1159,7 +1183,7 @@ def run_ligand_complex_prepare(
                 "prepared_complex": "artifacts/prepared/prepared_complex.pdb",
                 "prepared_target": "artifacts/prepared/prepared_target.pdb",
                 "repair_report": "artifacts/prepared/repair_report.json",
-            } if success else {},
+            } if success and not review_only else {},
             "error": "\n".join((process.stderr or process.stdout or "Complex preparation failed").splitlines()[-40:]) if not success else "",
             "source_import": report.get("source_import", {}),
         })
@@ -1175,6 +1199,30 @@ def _ligand_runtime_pythonpath() -> str:
     if existing := os.environ.get("PYTHONPATH"):
         paths.append(existing)
     return os.pathsep.join(paths)
+
+
+def inspect_preparation_findings(content: bytes) -> dict:
+    """Use the same bundled MN-Ligand catalog as the worker, without writing a temporary dataset."""
+    return _inspect_preparation("--findings", content)
+
+
+def inspect_preparation_ligand(content: bytes, key: str, reference: str) -> dict:
+    request = {"source": content.decode(), "key": key, "reference": reference}
+    return _inspect_preparation("--check-ligand", json.dumps(request).encode())
+
+
+def _inspect_preparation(mode: str, content: bytes) -> dict:
+    helper = Path(__file__).with_name("ligand_complex_prepare_runner.py")
+    try:
+        process = subprocess.run(
+            [sys.executable, str(helper), mode], input=content, capture_output=True, check=False,
+            env={**os.environ, "PYTHONPATH": _ligand_runtime_pythonpath()}, timeout=20,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Inspecting the selected structure took too long.") from exc
+    if process.returncode:
+        raise ValueError("MN-Ligand could not inspect the selected structure for repairs.")
+    return json.loads(process.stdout)
 
 
 def inspect_complex_gaps(source: Path) -> list[dict]:

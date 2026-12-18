@@ -237,8 +237,9 @@ def render_batch_controls(engine_id, profile, project_id, job_name, schema, *, s
             choices = ["New molecular inputs", "Validate existing designs"]
         if "ligand_smiles" in profile.get("molecule_inputs", ()):
             choices.insert(1, "Compound collection")
-        kind = st.radio("Input source", choices,
-                        key=f"{key}-kind", horizontal=True)
+        kind = st.radio("Input source", choices, format_func=lambda value: (
+            "Dataset molecules" if value == "Database molecules" else value
+        ), key=f"{key}-kind", horizontal=True)
         if kind in {"Compound collection", "Sequence collection", "Database molecules"}:
             _render_collection_inputs(engine_id, profile, project_id, job_name, schema, kind, key, submit)
             return True, 0
@@ -330,8 +331,7 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
     import hashlib
     from mn_molecular_design_studio import batching
     from mn_molecular_design_studio.auth import user_input_root
-    from mn_molecular_design_studio.ligand_compounds import parse_compound_table, write_compound_set
-    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import utc_now
+    from mn_molecular_design_studio.dataset_picker import choose, choose_compounds, sequence_text
     user = st.session_state.get("_molecular_database_user")
     if not user or not project_id:
         st.info("Select a project to choose the inputs for this calculation.")
@@ -339,36 +339,14 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
     input_parameters, count, tasks = {}, 0, None
     prefix = f"{key}-collection"
     if kind == "Compound collection":
-        from mn_molecular_design_studio.molecular_database import MolecularDatabase
-        collections = MolecularDatabase().compound_options(user)
-        pending = st.session_state.get(prefix + "-selected")
-        if pending:
-            collections = [pending, *[row for row in collections if row["path"] != pending["path"]]]
-        source = st.radio("Compounds", ["My compounds", "Upload file"], key=prefix + "-source", horizontal=True)
-        if source == "My compounds":
-            if collections:
-                selected = st.selectbox("Compound collection", collections, format_func=lambda row: f"{row['name']} · {row['compound_count']:,} compounds", key=prefix + "-compounds")
-                input_parameters["compound_set_file"] = selected["path"]
-                count = selected["compound_count"]
-            else:
-                st.info("Import compounds into Database or upload a compound file here.")
-        else:
-            uploaded = st.file_uploader("Compound file", type=["sdf", "csv", "tsv", "smi", "smiles"], key=prefix + "-upload")
-            if uploaded:
-                try:
-                    content = uploaded.getvalue()
-                    compounds = parse_compound_table(content, filename=uploaded.name)
-                    path = user_input_root(user["id"]) / "prediction_collections" / (hashlib.sha256(content).hexdigest() + ".json")
-                    write_compound_set(path, name=uploaded.name, compounds=compounds,
-                                       owner_id=user["id"], project_id=project_id, created_at=utc_now())
-                    input_parameters["compound_set_file"] = str(path)
-                    count = len(compounds)
-                except ValueError as exc:
-                    st.error(str(exc))
+        selected = choose_compounds(key=prefix+"-compounds", project_id=project_id, state_key=prefix+"-selected")
+        if selected:
+            input_parameters["compound_set_file"] = selected["path"]
+            count = selected["compound_count"]
         st.caption("Enter the shared target below. Every selected compound is predicted independently in one job.")
     elif kind == "Sequence collection":
-        uploaded = st.file_uploader("Sequence file", type=["fasta", "fa", "faa", "txt"], key=prefix + "-sequences")
-        text = uploaded.getvalue().decode("utf-8-sig") if uploaded else st.text_area("Sequences", key=prefix + "-sequence-text", placeholder=">sequence_1\nACDEFGHIK\n>sequence_2\nACDEFGHIL")
+        records = choose("protein", "Sequences", key=prefix+"-sequences", project_id=project_id, multiple=True)
+        text = sequence_text(records)
         if text.strip():
             try:
                 count = len(batching.sequence_tasks(text))
@@ -378,16 +356,20 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
                 input_parameters["sequence_file"] = str(path)
             except ValueError as exc:
                 st.error(str(exc))
-        st.caption("Each FASTA record or plain sequence line is an independent prediction. Use ':' between chains belonging to the same complex.")
+        st.caption("Each selected protein is one prediction. Chains in the same record stay together.")
     else:
         from mn_molecular_design_studio.database_ui import render_molecule_picker
         from mn_molecular_design_studio.database_selections import editor_model
         from mn_molecular_design_studio.cofolding_input import model_to_payload
         allowed = {"protein", *[kind for kind, field in (("dna", "dna_sequences"), ("rna", "rna_sequences"), ("small_molecule", "ligand_smiles")) if field in profile.get("molecule_inputs", ())]}
-        selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True)
+        selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True, project_id=project_id)
         if selected:
             st.session_state[prefix + "-molecules"] = selected
         records = st.session_state.get(prefix + "-molecules") or []
+        if records:
+            st.caption(" · ".join(row["name"] for row in records[:3]))
+            st.button("Clear molecules", key=prefix+"-clear-molecules", on_click=st.session_state.pop,
+                      args=(prefix+"-molecules", None))
         tasks = []
         for record in records:
             values = model_to_payload(editor_model(record))
@@ -396,7 +378,8 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
             tasks.append({**values, "name": record["name"]})
         count = len(tasks)
     if count:
-        st.caption(f"{count:,} selected inputs → one job. Per-input structures, scores and errors are retained.")
+        noun = "input" if count == 1 else "inputs"
+        st.caption(f"{count:,} selected {noun} · One job. Structures, scores and errors are retained for each input.")
         if count > batching.MAX_PREDICTION_ITEMS:
             st.error(f"Select at most {batching.MAX_PREDICTION_ITEMS:,} prediction inputs for one run.")
     config = prediction_settings_for(profile)
@@ -405,13 +388,13 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
     values, settings, submitted = render_molecule_editor(
         prefix + "-settings", tuple(field for field in profile.get("molecule_inputs", ()) if field not in {"ligand_smiles", "ligand_ccd_codes"}),
         prediction_settings=config, settings_only=kind != "Compound collection",
-        supports_templates=bool(profile.get("supports_templates")),
+        supports_templates=bool(profile.get("supports_templates")), project_id=project_id,
         modes=tuple(profile["modes"]), can_submit=bool(count and count <= batching.MAX_PREDICTION_ITEMS),
     )
     if not submitted:
         return
     if kind == "Compound collection" and (values.get("input_error") or not values.get("protein_sequences", "").strip()):
-        st.error("Enter the target protein sequence or select a target from My molecules.")
+        st.error("Enter the target protein sequence or choose a target from Datasets.")
         return
     mode = str(settings.get("optimization_mode", "off"))
     parameters = {

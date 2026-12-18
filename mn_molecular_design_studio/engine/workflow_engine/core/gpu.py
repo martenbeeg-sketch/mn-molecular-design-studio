@@ -35,6 +35,15 @@ def gpu_queue_resource(gpu_device: object = "all") -> str | None:
     return f"gpu:{value or '0'}"
 
 
+def workflow_gpu_count(workflow: str, parameters: dict) -> int:
+    """Return the number of devices for a GPU-backed workflow invocation."""
+    if workflow == "refolding.optimized_prediction":
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import prediction_gpu_count
+
+        return prediction_gpu_count(parameters.get("engine", "boltz2"), parameters.get("optimization_mode", "off"))
+    return 1
+
+
 def available_gpu_devices() -> list[str]:
     try:
         proc = subprocess.run(

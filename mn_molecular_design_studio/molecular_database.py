@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from mn_molecular_design_studio import molecule_imports as imports
+from mn_molecular_design_studio import dataset_access, molecule_imports as imports
 from mn_molecular_design_studio.preparation_history import COORDINATE_SUFFIXES, validate_history
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.output_vocabulary import PREFIX, normalize_metrics, sql_common_metrics
@@ -46,7 +46,7 @@ def _set_preparation_history(connection, structure_id, history):
 def _save_import_row_source(connection, group_id, batch_key, source_name, checksum, row, molecule_id):
     provenance = {
         "type": "table_import_row", "import_batch_id": batch_key, "source_name": source_name,
-        "source_sha256": checksum, "source_row": row["row_number"], "source_id": row.get("source_id") or "",
+        "source_sha256": checksum, "source_row": row["row_number"], "source_line": row.get("source_line"), "source_id": row.get("source_id") or "",
         "validation_status": row["status"], "raw_smiles": row["raw_smiles"], "canonical_smiles": row["canonical_smiles"],
         "warnings": row.get("warnings") or [], "errors": row.get("errors") or [],
     }
@@ -416,32 +416,26 @@ class MolecularDatabase:
         if browser_installed:
             _BROWSER_REVISION_SCHEMA_READY.add(browser_key)
 
-    @staticmethod
-    def _can_read(group, user):
-        origin = group["origin"] if "origin" in group.keys() else "{}"
-        origin = json.loads(origin) if isinstance(origin, str) else origin
-        if origin.get("project_deleted"):
-            return False
-        if user.get("role") == "admin":
-            return True
-        project = str(group["project_id"] or "")
-        if project:
-            from mn_molecular_design_studio.auth import accessible_project_ids
-            return project in set(accessible_project_ids(user))
-        return str(group["owner_id"]) == str(user["id"])
+    _can_read = staticmethod(dataset_access.can_read)
 
     def group(self, group_id: str, user: dict, *, write=False) -> dict:
         with self.connection() as connection:
-            result = self._group(connection, group_id, user, write=write)
-            from mn_molecular_design_studio.entity_names import records
-            from mn_molecular_design_studio.entity_properties import project_groups
-            project_groups([result], records(connection))
-            return result
+            return self._named_group(connection, group_id, user, write=write)
+
+    def _named_group(self, connection, group_id, user, *, write=False):
+        from mn_molecular_design_studio.entity_names import records
+        from mn_molecular_design_studio.entity_properties import project_groups
+
+        result = self._group(connection, group_id, user, write=write)
+        project_groups([result], records(connection))
+        return result
 
     def _group(self, connection, group_id, user, *, write=False):
         row = connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
         if not row or not self._can_read(row, user):
             raise PermissionError("This molecule group is not accessible.")
+        if write and json.loads(row["origin"]).get("preparation_release"):
+            raise PermissionError("Review snapshots are immutable. Save a personal version to make changes.")
         if write and row["project_id"]:
             from mn_molecular_design_studio.project_lifecycle import require_mutable_project
             require_mutable_project(row["project_id"])
@@ -451,9 +445,8 @@ class MolecularDatabase:
             raise PermissionError("Edit this group on its source workstation, or create a local group from the selection.")
         result = dict(row)
         result["origin"] = json.loads(result["origin"])
-        result["read_only"] = bool(result["origin"].get("_replica_node"))
         result["schema"] = json.loads(result.pop("schema_json"))
-        return result
+        return dataset_access.describe(result, user)
 
     @staticmethod
     def _collection_kind(group) -> str:
@@ -487,7 +480,6 @@ class MolecularDatabase:
         else:
             from mn_molecular_design_studio.auth import accessible_project_ids
             accessible_projects = set(accessible_project_ids(user))
-        user_id = str(user.get("id") or "")
         with self.connection() as connection:
             rows = connection.execute("SELECT g.*, COUNT(mm.molecule_id) AS molecule_count FROM molecule_groups g "
                                       "LEFT JOIN molecule_members mm ON mm.group_id=g.id GROUP BY g.id ORDER BY g.updated_at DESC").fetchall()
@@ -496,18 +488,15 @@ class MolecularDatabase:
         result = []
         for row in rows:
             item = {**dict(row), "origin": json.loads(row["origin"]), "schema": json.loads(row["schema_json"])}
-            item["read_only"] = bool(item["origin"].get("_replica_node"))
-            item["collection_kind"] = self._collection_kind(item)
-            if item["origin"].get("project_deleted"):
+            if not dataset_access.can_read(item, user, accessible_projects):
                 continue
-            row_project = str(row["project_id"] or "")
-            authorized = (accessible_projects is None or
-                          (row_project in accessible_projects if row_project else str(row["owner_id"]) == user_id))
-            if not authorized or (project_id and row["project_id"] != project_id):
+            dataset_access.describe(item, user, accessible_projects)
+            item["collection_kind"] = self._collection_kind(item)
+            if project_id and project_id not in item["shared_projects"]:
                 continue
             if scope == "mine" and (row["owner_id"] != user["id"] or bool(row["project_id"])):
                 continue
-            if scope == "shared" and not row["project_id"]:
+            if scope == "shared" and item["visibility"] == "personal":
                 continue
             if collection == "library":
                 from mn_molecular_design_studio.molecular_database_visibility import is_unreviewed_screening_shortlist
@@ -532,24 +521,16 @@ class MolecularDatabase:
             return set()
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT id,owner_id,project_id FROM molecule_groups "
+                "SELECT id,owner_id,project_id,origin FROM molecule_groups "
                 "WHERE id IN (SELECT value FROM json_each(?))", (_json(requested),)
             ).fetchall()
         found = {str(row["id"]) for row in rows}
         if found != set(requested):
             raise PermissionError("One or more selected Database collections are not accessible.")
-        if user.get("role") == "admin":
-            return found
         from mn_molecular_design_studio.auth import accessible_project_ids
-        accessible = set(accessible_project_ids(user))
-        user_id = str(user.get("id") or "")
-        for row in rows:
-            project_id = str(row["project_id"] or "")
-            if project_id:
-                if project_id not in accessible:
-                    raise PermissionError("One or more selected Database collections are not accessible.")
-            elif str(row["owner_id"] or "") != user_id:
-                raise PermissionError("One or more selected Database collections are not accessible.")
+        projects = None if user.get("role") == "admin" else set(accessible_project_ids(user))
+        if any(not dataset_access.can_read(row, user, projects) for row in rows):
+            raise PermissionError("One or more selected Database collections are not accessible.")
         return found
 
     def create_group(self, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
@@ -557,7 +538,63 @@ class MolecularDatabase:
             return self._create_group(connection, user, name, project_id=project_id, import_method=import_method,
                                       origin=origin, group_id=group_id, schema=schema)
 
-    def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None):
+    def selection_structures(self, connection, user, structure_ids):
+        """Resolve only explicitly chosen files, including poses linked across result groups."""
+        if not structure_ids:
+            return {}
+        rows = connection.execute("""
+            SELECT s.*, g.owner_id, g.project_id, g.origin
+            FROM molecule_structures s JOIN molecule_groups g ON g.id=s.group_id
+            JOIN molecule_members mm ON mm.group_id=s.group_id AND mm.molecule_id=s.molecule_id
+            WHERE s.id IN (SELECT value FROM json_each(?))
+        """, (_json(list(structure_ids)),))
+        access, found = {}, {}
+        for row in rows:
+            group = row["group_id"]
+            if group not in access:
+                access[group] = self._can_read(row, user)
+            if access[group]:
+                found[row["id"]] = dict(row)
+        if set(found) != set(structure_ids):
+            raise PermissionError("Some selected structures are missing or inaccessible. Refresh the selection.")
+        return found
+
+    def _stage_selection(self, user, selected, source_structures, *, linked_results=False):
+        # Fetch verified bytes before taking the write lock. Group membership,
+        # permissions and file references are checked again inside the transaction.
+        with self.connection() as connection:
+            rows = self.selection_structures(connection, user, [sid for _, _, sid in source_structures])
+        files = {}
+        for group, molecule, sid in source_structures:
+            row = rows[sid]
+            if molecule not in selected or (row["group_id"], row["molecule_id"]) != (group, molecule):
+                raise ValueError("A selected structure does not match its source collection and molecule.")
+            if sid in files:
+                continue
+            content, _ = self._read_authorized_structure(row, user)
+            path = self._store_file("selection." + row["format"], content)
+            source = json.loads(row["context"])
+            # Retain coordinate provenance, never replica pointers or result admission flags.
+            context = {key: source[key] for key in (
+                "input_version", "preparation_history", "source_filename", "pdb_id", "pdb_provenance",
+                "coordinate_partner_type", "source_model_number", "source_model_id", "source_sha256",
+                "source_archive", "archive_member", "source_pdb_id", "target_pdb_id", "source_run_id",
+                "molecule_index", "dimensions", "source_row", "preparation_run_id",
+            ) if key in source}
+            context.update(source_group_id=group, source_structure_id=sid, content_sha256=path.stem)
+            if linked_results:
+                # The saved link resolves the run with live permissions. Do not
+                # embed a private run label in a file that can later be shared.
+                context.pop("source_run_id", None)
+            elif source.get("run_id"):
+                context["source_run_id"] = source["run_id"]
+            if path.suffix in COORDINATE_SUFFIXES:
+                context.update(portable=True, portable_sha256=path.stem)
+            files[sid] = (str(path), _json(context))
+        return rows, files
+
+    def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None,
+                                  source_structures=(), member_origins=None):
         """Create a collection from the selected memberships in a single database snapshot."""
         selected = list(dict.fromkeys(ids))
         if source_groups is not None and (set(source_groups) != set(selected) or
@@ -565,8 +602,27 @@ class MolecularDatabase:
             raise ValueError("Select a source collection for each molecule.")
         from mn_molecular_design_studio.molecule_schema import validate_record
 
+        if source_structures:
+            linked = ((origin or {}).get("dataset_registration") or {}).get("result_sources")
+            originals, files = self._stage_selection(user, set(selected), source_structures, linked_results=bool(linked))
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if source_structures and self.selection_structures(connection, user, originals) != originals:
+                raise ValueError("The selected structures changed during save. Refresh the selection.")
+            if release := (origin or {}).get("preparation_release"):
+                if len(selected) != 1 or len(source_structures) != 1:
+                    raise ValueError("A review must cover exactly one structure.")
+                context = json.loads(files[source_structures[0][2]][1])
+                history = context.get("preparation_history")
+                if (context.get("content_sha256") != release["sha256"]
+                        or hashlib.sha256(_json(history).encode()).hexdigest() != release["history_sha256"]):
+                    raise ValueError("The preparation changed before submission.")
+                if connection.execute("""
+                    SELECT 1 FROM molecule_groups WHERE owner_id=?
+                    AND json_extract(origin,'$.preparation_release.sha256')=?
+                    AND json_extract(origin,'$.preparation_release.state') IN ('pending','approved')
+                    LIMIT 1""", (user["id"], release["sha256"])).fetchone():
+                    raise ValueError("You already submitted these exact coordinates.")
             group_id = self._create_group(connection, user, name, project_id=project_id, origin=origin)
             if not selected:
                 return group_id
@@ -588,12 +644,21 @@ class MolecularDatabase:
                     access[source] = self._can_read(row, user)
                 if not access[source]:
                     continue
-                validate_record({"components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}, {})
+                metadata = json.loads(row["metadata"])
+                if member_origins and identifier in member_origins:
+                    metadata["dataset_origins"] = sorted(set(member_origins[identifier]))
+                validate_record({"components": json.loads(row["components"]), "metadata": metadata}, {})
                 connection.execute("INSERT INTO molecule_members VALUES (?,?,?,?,?,?)",
-                    (group_id, identifier, row["name"], row["components"], row["metadata"], stamp))
+                    (group_id, identifier, row["name"], row["components"], _json(metadata), stamp))
                 found.add(identifier)
             if found != set(selected):
                 raise PermissionError("Some selected molecules are missing or inaccessible. Refresh the selection.")
+            if source_structures:
+                for sid, (path, context) in files.items():
+                    row = originals[sid]
+                    connection.execute("INSERT INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
+                        _id("structure-", _json([group_id, sid])), row["molecule_id"], group_id,
+                        path, row["label"], row["format"], context, stamp))
             return group_id
 
     def _create_group(self, connection, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:
@@ -672,7 +737,7 @@ class MolecularDatabase:
         if source_key:
             connection.execute("INSERT INTO molecule_sources VALUES (?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET "
                                "molecule_id=excluded.molecule_id,group_id=excluded.group_id,provenance=excluded.provenance",
-                               (source_key, molecule_id, group_id, _json(origin or {})))
+                               (source_key, molecule_id, group_id, _json({**(origin or {}), **record.get("import_source", {})})))
         for item in record.get("files") or []:
             source_path = item.get("path")
             path = Path(source_path) if source_path else self._store_file(item["name"], item["content"])
@@ -704,7 +769,7 @@ class MolecularDatabase:
 
     def _store_file(self, name: str, content: bytes) -> Path:
         suffix = Path(name).suffix.lower()
-        if suffix not in {".pdb", ".ent", ".cif", ".mmcif", ".pdbqt", ".sdf", ".mol", ".fasta", ".fa"}:
+        if suffix not in {".pdb", ".ent", ".cif", ".mmcif", ".pdbqt", ".sdf", ".mol", ".mol2", ".fasta", ".fa"}:
             raise ValueError("Unsupported molecular structure file.")
         return self._store_molecular_blob(suffix, content)
 
@@ -851,9 +916,14 @@ class MolecularDatabase:
                 descriptors["corrected_smiles"] = row["corrected_smiles"]
             if row.get("review"):
                 descriptors["compound_review"] = row["review"]
+            descriptors["source_line"] = row.get("source_line")
             descriptors["normalized_compound_id"] = row.get("compound_id") or ""
             descriptors["annotation_stripped_candidate"] = row.get("annotation_stripped_candidate") or ""
             descriptors["candidate_status"] = row.get("candidate_status") or ""
+            if row.get("report_only"):
+                descriptors["report_only"] = True
+            if row.get("suggested_smiles"):
+                descriptors["suggested_smiles"] = row["suggested_smiles"]
             connection.execute(
                 "INSERT INTO molecule_import_rows VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (batch_key, row_number, str(row.get("source_id") or "")[:250], str(row.get("name") or "")[:250],
@@ -931,7 +1001,8 @@ class MolecularDatabase:
 
     def import_batches(self, user, group_id):
         with self.connection() as connection:
-            self._group(connection, group_id, user)
+            if self._group(connection, group_id, user)["shared_reader"]:
+                return []
             rows = connection.execute(
                 "SELECT * FROM molecule_import_batches WHERE group_id=? ORDER BY created_at DESC,id DESC", (group_id,)
             ).fetchall()
@@ -942,7 +1013,8 @@ class MolecularDatabase:
         batch = connection.execute("SELECT * FROM molecule_import_batches WHERE id=?", (batch_id,)).fetchone()
         if not batch:
             raise ValueError("Import report not found.")
-        self._group(connection, batch["group_id"], user)
+        if self._group(connection, batch["group_id"], user)["shared_reader"]:
+            raise PermissionError("Sharing a dataset does not share the original import report.")
         return batch
 
     @staticmethod
@@ -953,8 +1025,11 @@ class MolecularDatabase:
             "warnings": json.loads(row["warnings_json"]),
             "errors": json.loads(row["errors_json"]),
             "compound_id": descriptors.get("normalized_compound_id", ""),
+            "source_line": descriptors.get("source_line"),
             "annotation_stripped_candidate": descriptors.get("annotation_stripped_candidate", ""),
             "candidate_status": descriptors.get("candidate_status", ""),
+            "report_only": bool(descriptors.get("report_only")),
+            "suggested_smiles": descriptors.get("suggested_smiles") or descriptors.get("annotation_stripped_candidate", ""),
             "review": descriptors.get("compound_review"),
             "descriptors": descriptors,
             "source_data": json.loads(row["source_data_json"]),
@@ -994,8 +1069,11 @@ class MolecularDatabase:
             args.append(query[1:])
         elif query:
             where += (" AND (instr(lower(name),lower(?)) OR instr(lower(source_id),lower(?))"
-                      " OR instr(lower(json_extract(descriptors_json,'$.normalized_compound_id')),lower(?)))")
-            args.extend([query] * 3)
+                      " OR instr(lower(json_extract(descriptors_json,'$.normalized_compound_id')),lower(?))"
+                      " OR instr(lower(raw_smiles),lower(?)) OR instr(lower(canonical_smiles),lower(?))"
+                      " OR instr(lower(json_extract(descriptors_json,'$.corrected_smiles')),lower(?))"
+                      " OR instr(lower(errors_json),lower(?)))")
+            args.extend([query] * 7)
         with self.connection() as connection:
             connection.execute("BEGIN")
             self._checked_batch(connection, user, batch_id)
@@ -1023,7 +1101,8 @@ class MolecularDatabase:
     def import_source_file(self, user, batch_id):
         return self.verified_import_source(user, batch_id)[0]
 
-    def import_records(self, user: dict, records: list[dict], *, name="Imported molecules", project_id="", group_id=None, import_method="user_uploads", origin=None, import_audit=None, source_content=None) -> dict:
+    def import_records(self, user: dict, records: list[dict], *, name="Imported molecules", project_id="", group_id=None, import_method="user_uploads", origin=None, import_audit=None, source_content=None,
+                       request_id=None, expected_matches=None, expected_revision=None) -> dict:
         from mn_molecular_design_studio.molecule_schema import validate_record
         if (not records and not import_audit) or len(records) > imports.MAX_ROWS:
             raise ValueError("Import between 1 and 100,000 molecules, or save a validation report.")
@@ -1033,18 +1112,46 @@ class MolecularDatabase:
                                                    for component in record["components"])
                 for record in records
             ))
-        for record in records:
-            imports.canonical_components(record["components"])
+        fingerprints = {imports.canonical_components(row["components"])[1] for row in records}
         audit_batch_id = uuid.uuid4().hex if import_audit else None
-        # The group, members and validation report must commit together.
+        # The local receipt commits with this dialog's writes. A failed attempt can be retried.
         with self.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if request_id:
+                connection.execute("""CREATE TABLE IF NOT EXISTS dataset_import_receipts (
+                    user_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                    group_id TEXT NOT NULL REFERENCES molecule_groups(id) ON DELETE CASCADE,
+                    PRIMARY KEY(user_id,request_id))""")
+                if connection.execute("SELECT 1 FROM dataset_import_receipts WHERE user_id=? AND request_id=?",
+                                      (user["id"], request_id)).fetchone():
+                    raise ValueError("This import was already saved. Reopen Datasets to see it.")
             if not group_id:
                 group_id = self._create_group(connection, user, name, project_id=project_id,
                                               import_method=import_method, origin=origin)
             group = self._group(connection, group_id, user, write=True)
+            if expected_revision is not None:
+                from mn_molecular_design_studio.datasets import source_revision, DatasetConflictError
+                if source_revision(group) != expected_revision:
+                    raise DatasetConflictError("Dataset sharing or links changed. Review the destination again.")
+            if expected_matches is not None:
+                actual = {row[0] for row in connection.execute(
+                    "SELECT mm.molecule_id FROM json_each(?) incoming JOIN molecules m ON m.fingerprint=incoming.value "
+                    "JOIN molecule_members mm ON mm.molecule_id=m.id WHERE mm.group_id=?",
+                    (_json(list(fingerprints)), group_id))}
+                if actual != set(expected_matches):
+                    raise ValueError("The destination changed during review. Refresh the preview and check the matches.")
+            if request_id:
+                connection.execute("INSERT INTO dataset_import_receipts VALUES (?,?,?)", (user["id"], request_id, group_id))
+            from mn_molecular_design_studio.datasets import is_input_dataset
+            preserve = bool(import_audit or is_input_dataset(group) or expected_matches is not None)
             for record in records:
                 validate_record(record, group["schema"])
             origin = dict(origin or {"type": "user", "user_id": user["id"]})
+            # A registration revision belongs to the dataset, not the file identity.
+            # Uploading the same file after editing references must not create another version.
+            if is_input_dataset(group) and origin.get("type") == "user":
+                origin.pop("dataset_registration", None)
+                origin.pop("collection_kind", None)
             if self._collection_kind(group) == "curated" and origin.get("run_id") and origin.get("task_group"):
                 # Explicit imports into a curated collection are saved selections,
                 # even when their provenance retains the source run identity.
@@ -1052,10 +1159,12 @@ class MolecularDatabase:
             ids = []
             for index, record in enumerate(records):
                 source_key = record.get("source_key") or _id("import-", _json([group_id, index, record["name"]]))
+                if record.get("import_source") and not record.get("source_key"):
+                    source_key = _id("import-", _json([group_id, record["import_source"], record["components"]]))
                 if audit_batch_id and record.get("source_row_number"):
                     source_key = f"import-row:{audit_batch_id}:{int(record['source_row_number'])}"
                 ids.append(self._put(connection, group_id, record, source_key=source_key, origin=origin,
-                                     preserve_existing=bool(import_audit), portable_upload=True))
+                                     preserve_existing=preserve, portable_upload=True))
             self._save_import_audit(connection, user, group_id, import_audit, records, ids,
                                     source_content=source_content, batch_id=audit_batch_id)
         return {"group_id": group_id, "molecule_ids": list(dict.fromkeys(ids)), "imported_count": len(records), "unique_count": len(set(ids)),
@@ -1129,6 +1238,9 @@ class MolecularDatabase:
         with self.connection() as connection:
             if not connection.execute("SELECT 1 FROM molecule_members WHERE group_id=? AND molecule_id=?", (group_id, molecule_id)).fetchone():
                 raise ValueError("The structure's molecule must belong to its source group.")
+            if connection.execute("SELECT 1 FROM molecule_groups WHERE id=? AND "
+                                  "json_type(origin,'$.preparation_release')='object'", (group_id,)).fetchone():
+                raise PermissionError("Review snapshots cannot accept additional structures.")
             path = Path(item["path"]) if item.get("path") else self._store_file(item["name"], item["content"])
             structure_context = {**(context or {}), **{key: value for key, value in item.items() if key not in {"path", "content", "name", "label"}}}
             # Coordinate revisions are immutable scientific subjects. A path
@@ -1630,9 +1742,15 @@ class MolecularDatabase:
         with self.connection() as connection:
             _finish_projection_upgrade(connection, rebuild_missing)
             from mn_molecular_design_studio.entity_names import component_id, resolve_record, visible_records
-            name_groups = {row["id"]: dict(row) for row in connection.execute(
-                "SELECT id,project_id,owner_id,import_method FROM molecule_groups WHERE id IN (SELECT value FROM json_each(?))", (accessible,))}
-            canonical_names = visible_records(connection, name_groups)
+            name_groups = {row["id"]: {**dict(row), "origin": json.loads(row["origin"])} for row in connection.execute(
+                "SELECT id,project_id,owner_id,import_method,origin FROM molecule_groups WHERE id IN (SELECT value FROM json_each(?))", (accessible,))}
+            canonical_names = visible_records(connection, name_groups, user)
+            shared = [g for g in name_groups.values() if dataset_access.is_reader(g, user)]
+            if shared:
+                from mn_molecular_design_studio.auth import accessible_project_ids
+                projects = set(accessible_project_ids(user))
+                for group in shared:
+                    dataset_access.describe(group, user, projects)
             if query:
                 needle = "%" + query + "%"
                 match = "m.components LIKE ? OR EXISTS (SELECT 1 FROM molecule_members mm WHERE mm.molecule_id=m.id AND mm.group_id IN (SELECT value FROM json_each(?)) AND (mm.name LIKE ? OR mm.metadata LIKE ?))"
@@ -1642,7 +1760,7 @@ class MolecularDatabase:
                     match += (" OR EXISTS (SELECT 1 FROM json_each(m.components) component JOIN entity_names label "
                         "ON label.subject_id=studio_component_id(component.value) AND label.kind='target' "
                         "WHERE (label.name LIKE ? OR label.aliases LIKE ?) AND label.scope IN (SELECT value FROM json_each(?)))")
-                    parameters.extend([needle, needle, _json(sorted({row["scope"] for row in canonical_names}))])
+                    parameters.extend([needle, needle, _json(sorted({row["scope"] for row in canonical_names if row["kind"] == "target"}))])
                 clause += " AND (" + match + ")"
             total = connection.execute("SELECT COUNT(*) FROM molecules m WHERE " + clause, parameters).fetchone()[0]
             ordering_params = []
@@ -1677,7 +1795,7 @@ class MolecularDatabase:
             record = result[member["molecule_id"]]
             record["groups"].append({"id": member["group_id"], "name": member["group_name"]})
             if "name" not in record:
-                record.update(name=member["name"], metadata=json.loads(member["metadata"]), components=json.loads(member["components"]), origin=json.loads(member["origin"]), schema=json.loads(member["schema_json"]))
+                record.update(name=member["name"], metadata=json.loads(member["metadata"]), components=json.loads(member["components"]), origin=name_groups[member["group_id"]]["origin"], schema=json.loads(member["schema_json"]))
         for row in structures:
             result[row["molecule_id"]]["structures"].append({**dict(row), "context": json.loads(row["context"]),
                 "label": labels.get(row["id"], row["label"])})
@@ -1806,6 +1924,8 @@ class MolecularDatabase:
         selected = list(dict.fromkeys(str(value) for value in ids or []))
         if not selected:
             raise ValueError("Select at least one molecule.")
+        if group["origin"].get("preparation_release"):
+            raise PermissionError("Review snapshots are immutable.")
         if group["origin"].get("_replica_node"):
             from mn_molecular_design_studio.molecular_database_peer import remove_remote_members
             return remove_remote_members(self, user, group, selected)
@@ -1933,14 +2053,43 @@ class MolecularDatabase:
             )}
         return [group for group in groups if group["id"] in eligible]
 
+    def compound_member_snapshot(self, user, members, *, project_id):
+        """Freeze the selected memberships in order, preserving dataset-specific identifiers."""
+        from mn_molecular_design_studio.auth import require_project_access
+
+        require_project_access(user, project_id)
+        if not 1 <= len(members) <= 100_000:
+            raise ValueError("Choose between 1 and 100,000 compounds.")
+        requested = {group for group, _ in members}
+        with self.connection() as connection:
+            connection.execute("BEGIN")
+            if requested.difference(dataset_access.available_inputs(connection, user, requested, project_id)):
+                raise PermissionError("A compound dataset is no longer available.")
+            rows = connection.execute("""
+                SELECT mm.molecule_id AS id, mm.name, mm.components, mm.metadata
+                FROM json_each(?) selected JOIN molecule_members mm
+                  ON mm.group_id=json_extract(selected.value,'$[0]')
+                  AND mm.molecule_id=json_extract(selected.value,'$[1]')
+                ORDER BY selected.key
+            """, (_json(members),)).fetchall()
+        if len(rows) != len(members):
+            raise ValueError("A selected compound is no longer in its dataset.")
+        records = [{**dict(row), "components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}
+                   for row in rows]
+        return self._write_compound_snapshot(user, records, name="Selected compounds", project_id=project_id)
+
     def compound_group_snapshot(self, user, group_id, *, project_id=None):
         """Use names, source identifiers and properties from this membership only."""
         from mn_molecular_design_studio.auth import require_project_access
+        from mn_molecular_design_studio.datasets import in_scope
 
-        group = self.group(group_id, user)
-        destination = group["project_id"] if project_id is None else project_id
-        require_project_access(user, destination or None)
         with self.connection() as connection:
+            connection.execute("BEGIN")
+            group = self._named_group(connection, group_id, user)
+            destination = group["project_id"] if project_id is None else project_id
+            require_project_access(user, destination or None)
+            if group["shared_reader"] and destination and not in_scope(group, user, destination):
+                raise PermissionError("This compound dataset is not shared with the selected project.")
             rows = connection.execute(
                 "SELECT molecule_id AS id,name,components,metadata FROM molecule_members "
                 "WHERE group_id=? ORDER BY added_at,molecule_id LIMIT 100001", (group_id,),
@@ -1992,6 +2141,10 @@ class MolecularDatabase:
         if not row:
             raise FileNotFoundError("Structure not found.")
         self.group(row["group_id"], user)
+        content, suffix = self._read_authorized_structure(row, user)
+        return self.materialize_structure_input(user, content, suffix)
+
+    def _read_authorized_structure(self, row, user):
         if str(row["path"]).startswith("cluster-library://"):
             from mn_molecular_design_studio.molecular_database_peer import fetch_structure
             path = fetch_structure(row, user)
@@ -2000,7 +2153,7 @@ class MolecularDatabase:
         if not path.is_file():
             raise FileNotFoundError("The source structure is unavailable on this workstation.")
         content = self._verified_structure_content(row, path)
-        return self.materialize_structure_input(user, content, path.suffix)
+        return content, path.suffix
 
     @staticmethod
     def materialize_structure_input(user, content, suffix):

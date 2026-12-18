@@ -8,6 +8,7 @@ from mn_molecular_design_studio import data_browser_ui, navigation
 from mn_molecular_design_studio.database_browser import build_browser_index
 from mn_molecular_design_studio.data_browser import source_collection_scope
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
+from dataset_wizard import destination, paste
 from test_database_browser import OTHER, USER, database
 
 
@@ -28,6 +29,10 @@ def _library(database, *, user=USER, name="Research compounds", **kwargs):
         {"name": "Ethanol", "components": [{"chain": "L", "type": "small_molecule", "smiles": "CCO"}]},
         {"name": "Methanol", "components": [{"chain": "L", "type": "small_molecule", "smiles": "CO"}]},
     ], name=name, **kwargs)
+
+
+def _saved_selector(app):
+    return next(field for field in app.selectbox if field.label == "Saved selection")
 
 
 def _select_rows(app, marker, rows, *, cells=()):
@@ -139,14 +144,10 @@ def test_empty_database_keeps_import_and_creation_accessible(database, monkeypat
 
 def test_import_into_configured_database_opens_the_new_collection(database, monkeypatch):
     app = _app(database, monkeypatch, inputs=True)
-    app.button(key="datasets-import").click().run()
-    app.text_input(key="molecular-import-group-name").set_value("New research library").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("SMILES").run()
+    paste(app, "CCO ethanol")
     assert not app.exception
-    assert app.text_area
-    app.text_area[0].set_value("CCO ethanol").run()
     next(item for item in app.checkbox if item.label.startswith("I reviewed the report")).set_value(True).run()
+    destination(app, "New research library")
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception
     assert database.groups(USER)[0]["name"] == "New research library"

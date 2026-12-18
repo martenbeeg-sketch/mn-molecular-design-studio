@@ -378,3 +378,72 @@ render_batch_controls(
     assert parameters["acceptance_policy"]["binder_format"] == "miniprotein"
     assert parameters["acceptance_policy"]["target_type"] == "fasta_idr"
     assert parameters["_database_collection_policy"] == "manual"
+
+
+def test_wired_molecular_collections_stay_in_one_prediction_job(tmp_path, compound_file, monkeypatch):
+    from types import SimpleNamespace
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline as runner
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+    from mn_molecular_design_studio import pipeline_graph, workspace
+
+    graph, sequence = add_block(blank_program(), "sequence_set_input")
+    graph["nodes"][-1]["data"]["params"]["sequences"] = ">one\nACDEFGHIK\n>two\nLMNPQRSTV:WYACDEFGH"
+    graph, compounds = add_block(graph, "compound_set_input")
+    graph["nodes"][-1]["data"]["params"]["compound_set_file"] = str(compound_file(count=2))
+    graph, molecules = add_block(graph, "cofold_input", source=sequence, target_port="sequences")
+    graph["nodes"][-1]["data"]["params"].update(task_type="protein_ligand", ligand_ccd_codes="ATP",
+                                                  ligand_input_type="ccd", sequence_file="/obsolete.fasta")
+    graph = connect_blocks(graph, compounds, "out", molecules, "compounds")
+    graph, predictor = add_block(graph, "boltz2", source=molecules)
+    graph["nodes"][-1]["data"]["params"]["predict_affinity"] = True
+    graph, _ = add_block(graph, "results", source=predictor)
+
+    parent = tmp_path / "pipeline"
+    parent.mkdir()
+    jobs.write_json(parent / "metadata.json", {"status": "queued", "job_type": "visual_pipeline"})
+    jobs.write_json(parent / "input.json", {"params": {"pipeline_name": graph["name"]}})
+    monkeypatch.setattr(pipeline_graph, "app_home", lambda: tmp_path / "studio")
+    monkeypatch.setattr(workspace, "mark_studio_job", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "create_job", lambda *args, **kwargs: SimpleNamespace(run_dir=parent))
+    submitted = []
+
+    def capture(request, *args, **kwargs):
+        submitted.append(request)
+        raise ValueError("Native submission intercepted by test")
+
+    monkeypatch.setattr(runner, "_submit", capture)
+    runner.run_graph_pipeline(graph, "wired-collections", "owner", "project", reuse_completed=False)
+
+    assert len(submitted) == 1
+    request = submitted[0]
+    assert request["workflow"] == "refolding.optimized_prediction"
+    tasks = request["parameters"]["tasks"]
+    assert {(item["protein_sequences"], item["compound_id"]) for item in tasks} == {
+        (sequence, compound) for sequence in ("ACDEFGHIK", "LMNPQRSTV:WYACDEFGH")
+        for compound in ("compound_0", "compound_1")
+    }
+    assert {item["affinity_binder"] for item in tasks} == {"B", "C"}
+    assert all(not item["ligand_ccd_codes"] and item["ligand_smiles"] == "CCO" for item in tasks)
+
+
+def test_wired_target_structure_and_partner_collection_use_native_prediction_batches():
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import _optimized_prediction_tasks, node_request
+    from mn_molecular_design_studio.pipeline_molecule_inputs import molecular_task, sequence_collection
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    target = Path("mn_molecular_design_studio/assets/inverse_folding/1CRN.pdb").resolve()
+    task = molecular_task({"task_type": "protein_protein", "partner_protein_sequences": "ACD"}, {
+        "target": {"target": {"target_pdb": str(target), "target_chains": ["A"]}},
+        "partners": {"sequence_set": sequence_collection(">one\nLMNPQRSTV\n>two\nACDEFGHIK")},
+    }, resolve_path=Path)
+    assert task["target_protein_sequences"].startswith("TTCCPS")
+    settings = {field["name"]: field["default"] for field in NODE_CATALOG["af2"]["fields"]}
+    request = node_request("af2", settings, {"molecule_task": task}, "Wired partners")
+    assert request["workflow"] == "refolding.af2_initial_guess_input"
+    inputs = request["parameters"]["batch_inputs"]
+    assert [row["partner_sequence"] for row in inputs] == ["LMNPQRSTV", "ACDEFGHIK"]
+    assert all(row["target_pdb"] == str(target) and row["target_chains"] == ["A"] for row in inputs)
+
+    boltzgen = _optimized_prediction_tasks("boltzgen_fold", {"molecule_task": task}, {})
+    assert [row["binder_sequence"] for row in boltzgen] == ["LMNPQRSTV", "ACDEFGHIK"]
+    assert all(row["target_chain_id"] == "A" and "ATOM" in row["target_pdb_text"] for row in boltzgen)

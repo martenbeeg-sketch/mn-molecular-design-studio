@@ -128,7 +128,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
             st.markdown("#### Target Chains")
             st.caption("Load a PDB or CIF structure to select target chains.")
             st.markdown("#### Hotspots")
-            st.caption("Please upload a structure and select chains to enable residue selection.")
+            st.caption("Choose a structure from Datasets and select chains to enable residue selection.")
 
     error = None
     settings = {

@@ -829,7 +829,7 @@ def _validate_resources(payload: object) -> tuple[int | None, str | None]:
         return None, None
     if not isinstance(payload, dict):
         raise AutomationError("resources must be a JSON object.")
-    unknown = sorted(set(payload) - {"cpu_cores", "gpu_device", "min_vram_gb", "ram_gb", "scratch_gb"})
+    unknown = sorted(set(payload) - {"cpu_cores", "gpu_device", "gpu_count", "min_vram_gb", "ram_gb", "scratch_gb"})
     if unknown:
         raise AutomationError(f"Unsupported resource field(s): {', '.join(unknown)}")
     import math
@@ -843,8 +843,14 @@ def _validate_resources(payload: object) -> tuple[int | None, str | None]:
     gpu_device = payload.get("gpu_device")
     if gpu_device is not None:
         if isinstance(gpu_device, bool) or not isinstance(gpu_device, (str, int)) or not str(gpu_device).strip():
-            raise AutomationError("resources.gpu_device must be a device ID such as '0', 'cpu', or 'all'.")
+            raise AutomationError("resources.gpu_device must be a selector such as 'auto', '0', 'cpu', or 'all'.")
         gpu_device = str(gpu_device).strip()
+    if "gpu_count" in payload:
+        count = payload["gpu_count"]
+        if type(count) is not int or count < 1:
+            raise AutomationError("resources.gpu_count must be a positive integer.")
+        if gpu_device not in {"auto", "any"}:
+            raise AutomationError("Use resources.gpu_device='auto' to request a GPU count.")
     return cpu_cores, gpu_device
 
 
@@ -1414,5 +1420,8 @@ def validate_workflow_request(request_file: str | Path) -> dict[str, Any]:
         "workflow": workflow_id,
         "priority": priority,
         "parameters": _jsonable(parameters),
-        "resources": {key: value for key, value in (("cpu_cores", cpu_cores), ("gpu_device", gpu_device)) if value is not None},
+        "resources": {key: value for key, value in (
+            ("cpu_cores", cpu_cores), ("gpu_device", gpu_device),
+            ("gpu_count", (payload.get("resources") or {}).get("gpu_count")),
+        ) if value is not None},
     }

@@ -141,124 +141,6 @@ API_BASE_URL = (os.environ.get("MDS_API_BASE_URL") or load_settings(STUDIO_WORKS
 
 ANALYSIS_SOURCE_WORKFLOWS = {"analysis.ipsae", "analysis.rosetta", "analysis.validation_acceptance", *QUALITY_WORKFLOWS}
 
-BINDCRAFT2_CONFORMATIONAL_OBJECTIVE_LABELS = {
-    "none": "None",
-    "induced_fit": "Induced Fit",
-    "fold_switch": "Fold Switch",
-}
-BINDCRAFT2_CONFORMATIONAL_OBJECTIVE_HELP = {
-    "none": "No extra objective; use the selected binder format's normal design objective.",
-    "induced_fit": "The preset aims for 5 Å of interface movement between free and target-bound predictions.",
-    "fold_switch": "The preset aims for a whole-fold change (TM-score ≤0.6) between free and target-bound predictions.",
-}
-BINDCRAFT2_PROPERTY_LABELS = {
-    "humanize": "Humanize",
-    "forced_targeting": "Forced Targeting",
-    "termini_accessible": "Accessible Termini",
-    "termini_together": "Termini Together",
-    "disulfide_staple": "Disulfide Staple",
-    "protease_stable": "Protease Stable",
-    "mixed_topology": "Mixed Topology",
-    "bigbang": "Big Bang Start",
-    "initial_guess": "Initial Guess",
-}
-BINDCRAFT2_PROPERTY_HELP = {
-    "humanize": "For therapeutic leads. Pushes the sequence toward human germline and away from MHC-II anchor motifs.",
-    "forced_targeting": "Forces contact onto your hotspots. Needs hotspots set above, and a structured target.",
-    "termini_accessible": "Keeps both chain ends pointing away from the target, so you can add tags or fusions.",
-    "termini_together": "Brings the N and C ends close together, within about 10 angstroms.",
-    "disulfide_staple": "Allows cysteine and requires at least one real disulfide in the design.",
-    "protease_stable": "Selects against protease cleavage sites, exposed loops and exposed ends, so the binder is harder to cut.",
-    "mixed_topology": "Pushes for beta sheet instead of an all-helical bundle. At most 50% helix, at least 20% sheet.",
-    "bigbang": "Seeds the design from coordinates on hand. Only helps on large complexes, over about 600 residues.",
-    "initial_guess": "Re-predicts each candidate from the pose it folded into. Helps on hard interfaces, but raises false positives.",
-}
-BINDCRAFT2_PROPERTY_ORDER = (
-    "humanize",
-    "forced_targeting",
-    "termini_accessible",
-    "termini_together",
-    "disulfide_staple",
-    "protease_stable",
-    "mixed_topology",
-    "bigbang",
-    "initial_guess",
-)
-BINDCRAFT2_BASE_QUALITY_FILTERS = {
-    "min_interface_iptm": 0.7,
-    "min_complex_ptm": 0.55,
-    "max_interface_ipae": 0.35,
-    "min_unbound_binder_plddt": 0.8,
-    "min_interface_residues": 7,
-    "max_backbone_clashes": 0,
-    "max_binder_rmsd": None,
-    "min_plddt_screen": 0.6,
-    "min_plddt_refine": 0.6,
-    "min_plddt_anneal": 0.65,
-    "min_plddt_harden": 0.65,
-    "min_plddt_mutate": 0.6,
-    "min_plddt_final": 0.7,
-    "min_iptm_anneal": 0.5,
-    "min_iptm_harden": 0.5,
-    "min_iptm_mutate": 0.5,
-    "max_interdomain_contact_final": None,
-    "min_domain_separation_ratio_final": None,
-    "min_scaffold_sequence_retained_final": None,
-    "max_scaffold_framework_rmsd_final": None,
-}
-BINDCRAFT2_MODALITY_QUALITY_FILTERS = {
-    "binder": {"min_unbound_binder_plddt": 0.7, "max_binder_rmsd": 3.5},
-    "large_binder": {
-        "min_unbound_binder_plddt": 0.6,
-        "max_binder_rmsd": 3.5,
-    },
-    "peptide": {
-        "min_complex_ptm": None,
-        "max_interface_ipae": 0.33,
-        "min_unbound_binder_plddt": None,
-    },
-    "cyclic_peptide": {
-        "min_complex_ptm": None,
-        "max_interface_ipae": 0.33,
-        "min_unbound_binder_plddt": None,
-    },
-    "homo_oligomer": {"min_unbound_binder_plddt": 0.7, "max_binder_rmsd": 3.5},
-    "multidomain": {
-        "min_complex_ptm": 0.4,
-        "max_interface_ipae": 0.45,
-        "min_unbound_binder_plddt": 0.7,
-        "min_plddt_final": 0.75,
-        "max_interdomain_contact_final": 0.05,
-        "min_domain_separation_ratio_final": 1.0,
-    },
-    "VHH": {
-        "min_unbound_binder_plddt": 0.7,
-        "min_scaffold_sequence_retained_final": 1.0,
-    },
-    "ARP": {
-        "min_unbound_binder_plddt": 0.7,
-        "min_scaffold_sequence_retained_final": 1.0,
-        "max_scaffold_framework_rmsd_final": 3.0,
-    },
-    "scFv": {
-        "min_unbound_binder_plddt": 0.7,
-        "min_scaffold_sequence_retained_final": 1.0,
-        "max_scaffold_framework_rmsd_final": 3.0,
-    },
-    "Fab": {
-        "min_unbound_binder_plddt": 0.7,
-        "min_scaffold_sequence_retained_final": 1.0,
-        "max_scaffold_framework_rmsd_final": 3.0,
-    },
-}
-
-
-def _bindcraft2_quality_filter_defaults(modality: str) -> dict[str, float | int | None]:
-    defaults = dict(BINDCRAFT2_BASE_QUALITY_FILTERS)
-    defaults.update(BINDCRAFT2_MODALITY_QUALITY_FILTERS.get(modality, {}))
-    return defaults
-
-
 st.set_page_config(
     page_title="Molecular Design Studio",
     page_icon="🧬",
@@ -473,7 +355,7 @@ def _render_tool_catalog() -> None:
     heading.title("Tools" if preset else "All tools")
     if preset and preset["level"] == "Beginner":
         st.caption("Choose a tile to see its setup. To build a draft from several steps, open Pipelines. "
-                   "Change the experience level to see more choices.")
+                   "Switch to Full for more options in your tool view.")
     if not preset:
         with st.expander("Design capabilities"):
             if st.toggle("Show capability matrix", key="show-design-capability-matrix"):
@@ -745,25 +627,6 @@ def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
     return render_workflow_input(parameter, parameter.get("default"), key=widget_key, standalone=True)
 
 
-def _parse_amino_acid_bias(text: str) -> dict[str, float]:
-    bias: dict[str, float] = {}
-    for part in re.split(r"[,;\n]+", text.strip()):
-        if not part.strip():
-            continue
-        amino_acid, separator, raw_weight = part.partition(":")
-        if not separator or len(amino_acid.strip()) != 1:
-            raise ValueError("Write amino-acid biases as one-letter codes and weights, e.g. W:0.4, F:0.8.")
-        code = amino_acid.strip().upper()
-        try:
-            weight = float(raw_weight.strip())
-        except ValueError as exc:
-            raise ValueError(f"Bias for {code} must be a number, for example {code}:0.8.") from exc
-        if code in bias:
-            raise ValueError(f"Amino-acid bias for {code} is listed more than once.")
-        bias[code] = weight
-    return bias
-
-
 def _studio_projects(*, include_archived=False) -> list[dict]:
     from mn_molecular_design_studio.project_lifecycle import project_writable
     organization = load_organization(STUDIO_WORKSPACE)
@@ -922,7 +785,6 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                                                key="bindcraft2")
         st.session_state["bindcraft2-selected-modality"] = modality
         conformational_objective_key = "bindcraft2-conformational-objective"
-        objective_options = ["none", "induced_fit", "fold_switch"]
         try:
             requested_sequence_crops = int(st.session_state.get("bindcraft2-idr-crop-count", 1) or 1)
         except (TypeError, ValueError):
@@ -931,32 +793,11 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
         second_target_requested = objective_target_type == "structure" and bool(
             st.session_state.get("bindcraft2-use-second-target", False)
         )
-        available_objective_options = ["none"]
-        one_target_state = objective_target_type == "structure" or (
-            objective_target_type == "sequence" and requested_sequence_crops == 1
+        conformational_objective = settings_ui.render_objective(
+            st.session_state.get(conformational_objective_key, "none"), modality, key="bindcraft2",
+            second_target=second_target_requested,
+            single_target_state=objective_target_type == "structure" or requested_sequence_crops == 1,
         )
-        if one_target_state and not second_target_requested:
-            available_objective_options.append("induced_fit")
-            if modality not in bindcraft2.BC2_SCAFFOLD_FORMATS:
-                available_objective_options.append("fold_switch")
-        if st.session_state.get(conformational_objective_key, "none") not in available_objective_options:
-            st.session_state[conformational_objective_key] = "none"
-        conformational_objective = st.session_state.get(conformational_objective_key, "none")
-        st.markdown("**Optional conformational objective**")
-        objective_columns = st.columns(3, gap="small")
-        for column, objective in zip(objective_columns, objective_options):
-            with column:
-                if st.button(
-                    BINDCRAFT2_CONFORMATIONAL_OBJECTIVE_LABELS[objective],
-                    key=f"bindcraft2-objective-{objective}",
-                    type="primary" if conformational_objective == objective else "secondary",
-                    use_container_width=True,
-                    disabled=(objective not in available_objective_options),
-                ):
-                    st.session_state[conformational_objective_key] = objective
-                    st.rerun()
-        st.caption("This adds a conformational objective to the selected binder format; it does not select a separate binder format.")
-        st.caption(BINDCRAFT2_CONFORMATIONAL_OBJECTIVE_HELP[conformational_objective])
         if objective_target_type == "sequence" and requested_sequence_crops != 1:
             st.caption("Conformational objectives require one target state. Set sequence crops to one to use them.")
         elif second_target_requested:
@@ -1009,7 +850,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                     allow_saved_targets=True, saved_formats=("pdb", "ent"),
                 )
             else:
-                st.caption("CIF/mmCIF structures are provided by upload; accession fetch is available in PDB mode.")
+                st.caption("Choose a saved CIF or mmCIF structure from Datasets.")
                 target_source = render_target_source(
                     key_prefix="bindcraft2-cif",
                     label="Target",
@@ -1050,20 +891,15 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             else:
                 target_input.coldspots = ""
         else:
-            st.caption("BindCraft2 treats this as an intrinsically disordered region (IDR) and co-folds it with the binder. Upload one named FASTA record; its header becomes the target name. Only the 20 standard amino acids are accepted. The Binder modality is the general-purpose starting point; Peptide selects a short linear binder format.")
-            sequence_file = st.file_uploader(
-                "Upload target FASTA",
-                type=["fasta", "fa", "faa"],
-                key="bindcraft2-sequence-upload",
-                help="Upload a FASTA file with one record. The text after > is used as the target name.",
-            )
-            if sequence_file is not None:
+            from mn_molecular_design_studio.dataset_picker import choose, sequence_text
+
+            st.caption("Select one disordered target sequence. Its dataset name becomes the target name.")
+            records = choose("protein", "Target sequence", project_id=project_id or "", key="bindcraft2-sequence")
+            if records:
                 try:
-                    target_fasta_text = sequence_file.getvalue().decode("utf-8-sig")
+                    target_fasta_text = sequence_text(records)
                     target_name, target_sequence = bindcraft2.parse_disordered_target_fasta(target_fasta_text)
-                    st.caption(f"Target name from FASTA: {target_name}")
-                except UnicodeDecodeError:
-                    target_error = "The FASTA file must be UTF-8 text."
+                    st.caption(f"Target name · {target_name}")
                 except ValueError as exc:
                     target_error = str(exc)
             st.markdown("**Disordered-target sampling**")
@@ -1126,29 +962,6 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
         number_of_domains = 2
         excluded_amino_acids: list[str] = []
         amino_acid_bias: dict[str, float] = {}
-        quality_filter_defaults = _bindcraft2_quality_filter_defaults(modality)
-        if conformational_objective in bindcraft2.BC2_CONFORMATIONAL_OBJECTIVES:
-            quality_filter_defaults["max_binder_rmsd"] = None
-        min_interface_iptm = quality_filter_defaults["min_interface_iptm"]
-        max_interface_ipae = quality_filter_defaults["max_interface_ipae"]
-        min_complex_ptm = quality_filter_defaults["min_complex_ptm"]
-        min_unbound_binder_plddt = quality_filter_defaults["min_unbound_binder_plddt"]
-        min_interface_residues = quality_filter_defaults["min_interface_residues"]
-        max_backbone_clashes = quality_filter_defaults["max_backbone_clashes"]
-        max_binder_rmsd = quality_filter_defaults["max_binder_rmsd"]
-        min_plddt_screen = quality_filter_defaults["min_plddt_screen"]
-        min_plddt_refine = quality_filter_defaults["min_plddt_refine"]
-        min_plddt_anneal = quality_filter_defaults["min_plddt_anneal"]
-        min_plddt_harden = quality_filter_defaults["min_plddt_harden"]
-        min_plddt_mutate = quality_filter_defaults["min_plddt_mutate"]
-        min_plddt_final = quality_filter_defaults["min_plddt_final"]
-        min_iptm_anneal = quality_filter_defaults["min_iptm_anneal"]
-        min_iptm_harden = quality_filter_defaults["min_iptm_harden"]
-        min_iptm_mutate = quality_filter_defaults["min_iptm_mutate"]
-        max_interdomain_contact_final = quality_filter_defaults["max_interdomain_contact_final"]
-        min_domain_separation_ratio_final = quality_filter_defaults["min_domain_separation_ratio_final"]
-        min_scaffold_sequence_retained_final = quality_filter_defaults["min_scaffold_sequence_retained_final"]
-        max_scaffold_framework_rmsd_final = quality_filter_defaults["max_scaffold_framework_rmsd_final"]
         optional_error = ""
         engine_overrides: dict = {}
         with st.expander("Optional settings", expanded=False):
@@ -1217,173 +1030,18 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             if not generator_only:
                 redesign_interface = settings_ui.render_redesign_interface(False, key="bindcraft2")
             if modality == "homo_oligomer":
-                binder_copies = st.number_input(
-                    "Binder copies",
-                    min_value=1,
-                    max_value=24,
-                    value=2,
-                    step=1,
-                    key="bindcraft2-binder-copies",
-                    help="Number of binder copies (for example, 2 for a dimer or 3 for a trimer). This sets the oligomer size.",
-                )
+                binder_copies = settings_ui.render_binder_copies(2, key="bindcraft2")
             if modality == "multidomain":
-                number_of_domains = st.number_input(
-                    "Number of domains",
-                    min_value=2,
-                    max_value=12,
-                    value=2,
-                    step=1,
-                    key="bindcraft2-number-of-domains",
-                    help="How many domains to build into the single binder chain. Each domain needs at least 50 residues.",
-                )
+                number_of_domains = settings_ui.render_number_of_domains(2, key="bindcraft2")
 
-            st.markdown("**Design options**")
-            previous_design_properties = st.session_state.get("bindcraft2-design-properties", [])
-            previous_design_properties = set(previous_design_properties) if isinstance(previous_design_properties, (list, tuple, set)) else set()
-            design_properties = []
-            for prop in BINDCRAFT2_PROPERTY_ORDER:
-                property_key = f"bindcraft2-design-property-{prop}"
-                if property_key not in st.session_state:
-                    st.session_state[property_key] = prop in previous_design_properties
-                if st.checkbox(
-                    f"**{BINDCRAFT2_PROPERTY_LABELS[prop]}**",
-                    key=property_key,
-                    disabled=(prop == "mixed_topology" and modality in bindcraft2.BC2_SCAFFOLD_FORMATS),
-                ):
-                    design_properties.append(prop)
-                st.markdown(
-                    '<div style="margin:-.65rem 0 .65rem 1.85rem;color:#66736d;font-size:.88rem;line-height:1.35">'
-                    f"{escape(BINDCRAFT2_PROPERTY_HELP[prop])}</div>",
-                    unsafe_allow_html=True,
-                )
-
-            st.markdown("**Sequence composition**")
-            excluded_amino_acids = st.multiselect(
-                "Exclude amino acids",
-                options=list(bindcraft2.BC2_AMINO_ACIDS),
-                key="bindcraft2-excluded-amino-acids",
-                help="Selected amino acids will not be used in the designed binder.",
+            design_properties, excluded_amino_acids, amino_acid_bias, optional_error = settings_ui.render_design_options(
+                {"design_properties": st.session_state.get("bindcraft2-design-properties", [])},
+                modality, key="bindcraft2",
             )
-            amino_acid_bias_text = st.text_input(
-                "Amino acid bias",
-                placeholder="W:0.4, F:0.8",
-                key="bindcraft2-amino-acid-bias",
-                help="Optional relative propensities. 1.0 is neutral; values below 1 reduce and values above 1 increase use.",
+
+            quality_filters = {} if generator_only else settings_ui.render_quality_filters(
+                {}, modality, conformational_objective, key="bindcraft2",
             )
-            try:
-                amino_acid_bias = _parse_amino_acid_bias(amino_acid_bias_text)
-            except ValueError as exc:
-                optional_error = str(exc)
-
-            if generator_only:
-                quality_filters = {}
-            else:
-                st.markdown("**Candidate quality filters**")
-                filter_cols = st.columns(3)
-                with filter_cols[0]:
-                    min_interface_iptm = st.number_input("Min interface i_pTM", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_interface_iptm"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-interface-iptm")
-                    min_complex_ptm = st.number_input("Min complex pTM", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_complex_ptm"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-complex-ptm", placeholder="Disabled for this modality", help="Minimum confidence for the full target-binder complex. The upstream peptide presets disable this filter.")
-                    min_interface_residues = st.number_input("Min interface residues", min_value=0, max_value=500, value=quality_filter_defaults["min_interface_residues"], step=1, key=f"bindcraft2-{modality}-min-interface-residues")
-                with filter_cols[1]:
-                    max_interface_ipae = st.number_input("Max interface i_pAE", min_value=0.0, max_value=1.0, value=quality_filter_defaults["max_interface_ipae"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-max-interface-ipae")
-                    min_unbound_binder_plddt = st.number_input("Min unbound binder pLDDT", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_unbound_binder_plddt"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-unbound-plddt", placeholder="Disabled for this modality", help="Confidence of the binder on its own. The upstream peptide presets disable this filter.")
-                    max_backbone_clashes = st.number_input("Max backbone clashes", min_value=0, max_value=10000, value=quality_filter_defaults["max_backbone_clashes"], step=1, key=f"bindcraft2-{modality}-max-backbone-clashes", help="The shared BindCraft2 default is zero backbone clashes.")
-                with filter_cols[2]:
-                    max_binder_rmsd = st.number_input(
-                        "Max binder RMSD",
-                        min_value=0.0,
-                        max_value=100.0,
-                        value=quality_filter_defaults["max_binder_rmsd"],
-                        step=0.1,
-                        format="%.1f",
-                        key=f"bindcraft2-{modality}-{conformational_objective}-max-binder-rmsd",
-                        placeholder="No limit",
-                        help=(
-                            "The conformational objective presets disable this filter by default. "
-                            "Without an objective, binder, large-binder, and homo-oligomer presets default to 3.5 Å. Clear to disable."
-                        ),
-                    )
-
-                with st.expander("Stage confidence filters", expanded=False):
-                    plddt_cols = st.columns(3)
-                    with plddt_cols[0]:
-                        min_plddt_screen = st.number_input("Min pLDDT · screen", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_plddt_screen"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-plddt-screen")
-                        min_plddt_refine = st.number_input("Min pLDDT · refine", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_plddt_refine"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-plddt-refine")
-                    with plddt_cols[1]:
-                        min_plddt_anneal = st.number_input("Min pLDDT · anneal", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_plddt_anneal"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-plddt-anneal")
-                        min_plddt_harden = st.number_input("Min pLDDT · harden", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_plddt_harden"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-plddt-harden")
-                    with plddt_cols[2]:
-                        min_plddt_mutate = st.number_input("Min pLDDT · mutate", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_plddt_mutate"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-plddt-mutate")
-                        min_plddt_final = st.number_input("Min pLDDT · final", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_plddt_final"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-plddt-final")
-                    iptm_cols = st.columns(3)
-                    with iptm_cols[0]:
-                        min_iptm_anneal = st.number_input("Min i_pTM · anneal", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_iptm_anneal"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-iptm-anneal")
-                    with iptm_cols[1]:
-                        min_iptm_harden = st.number_input("Min i_pTM · harden", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_iptm_harden"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-iptm-harden")
-                    with iptm_cols[2]:
-                        min_iptm_mutate = st.number_input("Min i_pTM · mutate", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_iptm_mutate"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-iptm-mutate")
-
-                if modality == "multidomain":
-                    st.markdown("**Multidomain filters**")
-                    domain_filter_cols = st.columns(2)
-                    with domain_filter_cols[0]:
-                        max_interdomain_contact_final = st.number_input("Max interdomain contacts", min_value=0.0, max_value=1.0, value=quality_filter_defaults["max_interdomain_contact_final"], step=0.01, format="%.2f", key=f"bindcraft2-{modality}-max-interdomain-contact", placeholder="No limit", help="Maximum fraction of contacts between binder domains. Clear to disable.")
-                    with domain_filter_cols[1]:
-                        min_domain_separation_ratio_final = st.number_input("Min domain separation ratio", min_value=0.0, max_value=10.0, value=quality_filter_defaults["min_domain_separation_ratio_final"], step=0.1, format="%.1f", key=f"bindcraft2-{modality}-min-domain-separation", placeholder="No limit", help="Minimum separation between the designed binder domains. Clear to disable.")
-                elif modality in {"VHH", "ARP", "scFv", "Fab"}:
-                    st.markdown("**Scaffold filters**")
-                    scaffold_filter_cols = st.columns(2)
-                    with scaffold_filter_cols[0]:
-                        min_scaffold_sequence_retained_final = st.number_input("Min scaffold sequence retained", min_value=0.0, max_value=1.0, value=quality_filter_defaults["min_scaffold_sequence_retained_final"], step=0.05, format="%.2f", key=f"bindcraft2-{modality}-min-scaffold-sequence-retained", placeholder="No limit", help="Minimum fraction of the scaffold sequence retained in the designed binder. Clear to disable.")
-                    with scaffold_filter_cols[1]:
-                        max_scaffold_framework_rmsd_final = st.number_input("Max scaffold framework RMSD", min_value=0.0, max_value=20.0, value=quality_filter_defaults["max_scaffold_framework_rmsd_final"], step=0.1, format="%.1f", key=f"bindcraft2-{modality}-max-scaffold-framework-rmsd", placeholder="No limit", help="Maximum structural deviation of the scaffold framework.")
-
-                quality_filters = {
-                    "filters": {
-                        "i_pTM": {"threshold": float(min_interface_iptm), "higher": True},
-                        "pTM": {"threshold": float(min_complex_ptm) if min_complex_ptm is not None else None, "higher": True},
-                        "i_pAE": {"threshold": float(max_interface_ipae), "higher": False},
-                        "Unbound_Binder_pLDDT": {
-                            "threshold": float(min_unbound_binder_plddt) if min_unbound_binder_plddt is not None else None,
-                            "higher": True,
-                        },
-                        "Interface_Residues": {"threshold": int(min_interface_residues), "higher": True},
-                        "Backbone_Clashes": {"threshold": int(max_backbone_clashes), "higher": False},
-                        "Binder_RMSD": {
-                            "threshold": float(max_binder_rmsd) if max_binder_rmsd is not None else None,
-                            "higher": False,
-                        },
-                    },
-                    "min_plddt_screen": float(min_plddt_screen),
-                    "min_plddt_refine": float(min_plddt_refine),
-                    "min_plddt_anneal": float(min_plddt_anneal),
-                    "min_plddt_harden": float(min_plddt_harden),
-                    "min_plddt_mutate": float(min_plddt_mutate),
-                    "min_plddt_final": float(min_plddt_final),
-                    "min_iptm_anneal": float(min_iptm_anneal),
-                    "min_iptm_harden": float(min_iptm_harden),
-                    "min_iptm_mutate": float(min_iptm_mutate),
-                    "max_interdomain_contact_final": (
-                        float(max_interdomain_contact_final)
-                        if max_interdomain_contact_final is not None
-                        else None
-                    ),
-                    "min_domain_separation_ratio_final": (
-                        float(min_domain_separation_ratio_final)
-                        if min_domain_separation_ratio_final is not None
-                        else None
-                    ),
-                    "min_scaffold_sequence_retained_final": (
-                        float(min_scaffold_sequence_retained_final)
-                        if min_scaffold_sequence_retained_final is not None
-                        else None
-                    ),
-                    "max_scaffold_framework_rmsd_final": (
-                        float(max_scaffold_framework_rmsd_final)
-                        if max_scaffold_framework_rmsd_final is not None
-                        else None
-                    ),
-                }
 
             resource_cols = st.columns(3)
             with resource_cols[0]:
@@ -1471,11 +1129,11 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
 
         ready = target_is_ready and bool(job_name) and bool(project_id) and not settings_error
         if target_type == "structure" and not target_path:
-            st.info("Fetch or upload a PDB/mmCIF target structure to continue.")
+            st.info("Choose a PDB or mmCIF target from Datasets to continue.")
             if target_type == "structure" and target_path and not target_chains:
                 st.info("Select at least one target chain to continue.")
         if target_type == "sequence" and not target_sequence and not target_error:
-            st.info("Upload a named FASTA file to continue.")
+            st.info("Choose a target sequence from Datasets to continue.")
         if not job_name:
             st.caption("Add a job name before submitting.")
         if not project_id:
@@ -1737,19 +1395,8 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
         target_input = TargetDesignInput(label="Ligand", key_prefix="boltzgen-ligand")
         target_key_prefix = "boltzgen-ligand"
         st.subheader("Ligand")
-        ligand_type = st.radio(
-            "Ligand format",
-            ["ccd", "smiles"],
-            format_func=lambda value: "CCD code" if value == "ccd" else "SMILES",
-            horizontal=True,
-            key="boltzgen-ligand-type",
-        )
-        ligand_value = st.text_input(
-            "CCD code" if ligand_type == "ccd" else "SMILES string",
-            value="TSA" if ligand_type == "ccd" else "",
-            key="boltzgen-ligand-value",
-            help="Provide a PDB Chemical Component Dictionary code or a valid SMILES string.",
-        ).strip()
+        ligand = settings_ui.render_ligand({}, key="boltzgen-ligand")
+        ligand_type, ligand_value = ligand["ligand_type"], ligand["ligand_value"]
     else:
         ligand_type = "ccd"
         ligand_value = ""
@@ -1930,7 +1577,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                 except (OSError, ValueError, KeyError) as exc:
                     st.error(f"Could not inspect the source interaction complex: {exc}")
             else:
-                st.info("Upload a source interaction complex to choose its interacting amino acids.")
+                st.info("Choose a source interaction complex from Datasets to choose its interacting amino acids.")
             design_loop_col, guide_col2, guide_col3 = st.columns(3)
             with design_loop_col:
                 design_loop_options = ["CDR1", "CDR2", "CDR3", "all_cdrs"]
@@ -1980,12 +1627,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     peptide_sequence = "12..20"
     if selected_task == "peptide":
         st.subheader("Peptide length")
-        peptide_min, peptide_max = render_length_bounds(
-            12, 20, label="peptide length", keys=("boltzgen-peptide-min", "boltzgen-peptide-max"), upper_limit=2000,
-        )
-        peptide_sequence = f"{peptide_min}..{peptide_max}"
-        if peptide_min > peptide_max:
-            length_error = "Maximum peptide length must be at least the minimum peptide length."
+        peptide_sequence, length_error = settings_ui.render_peptide_length("12..20", key="boltzgen-peptide")
     if selected_task == "yaml":
         st.subheader("BoltzGen YAML")
         yaml_protocol = st.selectbox(
@@ -1993,7 +1635,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             ["protein-anything", "peptide-anything", "protein-small_molecule", "nanobody-anything"],
             key="boltzgen-yaml-protocol",
         )
-        yaml_default = "entities:\n  - protein:\n      id: {{DESIGN_CHAIN}}\n      sequence: 60..180\n  - file:\n      path: {{TARGET_FILE}}\n      include:\n        - chain:\n            id: {{TARGET_CHAIN}}\n{{BINDING_TYPES}}      structure_groups: all\n"
+        yaml_default = settings_ui.NATIVE_YAML
         yaml_state_key = "boltzgen-design-yaml-v2"
         if yaml_state_key not in st.session_state:
             previous_yaml = str(st.session_state.get("boltzgen-design-yaml", ""))
@@ -2020,16 +1662,16 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if selected_task in {"protein", "small_molecule"}:
         st.subheader("Designed protein length")
         binder_length, length_error = settings_ui.render_protein_length(
-            "60-180", key="boltzgen-binder-length", upper_limit=2000,
+            settings_ui.PROTEIN_LENGTH_DEFAULT, key="boltzgen-binder-length", upper_limit=2000,
         )
     else:
-        binder_length = {"peptide": peptide_sequence, "cyclotide": "32",
+        binder_length = {"peptide": peptide_sequence.replace("..", "-"), "cyclotide": "32",
                          "nanobody": "1", "redesign": "1"}.get(selected_task, "60-180")
 
     st.subheader("Generation" if generator_only else "Design campaign")
     num_designs_key = "boltzgen-mimosa-num-designs" if mimosa_only else "boltzgen-num-designs"
     num_designs = settings_ui.render_design_count(
-        1 if mimosa_only else 10, key=num_designs_key, maximum=500000,
+        1 if mimosa_only else settings_ui.DESIGN_COUNT_DEFAULT, key=num_designs_key, maximum=settings_ui.DESIGN_COUNT_MAX,
     )
     # BoltzGen's backend budget is the requested number of final candidates to
     # retain. Keep it aligned with the campaign size so small local runs (for
@@ -2074,34 +1716,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                     st.caption("Select binding-site residues above to enable BoltzGen's native adherence filter.")
             else:
                 filter_binding_site_adherence = False
-            st.markdown("#### Additional filters")
-            filter_rows_key = "boltzgen-additional-filter-rows"
-            if filter_rows_key not in st.session_state:
-                st.session_state[filter_rows_key] = [0]
-            filter_rows = st.session_state[filter_rows_key]
-            additional_filters: list[str] = []
-            for row_number, row_id in enumerate(filter_rows, start=1):
-                filter_col, remove_col = st.columns([6, 1])
-                with filter_col:
-                    filter_text = st.text_input(
-                        f"Filter {row_number}",
-                        placeholder="For example, design_ipsae_min>0.5",
-                        key=f"boltzgen-additional-filter-{row_id}",
-                        help="BoltzGen syntax: metric>threshold or metric<threshold. Every filter must pass.",
-                    ).strip()
-                if filter_text:
-                    additional_filters.append(filter_text)
-                with remove_col:
-                    if len(filter_rows) > 1 and st.button(
-                        "Remove",
-                        key=f"boltzgen-remove-filter-{row_id}",
-                        help="Remove this BoltzGen filter.",
-                    ):
-                        st.session_state[filter_rows_key] = [item for item in filter_rows if item != row_id]
-                        st.rerun()
-            if st.button("+ Add filter", key="boltzgen-add-filter"):
-                st.session_state[filter_rows_key] = [*filter_rows, max(filter_rows, default=-1) + 1]
-                st.rerun()
+            additional_filters = settings_ui.render_additional_filters([], key="boltzgen")
             st.caption(
                 "BoltzGen computes ipSAE during refolding; this optimized image is configured to save full pairwise PAE matrices."
             )
@@ -2126,30 +1741,15 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if not settings_error:
         if not gpu_device:
             settings_error = "Enter a GPU device ID."
-        elif omit_amino_acids and (
-            not all(letter in "ACDEFGHIKLMNPQRSTVWY" for letter in omit_amino_acids)
-            or len(set(omit_amino_acids)) != len(omit_amino_acids)
-            or len(omit_amino_acids) == 20
-        ):
-            settings_error = "Omit amino acids must use unique standard codes and leave at least one amino acid available."
         elif filter_binding_site_adherence and not target_input.hotspots:
             settings_error = "Select at least one binding-site residue for BoltzGen's native adherence filter."
-        elif additional_filters:
-            for expression in additional_filters:
-                operator = ">" if ">" in expression else "<" if "<" in expression else ""
-                feature, _, threshold = expression.partition(operator) if operator else ("", "", "")
-                try:
-                    valid_filter = bool(feature.strip()) and float(threshold) == float(threshold)
-                except ValueError:
-                    valid_filter = False
-                if not valid_filter:
-                    settings_error = (
-                        "Each BoltzGen filter must use metric>number or metric<number syntax."
-                    )
-                    break
+        else:
+            settings_error = settings_ui.filter_settings_error({
+                "omit_amino_acids": omit_amino_acids, "additional_filters": additional_filters,
+            })
     if not settings_error and mimosa_only and mimosa_condition != "unconstrained":
         if not mimosa_complex_path:
-            settings_error = "Upload a cognate nanobody–target complex for the selected MIMOSA condition."
+            settings_error = "Choose a cognate nanobody–target complex for the selected MIMOSA condition."
         elif not mimosa_binder_chain or not mimosa_complex_target_chain or not mimosa_target_chain:
             settings_error = "Enter the source nanobody, source target, and design target chain IDs."
         elif mimosa_target_chain not in target_input.chains:
@@ -2184,7 +1784,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if selected_task == "small_molecule" and not ligand_value:
         st.info("Enter a CCD code or SMILES string to continue.")
     elif selected_task != "small_molecule" and target_source.path is None:
-        st.info("Fetch or upload a target structure to continue.")
+        st.info("Choose a target structure from Datasets to continue.")
     elif selected_task != "small_molecule" and not target_input.chains:
         st.info("Select at least one target chain to continue.")
     if selected_task == "redesign" and not target_input.hotspots:
@@ -2555,7 +2155,7 @@ def _render_af2_pdb_chain_selector(
     sequences = _af2_pdb_chain_sequences(source)
     if not sequences:
         if source.path:
-            st.error(f"No protein chains could be read from {label}. Upload a PDB containing protein ATOM records.")
+            st.error(f"No protein chains could be read from {label}. Choose a PDB containing protein ATOM records.")
         return [], {}
     digest = hashlib.sha1(str(source.path).encode()).hexdigest()[:10]
     selected = st.multiselect(
@@ -2884,7 +2484,7 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
     values, settings, submitted = render_molecule_editor(
         f"{family}-cofold-{model}", ("dna_sequences", "rna_sequences", "ligand_ccd_codes", "ligand_smiles") if is_jax else (),
         supports_examples=True, supports_affinity=bool(profile.get("supports_affinity")),
-        supports_templates=is_jax,
+        supports_templates=is_jax, project_id=project_id,
         modes=tuple(profile["modes"]), can_submit=bool(project_id),
         prediction_settings=family_prediction_settings(profile, msa_max_depth=msa_max_depth),
     )
@@ -2939,7 +2539,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
                 supports_modifications=True, supports_restraints=True, supports_msa_upload=True,
                 supports_affinity=bool(profile.get("supports_affinity")),
                 supports_affinity_control=bool(profile.get("supports_affinity")),
-                boltz_settings=task_count == 1, supports_templates=task_count > 1,
+                boltz_settings=task_count == 1, supports_templates=task_count > 1, project_id=project_id,
                 modes=tuple(profile["modes"]), can_submit=bool(project_id),
             )
             tasks.append(values)
@@ -3084,7 +2684,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
         with task_tab:
             target_values = {}
             if profile["input_kind"] == "boltzgen":
-                st.caption("Upload the target structure and enter one binder protein chain below. MSAs are reused from reference files or fetched from ColabFold; a target A3M upload is optional.")
+                st.caption("Choose the target structure from Datasets and enter one binder protein chain below. A target A3M alignment is optional.")
                 target_file = select_dataset_files("Target PDB structure", formats=("pdb", "ent"),
                     project_id=project_id, key=f"optimized-target-pdb-{engine_id}-{index}")
                 target_chain_id = st.text_input("Target chain ID", value="A", max_chars=1,
@@ -3102,7 +2702,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
                 supports_restraints=bool(profile.get("supports_restraints")),
                 supports_msa_upload=bool(profile.get("supports_msa_upload")),
                 supports_templates=bool(profile.get("supports_templates") and profile["input_kind"] != "boltzgen"),
-                localfold=engine_id == "localfold",
+                localfold=engine_id == "localfold", project_id=project_id,
                 supports_examples=profile["input_kind"] != "boltzgen",
                 supports_affinity=bool(profile.get("supports_affinity")),
                 modes=tuple(profile["modes"]), can_submit=bool(project_id),
@@ -6770,10 +6370,12 @@ def _render_job_details() -> None:
         from mn_molecular_design_studio import logical_runs, pipeline_run_results
         from mn_molecular_design_studio.cluster import transport
         from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
-        from mn_molecular_design_studio.pipeline_run_results_ui import render_pipeline_steps
+        from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, recovery_controls, render_pipeline_steps
 
         saved_graph = foldseek_summary["graph"] if foldseek_summary else read_json_raw(run_dir / "graph_snapshot.json")
         execution = foldseek_summary["execution"] if foldseek_summary else read_json_raw(run_dir / "graph_execution.json")
+        origin_links(reference, saved_graph, project_id, CURRENT_USER["id"])
+        recovery_controls(job, saved_graph, execution, CURRENT_USER["id"], _post_local_api)
         saved_inputs = pipeline_run_results.saved_input_steps(saved_graph, execution)
         with st.expander("Pipeline steps & saved graph", expanded=True):
             states = execution.get("nodes") or {}
@@ -7056,7 +6658,7 @@ def _render_job_details() -> None:
         if is_complex_preparation and str(job.get("status") or "").casefold() in {"completed", "succeeded"}:
             from mn_molecular_design_studio.dataset_preparation_ui import render_prepared_outputs
 
-            render_prepared_outputs(artifact_paths, run_id, project_id or "", user=CURRENT_USER)
+            render_prepared_outputs(artifact_paths, run_id, project_id or "", user=CURRENT_USER, run_dir=run_dir)
         if analysis_tool == "tmol":
             from mn_molecular_design_studio.tmol_ui import render_results
             render_results(run_dir, run_id)
@@ -7524,7 +7126,8 @@ def _render_job_details() -> None:
                 if metadata_panel.open:
                     with metadata_panel:
                         render_result_details(st, candidate["raw_metadata"])
-        elif not candidates and not csv_loaded and shortlist_csv is None and not has_dedicated_prediction_results and not has_dedicated_surface_results:
+        elif (not candidates and not csv_loaded and shortlist_csv is None and not is_complex_preparation
+              and not has_dedicated_prediction_results and not has_dedicated_surface_results):
             if ensemble_count:
                 st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
             elif no_final_candidates and saved_inputs:
@@ -7753,9 +7356,13 @@ def _database_compound_set_path(compound_set_id: str) -> Path:
 
 
 def _database_compound_tool_options() -> list[dict[str, Any]]:
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    library = MolecularDatabase()
-    options = library.compound_options(CURRENT_USER)
+    # Only hydrate the saved preparation, never snapshot every accessible library on page load.
+    options = []
+    selected = st.session_state.get("ligand-tool-compound-set-ligand.docking.vina") or ""
+    if selected.startswith("library:") and "vina-compound-input" not in st.session_state:
+        from mn_molecular_design_studio.molecular_database import MolecularDatabase
+        snapshot = MolecularDatabase().compound_group_snapshot(CURRENT_USER, selected.removeprefix("library:"))
+        options.append({**snapshot, "group_id": selected})
     selection = st.session_state.get("database-pending-compound-selection")
     if selection and Path(selection["path"]).is_file():
         options.append(selection)

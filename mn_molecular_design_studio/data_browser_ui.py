@@ -192,7 +192,8 @@ def _result_table_cell(field, value):
     return value
 
 
-def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True, preparation_first=False):
+def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True,
+                      preparation_first=False, preview_key=None, inspect_dataset=False, initial_structure=None):
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -208,7 +209,7 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
     selected_evaluation = record.get("selected_evaluation") or {}
     model_context = (record["id"], preferred, selected_evaluation.get("id"))
     remembered = st.session_state.get("data-browser-model-choice") or {}
-    default = remembered.get("chosen") if remembered.get("context") == model_context else preferred
+    default = remembered.get("chosen") if remembered.get("context") == model_context else initial_structure or preferred
     if select_structure:
         chosen = st.selectbox("Saved structure", list(lookup),
             index=list(lookup).index(default) if default in lookup else 0,
@@ -218,7 +219,10 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
     else:
         chosen = preferred if preferred in lookup else next(iter(lookup))
     history_container = st.container() if preparation_first else None
-    viewer_height = 720 if st.session_state.get("data-browser-layout") == "Structure" else 320
+    large_viewer = (not preview_key and not getattr(database, "input_only", False)
+                    and st.session_state.get("data-browser-layout") == "Structure")
+    viewer_height = 720 if large_viewer else 320
+    viewer_key = (preview_key or "data-browser-molstar-native-") + chosen
     structure = lookup[chosen]
     if selected_evaluation.get("representation_id") and chosen != selected_evaluation["representation_id"]:
         st.caption("Comparison model: the scores below remain attached to the selected evaluation’s own structure, not these comparison coordinates.")
@@ -231,8 +235,15 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
 
         if path.stat().st_size > 50_000_000:
             st.caption("This structure is too large for the inline viewer. Download it for inspection.")
+            if inspect_dataset:
+                st.caption("Structure health unavailable for files over 50 MB.")
         elif render_overlay and render_overlay(chosen, path, viewer_height):
             pass
+        elif (inspect_dataset and path.suffix.lower() in {".pdb", ".ent", ".cif", ".mmcif"}
+              and any(c["type"] in {"protein", "dna", "rna"} for c in record["components"])):
+            from mn_molecular_design_studio.dataset_health_ui import saved_structure_health
+
+            saved_structure_health(database, user, structure, path, viewer_key)
         elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "best_prediction"}:
             from mn_molecular_design_studio.docking_results import pose_visualizations
             visualizations = pose_visualizations(path.read_text(errors="replace"), path.name,
@@ -245,13 +256,15 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
                         include_pocket_sidechains=False)
                 except (OSError, ValueError, PermissionError) as exc:
                     st.warning("Ligand coordinates only; the receptor frame could not be verified: " + str(exc))
-            molstar_custom_component(visualizations, key="data-browser-molstar-native-" + chosen, height=viewer_height,
+            molstar_custom_component(visualizations, key=viewer_key, height=viewer_height,
                 show_controls=False, show_structure_tools=False)
         else:
             representation = "ball-and-stick" if record["type"] == "small_molecule" else "cartoon"
             molstar_custom_component([StructureVisualization(pdb=_structure_text(path, context), color="chain-id",
-                representation_type=representation)], key="data-browser-molstar-native-" + chosen, height=viewer_height,
+                representation_type=representation)], key=viewer_key, height=viewer_height,
                 show_controls=False, show_structure_tools=False)
+        if preview_key:
+            return chosen
         filename = record["name"][:70] + path.suffix
         content = path.read_bytes()
         st.download_button("Download selected structure", content, file_name=filename,
@@ -422,6 +435,7 @@ def _render_details(database, user, cache, index, entry):
                     st.dataframe([{"Method": tool_label(row["tool"]), "Run": row["run_id"],
                         "Relationship": row["structure_relation"]} for row in other_calculations],
                         hide_index=True, width="stretch")
+    return chosen
 
 
 def render_data_browser(user, projects, *, database=None, workflow_schema=None, submit=None):
@@ -771,7 +785,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                                       workflow_schema=workflow_schema, submit=submit)
         if not md_selected:
             project_id = (scope.get("entity") or {}).get("project_id", "")
-            render_selection_actions(database, user, projects, selected_entries, project_id=project_id)
+            actions = st.container()
         if selection.get("experiment"):
             jobs = source_jobs(index, inventory, selection)
             with result_controls.expander(f"Source jobs & provenance ({len(jobs):,})"):
@@ -788,6 +802,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 from mn_molecular_design_studio.md_browser_ui import render_md_structure
                 render_md_structure(database, user, focused, md_context)
             elif focused:
-                _render_details(database, user, cache, index, focused)
+                chosen = _render_details(database, user, cache, index, focused)
+                if chosen and not focused["structure_id"]:
+                    selected_entries = [{**entry, "structure_id": chosen} if entry["id"] == focused["id"] else entry
+                                        for entry in selected_entries]
             else:
                 st.caption("Select a saved result to open its structure, parameters and attached analyses.")
+    if not md_selected:
+        with actions:
+            render_selection_actions(database, user, projects, selected_entries, project_id=project_id)

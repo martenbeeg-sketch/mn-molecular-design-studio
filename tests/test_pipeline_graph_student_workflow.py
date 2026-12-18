@@ -8,7 +8,7 @@ def test_rfd4_template_is_an_editable_complete_student_analysis_route():
     route = [node["data"]["kind"] for node in graph["nodes"]]
 
     assert route == [
-        "target", "binder_context", "rfd4", "ligandmpnn", "boltz2", "ipsae",
+        "target", "rfd4", "ligandmpnn", "boltz2", "ipsae",
         "rosetta_metrics", "candidate_merge", "shared_filter", "complex_analysis",
         "biotite_interface", "results",
     ]

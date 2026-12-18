@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 import copy
 import json
+import re
 import uuid
 
 
@@ -157,20 +158,44 @@ ROUTES = (
 
 def supported_interface_constraints(route):
     """Return the annotations the registered structured route can apply."""
-    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
-    from mn_molecular_design_studio.pipeline_tile_workflows import TILES, parameters_for
-
     if route.target_input not in STRUCTURE_TARGET_INPUTS:
         return ()
     if route.method == "rfd4":
         return () if route.id == "rfd4-cyclic" else ("hotspots",)
+    return interface_fields(route.method)
 
-    spec = NODE_CATALOG[route.method]
-    tile = TILES.get(route.method)
-    hotspots = spec.get("hotspot_support") == "native" or (
-        tile is not None and "hotspots" in dict(parameters_for(tile.workflow))
+
+def interface_fields(kind, params=None):
+    """List target annotations that can be used by a design step."""
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, RFD4_DESIGN_NODES
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES, parameters_for
+
+    if kind in RFD4_DESIGN_NODES:
+        task = (params or {}).get("task", "protein_binder")
+        return ("hotspots",) if task in {"protein_binder", "nanobody", "antibody", "tcr"} else ()
+    if params is not None and kind in {"boltzgen", "boltzgen_generator", "tile_design_boltzgen_tasks"}:
+        task = params.get("task") or params.get("workflow_parameters", {}).get("task")
+        if task == "redesign":
+            return ("hotspots",)
+        if task == "small_molecule" or kind == "tile_design_boltzgen_tasks":
+            return ()
+    if params is not None and kind == "tile_design_rfd3_tasks":
+        task = params.get("workflow_parameters", {}).get("task")
+        return ("hotspots",) if task == "cyclic_peptide_binder" else ()
+    if kind in {"rfdiffusion", "genie3", "pxdesign", "protpardelle"} and (params or {}).get("task", "binder") not in {"binder", "fold"}:
+        return ()
+    if kind in {"complexa", "complexa_generator"} and (params or {}).get("pipeline_task", "protein_binder") != "protein_binder":
+        return ()
+    spec = NODE_CATALOG[kind]
+    tile = TILES.get(kind)
+    hotspots = spec.get("hotspot_support") in {"native", "local"} or (
+        spec.get("hotspot_support") == "conditional" and (params or {}).get("pipeline_task", "protein_binder") == "protein_binder"
+    ) or bool(tile and tile.category in {"Design engine", "Design pipeline", "Antibody and peptide design"}
+              and "hotspots" in dict(parameters_for(tile.workflow)))
+    coldspots = spec.get("coldspot_support") in {"native", "mapped"} or bool(
+        tile and tile.workflow in {"design.boltzgen", "design.boltzgen_mimosa"}
+        and "non_binding_residues" in dict(parameters_for(tile.workflow))
     )
-    coldspots = spec.get("coldspot_support") in {"native", "mapped"}
     return tuple(key for key, enabled in (("hotspots", hotspots), ("coldspots", coldspots)) if enabled)
 
 
@@ -178,6 +203,69 @@ def effective_interface_constraints(annotation, inherited):
     """Resolve branch overrides using the persisted inheritance rule."""
     return {key: annotation.get(key, "") or ("" if annotation.get("clear_unselected") else inherited.get(key, ""))
             for key in ("hotspots", "coldspots")}
+
+
+def accepts_interface_overrides(kind):
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    spec = NODE_CATALOG[kind]
+    return (spec["category"] in {"Design engine", "Design pipeline", "Antibody and peptide design"}
+            and any("target" in port["accepts"] for port in spec["inputs"]))
+
+
+def step_interface_overrides(data):
+    overrides = data.get("interface_overrides") or {}
+    if not overrides:
+        return {}
+    fields = interface_fields(data["kind"], data["params"])
+    return {key: value for key, value in overrides.items()
+            if key in fields or key == "target_chains" or value == ""}
+
+
+def uses_sequence_hotspots(kind, params):
+    from mn_molecular_design_studio.pipeline_graph import RFD4_DESIGN_NODES
+
+    return kind in RFD4_DESIGN_NODES and params.get("task") == "protein_binder"
+
+
+def apply_step_interface(target, selections, kind, params):
+    """Resolve the design step's chain and residue selection on its input edge."""
+    if not selections or not target.get("target_pdb"):
+        return target
+    if target.get("target_sequence"):
+        if not uses_sequence_hotspots(kind, params) or "hotspots" not in selections:
+            return target
+        selections = {"hotspots": selections["hotspots"]}
+    else:
+        selections = dict(selections)
+        if "target_chains" in selections:
+            selections["target_chains"] = re.split(r"[,;\s]+", selections["target_chains"])
+    if all(target.get(key, "") == value for key, value in selections.items()):
+        return target
+    selected = {**target, **selections}
+    if selected.get("target_chains") != target.get("target_chains"):
+        selected.pop("target_residue_numbering", None)
+        selected.pop("target_numbering_issue", None)
+    if target.get("identity"):
+        from mn_molecular_design_studio.candidate_sets import target_identity
+
+        selected["identity"] = target_identity(selected)
+    return selected
+
+
+def native_interface_parameters(kind, params, overrides):
+    """Apply explicit inline edits ahead of any stored tool-specific defaults."""
+    values = dict(params)
+    if "workflow_parameters" in values:
+        supplied = {("non_binding_residues" if key == "coldspots" else key): value
+                    for key, value in overrides.items() if key in interface_fields(kind, params)}
+        values["workflow_parameters"] = {**values["workflow_parameters"], **supplied}
+    else:
+        for field in ("target_chains", "hotspots", "coldspots", "non_binding_residues"):
+            key = "coldspots" if field == "non_binding_residues" else field
+            if field in values and key in overrides:
+                values[field] = overrides[key]
+    return values
 
 
 def catalogue():
@@ -345,7 +433,7 @@ def new_binder_pipeline(route_id, *, target_input, binder_format, inputs=None, g
                 "target_type": "fasta_idr" if target_input == "idr" else "structured"}, "Validation & acceptance"),
         ])
     if interface_constraints:
-        steps.insert(1, _node("binder_context", "interface"))
+        steps[1]["data"]["interface_overrides"] = {}
     steps.append(_node("results", "results"))
     result = copy.deepcopy(graph) if graph else {**recipe, "nodes": [], "edges": []}
     if not result["nodes"]:

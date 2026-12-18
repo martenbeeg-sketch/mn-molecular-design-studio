@@ -351,6 +351,8 @@ def test_independent_generators_and_prediction_overlap(pdl1_harness, monkeypatch
     for node in graph['nodes']:
         if pg.NODE_CATALOG[node['data']['kind']]['category'] == 'Structure prediction':
             node['data']['enabled'] = True
+            # The shared fixture worker returns one prediction per task.
+            node['data']['params']['samples'] = 1
     # Ordinary request validation is independently covered; these workers are
     # deterministic scheduler stand-ins and run no containers/models.
     monkeypatch.setattr(cp, 'preflight', lambda *a: None)

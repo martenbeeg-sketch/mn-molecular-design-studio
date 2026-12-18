@@ -12,6 +12,37 @@ from mn_molecular_design_studio.data_browser_table import table_csv
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label
 
 
+def origin_links(reference, graph, project_id, user_id):
+    """Return to the run list in this tab or open the saved draft without replacing edits."""
+    from urllib.parse import urlencode
+    from mn_molecular_design_studio.pipeline_graph import find_definition
+
+    if not project_id or not user_id:
+        return
+    origin = st.session_state.get("pipeline-history-return") or {}
+    prefix = f"visual-pipeline-{project_id}"
+    returning = (origin.get("reference") == reference and origin.get("project") == project_id
+                 and origin.get("graph") == (st.session_state.get(prefix + "-graph") or {}).get("id"))
+    graph_id = graph.get("id")
+    try:
+        draft = find_definition(user_id, project_id, graph_id) if graph_id else None
+    except (OSError, ValueError, RecursionError):
+        draft = None
+    if not returning and not draft:
+        return
+    with st.container(horizontal=True):
+        if returning and st.button("Back to pipeline runs", key="pipeline-history-back"):
+            st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
+            st.session_state[prefix + "-view"] = "runs" if origin.get("graph") else "library"
+            st.session_state[prefix + "-library-next-section"] = "Runs"
+            st.session_state[prefix + "-selected-run"] = origin["root"]
+            st.session_state["page"] = "Pipelines"
+            st.rerun(scope="app")
+        if draft and not (draft.get("archived_at") or draft.get("trashed_at")):
+            query = urlencode({"pipeline": graph_id, "pipeline_project": project_id})
+            st.link_button("Open saved pipeline", f"?{query}", help="Open the current saved draft in a separate tab.")
+
+
 def _status(value):
     return str(value or "unknown").replace("_", " ").capitalize()
 
@@ -105,7 +136,8 @@ def _select_step(click_key, state_key, order):
     index = (st.session_state.get(click_key) or {}).get("row")
     if isinstance(index, int) and 0 <= index < len(order):
         st.session_state[state_key] = order[index]
-        st.session_state[state_key + "-open"] = order[index]
+        # Inspect in place first, even if a separate tool result exists.
+        st.session_state.pop(state_key + "-open", None)
 
 
 def open_step_job(reference, parent_ref, step_label):
@@ -121,12 +153,23 @@ def _open_batch(click_key, references, parent_ref, step_label):
         open_step_job(references[index], parent_ref, step_label)
 
 
+def _device(value):
+    if value is None or value == "":
+        return "—"
+    return "CPU only" if str(value) in {"none", "cpu"} else "GPU " + str(value)
+
+
 def _render_batches(batches, key, parent_ref, step_label, user_id):
+    counts = Counter(_status(row["status"]) for row in batches)
+    st.markdown("**Batches**")
+    st.caption(" · ".join(f"{n:,} {state.lower()}" for state, n in counts.items()))
     workstations = {node["id"]: node.get("name") or node["id"]
                     for node in st.session_state.get(f"cluster-nodes-snapshot:{user_id}", [])
                     if isinstance(node, dict) and node.get("id")}
     if len(batches) > 5:
         statuses = sorted({_status(row["status"]) for row in batches})
+        if set(st.session_state.get(key + "-status", [])) - set(statuses):
+            st.session_state[key + "-status"] = []
         selected = st.multiselect("Batch status", statuses, key=key + "-status", placeholder="All batches")
         if selected:
             batches = [row for row in batches if _status(row["status"]) in selected]
@@ -137,8 +180,10 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
         name = row["workstation_name"] or workstations.get(node) or node
         rows.append({
             "Batch": row["number"], "Results": "Open" if row["result_reference"] else "",
-            "Status": _status(row["status"]), "Outputs": row["output_count"], "Inputs": row["input_count"],
-            "Workstation": config.display_name(name) if name else "—",
+            "Status": _status(row["status"]), "Inputs": row["input_count"],
+            "Processed": row.get("completed_count"), "Outputs": row["output_count"],
+            "Workstation": config.display_name(name) if name else "—", "Device": _device(row.get("gpu_device")),
+            "CPU cores": row.get("cpu_cores"),
             "Attempts": row["attempt_count"], "Detail": row["detail"],
         })
     key += "-" + hashlib.sha256(repr(references).encode()).hexdigest()[:16]
@@ -149,6 +194,10 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
                  )})
     if not any(references):
         st.caption("No worker job is linked to the recorded batches.")
+    failures = [row for row in batches if row["status"] in _ISSUES and row["detail"]]
+    if failures:
+        first = failures[0]
+        st.error(f"Batch {first['number']} · {first['detail']}")
 
 
 def _render_saved_inputs(run_dir, execution, step_id, key):
@@ -167,20 +216,43 @@ def _render_saved_inputs(run_dir, execution, step_id, key):
                        mime="text/csv", key=key + "-inputs-csv", on_click="ignore")
 
 
-def _render_candidate_preview(run_dir, execution, step_id, key):
+def _branch_rows(records, graph, key):
+    """Use only the recorded source in the submitted graph. Tools may repeat."""
+    labels = {n["id"]: n["data"].get("label") or n["id"] for n in graph.get("nodes", [])}
+    sources = [r["source_node"] if r["source_node"] in labels else "" for r in records]
+    counts = Counter(sources)
+    if not any(counts):
+        return [("", r) for r in records]
+    names = {source: labels.get(source, "Unrecorded source") for source in counts}
+    duplicates = Counter(names.values())
+    names = {source: f"{name} · {i}" if duplicates[name] > 1 else name
+             for i, (source, name) in enumerate(names.items(), 1)}
+    chosen = []
+    if len(counts) > 1:
+        chosen = st.pills("Compare branches", list(counts), selection_mode="multi", key=key+"-branches",
+                          format_func=lambda source: f"{names[source]} ({counts[source]:,})")
+        st.caption("Counts cover this preview. Clear the selection to see all branches.")
+    visible = [(names[source], r) for source, r in zip(sources, records) if not chosen or source in chosen]
+    st.caption(f"{len(visible):,} of {len(records):,} preview rows")
+    return visible
+
+
+def _render_candidate_preview(run_dir, execution, step_id, key, graph):
     panel = st.expander("Collected candidate preview", key=key + "-collected", on_change="rerun")
     if not panel.open:
         return
     with panel:
-        preview = pipeline_run_results.candidate_preview(run_dir, execution, step_id)
+        preview = pipeline_run_results.candidate_preview(run_dir, execution, step_id, include_sources=True)
         if preview is None:
             st.caption("The collected candidate file is unavailable.")
         elif preview.get("error"):
             st.caption(preview["error"])
         elif preview["rows"]:
-            rows = [{"Candidate": row["candidate_id"], "Method": row["source_tool"],
-                     **{result_field_label(name): value for name, value in row["metrics"].items()}}
-                    for row in preview["rows"]]
+            rows = [{**({"Branch": branch} if branch else {}), "Candidate": row["candidate_id"],
+                     "Method": row["source_tool"],
+                     **{result_field_label(name): value for name, value in row["metrics"].items()
+                        if result_field_label(name) not in {"Branch", "Candidate", "Method"}}}
+                    for branch, row in _branch_rows(preview["rows"], graph, key)]
             st.dataframe(rows, hide_index=True, width="stretch")
             st.download_button("Download preview CSV", table_csv(rows), file_name="candidate-preview.csv",
                                mime="text/csv", key=key + "-preview-csv", on_click="ignore")
@@ -241,7 +313,10 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     if not steps:
         st.info("No steps match these filters.")
         return
-    rows = [{"Step": step["label"], "Status": _status(step["status"]),
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+    cards = {card["id"]: card for card in monitor_graph(parent_ref, parent, graph, execution, linked)["cards"]}
+    rows = [{"Step": step["label"], "Status": cards[step["id"]]["status"],
+             "Progress": cards[step["id"]]["detail"],
              "Outputs": step["ensemble_count"] or step["candidate_count"],
              "Batches": " · ".join(f"{count} {status.replace('_', ' ')}"
                                    for status, count in step["worker_batch_statuses"].items())}
@@ -258,6 +333,11 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
                  )})
     with st.container(horizontal=True, vertical_alignment="center"):
         st.caption("Select a step to inspect its results and batches.")
+        final = [n["id"] for n in graph.get("nodes", []) if (n.get("data") or {}).get("kind") == "results"
+                 and n["id"] in ids]
+        if len(final) == 1 and run_dir is not None and not parent_ref.startswith("cluster:"):
+            st.button("View collected outputs", key=key + "-final", on_click=st.session_state.update,
+                      args=({key: final[0], key + "-" + final[0] + "-collected": True},))
         if len(inputs) == 1:
             st.button("View saved inputs", key=key + "-inputs", on_click=st.session_state.update, kwargs={key: inputs[0]})
         elif inputs:
@@ -277,31 +357,117 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
         open_step_job(direct, parent_ref, label)
         st.rerun(scope="app")
 
+    render_step_details(step, parent_ref, graph, execution, run_dir, user_id, key, inputs)
+
+
+def _job_assignments(state, parent_ref, run_dir, label, key):
+    """Show only recorded worker allocations, never reconstruct devices from settings."""
+    from mn_molecular_design_studio.pipeline_run_results import _job_reference
+
+    workers = state.get("worker_nodes") or []
+    if workers:
+        st.markdown("**Workers**")
+        for index, worker in enumerate(workers):
+            name = config.display_name(worker.get("name") or worker.get("node_id")) or "Worker"
+            counts = [name, _status(worker.get("status")), _device(worker.get("gpu_device"))]
+            if worker.get("scored_count") is not None:
+                counts.append(f"{worker['scored_count']:,} scored")
+            if worker.get("failed_count"):
+                counts.append(f"{worker['failed_count']:,} failed")
+            st.text(" · ".join(counts))
+            codes = worker.get("job_codes") or [worker.get("job_code")]
+            paths = worker.get("run_dirs") or [worker.get("run_dir")]
+            with st.container(horizontal=True):
+                for i, path in enumerate(paths[:10]):
+                    code = codes[i] if i < len(codes) else None
+                    node = worker.get("node_id")
+                    local = not node or node == config.identity()
+                    reference = (_job_reference(path, parent_ref, run_dir, node)
+                                 if local or parent_ref.startswith("cluster:") else None)
+                    if reference and st.button(f"Job {code or i + 1}", key=f"{key}-worker-{index}-{i}"):
+                        open_step_job(reference, parent_ref, label)
+                        st.rerun(scope="app")
+                    elif not reference and code:
+                        st.text(f"Job {code}")
+            if len(paths) > 10:
+                st.caption(f"Showing the first 10 of {len(paths):,} worker jobs.")
+    elif not state.get("batches"):
+        receipt = ((state.get("native_execution") or {}).get("allocation_receipts") or [{}])[-1]
+        parts = []
+        if state.get("job_code"):
+            parts.append(f"Job {state['job_code']}")
+        if receipt.get("cpu_cores"):
+            count = receipt["cpu_cores"]
+            parts.append(f"{count} CPU core" + ("" if count == 1 else "s"))
+        if receipt.get("gpu_device") is not None:
+            parts.append(_device(receipt["gpu_device"]))
+        if parts:
+            st.caption(" · ".join(parts))
+
+
+def _recorded_inputs(graph, execution, selected):
+    from pathlib import Path
+
+    names = {node["id"]: node.get("data", {}).get("label") for node in graph.get("nodes") or []}
+    states = execution.get("nodes") or {}
+    parents = [e["source"] for e in graph.get("edges") or [] if e.get("target") == selected and not e.get("loop_back")]
+    shown = False
+    for node in parents or [selected]:
+        output = (states.get(node) or {}).get("output") or {}
+        records = output.get("structure_paths") or output.get("sequence_set") or []
+        if records:
+            labels = [str(item.get("name") or "Sequence") if isinstance(item, dict) else Path(str(item)).name
+                      for item in records[:12]]
+            if len(records) > 12:
+                labels.append(f"+{len(records)-12:,} more")
+            st.text(" · ".join([names.get(node) or "Saved inputs", *labels]))
+            shown = True
+        elif node != selected and names.get(node):
+            st.text("From " + names[node])
+            if output.get("molecule_task"):
+                tasks = (((states.get(selected) or {}).get("execution_specification") or {}).get(
+                    "effective_parameters") or {}).get("tasks")
+                if isinstance(tasks, list) and tasks:
+                    st.caption(f"{len(tasks):,} recorded prediction inputs")
+    return shown
+
+
+def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, key, inputs):
+    from mn_molecular_design_studio.pipeline_monitor import status_label, step_reason
+
+    selected, label, direct = step["id"], step["label"], step["result_reference"]
     st.subheader(label)
-    caption = _status(step["status"])
+    state = (execution.get("nodes") or {}).get(selected) or {}
+    caption = status_label(step["status"])
     if ensemble_count := step["ensemble_count"]:
         caption += f" · {ensemble_count:,} {'ensemble' if ensemble_count == 1 else 'ensembles'}"
-    elif selected not in inputs and step["candidate_count"] is not None:
-        caption += f" · {step['candidate_count']:,} collected candidate outputs"
+    elif step["candidate_count"] or (state.get("output") or {}).get("candidates_jsonl"):
+        caption += f" · {step['candidate_count'] or 0:,} collected candidate outputs"
     st.caption(caption)
+    _job_assignments(state, parent_ref, run_dir, label, key + "-" + selected)
+    shown_inputs = _recorded_inputs(graph, execution, selected)
     if selection := step.get("refold_selection"):
         st.caption(f"{selection['selected_models']:,} of {selection['input_models']:,} models sent downstream.")
         if selection["unranked_inputs"]:
             st.warning(f"{selection['unranked_inputs']:,} inputs had several models with no rank or confidence score.")
         if selection["missing_structure_inputs"]:
             st.warning(f"{selection['missing_structure_inputs']:,} inputs had no available structure.")
+    reason = step_reason(graph, execution, step)
     if step["error"]:
         st.error(str(step["error"]))
-    if direct:
-        st.button("Open tool results", key=key + "-tool-" + selected, on_click=open_step_job,
-                  args=(direct, parent_ref, label))
+    elif reason:
+        st.info(reason)
+    if direct and st.button("Open tool results", key=key + "-tool-" + selected):
+        open_step_job(direct, parent_ref, label)
+        st.rerun(scope="app")
     if step["batches"]:
         _render_batches(step["batches"], key + "-batch-" + selected, parent_ref, label, user_id)
     if step["candidate_preview_available"]:
-        _render_candidate_preview(run_dir, execution, selected, key + "-" + selected)
+        _render_candidate_preview(run_dir, execution, selected, key + "-" + selected, graph)
     if selected in inputs:
         _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
-    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"]):
+    elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason
+              or shown_inputs or state.get("worker_nodes")):
         st.caption("This step has no separate tool result.")
     graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
     params = (graph_node.get("data") or {}).get("params")
@@ -310,3 +476,135 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
         if panel.open:
             with panel:
                 render_result_details(st, params)
+
+
+
+def recovery_controls(row, graph, execution, user_id, submit_api, *, can_submit=True):
+    """Offer one explicit action, with the scope visible before it can queue anything."""
+    from mn_molecular_design_studio.cluster.workstation_access import require_local
+    from mn_molecular_design_studio.pipeline_recovery import recovery_plan
+
+    if execution.get("recovery_history"):
+        last = execution["recovery_history"][-1]
+        st.caption(f"Resumed · {len(last['kept']):,} steps kept · {len(last['previous']):,} retried")
+    if row.get("status") != "failed" or row.get("task_group") != "campaign":
+        return
+    try:
+        plan = recovery_plan(graph, execution)
+    except ValueError as exc:
+        st.caption(str(exc))
+        return
+    if row.get("cluster_job_id") or row.get("owner_id") != user_id:
+        st.caption("Recovery is available to the run owner on the original workstation.")
+        return
+    with st.popover("Review recovery", icon=":material/replay:"):
+        st.markdown("**Resume this run**")
+        for key in plan["failed"]:
+            batches = [batch for node, batch in plan["batches"] if node == key]
+            st.text(plan["labels"][key])
+            if batches:
+                st.caption(f"Retry {len(batches):,} failed batches · " + ", ".join(batches[:12]))
+            else:
+                st.caption("Retry this step with its submitted settings.")
+        retained, blocked = len(plan["keep"]), len(plan["blocked"])
+        st.caption(f"Keep {retained:,} recorded {'step' if retained == 1 else 'steps'} and all successful batches.")
+        if blocked:
+            st.caption(f"Continue {blocked:,} blocked {'step' if blocked == 1 else 'steps'} after the retry succeeds.")
+        st.caption("Studio verifies saved files and checks that old jobs have stopped before queuing work.")
+        try:
+            require_local(user_id)
+        except PermissionError:
+            can_submit = False
+            st.warning("This workstation is paused or unavailable to your account.")
+        else:
+            if not can_submit or not submit_api:
+                st.warning("Submission is unavailable. Check your project access and scheduler status.")
+        can_submit = bool(can_submit and submit_api)
+        label = "Retry failed batches" if plan["batches"] else "Resume from failed step"
+        if st.button(label, key="pipeline-resume-" + row["run_id"], type="primary", disabled=not can_submit):
+            reference = "local:campaign:" + row["run_id"]
+            try:
+                reply = submit_api(f"/api/v1/executions/{reference}/pipeline-recovery", {"version": plan["version"]})
+                if reply.get("status") != "accepted":
+                    raise ValueError("The controller did not acknowledge the request. Refresh the run before retrying.")
+            except (OSError, ValueError, RuntimeError) as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["pipeline-recovery-notice"] = row["run_id"]
+                st.rerun(scope="app")
+
+
+def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None, can_submit=True):
+    """Refresh only this saved execution, never the editable canvas or its draft."""
+    from pathlib import Path
+    from mn_molecular_design_studio.cluster.ui import _job_details_reference
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
+    from mn_molecular_design_studio.logical_runs import TERMINAL
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+
+    directory = Path(row["run_dir"])
+    reference = _job_details_reference(row)
+    key = "run-monitor-" + reference
+    live = row.get("status") not in TERMINAL
+    linked = row.get("children") or []
+
+    @st.dialog("Step details", width="large")
+    def inspect(step_id):
+        execution = read_json_raw(directory / "graph_execution.json")
+        view = pipeline_run_results.project_steps(reference, row, graph, execution, linked, run_dir=directory,
+                                                  step_id=step_id)
+        if not view.get("step"):
+            st.info("This step is unavailable in the recorded run.")
+            return
+        inputs = pipeline_run_results.saved_input_steps(graph, execution)
+        render_step_details(view["step"], reference, graph, execution, directory, user_id, key, inputs)
+        if st.session_state.get("page") == "Job details":
+            st.rerun(scope="app")
+
+    @st.fragment(run_every=5 if live else None)
+    def progress():
+        execution = read_json_raw(directory / "graph_execution.json")
+        current = read_json_raw(directory / "metadata.json").get("status") or row.get("status")
+        # The header and graph live outside this fragment. Refresh them on transitions,
+        # including a controller that only writes its graph after the monitor opens.
+        if current != row.get("status") or (not graph.get("nodes") and
+                                           read_json_raw(directory / "graph_snapshot.json").get("nodes")):
+            st.rerun(scope="app")
+        monitor = monitor_graph(reference, {**row, "status": current}, graph, execution, linked)
+        if st.session_state.get("pipeline-recovery-notice") == row.get("run_id") and row.get("run_id"):
+            st.session_state.pop("pipeline-recovery-notice")
+            st.success("Recovery queued. Successful work stays with this run.")
+        recovery_controls({**row, "status": current}, graph, execution, user_id, submit_api, can_submit=can_submit)
+        if not monitor["cards"]:
+            st.info("Waiting for the controller to record the submitted steps.")
+            return
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(monitor["summary"])
+            if live:
+                st.badge("Updating every 5 seconds", color="blue")
+            st.space("stretch")
+            issues = [c for c in monitor["cards"] if c["tone"] == "issue"]
+            jump = issues and st.button("Inspect first issue", key=key + "-first")
+        event = component(monitor=monitor, key=key + "-canvas", default=None) or {}
+        st.caption("Select a step to see its inputs, outputs, workers and batches.")
+        choice = None
+        if len(monitor["cards"]) > 10:
+            cards = {card["id"]: card for card in monitor["cards"]}
+            choice = st.selectbox("Find a step", list(cards), index=None, key=key + "-find",
+                                  placeholder="Search by step name or status",
+                                  format_func=lambda k: cards[k]["label"] + " · " + cards[k]["status"])
+        if jump:
+            inspect(issues[0]["id"])
+        elif choice and choice != st.session_state.get(key + "-last-choice"):
+            inspect(choice)
+        elif (event.get("event") and event["event"] != st.session_state.get(key + "-event")
+              and event.get("step") in {card["id"] for card in monitor["cards"]}):
+            st.session_state[key + "-event"] = event["event"]
+            inspect(event["step"])
+        st.session_state[key + "-last-choice"] = choice
+        if execution.get("nodes"):
+            panel = st.expander("Execution details", key=key + "-details", on_change="rerun")
+            if panel.open:
+                with panel:
+                    diagnostics(directory, graph)
+    progress()

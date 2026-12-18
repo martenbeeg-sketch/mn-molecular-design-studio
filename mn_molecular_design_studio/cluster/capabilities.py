@@ -240,7 +240,9 @@ def requirements(payload, *, references=(), installed_images=None):
                 needed_refs.update(f"mn-cofolding/cache/params/params_model_{index}_multimer_v3.npz"
                                    for index in range(1, 6))
             cpu_only = False
-            minimum_gpus = max(minimum_gpus, int(profile.get("gpu_count", {}).get(p.get("optimization_mode", "off"), 1)))
+            from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+            minimum_gpus = max(minimum_gpus, workflow_gpu_count(workflow, p))
         elif workflow in {"refolding.af3_jax_cofolding", "refolding.esmfold2_cofolding"}:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.af3_jax_cofolding import AF3_IMAGE
             from mn_molecular_design_studio.engine.workflow_engine.workflows.esmfold2_cofolding import ESMFOLD2_IMAGE
@@ -397,9 +399,7 @@ def requirements(payload, *, references=(), installed_images=None):
     selected = payload.get("parameters", {})
     p = selected[0] if isinstance(selected, list) else selected
     default_device = "auto"
-    if payload.get("graph"):
-        default_device = "all"
-    elif workflows:
+    if not payload.get("graph") and workflows:
         from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import _get_function
         parameter = inspect.signature(_get_function(WORKFLOWS[workflows[0][0]])).parameters.get("gpu_device")
         if parameter is not None and parameter.default is not inspect.Parameter.empty:
@@ -411,7 +411,8 @@ def requirements(payload, *, references=(), installed_images=None):
     gpu_ids = [int(v) for v in device.split(",")] if device and all(v.isdigit() for v in device.split(",")) else []
     if gpu_ids and len(gpu_ids) < minimum_gpus:
         raise ValueError(f"This engine mode requires at least {minimum_gpus} GPU devices.")
-    gpu_count = len(gpu_ids) or (0 if cpu_only or device in {"cpu", "none"} else max(1, minimum_gpus))
+    requested_count = requested.get("gpu_count", 1) if device in {"auto", "any"} else 1
+    gpu_count = len(gpu_ids) or (0 if cpu_only or device in {"cpu", "none"} else max(requested_count, minimum_gpus))
     return {"images": {image: installed.get(image, "") for image in sorted(needed_images)},
             **({"images_by_workstation": images_by_workstation} if images_by_workstation else {}),
             "references": sorted(needed_refs),

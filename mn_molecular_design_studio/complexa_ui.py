@@ -10,12 +10,12 @@ import streamlit as st
 
 from mn_molecular_design_studio.studio_layout import render_tool_header
 
-from mn_molecular_design_studio.dataset_structure_input import register_example
+from mn_molecular_design_studio.dataset_structure_input import readable_input_path, register_example
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import complexa_input as inputs
 from mn_molecular_design_studio.auth import user_input_root
-from mn_molecular_design_studio.target_editor import render_target_source, render_target_editor, _target_widget_keys
+from mn_molecular_design_studio.target_editor import TargetSource, render_input_structure, render_target_source, render_target_editor, _target_widget_keys
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization, molstar_custom_component
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
@@ -85,7 +85,8 @@ def render_sampling_options(initial, *, task, key, generation_only=False, search
     return settings
 
 
-def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, initial=None, connected_target=None, include_jobs=True):
+def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, initial=None, connected_target=None,
+                  include_jobs=True, show_connected_preview=True):
     """The same task/structure/sampling form in a tool page or canvas node."""
     initial = copy.deepcopy(initial or {})
     st.markdown("**Design task**")
@@ -102,9 +103,12 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
     lo,hi,default_count,_=inputs.DEFAULTS[task]
     p={"pipeline_task":task,"target_chains":[]}
     error=None
-    fallback={**(connected_target or {}), **{k:v for k,v in defaults.items() if v not in (None,"",[])}}
+    fallback = {k: v for k, v in defaults.items() if v not in (None, "", [])}
+    inherits_input = connected_target is not None
+    if inherits_input:
+        fallback.update(connected_target)
     with st.container(key=key_prefix+"-input-card", border=True):
-        if st.button("Load example inputs",icon=":material/science:",key=prefix+"-example"):
+        if not inherits_input and st.button("Load example inputs",icon=":material/science:",key=prefix+"-example"):
             example=example_parameters(task)
             source=Path(example["target_pdb"]);destination=user_input_root(owner_id)/"structures"/source.name
             destination.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,destination)
@@ -116,17 +120,30 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
             st.session_state[_target_widget_keys(prefix,destination)["hotspots"]]=example.get("hotspots","")
             st.session_state[prefix+"-motif-spec"]=example.get("motif_atom_spec","")
             st.rerun()
-        source=render_target_source(key_prefix=prefix,label="Target",
-                                    allow_cif=True,allow_non_protein=task!="protein_binder",owner_id=owner_id,
-                                    )
-        if not source.path and fallback.get("target_pdb"):
-            from mn_molecular_design_studio.target_editor import TargetSource
-            path=resolve_stored_path(fallback["target_pdb"],must_exist=True)
-            if path:source=TargetSource(path=path,name=path.stem,owner_id=owner_id)
+        if inherits_input:
+            path = readable_input_path(connected_target.get("target_pdb"))
+            source = TargetSource(path=path, name=path.stem if path else "", owner_id=owner_id)
+            if path is None:
+                error = "Choose an available structure in the connected Target step."
+        else:
+            source = render_target_source(key_prefix=prefix, label="Target", allow_cif=True,
+                                          allow_non_protein=task != "protein_binder", owner_id=owner_id)
+            if not source.path and fallback.get("target_pdb"):
+                path = resolve_stored_path(fallback["target_pdb"], must_exist=True)
+                if path:
+                    source = TargetSource(path=path, name=path.stem, owner_id=owner_id)
         if source.path:
             p["target_pdb"]=str(source.path)
             try:
-                if task=="protein_binder":
+                if task == "protein_binder" and inherits_input:
+                    chains = fallback.get("target_chains") or []
+                    if isinstance(chains, str):
+                        chains = [chain.strip() for chain in chains.split(",") if chain.strip()]
+                    p.update(target_chains=chains, hotspots=fallback.get("hotspots", ""))
+                    if show_connected_preview:
+                        render_input_structure(source.path.read_text(), key=prefix + "-connected-view",
+                                               chains=chains, highlights=p["hotspots"])
+                elif task=="protein_binder":
                     from mn_molecular_design_studio.target_editor import _hash
                     chains=fallback.get("target_chains",[])
                     if isinstance(chains,str):chains=[v.strip() for v in chains.split(",") if v.strip()]
@@ -150,7 +167,7 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
                                                          help="Use residue IDs and atom names from your original structure. A prepared copy maps ligand and motif chains for the native engine.")
                         with st.expander("Available motif atoms"):
                             st.dataframe([{"Residue":label,"Name":row["name"],"Atoms":", ".join(row["atoms"])} for label,row in info["residues"].items() if row["kind"]=="protein"],hide_index=True,height=230)
-                    with st.expander("Structure preview",expanded=False):
+                    with st.expander("Structure preview", expanded=inherits_input):
                         molstar_custom_component([StructureVisualization(pdb=source.path.read_text(),color="molecule-type",representation_type="cartoon+ball-and-stick")],key=prefix+"-preview-"+source.path.stem,height=430,show_structure_tools=False)
             except (ValueError,OSError,KeyError) as exc:error=str(exc)
         p["binder_length"] = render_binder_length(defaults.get("binder_length",f"{lo}-{hi}"), key=prefix)
@@ -168,6 +185,8 @@ def render_inputs(*, owner_id, key_prefix="complexa", generation_only=False, ini
     if not error:
         try:inputs.prepare_request(p | ({"generator_only":True,"search_strategy":"single-pass","replicas":1} if generation_only else {}))
         except (ValueError,TypeError,OSError) as exc:error=str(exc)
+    if inherits_input:
+        p.update(target_pdb="", target_chains=[], hotspots="")
     return p,jobs,error
 
 

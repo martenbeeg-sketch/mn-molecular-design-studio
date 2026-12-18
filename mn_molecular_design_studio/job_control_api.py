@@ -11,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from mn_molecular_design_studio.candidate_table import CollectionChanged, TableQuery, read_page
 
 
+class PipelineRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class JobAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["inspect", "artifact", "cancel", "hide", "restore", "retry", "change_gpu", "md_source_options", "pause", "resume"]
@@ -205,6 +210,15 @@ def install(app, current_user, *, resolve_job, call):
             raise HTTPException(503, "The workstation could not read the candidate table.") from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @router.post("/{reference}/pipeline-recovery", status_code=202)
+    def recover_pipeline(reference: str, payload: PipelineRecovery, user=Depends(current_user)):
+        from mn_molecular_design_studio.pipeline_recovery import queue_recovery
+
+        row, store = resolve(reference, user)
+        if store or row.get("owner_id") != user["id"] or row.get("task_group") != "campaign":
+            raise HTTPException(403, "Recovery is available to the owner on the original workstation.")
+        return call(queue_recovery, row["run_dir"], user["id"], row.get("project_id"), payload.version)
 
     @router.post("/{reference}/actions", status_code=202)
     def action(reference: str, payload: JobAction, request: Request, user=Depends(current_user)):

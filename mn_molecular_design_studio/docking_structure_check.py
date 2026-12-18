@@ -127,7 +127,7 @@ def inspect_receptor_pdb(text: str) -> dict:
     }
 
 
-def render_receptor_check(text: str, source_path: Path, *, owner_id: str, key: str) -> dict:
+def render_receptor_check(text: str, source_path: Path, *, owner_id: str, key: str, repair=None) -> dict:
     """Show the quick receptor check and a direct path to the repair tile."""
     report = inspect_receptor_pdb(text)
     if report["findings"]:
@@ -143,15 +143,18 @@ def render_receptor_check(text: str, source_path: Path, *, owner_id: str, key: s
                 "This quick check covers coordinate records, backbone atoms, chain gaps, "
                 "and peptide-bond continuity. It does not validate protonation or all side-chain chemistry."
             )
-            st.button(
+            if st.button(
                 "Repair in Complex Preparation",
                 key=key,
                 help="Open the repair tile with this PDB preloaded. Repair is a separate job; the source remains unchanged.",
-                on_click=open_complex_preparation,
-                args=(str(source_path),),
-                kwargs={"owner_id": owner_id},
                 type="primary",
-            )
+            ):
+                try:
+                    (repair or open_complex_preparation)(str(source_path), owner_id=owner_id)
+                except (OSError, ValueError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
     else:
         st.caption(
             f"Structure check: {report['chains']} chain(s), {report['residues']} protein residues; "

@@ -1,4 +1,4 @@
-"""Shared TMol settings, standalone upload, and result presentation."""
+"""Shared TMol settings, dataset selection, and result presentation."""
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +27,7 @@ def _store_uploads(uploads, owner_id, formats=FORMATS):
     return paths
 
 
-def render_settings(settings, *, owner_id, key, connected=False, upload=True):
+def render_settings(settings, *, owner_id, key, connected=False, upload=True, pipeline=False, project_id=""):
     values = dict(settings)
     modes = list(MODE_LABELS)
     selected = values.get("mode", "fast_relax")
@@ -48,10 +48,8 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True):
     elif upload:
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
-        uploads = select_dataset_files("Saved molecular structures", formats=("pdb", "ent", "cif", "mmcif", "sdf"),
-                                       multiple=True, key=key + "-structures")
-        extra = st.file_uploader("Ligand MOL2 files", type=["mol2"], accept_multiple_files=True, key=key + "-mol2")
-        uploads.extend(extra or [])
+        uploads = select_dataset_files("Saved molecular structures", formats=("pdb", "ent", "cif", "mmcif", "sdf", "mol2"),
+                                       multiple=True, project_id=project_id, key=key + "-structures")
         if uploads:
             values["structure_paths"] = _store_uploads(uploads, owner_id)
             values.pop("source_run_dir", None)
@@ -74,7 +72,7 @@ def render_settings(settings, *, owner_id, key, connected=False, upload=True):
 def render_pipeline_inputs(settings, *, connected, owner_id, key):
     values = dict(settings)
     try:
-        values = render_settings(settings, connected=connected, owner_id=owner_id, key=key)
+        values = render_settings(settings, connected=connected, owner_id=owner_id, key=key, pipeline=True)
         validate_inputs(values, connected=connected)
     except (OSError, ValueError) as exc:
         st.info(str(exc))
@@ -90,9 +88,9 @@ def render_setup(schema, *, owner_id, project_selector, submit, source_job_optio
     st.title("TMol")
     st.write("Score a saved geometry, minimize coordinates, or run FastRelax on existing molecular structures.")
     project_id = project_selector("tmol")
-    source_mode = st.radio("Input source", ["Upload structures", "Saved results"], horizontal=True)
+    source_mode = st.radio("Input source", ["Datasets", "Saved results"], horizontal=True)
     try:
-        parameters = render_settings({}, owner_id=owner_id, key="tmol-setup", upload=source_mode == "Upload structures")
+        parameters = render_settings({}, owner_id=owner_id, key="tmol-setup", project_id=project_id, upload=source_mode == "Datasets")
         if source_mode == "Saved results" and project_id:
             sources = source_job_options(project_id)
             labels = {item["reference"]: item["label"] for item in sources}

@@ -4,33 +4,25 @@ import streamlit as st
 
 from mn_molecular_design_studio import auth, grouped_dataset_inputs
 from mn_molecular_design_studio.cluster.candidate_batches import actor
-from mn_molecular_design_studio.datasets import catalog, display_labels
+from mn_molecular_design_studio.dataset_picker import pick_members
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
-from mn_molecular_design_studio.workspace import load_organization
 
 
 def render(key, owner_id, project_id, saved):
     database = MolecularDatabase()
     try:
         user = actor(owner_id, project_id, allow_development=auth.is_development_mode())
-        groups = [group for group in catalog(database, user, source="")
-                  if group["category"] in {"Reference structures", "Protein & sequence libraries", "Mixed molecular datasets"}]
-    except (OSError, PermissionError, ValueError) as exc:
-        st.warning(str(exc))
-        return {}
-    labels = display_labels(groups, load_organization().get("projects", []))
-    options = ["", *(group["id"] for group in groups)]
-    columns = st.columns(2)
-    chosen = {}
-    for column, field, label in zip(columns, ("target_dataset_id", "design_dataset_id"),
-                                    ("Target Dataset", "Design Dataset")):
-        initial = saved.get(field)
-        chosen[field] = column.selectbox(label, options, index=options.index(initial) if initial in options else 0,
-                                        format_func=lambda value: labels.get(value, "Choose a Dataset"),
-                                        key=f"{key}-{field}")
-    if not all(chosen.values()):
-        return {}
-    try:
+        chosen = {}
+        for column, field, label in zip(st.columns(2), ("target_dataset_id", "design_dataset_id"),
+                                        ("Target dataset", "Design dataset")):
+            with column:
+                _, chosen[field] = pick_members(
+                    "protein", label, key=f"{key}-{field}", project_id=project_id, user=user, database=database,
+                    group_only=("Reference structures", "Protein & sequence libraries", "Mixed molecular datasets"),
+                    initial_id=saved.get(field),
+                )
+        if not all(chosen.values()):
+            return {}
         targets, designs = grouped_dataset_inputs.load_records(database, user, chosen)
     except (OSError, PermissionError, ValueError) as exc:
         st.warning(str(exc))

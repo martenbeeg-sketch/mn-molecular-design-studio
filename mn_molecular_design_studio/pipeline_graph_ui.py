@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from collections import Counter
@@ -13,18 +14,18 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
-from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
-    ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, PipelineInputError, clean_graph, fingerprint, is_screening_graph,
+    ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, clean_graph, fingerprint, is_screening_graph,
     find_definition, get_shared_pipeline_template, list_definitions, list_pipeline_templates, list_shared_pipeline_templates,
     list_versions, migrate_template_graph, new_graph, screening_graph_issues,
     shared_template_starting_points, validate_graph,
 )
 from mn_molecular_design_studio.api_client import StudioAPIConflictError
+from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
 from mn_molecular_design_studio.result_details_ui import render_result_details
-from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
+from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json, read_json_raw
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
 _COMPONENTS = {}
@@ -73,10 +74,27 @@ def _publish_node_edit(prefix, previous, updated, node_id):
     }
 
 
+def _scheduler_digest(graph):
+    # The reserved id cannot collide with a valid node id.
+    return _settings_digest(graph["id"], {"id": ":scheduler:", "data": graph.get("candidate_execution", {})})
+
+
+def _remember_bulk_edit(prefix, previous, updated):
+    history = st.session_state.setdefault(prefix + "-schema-history", [])
+    history.append({_settings_digest(previous["id"], node) for node in (*previous["nodes"], *updated["nodes"])}
+                   | {_scheduler_digest(previous), _scheduler_digest(updated)})
+    del history[:-60]
+
+
 def _restore_component_parameters(component_graph, previous_graph, *, form_history=()):
     """Keep settings server-owned, including undo/redo of already accepted forms."""
     trusted = clean_graph(previous_graph)
     updated = clean_graph(component_graph)
+    if not form_history or _scheduler_digest(updated) not in form_history:
+        if "candidate_execution" in trusted:
+            updated["candidate_execution"] = trusted["candidate_execution"]
+        else:
+            updated.pop("candidate_execution", None)
     known = {node["id"]: node for node in trusted.get("nodes", [])}
     for node in updated.get("nodes", []):
         previous = known.get(node["id"])
@@ -87,9 +105,17 @@ def _restore_component_parameters(component_graph, previous_graph, *, form_histo
         data = previous["data"]
         if data.get("kind") == node["data"].get("kind"):
             node["data"]["params"] = copy.deepcopy(data["params"])
+            if "interface_overrides" in data:
+                node["data"]["interface_overrides"] = copy.deepcopy(data["interface_overrides"])
+            else:
+                node["data"].pop("interface_overrides", None)
+        else:
+            node["data"].pop("interface_overrides", None)
         for option in ("execution", "enabled", "retained_run_dir", "evidence_namespace"):
             if option in data:
                 node["data"][option] = copy.deepcopy(data[option])
+            else:
+                node["data"].pop(option, None)
     return updated
 
 
@@ -142,7 +168,7 @@ def _edit_pipeline_schema(text, graph, *, preset=None):
             elif key not in params or value != params[key]:
                 raise ValueError(f"Use Configure step to change {key} for {spec['label']}.")
         data["params"] = params
-        for key in ("enabled", "retained_run_dir", "execution", "evidence_namespace"):
+        for key in ("enabled", "retained_run_dir", "execution", "evidence_namespace", "interface_overrides"):
             if key in data and (key not in old or data[key] != old[key]):
                 raise ValueError(f"Use Configure step to change {key} for {spec['label']}.")
             if key in old:
@@ -165,7 +191,10 @@ def _matching_execution(graph, snapshot, execution):
         result = {}
         for node_id in plan["order"]:
             data = nodes[node_id]["data"]
-            result[node_id] = fingerprint(data["kind"], data["params"], [result[p] for p in plan["incoming"][node_id]])
+            params = data["params"]
+            if data.get("interface_overrides"):
+                params = {**params, "interface_overrides": data["interface_overrides"]}
+            result[node_id] = fingerprint(data["kind"], params, [result[p] for p in plan["incoming"][node_id]])
         return result
     try:
         current, previous = keys(graph), keys(snapshot)
@@ -332,82 +361,22 @@ def _render_active_centroids(params, key, *, library_catalog_available=True):
     return {"library_id": selected_id, "centroid_manifest": centroid_path}
 
 
-def _active_target_options():
-    from mn_molecular_design_studio.workspace import _studio_home
-    options = []
-    registry = _studio_home() / "workdir" / "targets" / "mn_ligand_targets.json"
-    try:
-        payload = json.loads(registry.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        payload = {}
-    for item in payload.get("targets", []) if isinstance(payload, dict) else []:
-        path = Path(str(item.get("path") or "")).expanduser()
-        if path.is_file():
-            label = f"MN-Ligand · {item.get('pdb_id') or path.stem} · {item.get('name') or item.get('receptor') or 'imported receptor'}"
-            options.append((label, str(path), item.get("name") or label))
-    campaign = Path("/mnt/data/RESULTS/unidockpro/20251024_THRa_Large_screen_CD/mn_docking_data/THR_medchem_agonist/targets/thra/4lnw_T3_A_501_protein_mut_protein_refined.pdb")
-    if campaign.is_file():
-        campaign_ligand = campaign.with_name("4lnx_T3_A_502_ligand_refined.sdf")
-        box = {
-            "center": {"x": 26.616, "y": 38.249, "z": 32.711},
-            "size": {"x": 30.0, "y": 20.0, "z": 20.0},
-            "units": "angstrom",
-        }
-        if campaign_ligand.is_file():
-            box["align_longest_axis_to_x"] = True
-            box["alignment_ligand_sdf"] = str(campaign_ligand)
-        options.append(("THRα campaign · 4LNW refined docking receptor", str(campaign), "THRα · 4LNW refined campaign receptor", box))
-    user = st.session_state.get("_molecular_database_user")
-    if user:
-        from mn_molecular_design_studio.molecular_database import MolecularDatabase
-        database = MolecularDatabase()
-        records = database.list_molecules(
-            user, scope="mine", collection="library", molecule_type="protein", limit=100_000
-        )["items"]
-        for record in records:
-            protein_components = [row for row in record.get("components", []) if row.get("type") == "protein"]
-            if not protein_components:
-                continue
-            component = protein_components[0]
-            structure = next((row for row in record.get("structures", [])
-                              if row.get("format") in {"pdb", "ent", "cif", "mmcif"}
-                              and Path(str(row.get("path") or "")).is_file()), None)
-            if structure is None:
-                continue
-            path = str(Path(structure["path"]).expanduser().resolve())
-            metadata = record.get("metadata") or {}
-            box = metadata.get("docking_box")
-            label = f"Database · {record.get('name') or record['id']} · chain {component.get('chain') or '?'}"
-            options.append((label, path, record.get("name") or label, box if isinstance(box, dict) else None))
-    unique = {}
-    for row in options:
-        # Preserve docking-box metadata when the same structure appears in the
-        # MN-Ligand registry and the reusable molecular database.
-        previous = unique.get(row[1])
-        if previous is None or (len(previous) < 4 and len(row) >= 4 and row[3]):
-            unique[row[1]] = row
-    return list(unique.values())
+def _render_active_target(params, key, project_id=""):
+    from mn_molecular_design_studio.dataset_picker import choose
 
-
-def _render_active_target(params, key):
-    options = _active_target_options()
-    current = str(params.get("target_pdb") or "")
-    previous_target = current
-    if current and Path(current).is_file() and current not in {item[1] for item in options}:
-        options.insert(0, (params.get("target_name") or Path(current).stem, current, params.get("target_name") or Path(current).stem, None))
-    if not options:
-        st.info("No saved receptors were found. Import a receptor structure into Studio first.")
-        return None
-    paths = [item[1] for item in options]
-    if current not in paths:
-        current = paths[0]
-    selected = st.selectbox("Existing receptor", paths, index=paths.index(current),
-        format_func=lambda value: next(item[0] for item in options if item[1] == value), key=key + "-target")
-    item = next(option for option in options if option[1] == selected)
-    st.caption("Using a structure already imported into Studio. No upload or duplicate receptor entry is created.")
-    result = {"target_pdb": selected, "target_name": item[2]}
-    if selected != previous_target and len(item) >= 4 and isinstance(item[3], dict):
-        box = item[3]
+    files = choose("structure", "Receptor", key=key+"-target", project_id=project_id, include_metadata=True)
+    previous_target = str(params.get("target_pdb") or "")
+    if not files:
+        if not previous_target:
+            return None
+        name = params.get("target_name") or Path(previous_target).name
+        st.caption(f"Current receptor · {name}")
+        return {"target_pdb": previous_target, "target_name": name}
+    file, record = files[0]
+    selected = str(file.path)
+    result = {"target_pdb": selected, "target_name": record["name"]}
+    box = record.get("docking_box")
+    if selected != previous_target and isinstance(box, dict):
         center = box.get("center") or box.get("center_angstrom") or {}
         size = box.get("size") or box.get("size_angstrom") or {}
         if isinstance(center, (list, tuple)) and len(center) == 3:
@@ -429,20 +398,16 @@ def _render_active_target(params, key):
 
 
 def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, graph=None, *, library_catalog_available=True):
+    from mn_molecular_design_studio.dataset_picker import choose
+
     if selected["data"]["kind"] == "ligand_sdf_input":
-        from mn_molecular_design_studio.ligand_tools_ui import _save_reference_ligand_upload
+        from mn_molecular_design_studio.dataset_structure_input import readable_input_path
 
         params = selected["data"]["params"]
-        path = resolve_stored_path(params.get("ligand_sdf"), must_exist=True)
-        upload = st.file_uploader("Ligand structure", type=["sdf"], key=prefix + "-ligand-sdf")
-        if upload is not None:
-            try:
-                path = _save_reference_ligand_upload(owner_id, upload.name, upload.getvalue())
-            except (OSError, ValueError) as exc:
-                st.error(str(exc))
-                return {}
+        files = choose("structure", "Ligand SDF", formats=("sdf",), project_id=project_id, key=prefix+"-sdf")
+        path = files[0].path if files else readable_input_path(params.get("ligand_sdf"), formats=("sdf",))
         if path:
-            st.caption(f"Selected {upload.name if upload else path.name}")
+            st.caption(f"Selected {files[0].name if files else path.name}")
             params["ligand_sdf"] = str(path)
             return {selected["id"]: {"ligand_sdf": str(path)}}
         return {}
@@ -462,8 +427,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             }}
         return {}
     from mn_molecular_design_studio.target_editor import (
-        TargetSource, _hash, _target_widget_keys, render_saved_target_sequence, render_target_coldspots,
-        render_target_editor, render_target_source,
+        TargetSource, _hash, _target_widget_keys, render_target_editor,
     )
     from mn_molecular_design_studio.design_validation import design_candidates
     from mn_molecular_design_studio.generation_io import generated_candidates
@@ -473,30 +437,35 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
     if selected["data"]["kind"] == "target" and params.get("target_input") == "idr":
         from mn_molecular_design_studio.binder_pipeline import stage_idr_target
 
-        sequence = st.text_area("Target sequence or FASTA", value=params.get("target_sequence", ""),
-                                key=key + "-idr-sequence")
-        hotspots = st.text_input("Hotspot residues (optional)", value=params.get("hotspots", ""),
-                                key=key + "-idr-hotspots", help="Use 1-based residue positions in the sequence.")
+        records = choose("protein", "Target sequence", project_id=project_id, key=key+"-idr")
+        sequence = records[0]["sequence"] if records else params.get("target_sequence", "")
+        if sequence and not records:
+            st.caption("Keeping the current target sequence.")
         if sequence.strip():
             try:
-                values = stage_idr_target(sequence, owner_id, hotspots=hotspots)
+                values = stage_idr_target(sequence, owner_id)
+                if values["target_sequence"] == params.get("target_sequence"):
+                    values.pop("hotspots")  # Keep legacy selections for existing drafts.
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 values = {"target_pdb": "", "target_sequence": ""}
         else:
             values = {"target_pdb": "", "target_sequence": ""}
         params.update(values)
-        return {node_id: values}
+        return {node_id: values} if values["target_sequence"] else {}
     if selected["data"]["kind"] == "target":
+        from mn_molecular_design_studio.pipeline_graph import RFD4_ORIGINAL_DESIGN_NODES
         from mn_molecular_design_studio.rfd4_proteina_input import CYCLIC_TASK
 
         successors = {edge["target"] for edge in (graph or {}).get("edges", []) if edge["source"] == node_id}
-        if any(node["id"] in successors and node["data"]["kind"] == "rfd4"
+        if any(node["id"] in successors and node["data"]["kind"] in RFD4_ORIGINAL_DESIGN_NODES
                and node["data"]["params"].get("task") == CYCLIC_TASK for node in (graph or {}).get("nodes", [])):
             from mn_molecular_design_studio import rfd4_proteina_input as inputs
 
-            st.caption("Upload the annotated mmCIF with the receptor, peptide ring and design conditions.")
-            upload = select_dataset_files('Annotated cyclic complex', formats=['cif', 'mmcif'], key=key + '-cyclic-complex')
+            st.caption("Choose the saved annotated mmCIF with the receptor, peptide ring and design conditions.")
+            files = choose("structure", "Annotated cyclic complex", formats=("cif", "mmcif"),
+                           project_id=project_id, key=key+"-cyclic-complex")
+            upload = files[0] if files else None
             try:
                 path = resolve_stored_path(params.get("target_pdb"), must_exist=True) if params.get("target_pdb") else None
                 if upload is not None:
@@ -513,37 +482,34 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             params.update(values)
             return {node_id: values}
         path = resolve_stored_path(params.get("target_pdb"), must_exist=True) if params.get("target_pdb") else None
-        source = render_target_source(
-            key_prefix=key, label="Target Structure",
-            allow_cif=True, owner_id=owner_id,
-            allow_saved_targets=True, project_id=project_id,
-            initial_molecule_id=params.get("target_source_molecule_id", "") if not path else "",
-            initial_structure_id=params.get("target_source_structure_id", ""),
-        )
-        if not source.path and path:
-            source = TargetSource(path=path, name=path.stem, owner_id=owner_id,
+        files = choose("structure", "Target structure", project_id=project_id, key=key+"-target",
+                       initial_id=params.get("target_source_structure_id") if not path else "")
+        if path and not files:
+            st.caption("Keeping the current target. Choose another saved structure to replace it.")
+        if files:
+            file = files[0]
+            source = TargetSource(file.path, Path(file.name).stem, owner_id,
+                                  molecule_id=file.molecule_id, structure_id=file.structure_id)
+        else:
+            source = TargetSource(path=path, name=path.stem if path else "", owner_id=owner_id,
                                   molecule_id=params.get("target_source_molecule_id", ""),
                                   structure_id=params.get("target_source_structure_id", ""))
-        render_saved_target_sequence(owner_id=owner_id, project_id=project_id, key=key)
         if source.path:
             chain_key = f"{key}-chains-" + _hash(str(source.path))
             st.session_state.setdefault(chain_key, [c.strip() for c in params.get("target_chains", "A").split(",") if c.strip()])
-            st.session_state.setdefault(_target_widget_keys(key, source.path)["hotspots"], params.get("hotspots", ""))
-        target = render_target_editor(source, key_prefix=key, label="Target Structure", show_structure_tools=False, rerun_scope="fragment")
-        if target.source_path:
-            coldspot_key = _target_widget_keys(key, target.source_path)["coldspots"]
-            if coldspot_key not in st.session_state:
-                st.session_state[coldspot_key] = params.get("coldspots", "")
-            with st.expander("Coldspot residues (optional)", expanded=bool(params.get("coldspots"))):
-                st.caption("Coldspots are inherited only by generator engines that support them; each generator node shows its support status.")
-                render_target_coldspots(target, key_prefix=key, show_structure_tools=False, rerun_scope="fragment")
+        target = render_target_editor(
+            source, key_prefix=key, label="Target Structure", show_structure_tools=False,
+            allow_trimming=False, show_chain_selection=False, show_residue_selection=False,
+            rerun_scope="fragment",
+        )
         if target.design_path and target.ready and target.valid_trim_ranges:
             contexts[node_id] = {
                 "target_pdb": str(target.design_path), "target_chains": ",".join(target.chains),
-                "hotspots": target.hotspots, "coldspots": target.coldspots,
                 "target_source_molecule_id": source.molecule_id,
                 "target_source_structure_id": source.structure_id,
             }
+            if target.design_path != path:
+                contexts[node_id].update(hotspots="", coldspots="")
             params.update(contexts[node_id])
     elif selected["data"]["kind"] == "active_library":
         chosen = _render_active_library(params, key, library_catalog_available=library_catalog_available)
@@ -556,7 +522,7 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             contexts[node_id] = chosen
             params.update(chosen)
     elif selected["data"]["kind"] == "active_target":
-        chosen = _render_active_target(params, key)
+        chosen = _render_active_target(params, key, project_id)
         if chosen:
             contexts[node_id] = chosen
             params.update(chosen)
@@ -633,6 +599,11 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
     return contexts
 
 
+def _locate_connections(prefix, node_id):
+    st.session_state[prefix + "-view"] = "editor"
+    st.session_state[prefix + "-locate-step"] = {"id": uuid.uuid4().hex, "node_id": node_id}
+
+
 def _open_node_editor(prefix, node_id):
     graph = st.session_state[prefix+"-graph"]
     node = next((n for n in graph["nodes"] if n["id"] == node_id), None)
@@ -648,73 +619,26 @@ def _close_node_editor(prefix):
 
 
 def _clear_node_editor_state(key):
-    for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode"):
+    for name in list(st.session_state):
+        if name.startswith(key + "-") and name.endswith(("-dataset-picked", "-dataset-draft", "-dataset-scope")):
+            st.session_state.pop(name, None)
+    for suffix in ("-filter-rows", "-prediction-applied", "-surface-interface", "-surface-mode", "-remote-molview"):
         st.session_state.pop(key + suffix, None)
 
 
-def _filter_observed_candidates(graph, node_id, run_dir):
-    """Read the selected run's exact upstream node outputs for Filter choices."""
-    try:
-        root = resolve_stored_path(run_dir, must_exist=True)
-        snapshot = read_json(root / "graph_snapshot.json")
-        if snapshot != graph:
-            return []
-        execution = read_json(root / "graph_execution.json").get("nodes", {})
-        from mn_molecular_design_studio import candidate_sets
-        rows = []
-        for edge in graph.get("edges", []):
-            if edge.get("target") != node_id:
-                continue
-            source_state = execution.get(edge.get("source"), {})
-            if source_state.get("status") not in {"completed", "cached", "partial"}:
-                continue
-            output = source_state.get("output") or {}
-            output = (output.get("port_outputs") or {}).get(edge.get("sourceHandle", "out"), output)
-            if not output.get("candidates_jsonl"):
-                continue
-            for candidate in candidate_sets.iter_candidates(output):
-                rows.append(candidate)
-                if len(rows) >= 5000:
-                    return rows
-        return rows
-    except (OSError, ValueError, TypeError, KeyError):
-        return []
-
-
 def _compound_set_choice(node, user, project_id, key):
-    """Offer live library memberships. Create a frozen copy only on Apply."""
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from mn_molecular_design_studio.pipeline_saved_inputs import compound_choice
 
-    current = node["data"]["params"].get("compound_set_file") or ""
-    if user and project_id:
-        try:
-            database = MolecularDatabase()
-            groups = database.compound_groups(user)
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            st.warning(f"Could not list compound datasets. {exc}")
-            groups = []
-        if groups:
-            labels = {group["id"]: f"{group['name']} · {group['molecule_count']:,} compounds · {group['id'][:8]}"
-                      for group in groups}
-            placeholder = "Keep current snapshot" if current else "Choose a dataset…"
-            group_id = st.selectbox("Compound dataset", ["", *labels],
-                                    format_func=lambda value: labels.get(value, placeholder),
-                                    key=key + "-compound-group")
-            if group_id:
-                st.caption("Save step captures the current dataset as a snapshot for this pipeline.")
-                return {node["id"]: {}}, lambda: database.compound_group_snapshot(
-                    user, group_id, project_id=project_id)["path"]
-        else:
-            st.info("Import a dataset containing only compounds with SMILES in Datasets to select it here.")
-    elif not project_id:
-        st.caption("Choose a project to use a compound dataset.")
-    with st.expander("Saved compound set file", expanded=not user or not project_id):
-        path = st.text_input("Compound set", value=current, key=key + "-compound-path").strip()
-    return ({node["id"]: {"compound_set_file": path}} if path else {}), None
+    try:
+        return compound_choice(node, user, project_id, key)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.error(f"Could not open saved compounds. {exc}")
+        return {}, None
 
 
 def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, stage_edits=False, preset=None,
-                      library_catalog_available=True, database_user=None):
+                      library_catalog_available=True, database_user=None, search_cluster_runs=None, step_facts=None):
+    from mn_molecular_design_studio.pipeline_input_previews import connected_inputs, observed_candidates
     from mn_molecular_design_studio.pipeline_node_ui import render_node_form
     editor = st.session_state.get(prefix+"-editor")
     if not editor:
@@ -772,21 +696,37 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         md_import_dialog()
         return
 
+    if step_facts is None:
+        # Run setup can open the same dialog without a canvas.
+        from mn_molecular_design_studio.dataset_structure_input import readable_input_path
+        from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
+        from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+        from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
+
+        step_facts = canvas_facts(review_pipeline(graph), read_path=readable_input_path,
+                                  names=graph_structure_names(graph, project_id))
+
     @st.dialog("Configure pipeline step", width="large", on_dismiss=lambda: _close_node_editor(prefix))
     def dialog():
+        key = f"{prefix}-editor-{editor['id']}-{editor['revision']}"
         working = copy.deepcopy(selected)
         working["data"]["params"] = copy.deepcopy(editor["params"])
+        if editor.get("reset_interface_overrides"):
+            working["data"]["interface_overrides"] = None
         if "md_step_label" in editor:
             working["data"]["label"] = editor["md_step_label"]
-        last_job = st.session_state.get(prefix + "-last-job") or {}
-        observed_candidates = (_filter_observed_candidates(graph, working["id"], last_job.get("run_dir"))
-                              if working["data"]["kind"] == "filter" and last_job.get("run_dir") else [])
+        inputs = connected_inputs(working, graph, project_id, search_jobs)
         snapshot = None
         def render_input():
             nonlocal snapshot
-            if working["data"]["kind"] == "compound_set_input":
+            if working["data"]["kind"] in {"compound_set_input", "cofold_input", "tile_prepare_library"}:
                 contexts, snapshot = _compound_set_choice(working, database_user, project_id, key)
                 return contexts
+            if working["data"]["kind"] == "molecule_source":
+                from mn_molecular_design_studio.pipeline_saved_inputs import protein_choice
+
+                snapshot = protein_choice(database_user, project_id, key)
+                return {working["id"]: {}} if snapshot else {}
             if working["data"]["kind"] == "md_source":
                 from mn_molecular_design_studio.md_source_ui import md_source_summary
 
@@ -805,11 +745,13 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             )
         values, label, action, replacement_kind, node_updates = render_node_form(
             working, graph, key=key, render_input=render_input, owner_id=owner_id,
-            project_id=project_id, include_node_updates=True, observed_candidates=observed_candidates,
-            tool_preset=preset,
+            project_id=project_id, include_node_updates=True,
+            observed_candidates=observed_candidates(inputs) if working["data"]["kind"] == "filter" else (),
+            tool_preset=preset, preview_inputs=inputs, search_cluster_runs=search_cluster_runs, step_facts=step_facts,
         )
         if action == "replace":
             try:
+                from mn_molecular_design_studio.binder_pipeline import accepts_interface_overrides, interface_fields
                 from mn_molecular_design_studio.pipeline_node_ui import replacement_node_data
                 updated = copy.deepcopy(graph)
                 node = next(n for n in updated["nodes"] if n["id"] == selected["id"])
@@ -818,7 +760,12 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 replacement = replacement_node_data(replacement_source, replacement_kind)
                 node["data"].update(replacement)
                 for name, value in node_updates.items():
-                    if name == "execution" and value is None:
+                    if name == "interface_overrides" and value is not None:
+                        allowed = interface_fields(replacement_kind)
+                        value = ({field: entry for field, entry in value.items()
+                                  if field in allowed or field == "target_chains" or entry == ""}
+                                 if accepts_interface_overrides(replacement_kind) else None)
+                    if name in {"execution", "interface_overrides"} and value is None:
                         node["data"].pop(name, None)
                     else:
                         node["data"][name] = copy.deepcopy(value)
@@ -835,6 +782,7 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults
             _clear_node_editor_state(key)
             editor["params"] = node_form_defaults(working["data"]["kind"])
+            editor["reset_interface_overrides"] = True
             editor.pop("md_source_label", None)
             editor.pop("md_step_label", None)
             editor["revision"] += 1
@@ -845,12 +793,18 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         if action == "apply":
             try:
                 if snapshot:
-                    values["compound_set_file"] = snapshot()
+                    if working["data"]["kind"] == "tile_prepare_library":
+                        from mn_molecular_design_studio.pipeline_saved_inputs import library_table
+                        values["workflow_parameters"]["source_files"] = [library_table(snapshot())]
+                    elif working["data"]["kind"] == "molecule_source":
+                        values["source_run_dir"] = snapshot()
+                    else:
+                        values["compound_set_file"] = snapshot()
                 updated = copy.deepcopy(graph)
                 node = next(n for n in updated["nodes"] if n["id"] == selected["id"])
                 node["data"].update(params=values, label=label)
                 for name, value in node_updates.items():
-                    if name == "execution" and value is None:
+                    if name in {"execution", "interface_overrides"} and value is None:
                         node["data"].pop(name, None)
                     else:
                         node["data"][name] = copy.deepcopy(value)
@@ -898,8 +852,26 @@ def _save_draft(prefix, project_id, graph, submit_api, *, version=False, from_ca
     return saved
 
 
+def _sync_draft_link(prefix, project_id, graph_id):
+    """Keep refresh on the active saved draft without reopening it on every rerun."""
+    if not project_id:
+        return
+    if graph_id is None:
+        if st.query_params.get("pipeline_project") == project_id:
+            for field in ("pipeline", "pipeline_project"):
+                st.query_params.pop(field, None)
+            st.session_state.pop("pipeline-link-entry", None)
+            st.session_state.pop(prefix + "-linked-pipeline", None)
+        return
+    if (st.query_params.get("pipeline"), st.query_params.get("pipeline_project")) != (graph_id, project_id):
+        st.session_state[prefix + "-linked-pipeline"] = graph_id
+        st.session_state["pipeline-link-entry"] = (graph_id, project_id)
+        st.query_params.update({"pipeline": graph_id, "pipeline_project": project_id})
+
+
 def _activate_graph(prefix, graph, revision=None):
     """Widget callback: replace the draft before its widgets are instantiated."""
+    st.session_state.pop(prefix + "-save-ack", None)
     st.session_state.pop(prefix + "-form-history", None)
     st.session_state.pop(prefix + "-schema-history", None)
     st.session_state.pop(prefix + "-schema-response", None)
@@ -920,15 +892,15 @@ def _activate_graph(prefix, graph, revision=None):
 def _apply_canvas_schema(prefix, event, graph, *, project_id, submit_api, read_only, preset):
     response = {"id": event["id"]}
     try:
+        if pipeline_level(preset) != ADVANCED:
+            raise ValueError("Switch to Full to edit the schema.")
         if read_only or event.get("pipeline_id") != graph["id"]:
             raise ValueError("Open an editable pipeline before applying JSON.")
         updated = _edit_pipeline_schema(event.get("text"), graph, preset=preset)
         if updated != graph:
             if project_id:
                 _save_draft(prefix, project_id, updated, submit_api, from_canvas=True, keep_failed_edits=False)
-            history = st.session_state.setdefault(prefix + "-schema-history", [])
-            history.append({_settings_digest(graph["id"], node) for node in (*graph["nodes"], *updated["nodes"])})
-            del history[:-60]
+            _remember_bulk_edit(prefix, graph, updated)
             st.session_state[prefix + "-graph"] = updated
         response["applied"] = updated != graph
     except (ValueError, OSError, RuntimeError, TypeError, KeyError, OverflowError) as exc:
@@ -1030,7 +1002,40 @@ def _show_binder_branch(prefix, graph, project_id, submit_api):
     dialog()
 
 
-def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api):
+def _guided_saved_inputs(key, preset):
+    from mn_molecular_design_studio.pipeline_starters import STARTERS, start_pipeline, starter_choices
+
+    view = preset if preset is not None else {"nodes": list(NODE_CATALOG)}
+    choices = starter_choices(view)
+    if not choices:
+        st.info("This tool view has no complete starter. Choose another preset or start with an empty canvas.")
+        return
+    st.caption("Start with saved data. Studio will connect the steps and add Results for you.")
+    route = st.selectbox("What do you have?", list(choices), format_func=lambda k: STARTERS[k].label,
+                         index=None, placeholder="Choose your inputs", key=key + "-source")
+    if route not in choices:
+        return
+    methods = choices[route]
+    method = st.selectbox("Which tool should process it?", methods, format_func=lambda k: NODE_CATALOG[k]["label"],
+                          index=0 if len(methods) == 1 else None, placeholder="Choose a compatible tool",
+                          key=key + "-method-" + route)
+    if method not in methods:
+        return
+    try:
+        draft = start_pipeline(view, route, method)
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    with st.container(border=True):
+        count = len(STARTERS[route].sources)
+        labels = [node["data"]["label"] for node in draft["nodes"]]
+        st.text(" → ".join([" + ".join(labels[:count]), *labels[count:]]))
+        st.caption("Choose the records in each input step, then review the tool settings. Run opens a review before submission.")
+    if st.button("Create connected pipeline", type="primary", key=key + "-start"):
+        return draft
+
+
+def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset=None):
     open_key = prefix + "-guided-open"
     if st.session_state.get(open_key) != graph["id"] or graph["nodes"]:
         return
@@ -1043,21 +1048,24 @@ def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api):
         if st.button("Start with an empty canvas", key=open_key + "-blank"):
             st.session_state.pop(open_key, None)
             st.rerun()
-        categories = {value: name for name, value in MAIN_STARTERS.items()}
+        categories = {"saved": "Connect saved inputs", **{value: name for name, value in MAIN_STARTERS.items()}}
         categories["targeted_protein_binder"] = "Design a binder"
         categories["advanced"] = "Advanced workflows"
         key = prefix + "-guided-" + graph["id"]
-        task = st.selectbox("Workflow type", list(categories), format_func=categories.get, index=None, key=key + "-task")
+        task = "saved" if preset is not None else st.selectbox(
+            "Workflow type", list(categories), format_func=categories.get, index=None, key=key + "-task")
         if task is None:
             return
-        if task == "targeted_protein_binder":
+        if task == "saved":
+            created = _guided_saved_inputs(key, preset)
+        elif task == "targeted_protein_binder":
             from mn_molecular_design_studio.binder_pipeline import new_binder_pipeline
 
-            preset = _binder_picker(key + "-binder")
-            if preset is None:
+            binder_preset = _binder_picker(key + "-binder")
+            if binder_preset is None:
                 return
             try:
-                created = new_binder_pipeline(**preset)
+                created = new_binder_pipeline(**binder_preset)
             except ValueError as exc:
                 st.error(str(exc))
                 return
@@ -1077,6 +1085,8 @@ def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api):
                 st.error(str(exc))
                 return
         _activate_graph(prefix, created, revision)
+        if task == "saved":
+            _open_node_editor(prefix, created["nodes"][0]["id"])
         st.rerun()
 
     dialog()
@@ -1147,12 +1157,178 @@ def _show_pipeline_save_as(prefix, project_id, submit_api):
     dialog()
 
 
-def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
+def _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key):
+    from mn_molecular_design_studio import candidate_execution
+    from mn_molecular_design_studio.pipeline_run_preview import native_batch_fields
+
+    def update_scheduler_size(node_id, widget_key, policy):
+        size = st.session_state[widget_key]
+        candidate_execution.apply_batch(policy, 'native' if size is None else 'sharded',
+                                        policy['batch_size'] if size is None else size)
+        st.session_state[edits_key][node_id] = candidate_execution.policy(policy)
+
+    def follow_batch(node_id, widget_key, policy):
+        st.session_state.pop(widget_key, None)
+        st.session_state[edits_key][node_id] = {**policy, "inherit_batch": True}
+
+    edits = st.session_state.setdefault(edits_key, {})
+    for node in graph['nodes']:
+        if node['id'] in edits:
+            node['data']['execution'] = edits[node['id']]
+
+    st.subheader("Batch size by step")
+    editable = False
+    for node in graph["nodes"]:
+        data = node["data"]
+        if not data.get("enabled", True) or data.get("retained_run_dir"):
+            continue
+        node_id, kind = node["id"], data["kind"]
+        unit = candidate_execution.scheduler_batch_unit(kind, source_types[node_id])
+        for field, nested in native_batch_fields(kind):
+            params = data["params"]["workflow_parameters"] if nested else data["params"]
+            name, default = field["name"], field["default"]
+            current = params.get(name, default)
+            size = st.number_input(f"{data['label']} · {field['label']}", value=current,
+                                   min_value=field.get("min", 1), max_value=field.get("max"), step=1,
+                                   key=f"{resource_key}-{node_id}-native-{name}", placeholder="Tool default")
+            if size != current:
+                params[name] = default if size is None else size
+            editable = True
+        if not unit or unit == "trajectory":
+            continue
+        editable = True
+        policy = candidate_execution.node_policy(graph, data)
+        current = policy["batch_size"] if policy["mode"] == "sharded" else None
+        items = unit.capitalize() + "s"
+        widget_key = f"{resource_key}-{node_id}-scheduler-size"
+        if not candidate_execution.batch_override(data) and current is not None:
+            widget_key += f"-inherited-{current}"
+        st.number_input(f"{data['label']} · {items} per scheduler batch", value=current,
+                        min_value=1, max_value=10_000, step=1, placeholder="Tool default", key=widget_key,
+                        on_change=update_scheduler_size, args=(node_id, widget_key, policy),
+                        help="Enter a size to split this step into scheduler jobs. Clear it to select native batching for this step.")
+        if candidate_execution.batch_override(data):
+            st.button("Use inherited batching", key=f"{resource_key}-{node_id}-inherit",
+                      help=f"Use the parent or pipeline batch size for {data['label']}. Keep the step’s resource settings.",
+                      on_click=follow_batch, args=(node_id, widget_key, policy))
+        elif parent := candidate_execution.evaluation_batch_source(graph, data):
+            st.caption(f"Inherited from {parent['label']}")
+        else:
+            st.caption("Uses pipeline defaults")
+    if not editable:
+        st.caption("The connected steps use their tool defaults.")
+
+
+def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings):
+    from mn_molecular_design_studio import candidate_execution
+    from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
+    automatic_settings(settings)
+    batch_editor = st.container()
+    scheduler_steps = {}
+    has_md_analysis = False
+    for node in graph["nodes"]:
+        data = node["data"]
+        if not data.get("enabled", True) or data.get("retained_run_dir"):
+            continue
+        kind = data["kind"]
+        unit = candidate_execution.scheduler_batch_unit(kind, source_types[node["id"]])
+        if unit == "trajectory":
+            has_md_analysis = True
+        elif unit:
+            scheduler_steps[node["id"]] = node
+    st.subheader("Pipeline defaults")
+    sharded = st.checkbox(
+        "Split compatible inputs into scheduler batches",
+        value=settings["mode"] == "sharded", key=resource_key + "-resources-sharded",
+        help="For MD Analysis, independent trajectories run on the workstation holding their files. Candidate adapters use the same scheduler controls.",
+    )
+    left, middle, right = st.columns(3)
+    settings["gpu_device"] = left.text_input(
+        "GPU selector", value=settings.get("gpu_device", "auto"), key=resource_key + "-resources-gpu",
+        help="Auto lets the scheduler reserve the number of GPUs each step needs. You can also request all GPUs or specific device indices.",
+    ).strip() or "auto"
+    settings["cpu_cores"] = int(middle.number_input(
+        "CPU cores per job", min_value=1, max_value=256, value=settings["cpu_cores"], key=resource_key + "-resources-cpu",
+        help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
+    ))
+    settings["min_vram_gb"] = float(right.number_input(
+        "Minimum free VRAM (GiB)", min_value=0., value=float(settings["min_vram_gb"]), key=resource_key + "-resources-vram",
+    ))
+
+    resources_ready = True
+    if sharded:
+        settings["mode"] = "sharded"
+        settings["one_batch_per_workstation"] = st.checkbox(
+            "Run one batch at a time per workstation", value=settings.get("one_batch_per_workstation", False),
+            key=resource_key + "-resources-serial-batches",
+            help="For each step, a workstation finishes its current batch before starting the next. Other workstations can run batches in parallel.",
+        )
+        columns = st.columns(4)
+        settings["batch_size"] = int(columns[0].number_input(
+            "Inputs per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
+        ))
+        settings["max_in_flight"] = int(columns[1].number_input(
+            "Batches in flight", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
+            help="The limit includes queued and running batches. Each workstation’s scheduler enforces its own worker and resource limits.",
+        ))
+        settings["ram_gb"] = float(columns[2].number_input(
+            "RAM per job (GiB)", min_value=0., value=float(settings["ram_gb"]), key=resource_key + "-resources-ram",
+        ))
+        settings["retries"] = int(columns[3].number_input(
+            "Retries per failed batch", min_value=0, max_value=5, value=settings["retries"], key=resource_key + "-resources-retries",
+        ))
+        settings["incremental_cpu"] = st.checkbox(
+            "Process completed batches while prediction continues (CPU)", value=settings["incremental_cpu"], key=resource_key + "-resources-incremental",
+        )
+        from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
+        st.caption("Dispatch time limits apply to each partitioned step. Shared campaign objectives can set limits across selected design branches.")
+        limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
+        resources_ready = ready
+        if ready:
+            for name in ("max_runtime_seconds", "deadline_at"):
+                settings.pop(name, None)
+            settings.update(limits)
+    else:
+        settings["mode"] = "native"
+        settings.pop("one_batch_per_workstation", None)
+        settings.pop("workstation_pool", None)
+        settings.pop("max_runtime_seconds", None)
+        settings.pop("deadline_at", None)
+    if sharded or has_md_analysis:
+        settings["failure_policy"] = "partial" if st.checkbox(
+            "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
+            key=resource_key + "-resources-partial",
+        ) else "all"
+    graph["candidate_execution"] = candidate_execution.policy(settings)
+    with batch_editor:
+        _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key)
+    if scheduler_steps:
+        from mn_molecular_design_studio.pipeline_node_ui import render_step_scheduling
+
+        selected = st.selectbox("Customize scheduling for a step", list(scheduler_steps), index=None,
+            format_func=lambda node_id: scheduler_steps[node_id]["data"]["label"],
+            placeholder="Choose a step", key=resource_key + "-scheduled-step")
+        if selected and resources_ready:
+            step = scheduler_steps[selected]
+            updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}",
+                                                              batching_controlled=True)
+            if updates:
+                step["data"].update(updates)
+    return resources_ready
+
+
+def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=ADVANCED):
     """Canvas toolbar dialog for shared scheduler and workstation defaults."""
+    edits_key = prefix + "-pending-step-batches"
     if not st.session_state.get(prefix + "-resources-open"):
+        st.session_state.pop(edits_key, None)
         return
 
-    @st.dialog("Pipeline settings", width="large")
+    def close_settings():
+        st.session_state[prefix + "-resources-open"] = False
+        st.session_state.pop(edits_key, None)
+
+    @st.dialog("Pipeline settings", width="large", on_dismiss=close_settings)
     def dialog():
         from mn_molecular_design_studio import candidate_execution
 
@@ -1160,117 +1336,61 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api):
         graph = copy.deepcopy(st.session_state[state_key])
         settings = candidate_execution.policy(graph.get("candidate_execution"))
         resource_key = prefix + "-" + graph["id"]
-        from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
-        automatic_settings(settings)
-        st.caption("Set scheduler batching and resources for compatible steps in this pipeline.")
-        batch_steps = []
-        scheduler_steps = {}
-        has_md_analysis = False
-        for node in graph["nodes"]:
-            data = node["data"]
-            if not data.get("enabled", True):
-                continue
-            kind = data["kind"]
-            unit = candidate_execution.batch_input_kind(kind)
-            if unit:
-                scope = "Step override" if unit != "trajectory" and data.get("execution") else "Pipeline settings"
-                batch_steps.append({"Step": data["label"], "Batching": f"{scope} · {unit} inputs"})
-                if unit == "trajectory":
-                    has_md_analysis = True
-                else:
-                    scheduler_steps[node["id"]] = node
-            elif kind.startswith("tile_docking_") or kind == "active_docking":
-                batch_steps.append({"Step": data["label"], "Batching": "Docking workflow · compound inputs"})
-        if batch_steps:
-            with st.expander("Batch support in this pipeline"):
-                st.dataframe(batch_steps, hide_index=True, width="stretch")
-        sharded = st.checkbox(
-            "Split compatible inputs into scheduler batches",
-            value=settings["mode"] == "sharded", key=resource_key + "-resources-sharded",
-            help="For MD Analysis, independent trajectories run on the workstation holding their files. Candidate adapters use the same scheduler controls.",
-        )
-        left, middle, right = st.columns(3)
-        settings["gpu_device"] = left.text_input(
-            "GPU selector", value=settings.get("gpu_device", "all"), key=resource_key + "-resources-gpu",
-            help="Use all, auto, or explicit device indices such as 0 or 0,1.",
-        ).strip() or "all"
-        settings["cpu_cores"] = int(middle.number_input(
-            "CPU cores per job", min_value=1, max_value=256, value=settings["cpu_cores"], key=resource_key + "-resources-cpu",
-            help="For CPU-parallel pose assessment, this also sets the maximum number of pose workers inside each batch.",
-        ))
-        settings["min_vram_gb"] = float(right.number_input(
-            "Minimum free VRAM (GiB)", min_value=0., value=float(settings["min_vram_gb"]), key=resource_key + "-resources-vram",
-        ))
+        source_types = candidate_execution.batch_source_types(graph)
+        if level == BASIC:
+            from mn_molecular_design_studio.pipeline_execution_review import resource_summary
+            from mn_molecular_design_studio.pipeline_run_preview import batch_labels, review_pipeline
 
-        resources_ready = True
-        if sharded:
-            settings["mode"] = "sharded"
-            settings["one_batch_per_workstation"] = st.checkbox(
-                "Run one batch at a time per workstation", value=settings.get("one_batch_per_workstation", False),
-                key=resource_key + "-resources-serial-batches",
-                help="For each step, a workstation finishes its current batch before starting the next. Other workstations can run batches in parallel.",
-            )
-            columns = st.columns(4)
-            settings["batch_size"] = int(columns[0].number_input(
-                "Inputs per scheduler batch", min_value=1, max_value=10000, value=settings["batch_size"], key=resource_key + "-resources-batch",
-            ))
-            settings["max_in_flight"] = int(columns[1].number_input(
-                "Batches in flight", min_value=1, max_value=32, value=settings["max_in_flight"], key=resource_key + "-resources-concurrency",
-                help="The limit includes queued and running batches. Each workstation’s scheduler enforces its own worker and resource limits.",
-            ))
-            settings["ram_gb"] = float(columns[2].number_input(
-                "RAM per job (GiB)", min_value=0., value=float(settings["ram_gb"]), key=resource_key + "-resources-ram",
-            ))
-            settings["retries"] = int(columns[3].number_input(
-                "Retries per failed batch", min_value=0, max_value=5, value=settings["retries"], key=resource_key + "-resources-retries",
-            ))
-            settings["incremental_cpu"] = st.checkbox(
-                "Process completed batches while prediction continues (CPU)", value=settings["incremental_cpu"], key=resource_key + "-resources-incremental",
-            )
-            from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
-            st.caption("Dispatch time limits apply to each partitioned step. Shared campaign objectives can set limits across selected design branches.")
-            limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
-            resources_ready = ready
-            if ready:
-                for name in ("max_runtime_seconds", "deadline_at"):
-                    settings.pop(name, None)
-                settings.update(limits)
-        else:
-            settings["mode"] = "native"
-            settings.pop("one_batch_per_workstation", None)
-            settings.pop("workstation_pool", None)
-            settings.pop("max_runtime_seconds", None)
-            settings.pop("deadline_at", None)
-        if sharded or has_md_analysis:
-            settings["failure_policy"] = "partial" if st.checkbox(
-                "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
-                key=resource_key + "-resources-partial",
-            ) else "all"
-        if scheduler_steps:
-            from mn_molecular_design_studio.pipeline_node_ui import render_step_scheduling
-
-            selected = st.selectbox("Customize scheduling for a step", list(scheduler_steps), index=None,
-                format_func=lambda node_id: scheduler_steps[node_id]["data"]["label"],
-                placeholder="Choose a step", key=resource_key + "-scheduled-step")
-            if selected and resources_ready:
-                graph["candidate_execution"] = candidate_execution.policy(settings)
-                step = scheduler_steps[selected]
-                updates, resources_ready = render_step_scheduling(step, graph, f"{resource_key}-{selected}")
-                if updates:
-                    step["data"].update(updates)
+            st.subheader("How this pipeline will run")
+            st.caption("These are requests per job. The scheduler checks availability when work starts.")
+            steps = review_pipeline(graph).steps
+            displayed = False
+            for node in graph["nodes"]:
+                data = node["data"]
+                step = steps.get(node["id"])
+                if not step:
+                    continue
+                labels = batch_labels(step)
+                source = {"kind": data["kind"]} if step["editor"] == "pipeline" else data
+                resources = resource_summary(data, step, candidate_execution.node_policy(graph, source))
+                if not labels and not resources:
+                    continue
+                displayed = True
+                st.text(data["label"])
+                if resources:
+                    st.caption(resources)
+                if labels:
+                    st.caption(" · ".join(labels))
+                elif step["scheduler"] and resources != "No new job":
+                    st.caption(step["scheduler"])
+            if not displayed:
+                st.caption("Add a tool to see its resource requests.")
+            st.caption("Switch to Full to edit batches and resources.")
+            if st.button("Done", key=resource_key + "-resources-close"):
+                close_settings()
+                st.rerun()
+            return
+        resources_ready = _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
 
         apply_col, cancel_col = st.columns(2)
         if cancel_col.button("Cancel", key=resource_key + "-resources-cancel", width="stretch"):
-            st.session_state[prefix + "-resources-open"] = False
+            close_settings()
             st.rerun()
         if apply_col.button("Apply pipeline settings", key=resource_key + "-resources-apply", type="primary", disabled=not resources_ready, width="stretch"):
             try:
-                graph["candidate_execution"] = candidate_execution.policy(settings)
                 normalized = clean_graph(graph)
                 if project_id:
                     _save_draft(prefix, project_id, normalized, submit_api)
+                previous = st.session_state[state_key]
+                before = {node["id"]: node["data"] for node in previous["nodes"]}
+                changed = {node["id"]: node["data"] for node in normalized["nodes"] if before[node["id"]] != node["data"]}
+                if changed or previous.get("candidate_execution") != normalized["candidate_execution"]:
+                    _remember_bulk_edit(prefix, previous, normalized)
+                    st.session_state[prefix + "-settings-update"] = {
+                        "id": uuid.uuid4().hex, "nodes": changed, "candidate_execution": normalized["candidate_execution"],
+                    }
                 st.session_state[state_key] = normalized
-                st.session_state[prefix + "-resources-open"] = False
+                close_settings()
                 if not project_id:
                     st.info("Select a project to save these pipeline settings.")
                 st.rerun()
@@ -1626,8 +1746,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         if create.button("New pipeline", type="primary", icon=":material/add:", width="stretch", key=prefix + "-new"):
             graph = blank_program()
             _activate_graph(prefix, graph)
-            if not preset:
-                st.session_state[prefix + "-guided-open"] = graph["id"]
+            st.session_state[prefix + "-guided-open"] = graph["id"]
             st.rerun()
         section = st.segmented_control(
             "Pipeline library view", ["Saved pipelines", "Templates", "Runs", "Row cleanup", "Capabilities", "Trash"],
@@ -1652,7 +1771,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                                 database_user=database_user, project_id=project_id, drafts=definitions)
             return
         if section == "Runs":
-            _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs)
+            _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, user_id=owner_id,
+                                  submit_api=submit_api)
             return
         if section == "Trash":
             st.subheader("Trashed pipelines")
@@ -1813,117 +1933,61 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
     dialog()
 
 
-def _screen_run_requirements(graph):
-    fields = {
-        "active_library": ("Screening library", ("library_id", "feature_manifest"),
-                           "Choose a prepared compound library and fingerprint dataset."),
-        "active_seed": ("Initial centroids", ("library_id", "centroid_manifest"),
-                        "Choose a registered centroid dataset."),
-        "active_target": ("Receptor", ("target_pdb",), "Choose a receptor structure and review its docking box."),
-        "active_docking": ("Docking resources", ("worker_nodes",), "Open this step to refresh available computers."),
-    }
-    nodes = {node["data"]["kind"]: node for node in graph["nodes"]}
-    for kind, (label, required, missing) in fields.items():
-        node = nodes.get(kind)
-        if node is None:
-            yield label, None, "Restore the " + label.lower() + " step.", True
-            continue
-        params = node["data"]["params"]
-        port = {"active_library": "features", "active_seed": "centroids"}.get(kind)
-        if port and any(edge["target"] == node["id"] and edge.get("targetHandle") == port for edge in graph["edges"]):
-            yield label, node["id"], "From the connected preparation step", False
-            continue
-        if not all(params.get(field) for field in required):
-            yield label, node["id"], missing, True
-            continue
-        detail = str(params.get("target_name") or "") if kind == "active_target" else ""
-        if kind == "active_docking":
-            count = len(params["worker_nodes"])
-            detail = f"{params['engine']} · {count} {'workstation' if count == 1 else 'workstations'}"
-        if not detail:
-            detail = Path(params[required[-1]]).name
-        yield label, node["id"], detail, False
-
-
-def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None):
-    from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
-    graph = automatic_graph(graph)
+def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None,
+                               search_jobs=None, *, level=ADVANCED):
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
+    from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
+    from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
+    from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+    from mn_molecular_design_studio.pipeline_run_review_ui import (
+        show_problems, show_readiness, show_review, show_workstations,
+    )
 
+    graph = automatic_graph(graph)
     view_key = prefix + "-view"
-    st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
-              on_click=st.session_state.update, args=({view_key: "editor"},))
-    st.title("Run pipeline")
-    st.caption(graph["name"])
+
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
+                  on_click=st.session_state.update, args=({view_key: "editor"},))
+        st.text(graph["name"])
+    save_error = st.session_state.get(prefix + "-save-error")
+    if save_error and save_error[0] == graph["id"]:
+        st.warning(f"Could not save this draft. Run setup shows your current edits. {save_error[1]}")
     grouped = next((node["data"]["params"][GROUPED_INPUTS] for node in graph["nodes"]
                     if node["data"]["params"].get(GROUPED_INPUTS)), None)
     if grouped:
         groups = grouped["groups"]
         st.caption(f"{len(groups):,} target groups · {sum(len(group['design_ids']) for group in groups):,} selected designs · one pipeline run")
-    from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
     screen = is_screening_graph(graph) and all(node["data"]["kind"] in SCREENING_STAGES for node in graph["nodes"])
     saved_docking_input = any(node["data"]["kind"] == "docked_pose_source"
                                  and node["data"].get("enabled", True) for node in graph["nodes"])
-    inputs = list(_screen_run_requirements(graph)) if screen else []
-    blocked = any(row[3] for row in inputs)
-    graph_problem = ""
-    try:
-        plan = validate_graph(graph, require_inputs=True, require_files=False)
-    except PipelineInputError as exc:
-        blocked = True
-        if exc.node_id not in {row[1] for row in inputs if row[3]}:
-            node = next((node for node in graph["nodes"] if node["id"] == exc.node_id), None)
-            inputs.append((node["data"]["label"] if node else "Input", exc.node_id, str(exc), True))
-    except ValueError as exc:
-        blocked = True
-        graph_problem = str(exc)
 
-    input_column, execution_column = st.columns([1.5, 1], gap="large")
-    with input_column, st.container(border=True):
-        st.subheader("Inputs")
-        if graph_problem:
-            st.warning(graph_problem)
-        if not blocked and not inputs:
-            st.write(f"{len(plan['order'])} steps configured")
-        for label, node_id, detail, missing in inputs:
-            text, action = st.columns([3, 1], vertical_alignment="center")
-            text.write(label)
-            (text.warning if missing else text.caption)(detail)
-            if node_id:
-                action.button("Configure", key=prefix + "-run-input-" + node_id,
-                              help=f"Configure {label}", on_click=_open_node_editor, args=(prefix, node_id))
-    with execution_column, st.container(border=True):
-        st.subheader("Execution")
+    review = review_pipeline(graph)
+    reuse_key = prefix + "-run-reuse-" + graph["id"]
+    reuse = not screen and st.session_state.get(reuse_key, st.session_state.get(prefix + "-reuse", True))
+    reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
+                                owner_id=owner_id, search_jobs=search_jobs, basic=level == BASIC)
+    show_problems(prefix, review, graph, _open_node_editor, _locate_connections)
+    conflict = st.session_state.get(prefix + "-draft-conflict") == graph["id"]
+    if conflict:
+        st.warning("This pipeline changed in another tab. Return to the canvas to open the latest version "
+                   "or save your edits as a copy before running.")
+    with st.container(border=True):
+        if execution_available and owner_id:
+            show_workstations(prefix, owner_id)
         if screen:
             reuse = False
             st.write("Start a new screening campaign")
-            if execution_available:
-                from mn_molecular_design_studio.pipeline_node_ui import _available_docking_machines
-
-                docking = next((node["data"]["params"] for node in graph["nodes"]
-                                if node["data"]["kind"] == "active_docking"), {})
-                gpu_engine = docking.get("engine") in {"UniDock Pro", "GNINA", "AutoDock-GPU"}
-                try:
-                    machines = _available_docking_machines(gpu_engine, owner_id)
-                except (OSError, ValueError, KeyError, TypeError):
-                    st.caption("Workstation status is currently unavailable.")
-                else:
-                    if machines:
-                        with st.expander("Workstation snapshot"):
-                            st.dataframe([{"Workstation": machine["name"], "Free CPUs": machine["cpu_free"],
-                                           "Reported GPUs": len(machine["gpus"]),
-                                           "Heartbeat": "Stale" if machine["heartbeat_stale"] else "Online"}
-                                          for machine in machines], hide_index=True, width="stretch")
-                    else:
-                        st.caption("The latest snapshot shows no available workstation for this docking engine.")
         else:
-            reuse = st.checkbox("Reuse unchanged completed steps", value=st.session_state.get(prefix + "-reuse", True),
-                                key=prefix + "-run-reuse-" + graph["id"],
-                                help="Clear this option to compute every step fresh.")
+            with st.container(horizontal=True, vertical_alignment="center"):
+                reuse = st.checkbox("Reuse unchanged completed steps", value=st.session_state.get(prefix + "-reuse", True),
+                                    key=reuse_key, help="Estimates use the 20 most recent local pipeline runs in this project. "
+                                    "The assigned workstation verifies files and software before reuse. "
+                                    "Clearing this still keeps explicitly selected saved results.")
+                if reuse_summary:
+                    st.caption(reuse_summary)
             st.session_state[prefix + "-reuse"] = reuse
-            st.button("Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
-                      args=({prefix + "-resources-open": True},))
             if saved_docking_input:
                 st.caption("The controller reads the saved docking poses on this workstation. "
                            "Studio assigns assessment batches automatically.")
@@ -1932,38 +1996,42 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
         if not execution_available:
             st.info("Job submission is unavailable in this development preview.")
 
-    with execution_column:
-        request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "all"}
+        request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "auto"}
         if saved_docking_input:
             request["execution"] = {"placement": "local"}
         check_key = prefix + "-run-check"
         signature = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         saved_check = st.session_state.get(check_key) or {}
-        check = saved_check.get("result", {}) if saved_check.get("signature") == signature else {}
-        available = bool(project_id and execution_available and not blocked and not st.session_state.get(prefix + "-draft-conflict"))
-        checks, queue = st.columns([1, 1])
-        check_requested = checks.button("Check readiness", key=prefix + "-preflight", disabled=not available,
-                                        width="stretch")
-        run_requested = queue.button("Run pipeline", key=prefix + "-submit-run", type="primary",
-                                     disabled=not available, width="stretch")
-        if check_requested or (run_requested and not check.get("valid")):
+        available = bool(project_id and execution_available and review.ready and not conflict)
+        if not available or saved_check.get("signature") != signature:
             st.session_state.pop(check_key, None)
-            check = {}
+            saved_check = {}
+        check = saved_check.get("result") or {}
+        readiness = st.container()
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if not screen:
+                st.button("View run settings" if level == BASIC else "Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
+                          args=({prefix + "-resources-open": True},))
+            st.space("stretch")
+            check_requested = st.button("Check readiness", key=prefix + "-preflight", disabled=not available,
+                                        help="Check connections and saved inputs without submitting jobs.")
+            run_requested = st.button("Run pipeline", key=prefix + "-submit-run", type="primary", disabled=not available,
+                                      help="Check this configuration and submit the pipeline once.")
+        if available and (check_requested or (run_requested and not check.get("valid"))):
+            st.session_state.pop(check_key, None)
             try:
                 with st.spinner("Checking saved inputs…"):
                     result = submit_api("/api/v1/pipelines/validate", request)
-                if result.get("valid") is not True:
+                if not isinstance(result, dict) or result.get("valid") is not True:
                     raise ValueError("The pipeline did not pass validation.")
-                check = result
-                st.session_state[check_key] = {"signature": signature, "result": check}
+                check = {key: result[key] for key in ("valid", "ready_to_run", "file_validation", "warnings")
+                         if key in result}
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
-                st.error(str(exc))
-        if check.get("valid"):
-            if check.get("ready_to_run"):
-                st.success("Inputs verified. The scheduler will allocate compute when the run is queued.")
-            else:
-                st.info(check.get("file_validation") or "The assigned workstation will check saved files and compute before starting.")
-        if run_requested and check.get("valid"):
+                check = {"error": str(exc) or "The pipeline did not pass validation."}
+            st.session_state[check_key] = {"signature": signature, "result": check}
+        with readiness:
+            show_readiness(check)
+        if available and run_requested and check.get("valid"):
             try:
                 with st.spinner("Queueing pipeline…"):
                     job = submit_api("/api/v1/pipelines/run", request)["job"]
@@ -2024,6 +2092,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             project_id = None if opened_template else project_selector("visual-pipeline")
     else:
         project_id = None if opened_template else project_selector("visual-pipeline")
+    level = pipeline_level(preset)
     prefix = _TEMPLATE_VIEW_PREFIX if opened_template else f"visual-pipeline-{project_id or 'unassigned'}"
     state_key = prefix + "-graph"
     current = st.session_state.get(state_key)
@@ -2109,11 +2178,13 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     view_key = prefix + "-view"
     view = st.session_state.get(view_key, "editor" if current_graph else "library")
     if view == "library" or current_graph is None:
+        _sync_draft_link(prefix, project_id, None)
         _render_pipeline_library(prefix, owner_id, project_id, definitions, archived, trashed,
                                  submit_api, search_jobs, search_cluster_runs, can_edit_templates=can_edit_templates, database_user=database_user, preset=preset)
         return
     if view == "runs":
-        _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph)
+        _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, graph=current_graph,
+                              user_id=owner_id, submit_api=submit_api, can_submit=execution_available)
         return
     if not opened_template:
         from mn_molecular_design_studio.pipeline_graph import upgrade_benchmark_refold_selection
@@ -2135,11 +2206,14 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix + "-library-next-section"] = "Trash" if in_trash else "Saved pipelines"
             st.rerun()
         return
+    revision = _draft_revision(prefix, graph)
+    _sync_draft_link(prefix, project_id, graph["id"] if revision else None)
     if view == "run-setup":
-        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id)
-        _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
+        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id, search_jobs, level=level)
+        _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level)
         _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
-                          search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user)
+                          search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
+                          search_cluster_runs=search_cluster_runs)
         return
     if st.session_state.get(prefix + "-draft-conflict") == graph["id"]:
         st.warning("The saved pipeline has changed. Your edits are still in this tab. Open the latest saved pipeline or save your edits as a copy.")
@@ -2212,24 +2286,40 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         except (ValueError, OSError, RecursionError):
             st.warning("The saved decision nodes are unavailable. The pipeline can still be edited.")
     from mn_molecular_design_studio.tool_presets_ui import canvas_rows
+    from mn_molecular_design_studio.pipeline_run_preview import batch_labels, review_pipeline
+    from mn_molecular_design_studio.dataset_structure_input import readable_input_path
+    from mn_molecular_design_studio.pipeline_canvas_preview import canvas_facts
+
+    review = review_pipeline(graph)
+    from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
+    names = graph_structure_names(graph, project_id)
+    facts = canvas_facts(review, read_path=readable_input_path, names=names)
+    readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
+    step_batches = {node_id: labels for node_id, step in review.steps.items() if (labels := batch_labels(step))}
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
                          routing=routing, decision_response=st.session_state.get(response_key),
                          schema_response=st.session_state.get(schema_key),
                          connections=editor_connections(), round_outline=round_outline,
                          reset_token=reset_token, input_contexts={},
-                         draft_saved=bool(_draft_revision(prefix, graph)),
+                         draft_saved=bool(revision), save_ack=st.session_state.get(prefix + "-save-ack"),
+                         draft_revision=str(revision or ""),
+                         recovery_scope=hashlib.sha256(json.dumps([owner_id, project_id, graph["id"]]).encode()).hexdigest()
+                         if owner_id and project_id and revision else None,
                          autosave=bool(project_id),
                          save_warning=bool(failure or st.session_state.get(prefix + "-draft-conflict")),
                          shared_template=bool(opened_template), template_read_only=template_read_only,
                          template_id=opened_template["id"] if opened_template else None,
                          starting_points=starting_points,
                          can_edit_templates=can_edit_templates,
-                         tool_preset=preset,
+                         tool_preset=preset, compact_view=level == BASIC, review_ready=review.ready,
                          binder_picker=not preset and not opened_template and not in_trash,
-                         guided_setup=not preset and not opened_template and not graph["nodes"],
+                         guided_setup=not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
-                         execution=execution, settings_update=st.session_state.get(prefix+"-settings-update"),
+                         execution=execution, step_batches=step_batches, readiness=readiness, step_facts=facts,
+                         general_issues=[issue.message for issue in review.issues if not issue.node_id],
+                         locate_step=st.session_state.pop(prefix + "-locate-step", None),
+                         settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
     if value and isinstance(value.get("schema_edit"), dict):
         event = value["schema_edit"]
@@ -2250,7 +2340,6 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix+"-last-value"] = signature
             try:
                 component_graph = copy.deepcopy(graph if template_read_only else value["graph"])
-                component_graph["candidate_execution"] = copy.deepcopy(graph["candidate_execution"])
                 for field_name in ("template_id", "workflow_mode", "task_configuration", "shared_campaign"):
                     if field_name in graph:
                         component_graph[field_name] = copy.deepcopy(graph[field_name])
@@ -2271,11 +2360,16 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                     try:
                         _save_draft(prefix, project_id, updated, submit_api, from_canvas=True)
                     except (ValueError, RuntimeError, OSError, TypeError, KeyError):
-                        if action_type not in {"edit_node", "resources"}:
+                        if action_type not in {"edit_node", "resources", "run"}:
                             raise
-                        # The draft is retained by _save_draft. Open the dialog even if saving failed.
+                        # The draft is retained by _save_draft so it can still be reviewed.
                         autosave_failed = True
                 st.session_state[state_key] = graph = updated
+                sync_id = value.get("sync_id")
+                acknowledged = (isinstance(sync_id, str) and len(sync_id) == 32 and project_id
+                                and not autosave_failed and action_type not in {"save_as", "save_template"})
+                if acknowledged:
+                    st.session_state[prefix + "-save-ack"] = sync_id
                 if new_action:
                     st.session_state[prefix+"-handled-action"] = action["id"]
                     if action_type == "edit_node" and not template_read_only:
@@ -2330,6 +2424,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                         st.session_state[prefix + "-versions-open"] = True
                     elif action["type"] in {"library", "runs", "run"}:
                         if not st.session_state.get(prefix + "-draft-conflict"):
+                            if action["type"] == "run":
+                                st.session_state[prefix + "-resources-open"] = False
                             st.session_state[view_key] = "run-setup" if action["type"] == "run" else action["type"]
                             st.rerun()
                     elif action["type"] == "save":
@@ -2351,7 +2447,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                 if failure and not st.session_state.get(prefix + "-save-error"):
                     st.session_state[prefix + "-save-notice"] = f"Saved {graph['name']}."
                     st.rerun()
-                if changed and not action_type and (screen_issues is not None or is_screening_graph(updated)):
+                if acknowledged and action_type == "save":
+                    st.session_state[prefix + "-save-notice"] = f"Saved {graph['name']}."
+                if acknowledged or (changed and not action_type):
                     st.rerun()
             except StudioAPIConflictError:
                 st.rerun()
@@ -2362,46 +2460,32 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     if opened_template:
         if can_edit_templates:
             _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=None, submit_api=submit_api,
-                              search_jobs=search_jobs, stage_edits=True, library_catalog_available=library_catalog_available)
+                              search_jobs=search_jobs, stage_edits=True, library_catalog_available=library_catalog_available,
+                              step_facts=facts)
         return
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
     with launch_panel:
-        if screen_issues is not None:
-            if screen_issues:
-                with st.expander("Screening graph checklist"):
-                    for issue in screen_issues:
-                        st.write(issue)
-            else:
-                st.caption("Screening graph complete · includes next-round feedback")
-        try:
-            plan = validate_graph(graph, require_inputs=True, require_files=False)
-        except PipelineInputError as exc:
-            node = next(n for n in graph["nodes"] if n["id"] == exc.node_id)
-            st.info(str(exc))
-            st.button(f"Configure {node['data']['label']}", key=prefix + "-configure-required",
-                      on_click=_open_node_editor, args=(prefix, node["id"]))
-        except ValueError as exc:
-            st.info(f"Before running · {exc}")
-        else:
-            if project_id:
-                st.caption(f"{len(plan['order'])} steps configured")
         if last_job:
             reference = _job_details_reference(last_job)
             st.caption(f"Last submission · {last_job.get('job_code') or reference}")
             if st.button("Open run results", key=prefix + "-open-latest-result"):
                 _navigate_to_job_details(reference, final_results=graph.get("template_id") == "unidock_active_learning")
-    _show_guided_pipeline_setup(prefix, graph, project_id, submit_api)
+    _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset)
     if not opened_template and not in_trash:
         _show_binder_branch(prefix, graph, project_id, submit_api)
-    _show_pipeline_campaign(prefix, project_id, submit_api)
-    _show_pipeline_resources(prefix, owner_id, project_id, submit_api)
+    if level == ADVANCED:
+        _show_pipeline_campaign(prefix, project_id, submit_api)
+    else:
+        st.session_state.pop(prefix + "-campaign-open", None)
+    _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level)
     _show_pipeline_versions(prefix, owner_id, project_id, graph, saved_draft, submit_api)
     if can_edit_templates:
         _show_save_pipeline_template(prefix, submit_api)
     _show_pipeline_save_as(prefix, project_id, submit_api)
     _show_pipeline_save_project(prefix, graph, save_project_selector or project_selector, submit_api, read_only_projects)
     _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
-                      search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user)
+                      search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
+                      search_cluster_runs=search_cluster_runs, step_facts=facts)
 
 
 def _pipeline_run_graph(row):
@@ -2441,23 +2525,25 @@ def _merge_pipeline_runs(rows, local_node_id):
     return merged
 
 
-def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None):
+def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, *, graph=None, user_id=None,
+                          submit_api=None, can_submit=True):
     from mn_molecular_design_studio.cluster import config
     from mn_molecular_design_studio.cluster.ui import _job_details_reference, _navigate_to_job_details
 
-    if graph:
-        st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-runs-back",
-                  on_click=st.session_state.update, args=({prefix + "-view": "editor"},))
-        st.title("Pipeline runs")
-        st.caption(graph["name"])
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if graph:
+            st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-runs-back",
+                      on_click=st.session_state.update, args=({prefix + "-view": "editor"},))
+            st.text(graph["name"])
+        else:
+            st.subheader("Pipeline runs", anchor=False, width="content")
+        st.button("Refresh runs", key=prefix + "-refresh-runs", icon=":material/refresh:")
     submitted = st.session_state.pop(prefix + "-run-notice", None)
     if submitted:
         st.success(f"Run submitted · {submitted}")
     if not project_id:
         st.info("Choose a project to view pipeline runs.")
         return
-    if st.button("Refresh runs", key=prefix + "-refresh-runs", icon=":material/refresh:"):
-        st.rerun()
 
     def pages(search, **filters):
         page = search(project_id=project_id, tools=["visual_pipeline"], limit=100, offset=0, **filters)
@@ -2480,8 +2566,15 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
     rows = local_rows + remote_rows
     last_job = st.session_state.get(prefix + "-last-job")
     if last_job and (not graph or st.session_state.get(prefix + "-last-job-graph") == graph["id"]):
-        rows.append({**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")})
-    rows = _merge_pipeline_runs(rows, config.identity())
+        submitted_row = {**last_job, "pipeline_graph_id": st.session_state.get(prefix + "-last-job-graph")}
+        if submitted_row.get("cluster_job_id"):
+            # Only the local catalog can establish that a shared run has files here.
+            submitted_row.pop("run_dir", None)
+        rows.append(submitted_row)
+    from mn_molecular_design_studio.pipeline_run_results import group_controllers
+
+    local_node = config.identity()
+    rows = group_controllers(_merge_pipeline_runs(rows, local_node), local_node)
 
     if graph:
         rows = [row for row in rows
@@ -2490,32 +2583,103 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         st.info("No runs recorded for this pipeline." if graph else "No pipeline runs in this project yet.")
         return
     rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
-    page_size = 15
-    page_count = (len(rows) + page_size - 1) // page_size
-    page_number = 1
-    if page_count > 1:
-        page_number = st.number_input("Page", min_value=1, max_value=page_count, value=1,
-                                      key=prefix + "-runs-page-" + (graph["id"] if graph else "all"))
-    st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
-    rows = rows[(page_number - 1) * page_size:page_number * page_size]
-    for row in rows:
+    def describe(row):
+        name = row.get("pipeline_name") or row.get("campaign_name") or (graph or {}).get("name") or "Pipeline run"
+        return config.display_text(name)
+
+    def label(row):
+        code = str(row.get("job_code") or _job_details_reference(row))
+        stamp = str(row.get("created_at") or "")[:16].replace("T", " ")
+        return " · ".join(filter(None, (code, stamp, row.get("node_name"))))
+
+    def return_link(row, root):
+        return {"reference": _job_details_reference(row), "project": project_id,
+                "root": _job_details_reference(root), "graph": (graph or {}).get("id")}
+
+    def open_results(row, root, *, child=False):
         reference = _job_details_reference(row)
-        name, status, action = st.columns([3, 1, 1], vertical_alignment="center")
-        name.write(config.display_text(row.get("pipeline_name") or row.get("campaign_name") or (graph or {}).get("name") or "Pipeline run"))
-        job_code = row.get("job_code") or reference
-        name.caption(" · ".join(value for value in (job_code, str(row.get("created_at") or "")[:10], row.get("node_name")) if value))
-        status.write(str(row.get("status") or "submitted").replace("_", " ").capitalize())
-        if action.button("Open results", key=prefix + "-results-" + reference, width="stretch"):
+        if st.button("Child results" if child else "Open results", key=prefix + "-results-" + reference):
+            st.session_state["pipeline-history-return"] = return_link(row, root)
             snapshot = _pipeline_run_graph(row)
             _navigate_to_job_details(reference, final_results=(snapshot or graph or {}).get("template_id") == "unidock_active_learning")
 
-    inspectable = [row for row in rows if row.get("run_dir")]
+    def status(row):
+        value = row.get("status") or "submitted"
+        color = {"completed": "green", "succeeded": "green", "failed": "red", "partial": "orange",
+                 "running": "blue", "paused": "orange"}.get(value, "gray")
+        st.badge(str(value).replace("_", " ").capitalize(), color=color)
+
+    inspectable = {_job_details_reference(row): row for row in rows if row.get("run_dir")}
+    selected = None
+    selected_key, widget_key = prefix + "-selected-run", prefix + "-run-progress"
     if inspectable:
-        selected = st.selectbox("Inspect run progress", inspectable, index=None, placeholder="Choose a run",
-                                format_func=lambda row: row.get("job_code") or _job_details_reference(row),
-                                key=prefix + "-run-progress")
-        if selected:
-            _render_pipeline_run_progress(Path(selected["run_dir"]), _pipeline_run_graph(selected))
+        preferred = st.session_state.get(selected_key)
+        if submitted and last_job:
+            preferred = _job_details_reference(last_job)
+        # Do not show an older local graph under a new shared submission's confirmation.
+        remote = next((r for r in rows if not r.get("run_dir") and _job_details_reference(r) == preferred), None)
+        if remote:
+            st.session_state[selected_key] = preferred
+            preferred = None
+        elif preferred not in inspectable:
+            preferred = next(iter(inspectable))
+        if submitted or st.session_state.get(widget_key) not in inspectable:
+            st.session_state[widget_key] = preferred
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.caption(f"{len(rows)} {'run' if len(rows) == 1 else 'runs'}")
+            ref = st.selectbox("Monitor run", list(inspectable), key=widget_key, index=None,
+                               placeholder="Monitor a local run",
+                               format_func=lambda value: label(inspectable[value]) +
+                               (" · " + describe(inspectable[value]) if not graph else ""),
+                               label_visibility="collapsed")
+            selected = inspectable.get(ref)
+            if selected:
+                st.session_state[selected_key] = ref
+                # A local worker can change state before the searchable catalog catches up.
+                if observed := read_json_raw(Path(selected["run_dir"]) / "metadata.json").get("status"):
+                    selected["status"] = observed
+                status(selected)
+                open_results(selected, selected)
+        if remote and not selected:
+            st.info(f"Use Open results in Run history to follow {label(remote)} on its workstation.")
+        if selected and selected.get("node_name"):
+            st.caption("Controller · " + config.display_name(selected["node_name"]))
+        if selected and selected["children"]:
+            with st.expander(f"Child pipelines · {len(selected['children'])}"):
+                for child in selected["children"]:
+                    with st.container(horizontal=True, vertical_alignment="center"):
+                        st.text(describe(child))
+                        st.caption(label(child))
+                        status(child)
+                        open_results(child, selected, child=True)
+
+    if selected:
+        from mn_molecular_design_studio.pipeline_run_results_ui import render_monitor
+        st.session_state["pipeline-history-return"] = return_link(selected, selected)
+        render_monitor(selected, _pipeline_run_graph(selected), _component(), _render_pipeline_run_progress,
+                       user_id, submit_api, can_submit)
+
+    others = [row for row in rows if row is not selected]
+    if others:
+        others.sort(key=lambda row: _job_details_reference(row) != st.session_state.get(selected_key))
+        with st.expander("Run history", expanded=not selected):
+            page_size = 15
+            page_count = (len(others) + page_size - 1) // page_size
+            page = 1
+            if page_count > 1:
+                page = st.number_input("Page", min_value=1, max_value=page_count, value=1,
+                                       key=prefix + "-runs-page-" + (graph["id"] if graph else "all"))
+            for row in others[(page-1)*page_size:page*page_size]:
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    with st.container():
+                        st.text(describe(row))
+                        st.caption(label(row))
+                    status(row)
+                    if row.get("run_dir"):
+                        ref = _job_details_reference(row)
+                        st.button("Monitor", key=prefix + "-monitor-" + ref, on_click=st.session_state.update,
+                                  args=({widget_key: ref, selected_key: ref},))
+                    open_results(row, row)
 
 
 def _render_pipeline_run_progress(run_dir, snapshot):
@@ -2560,10 +2724,10 @@ def _render_pipeline_run_progress(run_dir, snapshot):
     for node_id, step in execution.get('nodes', {}).items():
         for batch in step.get('batches', []):
             attempt = (batch.get('attempts') or [{}])[-1]
-            batch_rows.append({'Step': node_id, 'Batch': batch['batch_id'], 'Status': batch['status'],
+            batch_rows.append({'Step': node_id, 'Batch': batch.get('batch_id'), 'Status': batch.get('status'),
                 'Worker': attempt.get('worker', batch.get('worker', '')),
                 'GPU': str((attempt.get('allocation') or {}).get('gpu_device', '')),
-                'Completed inputs': batch.get('completed_units', 0), 'Total inputs': batch['unit_count'],
+                'Completed inputs': batch.get('completed_units') or 0, 'Total inputs': batch.get('unit_count') or 0,
                 'Retries': max(0, len(batch.get('attempts', []))-1), 'Detail': batch.get('error') or batch.get('wait_reason', '')})
     queued_steps = sum(step.get('status') in {'queued', 'pending'} for step in execution.get('nodes', {}).values())
     queued_chunks = sum(batch['Status'] in {'queued', 'pending', 'retrying', 'submitting'} for batch in batch_rows)
@@ -2571,7 +2735,7 @@ def _render_pipeline_run_progress(run_dir, snapshot):
     if batch_rows:
         completed = sum(b['Completed inputs'] for b in batch_rows)
         total = sum(b['Total inputs'] for b in batch_rows)
-        st.progress(completed / total if total else 0, text=f'{completed}/{total} batch inputs completed')
+        st.progress(min(1.0, max(0.0, completed / total)) if total else 0, text=f'{completed}/{total} batch inputs completed')
         st.dataframe(batch_rows, hide_index=True, width="stretch")
     if execution.get("nodes"):
         st.dataframe([{"Step": next((n["data"]["label"] for n in snapshot.get("nodes", []) if n["id"]==nid),nid), "Status": state.get("status"), "Job":state.get("job_code", ""), "Candidates":state.get("candidate_count"),

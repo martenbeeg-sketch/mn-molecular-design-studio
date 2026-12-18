@@ -208,7 +208,7 @@ def render_pipeline_blocks(*, owner_id, project_selector, submit_api, search_job
         if run.button("Run pipeline", type="primary", disabled=not (ready and project_id), key=prefix + "-run"):
             try:
                 result = submit_api("/api/v1/pipelines/run", {
-                    "project_id": project_id, "graph": graph, "reuse_completed": True, "gpu_device": "all",
+                    "project_id": project_id, "graph": graph, "reuse_completed": True, "gpu_device": "auto",
                 })
                 st.session_state[prefix + "-last-job"] = result["job"]
                 st.session_state[prefix + "-last-job-graph"] = graph["id"]

@@ -140,6 +140,9 @@ def test_individual_assignments_require_an_admin_and_current_settings(accounts):
     student(selected=[], start="prediction"), student(selected=[], prediction="Advanced"),
     student(analysis="Expert"), student(start={}), student(start="unknown"),
     student() | {"role": "admin"}, student(selected="all"),
+    student() | {"tools": None}, student() | {"tools": {"tiles": []}},
+    student() | {"tools": {"tiles": ["bad choice"], "nodes": []}},
+    student() | {"tools": {"tiles": [], "nodes": ["target", "target"]}},
 ])
 def test_invalid_assignments_rejected_atomically(accounts, assignment):
     with pytest.raises(ValueError):

@@ -67,6 +67,31 @@ RESULTS_MEMBER = """EXISTS (
 )"""
 
 
+ORIGINS = ("Imported", "PDB structure", "Project input", "Design", "Prediction", "Docking",
+           "Preparation", "Analysis", "Saved result")
+OUTCOME_ORIGINS = {
+    "Design": "Design", "Design validation": "Prediction", "Structure prediction": "Prediction",
+    "Cofolding": "Prediction", "Binding/docking": "Docking", "Binding affinity": "Analysis",
+    "Analysis": "Analysis", "Preparation": "Preparation",
+}
+
+
+def member_origins_sql(*, saved_results, project_inputs):
+    """Use recorded membership and coordinate evidence, never folder names or other memberships."""
+    fallback = "Saved result" if saved_results else "Project input" if project_inputs else "Imported"
+    return f"""CASE
+      WHEN json_type(mm.metadata,'$.dataset_origins')='array'
+        AND json_array_length(mm.metadata,'$.dataset_origins')>0 THEN json_extract(mm.metadata,'$.dataset_origins')
+      WHEN json_extract(mm.metadata,'$.generating_engine') IS NOT NULL THEN json_array('Design')
+      WHEN EXISTS (SELECT 1 FROM molecule_structures s WHERE s.group_id=mm.group_id
+        AND s.molecule_id=mm.molecule_id AND (json_type(s.context,'$.preparation_history')='object'
+        OR json_extract(s.context,'$.preparation_run_id') IS NOT NULL)) THEN json_array('Preparation')
+      WHEN EXISTS (SELECT 1 FROM molecule_structures s WHERE s.group_id=mm.group_id
+        AND s.molecule_id=mm.molecule_id AND coalesce(json_extract(s.context,'$.pdb_id'),
+        json_extract(s.context,'$.pdb_provenance.pdb_id')) IS NOT NULL) THEN json_array('PDB structure')
+      ELSE json_array('{fallback}') END"""
+
+
 def recorded_project_inputs(group):
     origin = group.get("origin") or {}
     return (
@@ -151,6 +176,7 @@ def structure_name(name, accession):
     if not accession:
         return name
     title = re.sub(rf"(?<!\w){re.escape(accession)}(?![A-Za-z0-9])", "", name, flags=re.IGNORECASE)
+    title = re.sub(r"\(\s*\)|\[\s*\]", "", title)
     title = " · ".join(part.strip(" -·_:") for part in title.split("·") if part.strip(" -·_:"))
     return f"{accession} · {title}" if title else accession
 
@@ -167,30 +193,47 @@ def structure_title(name, label, context, accession):
     return structure_name(name, accession)
 
 
+def version_label(context, label):
+    """Use one label across the library, selection dialogs and connected inputs."""
+    if version := (context.get("input_version") or {}).get("label"):
+        return version
+    if imported := imported_preparation_name(context):
+        return imported
+    history = context.get("preparation_history") or {}
+    if context.get("derived_from_structure_id") and history:
+        summary = (history.get("steps") or [{}])[-1].get("summary")
+        if summary:
+            return f"Prepared · {summary} · {history['structure_sha256'][:8]}"
+    return label
+
+
 def structure_entries(database, groups, *, member_kinds=(), include_ligands=False):
     """Read coordinate-backed entries from authorized input collections in one query."""
     if not groups:
         return []
     group_ids = [group["id"] for group in groups]
     captured = [group["id"] for group in groups if filtered_project_inputs(group)]
+    results = [group["id"] for group in groups if group.get("source_kind") == "results"]
     member_kind = member_kind_sql()
-    formats = ("pdb", "ent", "cif", "mmcif", "sdf", "mol") if include_ligands else ("pdb", "ent", "cif", "mmcif")
+    formats = ("pdb", "ent", "cif", "mmcif", "sdf", "mol", "mol2") if include_ligands else ("pdb", "ent", "cif", "mmcif")
     with database.connection() as connection:
         rows = connection.execute(f"""
             SELECT s.id,s.molecule_id,s.group_id,s.context,s.label,mm.name,mm.metadata
             FROM molecule_structures s JOIN molecule_members mm ON mm.group_id=s.group_id AND mm.molecule_id=s.molecule_id
             JOIN molecules m ON m.id=s.molecule_id
             WHERE s.group_id IN (SELECT value FROM json_each(?))
-              AND lower(s.format) IN (SELECT value FROM json_each(?)) AND ({INPUT_COORDINATES})
+              AND lower(s.format) IN (SELECT value FROM json_each(?))
+              AND (s.group_id IN (SELECT value FROM json_each(?)) OR ({INPUT_COORDINATES}))
               AND (s.group_id NOT IN (SELECT value FROM json_each(?)) OR ({PROJECT_REPRESENTATION}))
               AND (?='[]' OR ({member_kind}) IN (SELECT value FROM json_each(?)))
             ORDER BY s.created_at DESC,s.id
-        """, (json.dumps(group_ids), json.dumps(formats), json.dumps(captured), json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
+        """, (json.dumps(group_ids), json.dumps(formats), json.dumps(results), json.dumps(captured),
+              json.dumps(member_kinds), json.dumps(member_kinds))).fetchall()
     entries = []
     for row in rows:
         context = json.loads(row["context"])
         accession = structure_accession(context, json.loads(row["metadata"]))
-        label = (context.get("input_version") or {}).get("label") or row["label"]
+        label = version_label(context, row["label"])
         entries.append({"group_id": row["group_id"], "molecule_id": row["molecule_id"], "structure_id": row["id"],
             "accession": accession, "name": structure_title(row["name"], label, context, accession), "version": label,
             "digest": context.get("portable_sha256") or context.get("content_sha256") or context.get("sha256") or row["id"]})
@@ -211,7 +254,7 @@ def matches_group_search(connection, group, query):
     """Search group labels and structure/member names within the authorized group."""
     if not query:
         return True
-    searchable = " ".join([group["name"], *group.get("name_aliases", []),
+    searchable = " ".join([group["name"], group.get("owner_name", ""), *group.get("name_aliases", []),
                            *map(str, group.get("entity_properties", {}).values())]).casefold()
     terms = [term for term in query.casefold().split() if term not in searchable]
     if not terms:

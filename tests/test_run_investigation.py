@@ -191,3 +191,36 @@ def test_failure_reason_is_bounded_and_only_for_failed_attempts():
     assert len(job_failure_reason("failed", {}, {"error": "a" * 9999})) == 1200
     assert not job_failure_reason("running", {"worker_error": "Previous error"}, result)
     assert not job_failure_reason("completed", {}, result)
+
+
+def test_branch_preview_uses_recorded_sources_and_filters_csv_with_the_table(tmp_path, monkeypatch):
+    from mn_molecular_design_studio import pipeline_run_results as results, pipeline_run_results_ui as ui
+
+    graph = {"nodes": [{"id": name, "data": {"label": "Same tool"}} for name in ("left", "right")]}
+    path = tmp_path / "candidates.jsonl"
+    execution = {"nodes": {"out": {"output": {"candidates_jsonl": str(path)}}}}
+    path.write_text("".join(json.dumps({"candidate_id": str(i), "source_tool": "example",
+                    "raw_metadata": {"pipeline_source_node": source}}) + "\n"
+                    for i, source in enumerate(("left", "right", "left", "unknown", None))))
+    assert "source_node" not in results.candidate_preview(tmp_path, execution, "out")["rows"][0]
+    observed = {}
+    monkeypatch.setattr(ui.st, "pills", lambda label, choices, **kwargs: ["left"])
+    monkeypatch.setattr(ui.st, "download_button", lambda label, data, **kwargs: observed.update(csv=data))
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_run_results_ui import _render_candidate_preview
+_render_candidate_preview(st.session_state.root, st.session_state.execution, "out", "demo", st.session_state.graph)
+""")
+    app.session_state["root"] = tmp_path
+    app.session_state["execution"] = execution
+    app.session_state["graph"] = graph
+    app.session_state["demo-collected"] = True
+    app.run()
+    assert not app.exception
+    assert list(app.dataframe[0].value["Candidate"]) == ["0", "2"]
+    assert list(csv.DictReader(io.StringIO(observed["csv"].decode("utf-8-sig")))) == app.dataframe[0].value.to_dict("records")
+    monkeypatch.setattr(ui.st, "pills", lambda *args, **kwargs: [])
+    app.session_state["demo-collected"] = True
+    app.run()
+    assert list(app.dataframe[0].value["Branch"]) == [
+        "Same tool · 1", "Same tool · 2", "Same tool · 1", "Unrecorded source", "Unrecorded source"]

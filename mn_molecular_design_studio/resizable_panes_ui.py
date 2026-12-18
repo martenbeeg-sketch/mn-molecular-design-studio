@@ -9,7 +9,7 @@ import streamlit as st
 _SPLITTER_JS = (Path(__file__).parent / "components/resizable_panes/resize.js").read_text(encoding="utf-8")
 
 
-def resizable_columns(key, defaults, *, adjustable, toolbar=None):
+def resizable_columns(key, defaults, *, adjustable, toolbar=None, settings=None):
     """Allocate percentages to adjustable panes and let the remaining pane fill the row.
 
     Each entry in adjustable maps a pane index to its widget key suffix, label,
@@ -19,18 +19,36 @@ def resizable_columns(key, defaults, *, adjustable, toolbar=None):
                for pane, (suffix, label, limits) in adjustable.items()}
     reset = {widget_key: defaults[pane] for pane, (widget_key, _, _) in widgets.items()}
     preferences_key = f"{key}-column-widths"
-    for widget_key, width in st.session_state.get(preferences_key, reset).items():
-        st.session_state.setdefault(widget_key, width)
+    previous = st.session_state.get(preferences_key, reset)
+    revision_key = preferences_key + "-revision"
+    if settings is None:
+        for widget_key, width in previous.items():
+            st.session_state.setdefault(widget_key, width)
+
+    def set_widths(values):
+        if settings is None:
+            st.session_state.update(values)
+        else:
+            # Remount the controls when a divider or reset changed the layout
+            # while their parent menu may have been closed.
+            st.session_state[preferences_key] = {**previous, **values}
+            st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
 
     flexible = next(pane for pane in range(len(defaults)) if pane not in widgets)
     widths = list(defaults)
     controls = st if toolbar is None else toolbar
-    with controls.popover("Column widths", icon=":material/view_column:"):
+    panel = settings if settings is not None else controls.popover("Column widths", icon=":material/view_column:")
+    with panel:
         for pane, (widget_key, label, (low, high)) in widgets.items():
-            widths[pane] = st.slider(label, low, high, format="%d%%", key=widget_key)
+            # A popover can mount the slider several reruns after the panes.
+            # Its native default must match the layout, not the slider minimum.
+            value = None if settings is None else previous.get(widget_key, defaults[pane])
+            revision = st.session_state.get(revision_key, 0)
+            control = f"{widget_key}-{revision}" if revision else widget_key
+            widths[pane] = st.slider(label, low, high, value=value, format="%d%%", key=control)
         widths[flexible] = 100 - sum(widths[pane] for pane in widgets)
         st.caption(f"Remaining pane · {widths[flexible]}%")
-        st.button("Reset widths", key=f"{key}-reset-widths", on_click=st.session_state.update, args=(reset,))
+        st.button("Reset widths", key=f"{key}-reset-widths", on_click=set_widths, args=(reset,))
     st.session_state[preferences_key] = {widget_key: widths[pane] for pane, (widget_key, _, _) in widgets.items()}
 
     component_key = f"{key}-width-dividers"
@@ -43,7 +61,7 @@ def resizable_columns(key, defaults, *, adjustable, toolbar=None):
         pane, width = change
         widget_key, _, (low, high) = widgets[pane]
         if type(width) is int and low <= width <= high:
-            st.session_state[widget_key] = width
+            set_widths({widget_key: width})
 
     splitter = st.components.v2.component(
         "studio_workspace_splitter",

@@ -30,6 +30,7 @@ CANDIDATES = (("candidates", "candidates"),)
 COMPOUNDS = (("compounds", "compound_set"),)
 REFERENCE_LIGAND = (("reference_ligand", "ligand_sdf"),)
 LIGAND = (("ligand", "ligand_sdf"),)
+STRUCTURES = (("structures", "structure_set"),)
 MD_INPUTS = (("complex", "prepared_complex"),) + LIGAND
 AMBER_SYSTEM = (("amber_system", "prepared_amber_system"),)
 LIGAND_DESIGN_MODES = {
@@ -90,7 +91,7 @@ TILES = {
     "tile_library_centroids": TileWorkflow("Create centroids", "library.centroids", "Ligand library",
                                           "centroid_manifest", (("features", "fingerprint_manifest"),), cpu=True),
     "tile_complex_prepare": TileWorkflow("Complex Preparation", "ligand.complex.prepare", "Structure preparation",
-                                         "prepared_complex", cpu=True),
+                                         "prepared_complex", TARGET, cpu=True),
     "tile_md_amber_prepare": TileWorkflow("Prepare Amber system", "ligand.md.prepare_amber", "Structure preparation",
                                           "prepared_amber_system", MD_INPUTS, cpu=True),
     "tile_md_openmm": TileWorkflow("OpenMM", "ligand.md.openmm", "Molecular dynamics", "md_trajectory",
@@ -101,12 +102,12 @@ TILES = {
                                     MD_INPUTS + AMBER_SYSTEM),
     "tile_opengbsa": TileWorkflow("OpenGBSA", "ligand.md.opengbsa", "Analysis", "md_analysis",
                                  (("trajectory", "md_trajectory"),)),
-    "tile_tmol": TileWorkflow("TMol", "structure.tmol", "Structure preparation", "candidates", CANDIDATES + LIGAND),
-    "tile_bioemu2": TileWorkflow("BioEmu-2", "simulation.bioemu2", "Conformational sampling", inputs=CANDIDATES),
-    "tile_bioemu2_cuda": TileWorkflow("BioEmu-2 (CUDA)", "simulation.bioemu2_cuda", "Conformational sampling", inputs=CANDIDATES),
+    "tile_tmol": TileWorkflow("TMol", "structure.tmol", "Structure preparation", "candidates", CANDIDATES + LIGAND + STRUCTURES),
+    "tile_bioemu2": TileWorkflow("BioEmu-2", "simulation.bioemu2", "Conformational sampling", inputs=CANDIDATES + STRUCTURES),
+    "tile_bioemu2_cuda": TileWorkflow("BioEmu-2 (CUDA)", "simulation.bioemu2_cuda", "Conformational sampling", inputs=CANDIDATES + STRUCTURES),
     "tile_af3_jax": TileWorkflow("ColabFold 2.0 preview", "refolding.af3_jax_cofolding", "Structure prediction",
-                                 "prediction"),
-    "tile_binderscope": TileWorkflow("BinderScope", "analysis.binderscope", "Analysis", cpu=True),
+                                 "prediction", TARGET),
+    "tile_binderscope": TileWorkflow("BinderScope", "analysis.binderscope", "Analysis", inputs=TARGET, cpu=True),
     "tile_validation_acceptance": TileWorkflow("Validation & Acceptance", "analysis.validation_acceptance",
                                                "Analysis", "candidates", CANDIDATES, cpu=True),
 }
@@ -121,6 +122,7 @@ ARTIFACT_OUTPUTS = {
 }
 PORT_LABELS = {
     "target": "Target structure", "candidates": "Candidate collection", "compound_set": "Compound set",
+    "structure_set": "Structure collection",
     "fingerprint_manifest": "Fingerprint manifest", "centroid_manifest": "Centroid manifest",
     "prepared_complex": "Prepared complex", "md_trajectory": "Trajectory + topology", "tool_result": "Saved Results",
     "md_analysis": "MD analysis summary",
@@ -148,7 +150,12 @@ def parameters_for(workflow: str) -> tuple[tuple[str, bool], ...]:
 
 def connected_parameter_names(tile: TileWorkflow, port: str) -> set[str]:
     """Fields supplied by a connection without a manual override."""
-    if tile.workflow == "structure.tmol" and port == "ligand":
+    if port == "target":
+        if tile.workflow == "ligand.complex.prepare":
+            return {"source_pdb"}
+        if tile.workflow == "refolding.af3_jax_cofolding":
+            return {"structure_templates"}
+    if port == "structures" or tile.workflow == "structure.tmol" and port == "ligand":
         return {"structure_paths"}
     if tile.workflow in OPENMM_MD_WORKFLOWS and port == "amber_system":
         return OPENMM_AMBER_FIELDS.copy()
@@ -188,12 +195,12 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     for port in connected_ports:
         supplied.update(connected_parameter_names(tile, port))
     if "target" in connected_ports:
-        supplied.add("chain_id")  # A single connected chain can fill this optional override.
+        supplied.add("chain_id")
     mode_fields = ligand_mode_fields(tile, design_mode)
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
         if tile.workflow == "ligand.complex.prepare":
-            raise ValueError("Choose a source PDB from Datasets in Complex Preparation.")
+            raise ValueError("Choose a source PDB from Datasets or connect a PDB to Complex Preparation.")
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
     if runnable and tile.workflow in {
         "ligand.complex.prepare", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs", "ligand.md.prepare_amber",
@@ -213,13 +220,18 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     if runnable and tile.workflow == "structure.tmol":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.tmol import validate_inputs
 
-        if {"candidates", "ligand"} <= connected_ports:
+        connected_inputs = connected_ports & {"candidates", "ligand", "structures"}
+        if len(connected_inputs) > 1:
             raise ValueError("Connect a structure collection or one standalone ligand SDF.")
-        validate_inputs(settings, connected=bool(connected_ports & {"candidates", "ligand"}))
+        validate_inputs(settings, connected=bool(connected_inputs))
     if runnable and tile.workflow == "ligand.md.opengbsa":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import validate_options
 
         validate_options(settings)
+    if runnable and tile.workflow == "refolding.af3_jax_cofolding" and "target" in connected_ports:
+        sequences = settings.get("protein_sequences")
+        if not isinstance(sequences, str) or not sequences.strip():
+            raise ValueError("Enter protein sequences in ColabFold to use the connected template.")
     if runnable and tile.workflow in BIOEMU2_WORKFLOWS:
         from mn_molecular_design_studio.engine.workflow_engine.workflows.bioemu2 import validate_mode_inputs
         from mn_molecular_design_studio.bioemu2_structures import parse_ligand_ccd_overrides
@@ -228,13 +240,15 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         source_dir = bool(settings.get("source_run_dir"))
         manifest = bool(settings.get("candidates_jsonl"))
         candidates_connected = "candidates" in connected_ports
-        if source_dir != manifest or (candidates_connected and (source_dir or structures)) or (structures and source_dir):
+        structures_connected = "structures" in connected_ports
+        if (source_dir != manifest or candidates_connected and (source_dir or structures or structures_connected)
+                or source_dir and (structures or structures_connected)):
             raise ValueError("Choose uploaded starting structures or one complete candidate collection.")
         sequences = settings.get("protein_sequences") or []
         if not isinstance(sequences, list):
             raise ValueError("Enter a list of protein chain sequences for BioEmu-2.")
         validate_mode_inputs(settings.get("mode", "propagate"),
-                             has_structures=structures or candidates_connected or source_dir,
+                             has_structures=structures or structures_connected or candidates_connected or source_dir,
                              protein_count=sum(bool(str(sequence).strip()) for sequence in sequences))
         parse_ligand_ccd_overrides(settings.get("ligand_ccd_overrides", ""), settings.get("mode", "propagate"))
         if tile.workflow == "simulation.bioemu2_cuda":
@@ -247,7 +261,21 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         if not settings.get("native_run_dirs"):
             raise ValueError("Select native BindCraft campaigns and their input target for this canvas step. "
                              "Analyze saved database designs from Data Browser.")
-        validate_request(settings, require_files=False)
+        validate_request(settings, require_files=False, target_connected="target" in connected_ports)
+
+
+def _colabfold_connected_templates(target, protein_sequences):
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.af3_jax_cofolding import parse_molecule_fields
+    from mn_molecular_design_studio.structure_templates import connected_reference_templates
+
+    if not isinstance(protein_sequences, str) or not protein_sequences.strip():
+        raise ValueError("Enter protein sequences in ColabFold to use the connected template.")
+    proteins, *_ = parse_molecule_fields(protein_sequences or "", "", "", "", "")
+    references = connected_reference_templates(target)
+    if len(references) > min(len(proteins), 16):
+        raise ValueError("Select at most one template chain per input protein sequence and at most 16 template chains.")
+    return [{**reference, "template_chain_id": chain, "query_chain_id": protein["id"]}
+            for (chain, (_, reference)), protein in zip(references.items(), proteins)]
 
 
 def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str, *, design_mode: str = "") -> dict:
@@ -261,24 +289,51 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
             raise ValueError(f"{tile.label} received an empty input on {handle}.")
         if handle == "target":
             target = source.get("target") or {}
+            if tile.workflow == "ligand.complex.prepare":
+                path = target.get("target_pdb") or (source.get("tile_artifact") or {}).get("path")
+                if not path or Path(path).suffix.lower() not in {".pdb", ".ent"}:
+                    raise ValueError("Connect a source structure in PDB or ENT format to Complex Preparation.")
+                parameters["source_pdb"] = path
+                continue
             if not target.get("target_pdb"):
                 raise ValueError(f"{tile.label} requires a saved target structure.")
+            if tile.workflow == "refolding.af3_jax_cofolding":
+                parameters["structure_templates"] = _colabfold_connected_templates(target, parameters.get("protein_sequences"))
+                continue
             structure_parameter = "target_structure" if "target_structure" in accepted else "target_pdb"
             parameters[structure_parameter] = target["target_pdb"]
             chains = target.get("target_chains") or []
+            local_nucleic_acid_chains = tile.workflow == "design.rfdiffusion3" and parameters.get("task") == "nucleic_acid_binder"
             for key in ("target_chains", "chain_ids"):
-                if key in accepted and chains:
+                if key == "target_chains" and local_nucleic_acid_chains and key in parameters:
+                    continue
+                if key in accepted and chains and (key != "chain_ids" or not parameters.get(key)):
                     parameters[key] = chains
-            if "chain_id" in accepted and "chain_id" not in parameters and len(chains) == 1:
+            if tile.workflow == "detection.masif_seed" and chains:
+                parameters["chain_id"] = parameters.get("chain_id") or chains[0]
+            elif "chain_id" in accepted and "chain_id" not in parameters and len(chains) == 1:
                 parameters["chain_id"] = chains[0]
             if tile.workflow.endswith("_mimosa") and not parameters.get("mimosa_target_chain") and len(chains) == 1:
                 parameters["mimosa_target_chain"] = chains[0]
-            if "hotspots" in accepted and target.get("hotspots") and not parameters.get("hotspots"):
+            if tile.workflow == "design.boltzgen" and parameters.get("task") == "redesign":
+                local_residues = parameters.pop("hotspots", target.get("hotspots") or parameters.get("redesign_residues", ""))
+                if not local_residues:
+                    raise ValueError("Select at least one residue to redesign.")
+                parameters["redesign_residues"] = local_residues
+                parameters.setdefault("binder_length", "1")
+            elif "hotspots" in accepted and target.get("hotspots") and "hotspots" not in parameters:
                 parameters["hotspots"] = target["hotspots"]
+            if "non_binding_residues" in accepted and "coldspots" in target and "non_binding_residues" not in parameters:
+                parameters["non_binding_residues"] = target["coldspots"]
         elif handle == "candidates":
             if source.get("run_sources") or not source.get("candidates_jsonl"):
                 raise ValueError("Connect a materialized, local candidate collection for this tool.")
             parameters.update(source_run_dir=source["run_dir"], candidates_jsonl=source["candidates_jsonl"])
+        elif handle == "structures":
+            paths = source.get("structure_paths") or [(source.get("target") or {}).get("target_pdb")]
+            if not all(paths):
+                raise ValueError(f"{tile.label} needs readable starting structures.")
+            parameters["structure_paths"] = paths
         elif handle == "trajectory":
             md_source = source.get("md_source")
             if not md_source or not all(md_source.get(name) for name in ("source_run_dir", "topology_path", "trajectory_path")):
@@ -312,6 +367,8 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
         parameters.setdefault("job_name", name)
     if "campaign_name" in accepted:
         parameters.setdefault("campaign_name", name)
+    if tile.workflow in {"design.boltzgen", "design.boltzgen_mimosa"}:
+        parameters.setdefault("budget", parameters.get("num_designs", 1))
     validate_parameters(tile, parameters, set(), runnable=True, design_mode=design_mode)
     if tile.workflow == "ligand.md.opengbsa":
         from mn_molecular_design_studio.engine.workflow_engine.workflows.opengbsa import solvation_options

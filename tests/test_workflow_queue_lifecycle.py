@@ -524,10 +524,15 @@ def test_rfdiffusion3_api_has_specific_identity_and_preflight(api_queue):
 def test_resource_limits_exist_before_scheduler_dispatch(api_queue):
     payload = request_for('boltz2')
     payload['parameters']['gpu_device'] = 'auto'
-    payload['resources'] = {'gpu_device': 'auto', 'cpu_cores': 2, 'min_vram_gb': 16, 'ram_gb': 8, 'scratch_gb': 2}
+    payload['resources'] = {'gpu_device': 'auto', 'gpu_count': 2, 'cpu_cores': 2,
+                            'min_vram_gb': 16, 'ram_gb': 8, 'scratch_gb': 2}
+    payload['parameters']['optimization_mode'] = 'big'
     response = api_queue.client.post('/api/v1/workflows', json=payload)
     assert response.status_code == 202, response.text
     request = api_queue.dispatched[-1]['resource_request']
+    assert request['gpu_count'] == 2
+    scheduled = central_scheduler._central_resource_request(Path(response.json()["job"]["run_dir"]))
+    assert scheduled['gpu_count'] == 2 and 'gpu_ids' not in scheduled
     assert request['min_vram_gb'] == 16
     assert request['ram_gb'] == 8
     assert request['cpu_cores'] == 2

@@ -66,6 +66,13 @@ def referenced_nodes(value):
     return nodes
 
 
+def stage_reference_input(path, key):
+    return (
+        path.is_file() and path.suffix.casefold() in {".a3m", ".pdb", ".cif", ".mmcif", ".fasta", ".fa"}
+        and (key.casefold() == "mimosa_complex" or any(part in key.casefold() for part in ("msa", "template", "target", "structure")))
+    )
+
+
 def pack(payload, *, base_dir, node_id, authorize_path=lambda p: None, preserve_path_keys=()):
     """Copy only submitted inputs; existing runs and reference files stay local."""
     from mn_molecular_design_studio.runtime import runs_root, reference_root
@@ -95,11 +102,7 @@ def pack(payload, *, base_dir, node_id, authorize_path=lambda p: None, preserve_
             return value
         path = path.resolve()
         authorize_path(path)
-        staged_reference_input = (
-            path.is_file() and path.suffix.lower() in {".a3m", ".pdb", ".cif", ".mmcif", ".fasta", ".fa"}
-            and (key.casefold() == "mimosa_complex" or any(part in key.casefold() for part in ("msa", "template", "target", "structure")))
-        )
-        if path.is_relative_to(references) and not staged_reference_input:
+        if path.is_relative_to(references) and not stage_reference_input(path, key):
             relative = path.relative_to(references).as_posix()
             required_references.add(relative)
             return "reference:///" + relative

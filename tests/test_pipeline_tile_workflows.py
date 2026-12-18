@@ -39,6 +39,78 @@ def test_compound_and_receptor_ports_wire_exact_artifacts():
     )["compatible"]
 
 
+@pytest.mark.parametrize(("kind", "source_kind", "source", "settings", "parameter"), [
+    ("tile_complex_prepare", "target", {"target": {"target_pdb": "/test/input.pdb"}},
+     {"source_pdb": "/test/manual.pdb"}, "source_pdb"),
+    ("tile_complex_prepare", "tile_complex_prepare", {"tile_artifact": {"path": "/test/input.pdb"}},
+     {"source_pdb": "/test/manual.pdb"}, "source_pdb"),
+    ("tile_binderscope", "binder_context", {"target": {"target_pdb": "/test/input.pdb"}},
+     {"native_run_dirs": ["/test/campaign"], "target_pdb": "/test/manual.pdb"}, "target_pdb"),
+])
+def test_structure_ports_override_manual_fallback_at_execution(kind, source_kind, source, settings, parameter):
+    assert connection_compatibility(source_kind, kind, target_handle="target")["compatible"]
+    tile = tiles.TILES[kind]
+    tiles.validate_parameters(tile, {key: value for key, value in settings.items() if key != parameter},
+                              {"target"}, runnable=True)
+    assert tiles.workflow_request(tile, settings, {"target": source}, "Connected tool")["parameters"][parameter] == "/test/input.pdb"
+    assert tiles.workflow_request(tile, settings, {}, "Disconnected tool")["parameters"][parameter] == "/test/manual.pdb"
+
+
+def test_colabfold_uses_exact_connected_template_and_keeps_protein_input(tmp_path):
+    import hashlib
+
+    source = Path(__file__).resolve().parents[1] / "mn_molecular_design_studio/assets/inverse_folding/1CRN.pdb"
+    structure = tmp_path / "template.pdb"
+    structure.write_bytes(source.read_bytes())
+    kind = "tile_af3_jax"
+    assert connection_compatibility("target", kind, target_handle="target")["compatible"]
+    tile = tiles.TILES[kind]
+    with pytest.raises(ValueError, match="Enter protein sequences"):
+        tiles.validate_parameters(tile, {}, {"target"}, runnable=True)
+    inputs = {"target": {"target": {"target_pdb": str(structure), "target_chains": ["A"]}}}
+    settings = {"protein_sequences": "TTCCPSIVARSNFNVCRLPGTPEAICATYTGCIIIPGATCPGDYAN:AAAA",
+                "structure_templates": [{"name": "manual.pdb"}]}
+    request = tiles.workflow_request(tile, settings, inputs, "Preview")["parameters"]
+    assert request["protein_sequences"] == settings["protein_sequences"]
+    template, = request["structure_templates"]
+    assert (template["query_chain_id"], template["template_chain_id"], template["template_path"]) == ("A", "A", str(structure))
+    assert template["connected_target_reference"]["sha256"] == hashlib.sha256(structure.read_bytes()).hexdigest()
+    assert settings["structure_templates"] == [{"name": "manual.pdb"}]
+
+
+@pytest.mark.parametrize("kind", ["tile_docking_autodock_gpu", "tile_affinity_nesso"])
+def test_connected_receptor_check_opens_a_private_copy_for_repair(kind, monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import ligand_tools_ui, docking_structure_check
+
+    originals = tmp_path / "original"
+    originals.mkdir()
+    receptor = originals / "receptor.pdb"
+    receptor.write_text("ATOM      1  CA  ALA A   1       0.000   0.000   0.000  1.00 20.00           C\nEND\n")
+    uploads = tmp_path / "uploads"
+    monkeypatch.setattr(ligand_tools_ui, "user_input_root", lambda user: uploads)
+    monkeypatch.setattr(docking_structure_check, "user_input_root", lambda user: uploads)
+
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_settings
+from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+st.session_state['_molecular_database_user'] = {{'id': 'qa', 'role': 'admin'}}
+target = {{'id': 'target', 'data': {{'kind': 'target', 'label': 'Receptor', 'params': {{'target_pdb': {str(receptor)!r}}}}}}}
+node = {{'id': 'tool', 'data': {{'kind': {kind!r}, 'params': {{}}}}}}
+graph = {{'nodes': [target, node], 'edges': [{{'source': 'target', 'target': 'tool', 'targetHandle': 'target'}}]}}
+_render_tile_workflow_settings(TILES[{kind!r}], {{}}, node, graph, 'tool', owner_id='qa')
+""").run()
+    assert not app.exception
+    assert any("Chain A, ALA 1 lacks" in item.value for item in app.markdown)
+    app.button(key="tool-receptor-check").click().run()
+    assert not app.exception
+    assert app.session_state["selected_workflow"] == "ligand.complex.prepare"
+    staged = Path(app.session_state["ligand-complex-prepare-pending-source"])
+    assert staged.is_relative_to(uploads) and staged.read_bytes() == receptor.read_bytes()
+
+
 def test_rfd3_native_task_receives_connected_structure_under_the_workflow_field():
     request = node_request("tile_design_rfd3_tasks", {"workflow_parameters": {"task": "nucleic_acid_binder"}}, {
         "workflow_inputs": {"target": {"target": {"target_pdb": "/test/target.cif", "target_chains": ["A"]}}},
@@ -47,6 +119,30 @@ def test_rfd3_native_task_receives_connected_structure_under_the_workflow_field(
     assert request["parameters"] == {
         "target_structure": "/test/target.cif", "target_chains": ["A"], "task": "nucleic_acid_binder", "job_name": "Design task",
     }
+
+
+@pytest.mark.parametrize("kind", ["bindcraft2", "turbocraft2"])
+@pytest.mark.parametrize("target_input", ["structure", "idr"])
+def test_bindcraft_campaign_forms_open_with_a_connected_target(kind, target_input):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+from mn_molecular_design_studio.pipeline_node_ui import render_node_form
+
+target = {{"id": "target", "data": {{"kind": "target", "label": "Target", "params": {{
+    "target_input": {target_input!r}, "target_pdb": "/test/target.pdb", "target_chains": "A",
+}}}}}}
+context = {{"id": "context", "data": {{"kind": "binder_context", "label": "Interface Constraints", "params": {{}}}}}}
+node = {{"id": "tool", "data": {{"kind": {kind!r}, "label": NODE_CATALOG[{kind!r}]["label"], "params": {{}}}}}}
+graph = {{"nodes": [target, context, node], "edges": [
+    {{"source": "target", "target": "context"}}, {{"source": "context", "target": "tool"}},
+]}}
+render_node_form(node, graph, key="tool", render_input=dict, owner_id="qa")
+""").run()
+    assert not app.exception
+    assert app.button(key="tool-apply").label == "Save step"
+    assert any("takes the target sequence" in caption.value for caption in app.caption) == (target_input == "idr")
 
 
 @pytest.mark.parametrize(("kind", "count_key", "sampling_key", "sampling_field", "parameters"), [
@@ -327,7 +423,8 @@ render_setup({}, owner_id="qa", project_selector=lambda _: None, submit=lambda *
     assert not app.exception
     assert previews == [(saved_source, "A", ["1"])]
     assert app.number_input(key="tool-mimosa-resampling-interval-v2").value == 60
-    assert app.button(key="tool-motif-datasets").label == app.button(key="rfab-mimosa-complex-datasets").label
+    assert "tool-motif-datasets" in app.session_state
+    assert "rfab-mimosa-complex-datasets" in app.session_state
     canvas_particles = app.number_input(key="tool-mimosa-particles-v2")
     tile_particles = app.number_input(key="rfab-mimosa-particles-v2")
     assert canvas_particles.label == tile_particles.label
@@ -589,10 +686,11 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
 )
 """).run()
     assert not app.exception
-    complex_picker = next(field for field in app.selectbox if field.label == "Protein–ligand complex (PDB)")
-    ligand_picker = next(field for field in app.selectbox if field.label == "Matching ligand (SDF)")
-    complex_picker.select(complex_picker.options[0])
-    ligand_picker.select(ligand_picker.options[0]).run()
+    from test_pipeline_saved_inputs import _open, _pick, _use
+    for key in ("amber-complex_pdb", "amber-ligand_sdf"):
+        _open(app, key)
+        _pick(app, key)
+        _use(app, key)
     residues = next(field for field in app.selectbox if field.label == "Bound ligand residue")
     assert residues.options == ["LIG · chain A · residue 501 · 3 heavy atoms", "COF · chain B · residue 502 · 1 heavy atoms"]
     assert residues.value is None
@@ -615,8 +713,7 @@ st.session_state["values"], st.session_state["ready"] = _render_tile_workflow_se
     app.session_state["editor"] = "amber-reopened"
     app.run()
     assert not app.exception and app.session_state["values"] == values
-    assert next(field for field in app.selectbox if field.label == "Protein–ligand complex (PDB)").value
-    assert next(field for field in app.selectbox if field.label == "Matching ligand (SDF)").value
+    assert sum("Saved input" in caption.value for caption in app.caption) == 2
 
 
 def test_openmm_template_selects_dataset_pdb_and_uses_the_prepared_complex(database, monkeypatch, tmp_path):
@@ -653,8 +750,11 @@ if action == "apply":
     assert not app.exception
     assert not any(field.label == "Source pdb *" for field in app.text_input)
     assert not app.text_area
-    complex_picker = next(field for field in app.selectbox if field.label == "Structure to prepare (PDB)")
-    complex_picker.select(complex_picker.options[0]).run()
+    from test_pipeline_saved_inputs import _open, _pick, _use
+    source = "tile_complex_prepare-source_pdb"
+    _open(app, source)
+    _pick(app, source)
+    _use(app, source)
     next(field for field in app.checkbox if field.label == "Keep selected residue ranges").set_value(True).run()
     assert not app.exception
     assert next(field for field in app.number_input if field.label == "First residue").value == 1
@@ -671,8 +771,10 @@ if action == "apply":
     residues = next(field for field in app.selectbox if field.label == "Bound ligand residue")
     assert residues.options == ["LIG · chain A · residue 501 · 3 heavy atoms"]
     assert residues.value == "LIG|A|501|_"
-    matching_ligand = next(field for field in app.selectbox if field.label == "Matching ligand (SDF)")
-    matching_ligand.select(matching_ligand.options[0]).run()
+    ligand = "tile_md_openmm-ligand_sdf"
+    _open(app, ligand)
+    _pick(app, ligand)
+    _use(app, ligand)
     app.selectbox(key="tile_md_openmm-preparation_protocol").set_value("roe_brooks_2020").run()
     app.number_input(key="tile_md_openmm-production_ns").set_value(10).run()
     app.selectbox(key="tile_md_openmm-timestep_fs").set_value(4.0).run()
@@ -1225,3 +1327,44 @@ def test_tmol_mcp_schema_rejects_missing_inputs_and_requests_cuda(tmp_path):
     resources = requirements(payload, installed_images={})
     assert resources["gpu_count"] == 1
     assert "mn-rfd4-proteina:0.0.3-cu130" in resources["images"]
+
+
+def test_rfd3_nucleic_acid_task_uses_its_own_chain_selection():
+    request = node_request("tile_design_rfd3_tasks", {
+        "workflow_parameters": {"task": "nucleic_acid_binder", "target_chains": ["B"], "hotspots": "B3"},
+    }, {"workflow_inputs": {"target": {"target": {
+        "target_pdb": "/test/target.cif", "target_chains": ["A", "B"],
+    }}}}, "Design task")
+    assert request["parameters"]["target_structure"] == "/test/target.cif"
+    assert request["parameters"]["target_chains"] == ["B"]
+    assert request["parameters"]["hotspots"] == "B3"
+
+
+@pytest.mark.parametrize("kind,port,field", [
+    ("esm_if1", "in", "structure_paths"),
+    ("caliby", "in", "structure_paths"),
+    ("boltzgen_inverse", "in", "structure_paths"),
+    ("rfd4_fold", "in", "input_files"),
+    ("rfd4_fold_cuda", "in", "input_files"),
+    ("tile_tmol", "structures", "structure_paths"),
+    ("tile_bioemu2", "structures", "structure_paths"),
+    ("tile_bioemu2_cuda", "structures", "structure_paths"),
+])
+def test_wired_saved_structures_use_each_tiles_native_batch(kind, port, field):
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+    from mn_molecular_design_studio.pipeline_graph import validate_graph
+
+    paths = [str(Path("mn_molecular_design_studio/assets/inverse_folding", name).resolve())
+             for name in ("1CRN.pdb", "3HTN.pdb")]
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = paths
+    graph, tool = add_block(graph, kind, source=structures, target_port=port)
+    graph["nodes"][-1]["data"]["params"].get("workflow_parameters", {}).update(
+        {"mode": "score"} if kind == "tile_tmol" else {"mode": "propagate"} if kind.startswith("tile_bioemu") else {}
+    )
+    graph, _ = add_block(graph, "results", source=tool)
+    plan = validate_graph(graph, require_inputs=True)
+    source = {"structure_paths": paths}
+    request = node_request(kind, plan["graph"]["nodes"][1]["data"]["params"],
+                           source if port == "in" else {"workflow_inputs": {port: source}}, "Two structures")
+    assert request["parameters"][field] == paths

@@ -28,13 +28,13 @@ def prediction_form(kind, node_fields):
     if engine == "localfold":
         profiles, sources = {}, {}
         for model, profile in _localfold_editor_profiles().items():
-            config, model_sources = _canvas_controls(profile["prediction"], node_fields, aliases)
-            profiles[model] = {"prediction": config}
+            config, model_sources = _canvas_controls(profile["prediction"], node_fields, aliases, model_defaults=True)
+            profiles[model] = {"prediction": {**config, "samples": profile["prediction"]["samples"],
+                                               "sample_max": profile["prediction"]["sample_max"]}}
             sources.update(model_sources)
         return {**profiles["alphafold3"]["prediction"], "localfold_profiles": profiles}, sources
 
-    extra_fields = ({"key": "seed_count", "label": "Number of seeds", "default": 1},) if kind == "boltz2" else ()
-    config = prediction_settings_for(ENGINE_PROFILES[engine], extra_fields=extra_fields)
+    config = prediction_settings_for(ENGINE_PROFILES[engine])
     return _canvas_controls(config, node_fields, aliases, boltz=kind == "boltz2")
 
 
@@ -49,7 +49,8 @@ def legacy_rf3_form():
             field["min"] = RF3_MIN_RECYCLES
         elif field["name"] in {"num_steps", "seed"}:
             field.pop("min", None)
-    return prediction_form("rf3", fields)
+    config, sources = prediction_form("rf3", fields)
+    return {**config, "sample_max": None}, sources
 
 
 def _colabfold_form():
@@ -78,7 +79,7 @@ def _colabfold_form():
     return _canvas_controls(config, fields, aliases)
 
 
-def _canvas_controls(config, node_fields, aliases, *, boltz=False):
+def _canvas_controls(config, node_fields, aliases, *, boltz=False, model_defaults=False):
     samples = node_fields[aliases.get("samples", "samples")]
     sources = {"samples": samples}
     fields = []
@@ -88,7 +89,8 @@ def _canvas_controls(config, node_fields, aliases, *, boltz=False):
         if field is None or shared.get("hidden"):
             continue
         sources[name] = field
-        control = {**shared, "default": field["default"], "required": False}
+        default = shared["default"] if model_defaults else field["default"]
+        control = {**shared, "default": default, "required": False}
         if "help" in field:
             control["help"] = field["help"]
         elif name == "use_msa":
@@ -97,14 +99,14 @@ def _canvas_controls(config, node_fields, aliases, *, boltz=False):
             labels = dict(choice if isinstance(choice, (list, tuple)) else (choice, str(choice))
                           for choice in shared["choices"])
             control["choices"] = [(value, labels.get(value, str(value))) for value in field["options"]]
-        if field["type"] == "number":
+        if field["type"] == "number" and shared.get("type") != "select":
             numeric_type = "int" if isinstance(field["default"], int) else "float"
             control.update(type=numeric_type, min=field.get("min"), max=field.get("max"),
-                           step=1 if numeric_type == "int" else shared.get("step", 0.1))
+                           step=shared.get("step", 1 if numeric_type == "int" else 0.1))
         fields.append(control)
 
     return {**config, "fields": fields, "samples": samples["default"], "sample_min": samples["min"],
-            "sample_max": samples.get("max"), "sample_label": samples["label"], "sample_min_modes": {},
+            "sample_max": samples.get("max"), "sample_label": samples["label"],
             "boltz": boltz}, sources
 
 
@@ -126,20 +128,40 @@ def _read_value(value, field):
     raise ValueError(f"Enter a valid value for {field['label']}.")
 
 
-def render_prediction_form(form, values, *, key, ready, submit_label=None):
+def render_prediction_form(form, values, *, key, ready, submit_label=None, basic=False):
     config, sources = form
     initial = {name: values.get(field["name"], field["default"]) for name, field in sources.items()}
     config = dict(config)
     localfold_profiles = config.pop("localfold_profiles", None)
+    # Keep every saved value and validate the full form. Only the displayed controls change.
+    def display(profile):
+        if not basic:
+            return profile
+        primary = {"model", "num_recycles", "seed", "seed_count", "use_msa", "msa_mode"}
+        return {**profile, "fields": [
+            field if field.get("required") or field["key"] in primary else {**field, "hidden": True}
+            for field in profile["fields"]
+        ]}
+
+    profiles = localfold_profiles
+    if basic and profiles:
+        profiles = {model: {**v, "prediction": display(v["prediction"])} for model, v in profiles.items()}
     settings, applied = render_prediction_settings_editor(
-        config, initial, key=key, can_apply=ready, localfold_profiles=localfold_profiles, submit_label=submit_label,
+        display(config), initial, key=key, can_apply=ready, localfold_profiles=profiles, submit_label=submit_label,
     )
     try:
         active = sources.keys()
+        profile = config
         if localfold_profiles:
             model = _read_value(settings["model"], sources["model"])
             profile = localfold_profiles[model]["prediction"]
             active = {field["key"] for field in profile["fields"]} | {"samples"}
+        minimum = profile.get("sample_min_modes", {}).get(settings.get("optimization_mode"), profile.get("sample_min", 1))
+        maximum = profile.get("sample_max")
+        samples = _read_value(settings["samples"], sources["samples"])
+        if samples < minimum or maximum is not None and samples > maximum:
+            raise ValueError(f"Choose a valid sample count for this mode (minimum {minimum}"
+                             + (f", maximum {maximum})." if maximum is not None else ")."))
         updated = {}
         for name, field in sources.items():
             try:
@@ -148,7 +170,7 @@ def render_prediction_form(form, values, *, key, ready, submit_label=None):
                 if name in active:
                     raise
     except (KeyError, ValueError) as exc:
-        if applied:
+        if applied or submit_label is None:
             st.error(str(exc) if isinstance(exc, ValueError) else "The prediction form is missing a setting.")
         return {}, False
     return updated, applied and ready

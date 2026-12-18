@@ -187,7 +187,8 @@ def test_user_scope_holds_at_advanced_and_all_tools_and_refreshes_open_sessions(
     app.session_state["_molecular_database_user"] = user
     app.run()
     assert not app.exception and app.selectbox[0].options == ["All tools", "Analysis & review"]
-    assert app.selectbox[0].value == "analysis" and app.selectbox[1].value == "Intermediate"
+    assert app.selectbox[0].value == "analysis" and app.selectbox[1].value == "Beginner"
+    assert app.selectbox[1].options == ["Compact", "Full"]
     app.text_input[0].set_value("unmatched").run()
     app.selectbox[1].set_value("Advanced").run()
     assert app.text_input[0].value == ""
@@ -223,7 +224,7 @@ def test_copy_student_menus_without_linking_accounts(monkeypatch):
 
     rows = [{"id": uid, "username": uid, "role": "user", "display_name": uid.title()} for uid in ("a", "b")]
     monkeypatch.setattr(auth, "list_users", lambda: rows)
-    menu = {"presets": ["analysis"], "level": "Intermediate", "overrides": {}, "start": "analysis"}
+    menu = {"presets": ["analysis"], "level": "Beginner", "overrides": {}, "start": "analysis"}
     prefs.assign(ADMIN, "0@", "a", menu)
     script = """
 import streamlit as st
@@ -236,7 +237,7 @@ ui.account_settings({"role": st.session_state.get("role", "admin"), "id": "test-
     assert [box.label for box in app.checkbox if box.value] == ["Analysis & review"]
     next(b for b in app.button if b.label == "Save student presets").click().run()
     assert not app.exception and app.success and prefs.read()["assignments"] == {"a": menu, "b": menu}
-    next(b for b in app.radio if b.label == "Starting level").set_value("Advanced").run()
+    next(b for b in app.radio if b.label == "Starting view").set_value("Advanced").run()
     next(b for b in app.button if b.label == "Save student presets").click().run()
     assert prefs.read()["assignments"] == {"a": menu, "b": dict(menu, level="Advanced")}
     app.session_state["role"] = "user"
@@ -274,12 +275,12 @@ ui.account_settings({"role": "admin", "id": "test-admin"}, auth.list_users())
     assert app.warning
     box("item-" + CUSTOM).check().run()
     next(b for b in app.selectbox if b.label == "Starting preset").set_value(CUSTOM).run()
-    next(b for b in app.radio if b.key.endswith("override-" + CUSTOM)).set_value("Intermediate").run()
+    next(b for b in app.radio if b.key.endswith("override-" + CUSTOM)).set_value("Advanced").run()
     click("Save student presets")
     saved = prefs.read()
     assert saved["assignments"]["a"]["presets"] == [CUSTOM]
     assert saved["assignments"]["a"]["start"] == CUSTOM
-    assert saved["assignments"]["a"]["overrides"] == {CUSTOM: "Intermediate"}
+    assert saved["assignments"]["a"]["overrides"] == {CUSTOM: "Advanced"}
     app.selectbox(key="assignment-user").set_value("b").run()
     assert box("all").value and not box("item-" + CUSTOM).value
     app.selectbox(key="assignment-user").set_value("a").run()
@@ -311,3 +312,73 @@ def test_assignment_only_custom_menu_does_not_appear_in_public_aggregate(monkeyp
         assert tool_levels.view(doc, "all", level, student, ui._inventory())["nodes"] == ["results"]
         with pytest.raises(ValueError):
             tool_levels.view(doc, CUSTOM, level, peer, ui._inventory())
+
+
+def test_two_visible_columns_keep_old_preset_and_preference_formats():
+    from mn_molecular_design_studio import preset_checklist as ticks, tool_levels as levels
+
+    assert [levels.view_name(level) for level in levels.VIEWS] == ["Compact", "Full"]
+    assert levels.starting_view("Intermediate") == levels.BASIC
+    assert [ticks._column(level) for level in (*prefs.LEVELS, prefs.HIDDEN)] == [0, 1, 1, 2]
+    selected = {"a": "Advanced", "b": "Beginner", "c": "Intermediate", "other": "Intermediate"}
+    edits = ticks._storage_edits({"a": 0, "b": 1, "c": 2, "other": 9})
+    assert ticks._apply_ticks(selected, selected, edits) == {
+        "a": "Beginner", "b": "Advanced", "other": "Intermediate"}
+
+
+def test_personal_menu_starts_compact_and_tracks_linked_nodes_for_one_student(monkeypatch):
+    from mn_molecular_design_studio import auth
+
+    rows = [{"id": uid, "username": uid, "role": "user", "display_name": uid.title()} for uid in ("a", "b")]
+    monkeypatch.setattr(auth, "list_users", lambda: rows)
+    inv = ui._inventory()
+    tiles, nodes, _ = inv
+    compact, full = [ui.levels.view(prefs.initial(), "all", level, rows[0], inv) for level in ui.levels.VIEWS]
+    account = AppTest.from_string("""
+from mn_molecular_design_studio import tool_presets_ui as ui, auth
+ui.account_settings({"role": "admin", "id": "test-admin"}, auth.list_users())
+""", default_timeout=10).run()
+    student = AppTest.from_string(SELECTOR, default_timeout=10)
+    student.session_state["_molecular_database_user"] = rows[0]
+    student.run()
+    assert student.session_state["selected"] == compact
+    next(t for t in account.toggle if t.label == "Customize tools for this student").set_value(True).run()
+    assert not account.exception
+    next(b for b in account.button if b.label == "Save student presets").click().run()
+    assert not account.exception
+    doc = prefs.read()
+    assert "tools" in doc["assignments"]["a"]
+    assert ui.levels.view(doc, "all", ui.levels.ADVANCED, rows[0], inv)["nodes"] == compact["nodes"]
+    assert ui.levels.view(doc, "all", ui.levels.ADVANCED, rows[1], inv) == full
+    extra = next(k for k in full["tiles"] if k not in compact["tiles"] and tiles[k]["node_ids"])
+    def customize(label, options, selected, key):
+        if label == "Student tiles":
+            assert extra in options
+            return {extra}
+        assert "target" in options
+        return {"target"}
+    monkeypatch.setattr(ui, "student_selection", customize)
+    next(b for b in account.button if b.label == "Save student presets").click().run()
+    assert not account.exception
+    assert prefs.read()["assignments"]["a"]["tools"] == {"tiles": [extra], "nodes": ["target"]}
+    student.run()
+    for level in ui.levels.VIEWS:
+        student.selectbox[1].set_value(level).run()
+        view = student.session_state["selected"]
+        assert view["tiles"] == [extra]
+        assert set(view["nodes"]) == {"target", *tiles[extra]["node_ids"]}
+        assert [row["key"] for row in ui.tile_rows(view)[0]] == [extra]
+        assert ui.canvas_rows(nodes, view).keys() == nodes.keys()
+    next(t for t in account.toggle if t.label == "Customize tools for this student").set_value(False).run()
+    next(b for b in account.button if b.label == "Save student presets").click().run()
+    assert not account.exception
+    assert "tools" not in prefs.assignment_for(prefs.read(), rows[0])
+
+
+def test_custom_menu_cannot_restore_an_unassigned_preset():
+    doc = prefs.initial()
+    doc["assignments"] = {"student": {"presets": [], "overrides": {}, "level": "Beginner", "start": None,
+        "tools": {"tiles": ["sequence.abmpnn"], "nodes": ["target"]}}}
+    for level in ui.levels.VIEWS:
+        result = ui.levels.view(doc, "all", level, {"id": "student", "role": "user"}, ui._inventory())
+        assert not result["tiles"] and not result["nodes"]

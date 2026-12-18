@@ -114,11 +114,22 @@ def _properties_dialog(user, choices, *, read_only=False):
         st.rerun(scope="app")
 
 
-def _launch(user, choices, *, read_only=False):
-    st.session_state.pop("properties-edit-" + _key([choice["id"] for choice in choices]), None)
+def _launch(user, choices, *, read_only=False, edit=False):
+    edit_key = "properties-edit-" + _key([choice["id"] for choice in choices])
+    st.session_state.pop(edit_key, None)
+    if edit:
+        st.session_state[edit_key] = {"snapshot": choices[0]["load"](user), "instance": uuid.uuid4().hex}
     st.session_state["properties-active"] = {"user": user, "choices": choices, "read_only": read_only,
                                              "requires_session": bool(st.session_state.get("studio-session-token"))}
+    if edit:
+        # Close the initiating popover/dialog before rendering the editor.
+        st.rerun(scope="app")
     _properties_dialog(user, choices, read_only=read_only)
+
+
+def edit_dataset_properties(database, user, group):
+    choice = _group_choice(database, user, "dataset", group["id"], label=group["name"])
+    _launch(user, [choice], edit=True)
 
 
 def _project_choice(user, project, on_save=None):
@@ -191,7 +202,8 @@ def render_folder_properties(database, user, index, scope, projects, *, read_onl
         choices = [_group_choice(database, user, "dataset", entity["group_id"], label="Dataset · " + scope["label"])]
     elif entity["kind"] == "target":
         choices = _target_choices(database, user, index, entity["subject_id"], group_ids=scope["subject"]["group_ids"])
-    if choices and st.button("Folder properties", icon=":material/info:", key=key_prefix + "-properties-" + scope["id"]):
+    label = "Name, tags and details" if key_prefix == "datasets-folder" else "Folder properties"
+    if choices and st.button(label, icon=":material/info:", key=key_prefix + "-properties-" + scope["id"]):
         _launch(user, choices, read_only=read_only)
 
 

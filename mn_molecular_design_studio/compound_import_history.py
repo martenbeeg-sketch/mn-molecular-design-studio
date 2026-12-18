@@ -89,7 +89,7 @@ def archived_reviews(source_bytes, audit, roots):
             if evidence[0] and all(item and item["candidate"] == evidence[0]["candidate"] for item in evidence)}
 
 
-def apply_reviews(source, audit, reviews, *, manual=None, pasted=False):
+def apply_reviews(source, audit, reviews, *, manual=None, pasted=False, _chemistry=None):
     """Revalidate accepted replacements with the same analyzer as the source file."""
     original = {row["row_number"]: row for row in audit["rows"] if row["status"] in {"invalid", "empty"}}
     replacements = {number: evidence["candidate"]["smiles"] for number, evidence in reviews.items() if number in original}
@@ -97,13 +97,19 @@ def apply_reviews(source, audit, reviews, *, manual=None, pasted=False):
     if not replacements:
         return None
     if pasted:
-        revised = molecule_imports.analyze_smiles_text(source.decode("utf-8-sig"), corrections=replacements)
+        revised = molecule_imports.analyze_smiles_text(source.decode("utf-8-sig"), corrections=replacements,
+                                                      layout=audit["mapping"].get("line_layout"),
+                                                      include_rows=audit["mapping"].get("include_rows"),
+                                                      _chemistry=_chemistry)
         revised.update(source_name=audit["source_name"], source_sha256=audit["source_sha256"])
     else:
         mapping = dict(audit["mapping"])
         previous = {int(number): smiles for number, smiles in mapping.pop("corrections", {}).items()}
         revised = molecule_imports.analyze_small_molecule_table(source, audit["source_name"], **mapping,
-                                                              corrections={**previous, **replacements})
+                                                              corrections={**previous, **replacements},
+                                                              _chemistry=_chemistry)
+    if parent := audit["summary"].get("retry_of"):
+        revised["summary"]["retry_of"] = parent
     for row in revised["rows"]:
         number = row["row_number"]
         if number not in replacements or row["status"] not in {"valid", "duplicate"}:
@@ -116,3 +122,30 @@ def apply_reviews(source, audit, reviews, *, manual=None, pasted=False):
             row["warnings"].append("Revalidated the approved PubChem structure for this row.")
     revised["summary"]["reviewed_rows"] = sum(bool(row.get("review")) for row in revised["rows"])
     return revised
+
+
+def reopen_excluded(database, user, batch):
+    """Start a new import from verified, still-invalid rows. Leave the old batch intact."""
+    _, source = database.verified_import_source(user, batch["id"])
+    rejected = database.import_batch_page(user, batch["id"], view="issues", limit=molecule_imports.MAX_COMPOUND_ROWS)
+    if not rejected["total"] or rejected["total"] != len(rejected["items"]):
+        raise ValueError("Check the report. The excluded rows are unavailable or exceed the import limit.")
+    original = {row["row_number"]: row for row in rejected["items"]}
+    mapping = batch["mapping"]
+    filename = batch["source_name"]
+    if "line_layout" in mapping or Path(filename).suffix.lower() in {".smi", ".smiles"}:
+        method = "SMILES"
+        audit = molecule_imports.analyze_smiles_text(source.decode("utf-8-sig"), layout=mapping.get("line_layout"),
+                                                     include_rows=list(original))
+        audit.update(source_name=filename, source_sha256=batch["source_sha256"])
+    else:
+        method = "Table"
+        columns = {k: mapping[k] for k in ("smiles_column", "name_column", "id_column", "sheet_name") if k in mapping}
+        audit = molecule_imports.analyze_small_molecule_table(source, filename, include_rows=list(original), **columns)
+    for row in audit["rows"]:
+        previous = original[row["row_number"]]
+        if (row["status"] not in {"invalid", "empty"} or
+                any(previous[k] != row[k] for k in ("source_id", "raw_smiles", "source_line"))):
+            raise ValueError("The original rows no longer match this report. Start a new import to inspect the file.")
+    audit["summary"]["retry_of"] = batch["id"]
+    return audit.pop("records"), audit, source, [], None, method

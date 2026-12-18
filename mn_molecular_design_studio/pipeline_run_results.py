@@ -91,10 +91,12 @@ def _batch_results(batches, parent_ref, run_dir, remote_node):
             batch.get("job_run_dir") or attempt.get("run_dir"), parent_ref, run_dir, remote_node,
         )
         trajectories = (batch.get("tile_run") or {}).get("trajectory_paths") or []
+        allocation = attempt.get("allocation") or {}
         rows.append({
             "number": index, "result_reference": reference if reference != parent_ref else None,
             "status": entry["status"], "output_count": len(trajectories) or batch.get("candidate_count"),
-            "input_count": batch.get("unit_count"),
+            "input_count": batch.get("unit_count"), "completed_count": batch.get("completed_units"),
+            "cpu_cores": allocation.get("cpu_cores"), "gpu_device": allocation.get("gpu_device"),
             "workstation_id": worker.get("node_id") or batch.get("worker") or attempt.get("worker"),
             "workstation_name": worker.get("node_name"),
             "attempt_count": len(attempts), "detail": batch.get("error") or attempt.get("error") or batch.get("wait_reason") or "",
@@ -175,7 +177,7 @@ def saved_input_rows(run_dir, execution, step_id):
     return rows
 
 
-def candidate_preview(run_dir, execution, step_id):
+def candidate_preview(run_dir, execution, step_id, *, include_sources=False):
     """Read the first collected candidates, with no structure or artifact loading."""
     path = _candidate_path(run_dir, (execution.get("nodes") or {}).get(step_id) or {})
     if path is None:
@@ -204,9 +206,48 @@ def candidate_preview(run_dir, execution, step_id):
                                 (not isinstance(value, float) or math.isfinite(value))] if isinstance(metrics, dict) else []
                 rows.append({"candidate_id": candidate.get("candidate_id"), "source_tool": candidate.get("source_tool"),
                              "metrics": dict(measurements[:12])})
+                if include_sources:
+                    metadata = candidate.get("raw_metadata")
+                    source = metadata.get("pipeline_source_node") if isinstance(metadata, dict) else None
+                    rows[-1]["source_node"] = source if isinstance(source, str) else None
     except (OSError, ValueError):
         return {"rows": [], "truncated": False, "error": "The collected candidate file could not be read."}
     return {"rows": rows, "truncated": truncated}
+
+
+def group_controllers(rows, local_node_id):
+    """Attach nested pipeline controllers only by recorded, unambiguous parent IDs.
+
+    Local catalogs can contain a separate visual_pipeline row for the screening
+    part of a mixed run. Two launches of the same draft remain independent.
+    """
+    def identity(row):
+        return (row.get("project_id"), row.get("owner_id"), row.get("node_id") or local_node_id)
+
+    records = [dict(row, children=[]) for row in rows]
+    by_run = {}
+    for index, row in enumerate(records):
+        if row.get("run_id"):
+            by_run.setdefault((identity(row), row["run_id"]), []).append(index)
+    parents = {}
+    for index, row in enumerate(records):
+        project, owner, node = identity(row)
+        parent_id = row.get("parent_run_id") or row.get("campaign_id")
+        parent_node = row.get("pipeline_parent_node_id") or row.get("parent_node_id") or node
+        candidates = by_run.get(((project, owner, parent_node), parent_id), [])
+        if len(candidates) == 1 and index != candidates[0]:
+            parents[index] = candidates[0]
+    roots = []
+    for index, row in enumerate(records):
+        root, seen = index, set()
+        while root in parents and root not in seen:
+            seen.add(root)
+            root = parents[root]
+        if root == index or root in seen:
+            roots.append(row)
+        else:
+            records[root]["children"].append(row)
+    return roots
 
 
 def linked_jobs(runs, parent):
@@ -237,7 +278,9 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
         target_group, grouped_label = labels.get(node, ("", ""))
         steps.append({
             "id": node, "label": grouped_label or nodes.get(node, {}).get("label") or summary.get("label") or node,
-            "status": summary.get("status") or "pending", "ensemble_count": ensemble_count,
+            "status": summary.get("status") or ("not_reached" if parent.get("status") in {
+                "cancelled", "canceled", "stopped", "failed", "lost"} else "pending"),
+            "ensemble_count": ensemble_count,
             "candidate_count": summary.get("collected_candidate_count"),
             "worker_batch_statuses": summary.get("worker_batch_statuses") or {},
             **({"target_group": target_group} if target_group else {}),

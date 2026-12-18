@@ -162,11 +162,16 @@ def canvas_fields(engine):
         names += ["omit_aas"]
     if engine == "caliby":
         names += ["task", "model_type", "ensemble_mode", "num_conformers", "num_sweeps", "batch_size", "optimization_mode"]
-    options = dict(task=["design", "score"], model_type=list(CALIBY_MODELS), ensemble_mode=["single", "generate"], optimization_mode=["off", "fast", "exact"])
+    options = dict(task=["design", "score"], model_type=list(CALIBY_MODELS), ensemble_mode=["single", "generate", "provided"], optimization_mode=["off", "fast", "exact"])
     result = []
     for name in names:
         value = p[name]
         kind = "select" if name in options else "boolean" if isinstance(value, bool) else "text" if isinstance(value, str) else "number"
         result.append(field(name, name.replace("_", " ").capitalize(), value, kind=kind,
             options=options.get(name), section="basic" if name == "num_sequences" else "optional"))
+    if engine == "caliby":
+        result.extend([
+            field("ensemble_paths", "Conformer structures", [], kind="json"),
+            field("constraints_csv", "Position constraints CSV", "", kind="text"),
+        ])
     return result

@@ -223,7 +223,12 @@ def retained_source(node, project_id):
 
 def preflight(graph, plan, project_id):
     """Check the common target and generator handoffs before creating any jobs."""
+    from mn_molecular_design_studio.binder_pipeline import (
+        apply_step_interface, effective_interface_constraints, interface_fields, native_interface_parameters,
+        step_interface_overrides,
+    )
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES
     from mn_molecular_design_studio.engine.workflow_engine.workflows.graph_pipeline import node_request
     from mn_molecular_design_studio.candidate_execution import HYBRID_ASSESSMENT, node_policy
 
@@ -258,8 +263,13 @@ def preflight(graph, plan, project_id):
             target["target_chains"] = [s for s in re.split(r"[,;\s]+", target["target_chains"]) if s]
             target["identity"] = cs.target_identity(target)
         if kind == "binder_context":
-            for key in ("hotspots", "coldspots"):
-                target[key] = params.get(key) if params.get("clear_unselected") else params.get(key) or target.get(key, "")
+            target.update(effective_interface_constraints(params, target))
+        elif (parents and nodes[parents[0]]["data"]["kind"] in {"target", "binder_context"}
+              and target.get("target_pdb")
+              and (overrides := step_interface_overrides(node["data"]))):
+            target = apply_step_interface(target, overrides, kind, params)
+            if not target.get("target_sequence"):
+                params = native_interface_parameters(kind, params, overrides)
         contexts[node_id] = target
         if node["data"].get("enabled") is False:
             continue
@@ -278,13 +288,14 @@ def preflight(graph, plan, project_id):
         for own_key in ("target_structure", "target_pdb"):
             if params.get(own_key) and cs.file_digest(params[own_key]) != target["identity"]["source_sha256"]:
                 raise ValueError("A generator overrides the common target with a different structure.")
-        for constraint, support in (("hotspots", "hotspot_support"), ("coldspots", "coldspot_support")):
-            supported = NODE_CATALOG[kind].get(support)
-            if kind == "rfd4" and constraint == "hotspots":
-                supported = "native"
-            if target.get(constraint) and supported not in {"native", "mapped", "conditional"}:
-                raise ValueError(f"{NODE_CATALOG[kind]['label']} does not accept the selected {constraint}; configure its branch context explicitly.")
-        request = node_request(kind, params, {"target": target}, "pipeline-preflight")
+        supported = interface_fields(kind, params)
+        for constraint in ("hotspots", "coldspots"):
+            if target.get(constraint) and constraint not in supported:
+                raise ValueError(f"Clear inherited {constraint} by saving the design settings for {NODE_CATALOG[kind]['label']}.")
+        source = {"target": target}
+        if kind in TILES:
+            source = {"workflow_inputs": {"target": source}}
+        request = node_request(kind, params, source, "pipeline-preflight")
         # Native request validation performs the existing engine-specific input
         # checks, without containers, scheduling or scientific output generation.
         from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import validate_workflow_request
@@ -385,12 +396,15 @@ def execution_plan(graph, candidate_counts=None):
     unknown. Preview counts never change saved scientific or scheduler settings.
     """
     from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES
-    from mn_molecular_design_studio.candidate_execution import node_policy, supports, dispatch_limits
+    from mn_molecular_design_studio.candidate_execution import (
+        batch_source_types, dispatch_limits, node_policy, scheduler_batch_unit, supports,
+    )
     from mn_molecular_design_studio.native_execution import prediction_contract, request_contract, prediction_engine
     from mn_molecular_design_studio.engine.workflow_engine.workflows.execution_planning import describe_native_invocation
     from mn_molecular_design_studio.batching import batch_plan
     from mn_molecular_design_studio.md_pipeline import source_selections
     counts, plan = candidate_counts or {}, []
+    source_types = batch_source_types(graph)
     sources = {node["id"]: node for node in graph["nodes"] if node["data"]["kind"] == "md_source"}
     md_inputs = {edge["target"]: sources[edge["source"]] for edge in graph.get("edges", []) if edge["source"] in sources}
     for node in graph["nodes"]:
@@ -413,7 +427,10 @@ def execution_plan(graph, candidate_counts=None):
                                  dispatch_limits=dispatch_limits(kind, settings),
                                  note="Each trajectory is analyzed independently with its matching topology."))
                 continue
-        sharded = settings["mode"] == "sharded" and supports(kind, {"candidates_jsonl": "plan"})
+        connected = source_types[node["id"]]
+        batchable = (scheduler_batch_unit(kind, connected) not in {None, "trajectory"} if connected
+                     else supports(kind, {"candidates_jsonl": "plan"}))
+        sharded = settings["mode"] == "sharded" and batchable
         count = counts.get(node["id"])
         if count is not None and (type(count) is not int or count < 0):
             raise ValueError("Preview candidate counts must be nonnegative integers.")

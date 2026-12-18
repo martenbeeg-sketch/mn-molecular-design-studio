@@ -143,7 +143,7 @@ class ProteinPreparer:
         fixer,
         *,
         original_atom_keys: set[tuple[str, str, str, str]],
-        ligand_sdf_data: str | None = None,
+        ligand_sdf_data: str | list[str] | None = None,
         preserve_original_backbone: bool = False,
     ) -> dict[str, Any]:
         """Minimize rebuilt content while restraining the experimental scaffold.
@@ -164,39 +164,24 @@ class ProteinPreparer:
                 from openff.toolkit import Molecule, Topology as OFFTopology
                 from openmmforcefields.generators import SMIRNOFFTemplateGenerator
 
-                molecule = Chem.MolFromMolBlock(
-                    ligand_sdf_data,
-                    removeHs=False,
-                    sanitize=True,
-                )
-                if molecule is None or molecule.GetNumConformers() == 0:
-                    raise ValueError("RDKit could not read a 3D ligand from SDF")
-                off_molecule = Molecule.from_rdkit(
-                    molecule,
-                    allow_undefined_stereo=True,
-                    hydrogens_are_explicit=True,
-                )
-                ligand_topology = OFFTopology.from_molecules(off_molecule).to_openmm()
-                conformer = molecule.GetConformer()
-                ligand_positions = (
-                    [
-                        mm.Vec3(
-                            conformer.GetAtomPosition(index).x,
-                            conformer.GetAtomPosition(index).y,
-                            conformer.GetAtomPosition(index).z,
-                        )
-                        for index in range(molecule.GetNumAtoms())
-                    ]
-                    * unit.angstrom
-                )
+                blocks = [ligand_sdf_data] if isinstance(ligand_sdf_data, str) else ligand_sdf_data
                 modeller = Modeller(topology, positions)
-                modeller.add(ligand_topology, ligand_positions)
+                molecules = []
+                for block in blocks:
+                    molecule = Chem.MolFromMolBlock(block, removeHs=False, sanitize=True)
+                    if molecule is None or molecule.GetNumConformers() == 0:
+                        raise ValueError("RDKit could not read a 3D ligand from SDF")
+                    off_molecule = Molecule.from_rdkit(
+                        molecule, allow_undefined_stereo=True, hydrogens_are_explicit=True,
+                    )
+                    molecules.append(off_molecule)
+                    ligand_topology = OFFTopology.from_molecules(off_molecule).to_openmm()
+                    coords = molecule.GetConformer().GetPositions()
+                    modeller.add(ligand_topology, [mm.Vec3(*xyz) for xyz in coords] * unit.angstrom)
                 topology = modeller.topology
                 positions = modeller.positions
                 ligand_atom_indices = set(range(protein_atom_count, topology.getNumAtoms()))
-                ligand_forcefield = SMIRNOFFTemplateGenerator(
-                    molecules=[off_molecule],
-                ).generator
+                ligand_forcefield = SMIRNOFFTemplateGenerator(molecules=molecules).generator
                 ligand_parameterization = "SMIRNOFF"
             except Exception as exc:
                 raise RuntimeError(f"Ligand-aware refinement setup failed: {exc}") from exc
@@ -440,7 +425,7 @@ class ProteinPreparer:
         skip_terminal_missing_residues: bool = True,
         max_internal_gap: int | None = 15,
         refine_rebuilt_positions: bool = True,
-        ligand_sdf_data: str | None = None,
+        ligand_sdf_data: str | list[str] | None = None,
         preserve_original_backbone: bool = False,
     ) -> Dict[str, Any]:
         """Run one strict PDBFixer pass while sequence records are still available."""

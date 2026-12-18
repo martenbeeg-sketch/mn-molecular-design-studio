@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import hashlib
 import re
 import sqlite3
 import uuid
@@ -10,7 +11,7 @@ import streamlit as st
 
 from mn_molecular_design_studio import tool_levels as levels, tool_links
 from mn_molecular_design_studio.cluster import config, tool_presets as presets
-from mn_molecular_design_studio.preset_checklist import category_selection, checklist
+from mn_molecular_design_studio.preset_checklist import category_selection, checklist, student_selection
 
 # Match the published catalog taxonomy, including tags on grouped tiles. A
 # category can appear in more than one view. Unedited views follow new releases.
@@ -42,11 +43,11 @@ _CATEGORIES = {
 }
 # Standalone inputs have no workflow discovery tags.
 _INPUTS = {
-    "design": {"design_source", "generation_source", "project_design_source", "backbone_source"},
-    "prediction": {"design_source", "project_design_source"},
+    "design": {"design_source", "generation_source", "project_design_source", "backbone_source", "structure_set_input"},
+    "prediction": {"design_source", "project_design_source", "compound_set_input", "sequence_set_input", "structure_set_input"},
     "docking": {"compound_set_input", "ligand_sdf_input", "docked_pose_source"},
     "screening": {"compound_set_input", "docked_pose_source"},
-    "dynamics": {"md_source", "docked_pose_source", "ligand_sdf_input"},
+    "dynamics": {"md_source", "docked_pose_source", "ligand_sdf_input", "structure_set_input"},
     "ligands": {"ligand_sdf_input", "compound_set_input"},
 }
 _KEY = "studio-tool-preset"
@@ -142,9 +143,7 @@ def _remember(preference, widget):
         st.session_state["level-save-failed"] = True
 
 
-def selector(*, level_column=None):
-    """Use the authenticated account's menu, with a personal level per preset."""
-    actor = st.session_state.get("_molecular_database_user") or {}
+def _preset_context(actor):
     try:
         doc = presets.read()
     except (OSError, ValueError, RecursionError):
@@ -159,23 +158,43 @@ def selector(*, level_column=None):
         start = assignment["start"] or doc["default"]
         st.session_state[_KEY] = start if start in names else "all"
         st.session_state["tools-scope"] = scope
+    return doc, assignment, names
+
+
+def _select_level(actor, key, assignment, *, level_column=None, inline=False):
+    preference = levels.preference_key(actor, key, assignment)
+    widget = "studio-tool-level-" + preference
+    if st.session_state.get(widget) not in levels.VIEWS:
+        default = assignment["overrides"].get(key, assignment["level"])
+        st.session_state[widget] = levels.starting_view(levels.load_level(preference, default))
+    level = (level_column if level_column is not None else st).selectbox(
+        "View", levels.VIEWS, format_func=levels.view_name, key=widget, persist_state="session",
+        on_change=_remember, args=(preference, widget),
+        label_visibility="collapsed" if inline else "visible", width=132 if inline else "stretch",
+        help="Compact guides you through the main choices. Full shows more tools and controls within your assigned presets.",
+    )
+    if st.session_state.pop("level-save-failed", False):
+        st.warning("Your view changed in this session. Studio could not save it for your next visit.")
+    st.session_state["studio-current-level"] = level
+    return level, preference
+
+
+def workspace_view(actor):
+    """Use the same account and preset preference even when opening Datasets first."""
+    _, assignment, _ = _preset_context(actor)
+    level, _ = _select_level(actor, st.session_state[_KEY], assignment, inline=True)
+    return level
+
+
+def selector(*, level_column=None):
+    """Use the authenticated account's menu, with a personal level per preset."""
+    actor = st.session_state.get("_molecular_database_user") or {}
+    doc, assignment, names = _preset_context(actor)
     key = st.selectbox("Tool preset", list(names), format_func=names.get, key=_KEY, persist_state="session",
                        help="All tools combines your available presets. Changing views keeps every existing step.")
     if key not in names:
         key = "all"
-    preference = levels.preference_key(actor, key, assignment)
-    widget = "studio-tool-level-" + preference
-    if widget not in st.session_state:
-        default = assignment["overrides"].get(key, assignment["level"])
-        st.session_state[widget] = levels.load_level(preference, default)
-    level = (level_column if level_column is not None else st).selectbox(
-        "Experience level", levels.LEVELS, key=widget, persist_state="session",
-        on_change=_remember, args=(preference, widget),
-        help="Higher levels include the earlier ones. Studio remembers your choice for each preset on this computer.",
-    )
-    if st.session_state.pop("level-save-failed", False):
-        st.warning("Your level changed in this session. Studio could not save it for your next visit.")
-    st.session_state["studio-current-level"] = level
+    level, preference = _select_level(actor, key, assignment, level_column=level_column)
     marker = (preference, level, doc.get("categories"),
               presets.revision(doc) if key == "all" else doc["overrides"].get(key))
     if st.session_state.get("tools-active-view") != marker:
@@ -191,7 +210,7 @@ def selector(*, level_column=None):
 
 def _preview(prefix, tiles, nodes, changes):
     with st.expander("Preview this preset before saving"):
-        level = st.radio("Preview level", levels.LEVELS, horizontal=True, key=prefix + "-preview")
+        level = st.radio("Preview view", levels.VIEWS, format_func=levels.view_name, horizontal=True, key=prefix + "-preview")
         first, second = st.columns(2)
         for col, field, registry, label in ((first, "tiles", tiles, "title"), (second, "nodes", nodes, "label")):
             visible = levels.included(changes[field], level) & registry.keys()
@@ -215,7 +234,7 @@ def settings(actor):
     if actor.get("role") != "admin" or actor.get("disabled") or actor.get("mcp_session") or config.is_worker():
         st.info("Manage shared presets as an administrator on a Studio peer or coordinator.")
         return
-    st.caption("Higher levels include the previous ones. Assign presets and starting levels in Users & access. "
+    st.caption("Full includes everything in Compact. Assign presets and starting views in Users & access. "
                "Changing visibility keeps existing projects, permissions and saved steps intact.")
     try:
         doc = presets.read()
@@ -234,6 +253,11 @@ def settings(actor):
             st.rerun()
     if st.session_state.pop("preset-settings-notice", False):
         st.success("Saved. Other computers receive changes on their next connection. Open pages update on the next interaction.")
+    preview = st.expander("Try a student menu", on_change="rerun")
+    if preview.open:
+        with preview:
+            st.caption("Preview Compact with public presets. This preview does not save changes to any account.")
+            _student_tools(doc, None, None, "student-preview-" + presets.revision(doc))
     names = presets.choices(doc, include_hidden=True)
     visible = presets.choices(doc)
     tiles, nodes, defaults = _inventory()
@@ -260,7 +284,7 @@ def settings(actor):
             st.session_state["preset-settings-source"] = key
             st.rerun()
     revision = presets.revision(doc)
-    prefix = f"preset-edit-{key}-{source}-{revision}-{st.session_state.get('preset-discard', 0)}"
+    prefix = f"preset-edit-views-{key}-{source}-{revision}-{st.session_state.get('preset-discard', 0)}"
     entry = entries.get(source, {"name": "", "tiles": [], "nodes": [], "enabled": True})
     name_col, show_col, private_col, default_col = st.columns([2, .8, 1.25, 1.4], vertical_alignment="bottom")
     name = name_col.text_input("Preset name", value=entry["name"] if key != "new" else "",
@@ -273,25 +297,25 @@ def settings(actor):
                                  key=prefix + "-default")
     if private and enabled:
         st.caption("After saving, assign this preset to students in Users & access.")
-    st.caption("Tick a level to include it and every level to its right. Untick to remove it and earlier levels. "
-               "Clear all three to hide an item. Save before switching presets.")
+    st.caption("Select Compact to include a tool in both views. Select Full alone to show it only there. "
+               "Clear both to hide it. Save before switching presets.")
     minimums = presets.minimums(entry)
     cats = tool_links.categories(tiles, nodes, doc.get("categories", {}))
     tools_tab, nodes_tab, controls_tab = st.tabs(["Tool tiles", "Pipeline nodes", "Decision controls"])
     with tools_tab:
-        st.caption("Selecting a tile includes its listed pipeline nodes at the same levels.")
+        st.caption("Selecting a tile includes its listed pipeline nodes in the same views.")
         tile_options = {k: (t["display_title"], cats["tile:" + k]) for k, t in tiles.items()}
         related = {k: "Nodes · " + " · ".join(nodes[op]["label"] for op in t["node_ids"])
                    if t["node_ids"] else "Tile only" for k, t in tiles.items()}
         chosen_tiles = checklist("Tool tiles", tile_options, minimums["tiles"], prefix + "-tiles", links=related)
     with nodes_tab:
-        st.caption("A selected tile locks the ticks it needs. You can still add a node at earlier levels.")
+        st.caption("A selected tile locks the ticks it needs. You can still add a Full node to Compact.")
         required = tool_links.required(tiles, chosen_tiles)
         independent = tool_links.independent(entry, nodes)
         node_options = {k: (n["label"], cats["node:" + k]) for k, n in nodes.items()}
         related = {}
         for op, spec in nodes.items():
-            titles = [tiles[k]["display_title"] + (f" ({chosen_tiles[k]})" if k in chosen_tiles else "")
+            titles = [tiles[k]["display_title"] + (f" ({levels.view_name(chosen_tiles[k])})" if k in chosen_tiles else "")
                       for k in spec["tile_ids"]]
             related[op] = "Tiles · " + " · ".join(titles) if titles else "Standalone node"
         manual = checklist("Pipeline nodes", node_options, independent, prefix + "-nodes",
@@ -299,7 +323,7 @@ def settings(actor):
         chosen_nodes, fallbacks = tool_links.merge_nodes(manual, required)
         fallbacks.update({k: v for k, v in entry.get("node_fallbacks", {}).items() if k not in nodes})
     with controls_tab:
-        st.caption("If / Else and While also tick Report. Unticking Report removes both at that level.")
+        st.caption("If / Else and While also tick Report. Unticking Report removes both in that view.")
         decisions = checklist("Decision controls", {k: (v, "") for k, v in levels.DECISION_LABELS.items()},
                               minimums["decisions"], prefix + "-decisions", decisions=True)
     changes = {"tiles": chosen_tiles, "nodes": chosen_nodes, "decisions": decisions}
@@ -309,7 +333,7 @@ def settings(actor):
     if not chosen_nodes or not chosen_tiles:
         st.info("A list with no selections will be empty in this view.")
     elif not all(levels.BASIC in changes[field].values() for field in ("tiles", "nodes")):
-        st.info("Beginner will have an empty tile or node list. Check the preview before saving.")
+        st.info("Compact will have an empty tile or node list. Check the preview before saving.")
     save, undo, reset = st.columns(3)
     try:
         if save.button("Save preset", type="primary", key=prefix + "-save", width="stretch"):
@@ -364,7 +388,7 @@ def category_settings(actor):
     choices.update(g["category"] for g in groups)
     choices = sorted({c.casefold(): c for c in sorted(choices, reverse=True)}.values(), key=str.casefold)
     st.caption("Each row moves together across all presets and computers. Search by tile, node or category. "
-               "Moving an item keeps the same presets, levels and pipeline steps.")
+               "Moving an item keeps the same presets, views and pipeline steps.")
     rows = []
     for group in groups:
         names = [tiles[k]["display_title"] for k in group["tiles"]]
@@ -412,7 +436,7 @@ def result_guide(status, failure=None, *, remote=False):
                 st.code(failure, language="text", wrap_lines=True)
         else:
             st.error("This run reported a problem. Review the details before using its results.")
-            with st.expander("Technical details", expanded=level == levels.INTERMEDIATE):
+            with st.expander("Technical details"):
                 st.code(str(failure), language="text", wrap_lines=True)
     elif level == levels.BASIC:
         hint = {
@@ -464,16 +488,49 @@ def _student_checklist(options, private, selection, prefix):
     return (None if all_presets else assigned), assigned
 
 
+def _student_tools(doc, selected, saved, prefix):
+    """Resolve the same assigned presets as the student's menus, without touching an account."""
+    inventory = _inventory()
+    tiles, nodes, _ = inventory
+    actor = {"id": "preview", "role": "user"}
+    assignment = {"presets": selected, "start": None, "overrides": {}, "level": levels.BASIC}
+    preview = dict(doc, assignments={actor["id"]: assignment})
+    compact, full = [levels.view(preview, "all", level, actor, inventory) for level in levels.VIEWS]
+    initial = saved if saved is not None else compact
+    categories = tool_links.categories(tiles, nodes, doc.get("categories", {}))
+    linked = {op for k in full["tiles"] for op in tiles[k]["node_ids"]}
+    tile_options = {k: (tiles[k]["display_title"], categories["tile:" + k],
+                        " · ".join(nodes[op]["label"] for op in tiles[k]["node_ids"])) for k in full["tiles"]}
+    node_options = {k: (nodes[k]["label"], categories["node:" + k], "")
+                    for k in full["nodes"] if k not in linked}
+    scope = prefix + "-" + hashlib.sha256(repr(selected).encode()).hexdigest()[:12]
+    st.caption("Start with Compact. Tick tools to add or remove them in both views. "
+               "Each tile includes the pipeline nodes listed below it.")
+    first, second = st.tabs(["Tool tiles", "Other pipeline nodes"])
+    with first:
+        chosen_tiles = student_selection("Student tiles", tile_options, set(initial["tiles"]), scope+"-tiles")
+    with second:
+        chosen_nodes = student_selection("Student nodes", node_options, set(initial["nodes"]), scope+"-nodes")
+    choices = {"tiles": sorted(chosen_tiles | (set(initial["tiles"]) - tiles.keys())),
+               "nodes": sorted(chosen_nodes | (set(initial["nodes"]) - nodes.keys()))}
+    assignment["tools"] = choices
+    menu = levels.view(preview, "all", levels.BASIC, actor, inventory)
+    st.markdown(f"**{len(menu['tiles'])} tool tiles · {len(menu['nodes'])} pipeline nodes**")
+    if not menu["tiles"] and not menu["nodes"]:
+        st.warning("No tools will be shown. Existing work stays available.")
+    return choices
+
+
 def account_settings(actor, users):
     """Administrator-only assignment of menus, separate from project and compute access."""
     if actor.get("role") != "admin" or actor.get("disabled") or actor.get("mcp_session") or config.is_worker():
         return
-    st.subheader("Student presets & levels")
+    st.subheader("Student tools")
     students = {str(user["id"]): user for user in users if user["role"] == "user"}
     if not students:
         st.caption("Create a student account to assign presets.")
         return
-    st.caption("Choose the presets this account can browse. Students can change their experience level "
+    st.caption("Choose the presets this account can browse. Students can switch between Compact and Full "
                "inside those presets. These choices do not change project or compute permissions.")
     try:
         doc = presets.read()
@@ -514,19 +571,26 @@ def account_settings(actor, users):
     if st.session_state.get(start_key) not in start_choices:
         st.session_state[start_key] = old["start"] if old["start"] in start_choices else ""
     start = start_col.selectbox("Starting preset", list(start_choices), key=start_key, format_func=start_choices.get)
-    level = level_col.radio("Starting level", levels.LEVELS, index=levels.LEVELS.index(old["level"]),
+    level = level_col.radio("Starting view", levels.VIEWS, format_func=levels.view_name,
+                            index=levels.VIEWS.index(levels.starting_view(old["level"])),
                             horizontal=True, key=prefix + "-level")
     overrides = {}
     if assigned:
-        with st.expander("Starting levels by preset"):
-            values = ("Use account level", *levels.LEVELS)
+        with st.expander("Starting views by preset"):
+            values = ("Use account view", *levels.VIEWS)
             for key in assigned:
                 label, control = st.columns([1, 2], vertical_alignment="center")
                 label.text(options[key])
-                chosen = control.radio(options[key], values, index=values.index(old["overrides"].get(key, values[0])),
+                previous = levels.starting_view(old["overrides"][key]) if key in old["overrides"] else values[0]
+                chosen = control.radio(options[key], values, index=values.index(previous),
+                                       format_func=lambda value: value if value == values[0] else levels.view_name(value),
                                        key=prefix + "-override-" + key, horizontal=True, label_visibility="collapsed")
-                if chosen in levels.LEVELS:
+                if chosen in levels.VIEWS:
                     overrides[key] = chosen
+    assignment = {"level": level, "overrides": overrides, "presets": selected, "start": start or None}
+    if st.toggle("Customize tools for this student", value="tools" in old, key=prefix+"-personal",
+                 help="Turn this off and save to return to the shared presets. Existing pipelines stay usable."):
+        assignment["tools"] = _student_tools(doc, selected, old.get("tools"), prefix)
     shown = [k for k in assigned if k in visible]
     if not shown:
         st.warning("This account will have no visible tool tiles or new nodes. Existing work stays available.")
@@ -535,8 +599,7 @@ def account_settings(actor, users):
                    "Save changes before choosing another student.")
     if st.button("Save student presets", type="primary", key=prefix + "-save"):
         try:
-            updated = presets.assign(actor, revision, uid, {"level": level, "overrides": overrides,
-                                     "presets": selected, "start": start or None})
+            updated = presets.assign(actor, revision, uid, assignment)
         except (ValueError, PermissionError) as exc:
             st.error(str(exc))
         except (OSError, sqlite3.Error):

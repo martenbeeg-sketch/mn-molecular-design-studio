@@ -1,128 +1,60 @@
 """Review difficult compound rows and inspect saved decisions in Datasets."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 
 import streamlit as st
 
 
-def _pubchem_replacement(row, key):
-    from mn_molecular_design_studio.compound_import_history import pubchem_review
-    from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.workflows import compound_pubchem
-
-    fields = {label.casefold().strip(): str(value).strip() for label, value in (row.get("source_data") or {}).items()}
-    cas = fields.get("cas no.") or fields.get("cas number") or fields.get("cas") or ""
-    query_type = st.radio("Search by", ["CAS number", "Compound name"], index=0 if cas else 1,
-                          horizontal=True, key=f"{key}-mode")
-    search = st.text_input("PubChem query", value=cas if query_type == "CAS number" else row["name"],
-                           key=f"{key}-query-{query_type}").strip()
-    result_key = f"{key}-results"
-    if st.button("Search PubChem", key=key + "-search", disabled=not search):
-        try:
-            with st.spinner("Searching PubChem…"):
-                hits = compound_pubchem.search_pubchem_candidates(search,
-                    query_type="cas" if query_type == "CAS number" else "name")
-            st.session_state[result_key] = hits
-            st.session_state.pop(result_key + "-candidate", None)
-            if not hits:
-                st.info("PubChem returned no matching structures.")
-        except (ValueError, OSError) as exc:
-            st.error(str(exc))
-    if hits := st.session_state.get(result_key):
-        choice = st.selectbox("PubChem structure", range(len(hits)), index=None, key=result_key + "-candidate",
-                              format_func=lambda index: f"CID {hits[index]['cid']} · {hits[index]['molecular_formula']}")
-        if choice is not None and choice < len(hits):
-            candidate = hits[choice]
-            st.code(candidate["smiles"], language=None, wrap_lines=True)
-            vendor_formula = fields.get("molecular formula") or fields.get("formula")
-            if vendor_formula:
-                comparison = compound_pubchem.compare_molecular_formulas(vendor_formula, candidate["molecular_formula"])
-                st.caption(comparison["message"])
-                candidate = {**candidate, "vendor_formula": vendor_formula, "formula_comparison": comparison}
-            components = compound_pubchem.pubchem_component_options(candidate["smiles"])
-            selected = 0
-            if len(components) > 1 or components[0]["occurrences"] > 1:
-                selected = st.selectbox("Component to import", range(len(components)), index=None,
-                    format_func=lambda index: f"{components[index]['formula']} · {components[index]['smiles']}",
-                    key=f"{result_key}-component-{candidate['cid']}")
-            if selected is not None:
-                parent = compound_pubchem.selected_parent_candidate(candidate, components[selected])
-                from mn_molecular_design_studio.cofolding_input import _smiles_preview
-
-                if picture := _smiles_preview(parent["smiles"]):
-                    st.image(picture)
-                if st.button("Accept selected structure", key=key + "-accept"):
-                    if len(components) > 1 or components[0]["occurrences"] > 1:
-                        parent["component_selection"] = "user-selected component"
-                    return pubchem_review(parent, source="Studio", query=candidate.get("query"),
-                        query_type=candidate.get("query_type"), reviewed_at=datetime.now(timezone.utc).isoformat())
-    return None
-
-
-def render_compound_review(original, effective, changes, *, key):
-    from mn_molecular_design_studio.cofolding_input import _smiles_preview
-    from mn_molecular_design_studio.molecule_imports import validated_compound_smiles
-
-    number = original["row_number"]
-    key = f"{key}-row-{number}"
-    st.markdown(f"**Review row {number:,}**")
-    with st.container(border=True):
-        source, replacement = st.columns(2)
-        with source:
-            st.markdown("**Original entry**")
-            st.text(original["name"])
-            if original["source_id"] and original["source_id"] != original["name"]:
-                st.caption(original["source_id"])
-            st.code(original["raw_smiles"] or "Blank SMILES", language=None, wrap_lines=True)
-            for issue in original["errors"]:
-                st.caption(issue)
-            if suggestion := original.get("annotation_stripped_candidate"):
-                st.caption("Candidate after removing vendor annotation")
-                st.code(suggestion, language=None, wrap_lines=True)
-            if review := effective.get("review"):
-                st.caption(f"Accepted replacement · {review['method']}")
-                st.code(effective["canonical_smiles"], language=None, wrap_lines=True)
-        with replacement:
-            st.markdown("**Replacement**")
-            mode = st.radio("Replacement source", ["Manual SMILES", "PubChem"], horizontal=True, key=key + "-method")
-            if mode == "PubChem":
-                accepted = _pubchem_replacement(original, key + "-pubchem")
-                if accepted:
-                    changes[number] = accepted
-                    st.rerun()
-            else:
-                smiles = st.text_input("Replacement SMILES", value=effective.get("corrected_smiles", ""),
-                                       key=key + "-smiles").strip()
-                valid = False
-                if smiles:
-                    try:
-                        validated_compound_smiles(smiles)
-                    except ValueError as exc:
-                        st.warning(str(exc))
-                    else:
-                        valid = True
-                        if picture := _smiles_preview(smiles):
-                            st.image(picture)
-                if st.button("Apply correction", disabled=not valid, key=key + "-apply"):
-                    changes[number] = {"method": "Manual replacement", "smiles": smiles}
-                    st.rerun()
-            if number in changes and st.button("Clear correction", key=key + "-clear"):
-                changes.pop(number)
-                st.session_state.pop(key + "-smiles", None)
-                st.rerun()
-
-
 def render_import_history(database, user, group, *, prefix):
+    from mn_molecular_design_studio.database_actions_ui import read_only_workspace
+    from mn_molecular_design_studio.compound_import_history import reopen_excluded
+    from mn_molecular_design_studio.navigation import request_dataset_import
+
     batches = database.import_batches(user, group["id"])
     if not batches:
         return
-    if not st.toggle("Show import history", key=prefix + "-import-history-" + group["id"]):
-        return
     lookup = {row["id"]: row for row in batches}
-    batch_id = st.selectbox("Import batch", list(lookup), key=prefix + "-import-batch-" + group["id"],
-                            format_func=lambda value: f"{lookup[value]['source_name']} · {lookup[value]['created_at'][:19]}")
+    toggle_key = prefix + "-import-history-" + group["id"]
+    batch_key = prefix + "-import-batch-" + group["id"] + "-" + batches[0]["id"]
+    requested = st.session_state.get("datasets-show-import-batch")
+    if requested and requested[0] == group["id"] and requested[1] in lookup:
+        st.session_state.pop("datasets-show-import-batch")
+        st.session_state[toggle_key] = True
+        st.session_state[batch_key] = requested[1]
+    if not st.toggle("Show import history", key=toggle_key):
+        return
+
+    def label(value):
+        item = lookup[value]
+        source = "Corrections" if item["summary"].get("retry_of") else item["source_name"]
+        return f"{source} · {item['created_at'][:19]}"
+
+    batch_id = st.selectbox("Import batch", list(lookup), key=batch_key, format_func=label)
     batch = lookup[batch_id]
+    summary = batch["summary"]
+    failures = summary.get("invalid_rows", 0) + summary.get("empty_rows", 0)
+    if summary.get("retry_of"):
+        st.text("Corrections from " + batch["source_name"])
+    duplicates = summary.get("duplicate_rows", 0)
+    st.caption(f"{summary.get('reviewed_rows', 0):,} corrected · {duplicates:,} "
+               f"{'duplicate' if duplicates == 1 else 'duplicates'} · {failures:,} excluded")
+    if any(item["summary"].get("retry_of") == batch_id for item in batches):
+        st.caption("A later corrections batch exists. This report shows the original decisions.")
+    if (failures and batch.get("source_path") and batch["mapping"].get("smiles_column")
+            and not read_only_workspace() and not group.get("read_only")
+            and (group["owner_id"] == user["id"] or user.get("role") == "admin")):
+        if st.button("Correct excluded rows", icon=":material/edit:", key=f"{prefix}-retry-{batch_id}",
+                     help="Reopen only the invalid and blank rows in this batch. The original report stays unchanged."):
+            try:
+                preview = reopen_excluded(database, user, batch)
+            except (OSError, ValueError) as exc:
+                st.warning(str(exc))
+            else:
+                request_dataset_import(st.session_state, "retry")
+                st.session_state.update({"molecular-import-preview": preview, "molecular-import-step": 2,
+                                         "molecular-import-group": group["id"]})
+                st.rerun()
     render_batch_report(database, user, batch, prefix=prefix)
 
 
@@ -138,7 +70,7 @@ def render_batch_report(database, user, batch, *, prefix):
     controls = st.columns([1, 2])
     mode = controls[0].selectbox("Show rows", list(options), key=key + "-filter",
                                 index=3 if summary.get("reviewed_rows") else 0)
-    query = controls[1].text_input("Find a saved row", placeholder="Name, ID or #12", key=key + "-query").strip()
+    query = controls[1].text_input("Find a saved row", placeholder="Name, ID, SMILES, issue or #12", key=key + "-query").strip()
     page_key = key + "-page"
     signature = (mode, query)
     if st.session_state.get(key + "-filter-state") != signature:
@@ -166,15 +98,25 @@ def render_batch_report(database, user, batch, *, prefix):
                    f"{summary.get('unique_structures', 0):,} unique structures in the batch")
         table = _import_report_frame(result["items"])
         if mode == "Reviewed replacements":
-            columns = ("Row", "Compound ID", "Input SMILES", "Replacement SMILES", "Review method", "PubChem CID",
-                       "Component selection", "Status", "Review run")
-            table = [{column: row[column] for column in columns} for row in table]
+            columns = ("Row", "Name", "Input SMILES", "Replacement SMILES", "Review method", "Outcome",
+                       "Canonical isomeric SMILES", "Original validation errors", "PubChem CID", "Component selection")
+        elif mode == "Invalid or blank":
+            columns = ("Row", "Name", "Input SMILES", "Errors", "Outcome", "Suggested SMILES (review only)")
+        else:
+            columns = ("Row", "Name", "Outcome", "Input SMILES", "Replacement SMILES", "Canonical isomeric SMILES",
+                       "Source ID", "Compound ID", "Errors", "Warnings")
+        table = [{column: row[column] for column in columns} for row in table]
         st.dataframe(table, hide_index=True, width="stretch")
     else:
         st.info("No source rows match these filters.")
     st.download_button("Download full validation report", lambda: _report_csv(database.iter_import_batch_rows(user, batch_id)),
                        file_name=Path(batch["source_name"]).stem + "-validation.csv", on_click="ignore",
                        mime="text/csv", key=key + "-download")
+    if summary.get("unique_structures"):
+        st.download_button("Download unique SMILES",
+                           lambda: _report_csv(database.iter_import_batch_rows(user, batch_id), unique=True),
+                           file_name=Path(batch["source_name"]).stem + "-unique.csv", on_click="ignore",
+                           mime="text/csv", key=key + "-unique")
     if total and st.toggle("Review rules for this page", key=key + "-rules"):
         from mn_molecular_design_studio.review_rules_ui import render_review
 

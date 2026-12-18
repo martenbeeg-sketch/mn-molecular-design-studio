@@ -7,11 +7,18 @@ import zipfile
 from mn_molecular_design_studio.molecule_imports import csv_bytes
 
 
-def export_molecules(database, user, ids, format):
+def export_molecules(database, user, ids, format, *, structure_ids=None):
     database.molecules_by_ids(user, ids)
     items = database.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
     by_id = {row["id"]: row for row in items}
     records = [by_id[identifier] for identifier in ids]
+    if structure_ids is not None and format in {"Structures ZIP", "SDF"}:
+        retained = set()
+        for record in records:
+            record["structures"] = [s for s in record["structures"] if s["id"] in structure_ids]
+            retained.update(s["id"] for s in record["structures"])
+        if retained != set(structure_ids):
+            raise ValueError("Selected structures changed or are unavailable. Refresh the selection.")
     if format == "CSV":
         rows = []
         for record in records:
@@ -60,8 +67,10 @@ def export_molecules(database, user, ids, format):
             for record in records:
                 if not record["structures"]:
                     raise ValueError(f"{record['name']} has no structure to export.")
-                representation = record["structures"][0]
-                path = database.structure_file(user, representation["id"])
-                archive.writestr(record["id"] + path.suffix, path.read_bytes())
+                files = record["structures"] if structure_ids is not None else record["structures"][:1]
+                for number, representation in enumerate(files, 1):
+                    path = database.structure_file(user, representation["id"])
+                    stem = record["id"] if len(files) == 1 else f"{record['id']}-{number}"
+                    archive.writestr(stem + path.suffix, path.read_bytes())
         return buffer.getvalue(), "zip", "application/zip"
     raise ValueError("Choose a supported export format.")

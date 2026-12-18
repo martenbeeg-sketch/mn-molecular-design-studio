@@ -77,6 +77,15 @@ def _check_categories(values):
         raise ValueError("Choose a valid category. Use a short name with letters or numbers, up to 64 characters.")
 
 
+def _validate_tools(entry):
+    for field in ("tiles", "nodes"):
+        items = entry[field]
+        if (not isinstance(items, list) or len(items) > 1024
+                or any(not isinstance(i, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,160}", i) for i in items)
+                or len(set(items)) != len(items)):
+            raise ValueError("Invalid tool or node selection.")
+
+
 def validate(doc):
     if (not isinstance(doc, dict) or set(doc) - {"assignments", "categories"} != set(initial())
             or type(doc["version"]) is not int or not 1 <= doc["version"] < 2**62
@@ -94,12 +103,7 @@ def validate(doc):
         name = entry["name"]
         if not isinstance(name, str) or not 1 <= len(name) <= 48 or name.strip() != name or not name.isprintable():
             raise ValueError("Use a preset name of 1 to 48 characters.")
-        for field in ("tiles", "nodes"):
-            items = entry[field]
-            if (not isinstance(items, list) or len(items) > 1024
-                    or any(not isinstance(i, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,160}", i) for i in items)
-                    or len(set(items)) != len(items)):
-                raise ValueError("Invalid tool or node selection.")
+        _validate_tools(entry)
         if "levels" in entry:
             _validate_levels(entry)
         fallbacks = entry.get("node_fallbacks", {})
@@ -119,12 +123,17 @@ def validate(doc):
     known = names.keys() - {"all"}
     for uid, assignment in assignments.items():
         if (not isinstance(uid, str) or not 1 <= len(uid) <= 128 or not uid.isprintable()
-                or not isinstance(assignment, dict) or set(assignment) != {"level", "overrides", "presets", "start"}
+                or not isinstance(assignment, dict) or set(assignment) - {"tools"} != {"level", "overrides", "presets", "start"}
                 or assignment["level"] not in LEVELS or not isinstance(assignment["overrides"], dict)
                 or (assignment["start"] is not None and not isinstance(assignment["start"], str))
                 or not assignment["overrides"].keys() <= known
                 or any(level not in LEVELS for level in assignment["overrides"].values())):
             raise ValueError("Check the user, experience level and preset overrides.")
+        if "tools" in assignment:
+            tools = assignment["tools"]
+            if not isinstance(tools, dict) or set(tools) != {"tiles", "nodes"}:
+                raise ValueError("Check the student tool selection.")
+            _validate_tools(tools)
         selected = assignment["presets"]
         if selected is not None and (not isinstance(selected, list)
                 or any(not isinstance(key, str) or key not in known for key in selected)

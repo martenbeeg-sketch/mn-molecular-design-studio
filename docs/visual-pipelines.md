@@ -1,19 +1,60 @@
 # Visual pipelines
 
-**Pipelines** opens one canvas for project drafts. Open **Connections**, select a
-step, and choose an output to see compatible tools and their input sockets. Click
-a match to add and connect that tool, or drag a wire between existing sockets.
+Open **Pipelines** and select a draft or choose **New pipeline**. On a blank
+canvas, select **Choose input** to browse sources. **Add step** opens the tool library at any time.
+The **Inputs** tab limits the list to sources. **Details** shows descriptions
+and connection types. To see the current draft, choose **Steps** or press
+**Ctrl+F**. Steps with issues appear first.
+
+**Compact** guides connections and shows the main settings. **Full** adds
+manual wiring, scheduling controls and advanced settings. In either view,
+double-click an existing step to edit it.
+
+Administrators can open **Users & access → Student tools**, choose a student
+and turn on **Customize tools for this student**. Start from the Compact
+checklist, add or remove tiles and review **Other pipeline nodes** for inputs
+and results. **Save student presets** applies those choices in both views.
+Turn customization off and save to follow shared presets again. The menu
+affects new steps, including copies. Existing work and API permissions stay
+unchanged. Try the checklist without saving in **Settings → Tool presets →
+Try a student menu**.
+
+Click once to trace a step’s connections. Choose **Connect from…** for a step
+already on the canvas or **Add new source** to create and wire a compatible
+input. Use **Add next step** or the **+** beside an output to extend a branch.
+Choose an activity, then a tool. You can also search by an alias such as
+**AF3**, **RF4** or **UniDock**. Expand **Connect an existing step** to
+reuse a card. If a match is unavailable, the picker explains which input or
+task it needs.
+
+Review the proposed wires on the tool card. A unique matching source is
+preselected. Clear its checkbox to leave the input open. If several sources
+or sockets match, choose one. For **Predict a complex**, check the task and
+sources above the models. Choosing a model marked **Via Molecular inputs**
+inserts the assembly step and connects it to the model.
+
+For example, choose **+ → Dock compounds → Compare docking methods** from a
+target. Choose a shared compound set or add a new one, select at least two
+methods, then choose **Add comparison**. Each method gets its own settings
+and sends its output to one new **Results & comparison** step. Configure
+each method before running. Prediction models and sequence designers also
+offer comparisons when at least two tools can share the input. One Undo
+removes all the steps and wires added together.
+
+Cards show selected inputs, key settings, filter rules and known quantities.
+Zoom in or click a card to read more. Planned jobs and requested outputs
+describe the draft. Actual results depend on execution. The canvas omits
+counts it cannot determine from the available inputs.
+
 **Saved-result handoffs** lists tools that read a saved job or manifest. The app,
 API and MCP use the same declared compatibility matrix. In MCP, use
 `tool_connections` with `view="connections"`, `operation`, `direction` and `port`.
 Run validation also checks the graph's inputs and scientific constraints.
 
-Use **Compact** to shorten the cards in the tool library. **On canvas**
-lists the steps already in the draft. Select one to center it in the editor.
 **Actions → Edit a copy** opens a new draft with its own ID. The library hides
 unreadable or incompatible drafts and keeps unfinished, editable graphs.
 
-**Decisions** opens the pipeline’s reporting canvas. **Step outcomes** can
+**More → Decisions** opens the pipeline’s reporting canvas. **Step outcomes** can
 read one step or every step in the recorded run. Route those records through
 **If / Else** and bounded **While** nodes into named reports. You can also
 select a step and choose **Add If / Else for this outcome** to start with that
@@ -21,23 +62,55 @@ step. The decisions are private display settings for a pipeline on this
 workstation. A report cannot trigger a workflow. See the
 [reporting walkthrough](manual-workflows.md#route-recorded-outcomes-to-reports).
 
-In **Connections**, choose **All steps** to find a step by name or check
-unconnected required inputs. Select an input to choose a compatible output
-already on the canvas. Follow an existing link to its other end or disconnect
-the wire in the same panel.
+Follow an existing link in the step inspector to visit its other end.
+Double-click a card or click its pencil to open the step settings. To
+disconnect a wire, click **×** on the wire or beside its link in the
+inspector. **Undo** restores the connection.
 
-The **Compound set** form lists accessible compound datasets. **Apply to
-pipeline** freezes a copy with the selected dataset's names, identifiers and
-properties. Later edits to the dataset leave this copy unchanged. Select the
-dataset again to refresh it. The saved-file field remains available.
+**Connected inputs** shows each wire, its source and the role of the input.
+For example, one structure can supply a sequence in **Molecular inputs** and
+serve as a receptor in a docking step. MolView shows available structures,
+including matches from a previous run. Change the record in its source step.
 
-Shift-select steps and click **Group** to name, collapse or duplicate them. A
+**Tool settings** uses the tool's controls. **Execution** shows the effective
+batch size and where it comes from when batching is supported. Use **Pipeline
+settings** for scheduler batches. Open **Advanced step settings** to rename
+the step, replace it with a compatible tool or adjust branch controls.
+
+Click **Choose from datasets** in a source step or standalone structure
+input. The Datasets popup keeps the editor open. Browse folders on the
+left or search by PDB ID. Select rows in the middle to inspect coordinates,
+sequences or chemical structures on the right. You can select members
+across folders and pages. **Select page** adds the visible matches.
+**Clear all** clears the entire pending selection.
+
+Click **Use selection** to return to the editor. In a pipeline, **Save step**
+updates the draft. Cancelling leaves the pipeline unchanged. Import new
+records in **Datasets** first. Results saved as datasets are available
+here too. A loose Data browser record is excluded.
+
+- **Target Structure** and **Ligand SDF** take one saved structure.
+- **Structure collection** and **Sequence collection** accept one or more
+  records. A multi-chain protein stays together as one sequence record.
+- **Compound set** accepts a whole dataset or individual compounds.
+  **Save step** freezes the selection with its names, identifiers and
+  properties. Select the dataset again to refresh the snapshot.
+- **Database selection** lets you select individual protein records. To
+  match targets and designs, choose both dataset folders, then review the
+  matches before saving.
+- **Molecular inputs** displays its connected sources. For open inputs,
+  choose saved records or connect a collection on the canvas.
+
+Existing drafts keep their saved inputs until you replace them.
+
+Shift-click several steps, then choose the group action in the footer or
+**More → Group selected steps** to name, collapse or duplicate them. A
 collapsed group exposes its boundary sockets. It keeps the original runnable
 steps and wires in the draft. **Open group** shows the contents on the canvas.
 
 The **Large-library screen** template preconnects the steps on the standard
 canvas. Every step uses the same inputs and outputs as a pipeline assembled by
-hand. In a complete screening graph, **Screening round** opens an outline of
+hand. In a complete screening graph, **More → Screening round** opens an outline of
 the stopping decision and next batch. Select a step in the outline to edit its
 settings. Run setup checks that the screening connections are complete.
 
@@ -56,13 +129,13 @@ fingerprint settings. **Prepare library** and **Create centroids** are reusable
 tools. The stages managed by the active-learning controller are available within
 the complete **Large-library screen** recipe.
 
-Open **Pipelines** and select a project. **New pipeline** opens an empty canvas.
+Open **Pipelines** and select a project. **New pipeline** offers a guided start or an empty canvas.
 Choose an existing draft under **Saved pipelines**, or open a starting graph from
 **Templates**. **Large-library screen** opens the complete screening graph.
 Other template categories offer guided settings for choosing tools and inputs.
 Select a canvas step to inspect its connections or click **Configure step** to
-edit its settings. **Runs** lists project runs in the library and runs of the
-current pipeline in the editor.
+edit its settings. **Runs** lists project runs in the library. Choose **More → Runs** in the editor
+to see runs of the current pipeline.
 
 Search the tool library by name or filter by category, modality, function, and
 input or output artifact. Cards list the registered connector names. Drag
@@ -85,7 +158,7 @@ blocks under **Library screening**. The docking block has separate sockets
 for the initial centroid sample, receptor, and next-round batch. The stopping
 decision has **Continue** and **Stop** outputs. Connect the selection block's
 **Next-round batch** output to the existing docking block to close the round.
-Use the canvas checklist to find missing stages and connections. When the
+Use **Steps** to find missing stages and connections. When the
 topology is complete, Run setup validates data and workstations for the
 screening controller.
 The binder settings offer complete native, comparative and modular workflows.
@@ -93,7 +166,7 @@ Specialist recipes, the blank canvas and legacy templates are under **Advanced**
 The MCP `pipeline_templates` tool identifies main starters, variants with their
 parent IDs, and advanced starters. Existing template IDs remain callable.
 
-The default binder recipe connects Target → Binder Design Context → RFdiffusion3 →
+The default binder recipe connects Target → RFdiffusion3 →
 initial ProteinMPNN → Boltz-2 → Results. Backbone methods require initial sequence
 design; co-design methods retain their sequences. Native BindCraft2, BoltzGen,
 Complexa, Genie3 and PXDesign pipelines keep their internal stages and do not
@@ -132,16 +205,17 @@ contacts; it does not automatically perform GB/PB endpoint calculations or
 chemical hydrogen-bond classification. See [MD analysis contracts and limits](md-data-browser.md#executable-md-analysis-tile-and-pipelines).
 
 - Drag a block to any position. Drag between its sockets to connect steps.
+- If cards overlap, choose **Arrange steps** in the footer to lay out the graph by its connections. Undo restores your previous layout.
 - Branch an output to compare downstream engines; Results can collect several branches.
 - Select a block to inspect it. Double-click to open the form. Main controls and **Optional settings** start with the saved values. **Reset to tool defaults** loads the tool's defaults.
-- **Apply to pipeline** saves the form to the draft. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
-- Click a Target block to use the familiar structure upload/fetch, chain, trim, and hotspot editor. The Successful project designs block opens the project’s eligible design selection. **Target & inputs** above the canvas also provides shortcuts to these forms.
-- Connected upstream structures and sequences appear as inherited inputs in engine forms; editing the engine settings preserves those connections.
-- Scroll to zoom; drag the background to pan; press **F** to fit.
+- **Save step** updates the draft and keeps the wires. Use **Run** on the canvas to start the pipeline. **Cancel** keeps the existing values. Undo and redo can restore applied settings within the same editor session.
+- Double-click **Target Structure** to choose the shared structure. Double-click **Successful project designs** to choose eligible designs.
+- Connected structures and sequences appear in engine forms. In a compatible design step, choose target chains and optional hotspots or coldspots in MolView. Each design step saves its own selections. Saved pipelines can still open and run their older **Interface Constraints** blocks.
+- Scroll to zoom, drag the background to pan, or press **F** to fit.
 - Press **Ctrl+F** on the canvas to find a step by name, tool, identifier or missing input. Press **Enter** to locate the first match. **Escape** clears the search and a second press closes it.
 - Shift-select several blocks. **Ctrl+D** duplicates them. **Ctrl+C** and **Ctrl+V** copy and paste a selection with its internal connections. Repeated pastes move to free space. **Delete** removes selected blocks or wires.
-- **Ctrl+Z** undoes an edit. **Ctrl+Shift+Z** redoes it. Double-click a wire to disconnect it.
-- **Focus canvas** expands the working area. **Map** toggles a small overview.
+- **Ctrl+Z** undoes an edit. **Ctrl+Shift+Z** redoes it.
+- Open **More** to arrange steps, fit the graph, show the map, enter fullscreen or find shortcuts.
 
 The library distinguishes a design engine (generation only) from a complete design pipeline.
 Sequence design, prediction, filtering, and collection are explicit downstream steps.
@@ -156,7 +230,7 @@ for the actual input through task settings or the existing RFD4 node form.
 
 The starter menu includes three RFD4-Proteina paths:
 
-- **Protein binder → Boltz-2 → interface analysis** connects a Target and Binder Design Context to RFD4, then passes its co-designed sequence and structure through Boltz-2, ipSAE, and Rosetta metrics.
+- **Protein binder → Boltz-2 → interface analysis** connects Target directly to RFD4, then passes its co-designed sequence and structure through Boltz-2, ipSAE, and Rosetta metrics.
 - **Small-molecule pocket design → Boltz-2** starts from a protein–ligand mmCIF, runs RFD4's small-molecule binder task, then predicts the generated complex independently with Boltz-2. Its ligand restraints are prefilled for the tutorial's 5ENI/5QA example.
 - **Enzyme motif scaffolding → Boltz-2** starts from the tutorial's 5ENI/5QA example. Its motif residues, partial atom anchors, ligand chlorine restraints, and hydrogen-bond roles are prefilled; edit them when using another structure.
 
@@ -171,7 +245,7 @@ A **saved version** is a snapshot of one setup. A **run** is an execution with
 its own snapshot and results.
 
 Pan and zoom stay local until the next edit or explicit save. Use **Ctrl+S**
-or **Save** to keep the current framing. If autosave reports an error, keep
+or **More → Save** to keep the current framing. If autosave reports an error, keep
 the tab open. Download the unsaved graph as a backup and retry **Save** when
 the service is available. The editor checks the last saved revision on retry.
 
@@ -184,19 +258,40 @@ templates remain available under **Templates**.
 MCP offers `trash_saved_pipeline`, `save_pipeline_template`,
 `list_saved_pipeline_templates` and `use_saved_pipeline_template`.
 To find trashed pipelines, use `list_saved_pipelines` with `include_trashed=true`.
-Archiving remains available under **Versions** and via `archive_pipeline_draft`.
+Archiving remains available under **More → Versions** and via `archive_pipeline_draft`.
 
-Open **Run setup** to review missing inputs, choose execution settings, and check
-readiness through the Studio API. **Submit run** freezes a separate snapshot and
-queues the coordinator and child jobs through the existing scheduler. On
-distributed submissions the assigned workstation checks its saved files and
-runtime before starting.
+Choose **Settings** to adjust batching and resources. Each supported step
+shows its effective batch size. Evaluation steps indicate when they inherit a
+parent’s batch size.
 
-With **Reuse unchanged completed steps** enabled, a new run can reuse successful outputs
-from this user and project when settings, upstream inputs, target contents, and adapter
-implementation match. Layout and labels do not affect reuse. A setting change invalidates
-that step and its descendants. Disable reuse to request fresh work. Large-library
-screen runs start a new campaign.
+### Review a pipeline before running it
+
+Choose **Run** on the canvas to open **Review pipeline**. The first view compares
+the main steps by input, batch size and expected work. Switch on **All steps**
+to inspect sources, routing, screening rounds and Results.
+
+- Expand a step to trace its connections, page through selected records and
+  review its settings and resource requests. Use the edit buttons to change
+  the step or its batching before submission.
+- **Native** means the tool manages its own input collection. **Inherited**
+  identifies a scheduler batch size taken from an upstream step. An **≈** marks
+  a conditional estimate. Expand the row to read its assumptions. Prediction
+  sample counts describe requested outputs. A single job can produce many samples.
+- **Workstations** shows availability for your account. The scheduler checks
+  capacity and assigns resources when jobs start. A successful input check
+  does not reserve a device.
+- **Reuse unchanged completed steps** estimates possible reuse from the 20 most
+  recent local pipeline runs in this project. A match needs the same upstream
+  inputs and settings and a cache entry for this account. The assigned workstation
+  verifies file contents and software before reuse. Layout and label changes
+  do not affect matching. Clear the checkbox to request fresh work while keeping
+  explicitly selected saved results. Large-library screens start a new campaign.
+
+Use **Show connections** or **Configure** to fix problems. **Check readiness**
+validates without queuing. On distributed runs the assigned workstation checks
+saved files and runtime before starting. **Run pipeline** checks the current
+configuration if needed, freezes a separate snapshot and queues the coordinator
+and child jobs through the existing scheduler.
 
 Only successful design jobs with explicit filter-passing designs are offered as existing
 design inputs. No surviving candidates skips downstream computation. A failed step blocks
@@ -210,6 +305,41 @@ Selections of compounds, designs, sequences and candidates remain collections at
 every connected calculation step. Cofolding Inputs can reference a Database
 compound snapshot or a FASTA sequence collection; all selected records are passed
 to the engine's native batch runner in one job. See [automatic collection execution](automatic-collections.md).
+
+### Monitor a submitted run
+
+Choose **More → Runs** on the canvas or open **Runs** in the pipeline library.
+Choose a submission by its job code. Child pipelines are grouped under their
+parent. For a run on another workstation, use **Open results** in **Run history**.
+
+The local monitor shows the submitted graph. While work is active, it reads
+progress every five seconds. A progress bar counts processed inputs when the
+step reports a total. A step can return several outputs per input. Select a step
+to see its inputs, outputs, errors, worker assignments and individual batches.
+Use **Inspect first issue** to jump to a problem. Skipped and blocked steps show
+a reason when the controller recorded one or the upstream connection explains it.
+
+Choose **Open results** to inspect saved outputs. **View collected outputs**
+opens a preview with a CSV download. Use **Compare branches** to show outputs
+from one or several recorded steps. The counts and download refer to the
+preview. Clear all filters to show every preview row.
+**Back to pipeline runs** returns to the
+selected submission. **Open saved pipeline** opens the current saved draft in a
+separate tab. The draft can differ from the submitted graph.
+
+### Recover failed work
+
+On an eligible failed local run, the owner can choose **Review recovery** from
+the monitor or Results. Check the list of failed steps or batches and the count
+of steps to keep. **Resume from failed step** or **Retry failed batches** uses
+the original settings and the same run. Successful steps and batches stay in
+place, even when reuse across separate submissions is off. Blocked steps can
+continue once their inputs are ready.
+
+Recovery checks the saved request, previous workers and recorded files before
+queuing. It requires the original workstation to accept work. Shared campaigns,
+screening loops, grouped runs, remote jobs and uncertain or partial outcomes
+require separate review. Start a new run to change settings or inputs.
 
 ## Binder and IDR outcomes
 
@@ -252,8 +382,31 @@ original request key.
 
 ## Verification
 
-The graph/API/queue tests use temporary files and simulated child jobs; they do not launch
-GPU predictions. They cover dependency validation, branches, failure propagation, target
-locking during sequence design, scoped inputs, immutable versions, reuse, cancellation,
-queue adoption, and Streamlit save/restore handling. The live browser was checked for
-block dragging, socket wiring, parameter edits, undo, saving, and version restoration.
+Run \`python scripts/check_pipeline_usability.py\` from the checkout with the
+Studio Python environment and npm available. It runs the interaction tests
+in a temporary workspace and checks the canvas controls. Simulated jobs
+cover failure recovery. The checks do not submit GPU work.
+
+### Repeatable browser walkthrough
+
+Use an isolated preview, a disposable draft and recorded demo runs. Keep the
+original demo intact. Start each task on the canvas unless specified.
+
+| Task | What to check |
+| --- | --- |
+| Open an existing design route | The target appears in MolView. The design, sequence and evaluation steps retain their own settings. |
+| Inspect two connected docking branches | Follow each input back to its source. Distinguish shared selections from independent libraries. |
+| Inspect a prediction branch | Check the selected structure, the sequence source and which compounds it receives. |
+| Review independent batches | The mixed fixture shows 10,000 and 50. The evaluation inherits 50. Native batching is identified separately. |
+| Reopen a step with prior results | Check the matching run, step, output port and structure preview. A changed input must invalidate the match. |
+| Try an incompatible wire | Check the reason, then use a compatible input and verify the issue clears. |
+| Save and reopen a draft | Edit a name, reopen it and confirm the wires, selections and previously saved version survive. |
+| Inspect a failed test run | The recovery review distinguishes completed work from the work to retry. Use the simulated retry test for submission. |
+| Compare parallel outputs | Open collected outputs, select two branches, clear them and verify that the preview and CSV agree. |
+| Start in Compact | Without referring to instructions, choose a dataset, preview a member and reach Run setup. Explain the planned inputs and output counts before submitting. |
+
+For a usability session record time to completion, clicks, scrolls, wrong
+turns, requests for help and the participant’s description of what would
+run. Record the view and starting screen so comparisons are meaningful.
+A passing automated check cannot establish that a first-time user understands
+the workflow.

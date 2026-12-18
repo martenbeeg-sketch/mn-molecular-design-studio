@@ -26,6 +26,7 @@ COLLECTION_KINDS = {
     'ligandmpnn', 'foundry_mpnn', 'abmpnn', 'af2', 'af3', 'rf3', 'boltz2',
     'protenix', 'ipsae', 'rosetta_metrics',
 }
+CANDIDATE_ARTIFACTS = {'backbone', 'sequence', 'prediction', 'candidates', 'ligand_pose_evidence'}
 HYBRID_ASSESSMENT = "tile_hybrid_pose_assessment"
 HYBRID_ASSESSMENT_TOOL = "unidock_pro_assessment"
 COMPOUND_ASSESSMENT_KINDS = {HYBRID_ASSESSMENT, "tile_pose_redocking"}
@@ -41,7 +42,9 @@ def policy(value=None):
                     retries=1, failure_policy='all', min_vram_gb=8., ram_gb=0.,
                     cpu_cores=4, stall_timeout_seconds=1800, incremental_cpu=False)
     optional = {'gpu_device', 'max_runtime_seconds', 'deadline_at', 'workstation_batches', 'workstation_pool',
-                'one_batch_per_workstation'}
+                'one_batch_per_workstation', 'inherit_batch'}
+    if 'inherit_batch' in value and type(value['inherit_batch']) is not bool:
+        raise ValueError('inherit_batch must be true or false.')
     if set(value) - defaults.keys() - optional:
         raise ValueError('Unsupported candidate execution settings: ' + ', '.join(sorted(set(value) - defaults.keys() - optional)))
     result = defaults | value
@@ -104,13 +107,32 @@ def policy(value=None):
     return result
 
 
+def batch_override(data):
+    override = data.get('execution')
+    return override is not None and not override.get('inherit_batch')
+
+
+def apply_batch(settings, mode, size):
+    settings.update(mode=mode, batch_size=size)
+    if mode == 'native':
+        for name in ('one_batch_per_workstation', 'workstation_pool', 'workstation_batches',
+                     'max_runtime_seconds', 'deadline_at'):
+            settings.pop(name, None)
+
+
 def node_policy(graph, data):
-    """Resolve shared settings, keeping the generator's fixed quotas out of downstream stages."""
-    if data.get('execution') is not None:
+    """Resolve batch inheritance independently of step-specific machine and resource settings."""
+    if batch_override(data):
         return policy(data['execution'])
     shared = graph.get('candidate_execution') or {}
-    settings = policy(shared)
-    if settings['mode'] == 'native' and 'cpu_cores' not in shared:
+    settings = policy(data.get('execution') or shared)
+    settings.pop('inherit_batch', None)
+    if upstream := evaluation_batch_source(graph, data):
+        batch = policy(upstream['execution'])
+    else:
+        batch = policy(shared)
+    apply_batch(settings, batch['mode'], batch['batch_size'])
+    if settings['mode'] == 'native' and 'cpu_cores' not in shared and not data.get('execution'):
         from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
         from mn_molecular_design_studio.quality_tools import default_cpu_workers, uses_parallel_cpu
 
@@ -167,6 +189,69 @@ def batch_input_kind(kind):
     if kind in BIOEMU2_NODES:
         return "saved result"
     return "candidate" if supports(kind, {"candidates_jsonl": "preview"}) else None
+
+
+def batch_source_types(graph):
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    nodes = {node['id']: node['data'] for node in graph.get('nodes', ())}
+    sources = {node_id: set() for node_id in nodes}
+    for edge in graph.get('edges', ()):
+        upstream = nodes.get(edge['source'])
+        if not upstream or not upstream.get('enabled', True) or edge.get('loop_back') or edge['target'] not in sources:
+            continue
+        port = next((p for p in NODE_CATALOG[upstream['kind']]['outputs']
+                     if p['id'] == edge.get('sourceHandle', 'out')), None)
+        if port:
+            sources[edge['target']].add(port['type'])
+        if upstream['kind'] == 'run_source':
+            sources[edge['target']].add('saved result')
+    return sources
+
+
+def scheduler_batch_unit(kind, source_types):
+    """Return the supported scheduler input unit for the connected artifacts."""
+    unit = batch_input_kind(kind)
+    if unit == 'candidate' and supports(kind, {}):
+        return 'design attempt'
+    if unit in {'compound', 'trajectory'} or source_types & (CANDIDATE_ARTIFACTS | {'saved result'}):
+        return unit
+    return None
+
+
+def evaluation_batch_source(graph, data):
+    """Inherit only batching from an unambiguous producer of independent candidates."""
+    from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
+
+    def eligible(settings):
+        workflow = NODE_CATALOG[settings['kind']].get('workflow') or ''
+        return (not batch_override(settings) and settings.get('enabled', True) and not settings.get('retained_run_dir')
+                and workflow.startswith('analysis.') and batch_input_kind(settings['kind']) == 'candidate')
+
+    if not eligible(data):
+        return None
+    nodes = {node['id']: node['data'] for node in graph.get('nodes', ())}
+    node_id = next((key for key, node_data in nodes.items() if node_data is data), None)
+    parents = {}
+    for edge in graph.get('edges', ()):
+        if not edge.get('loop_back'):
+            parents.setdefault(edge['target'], []).append(edge['source'])
+    source_types = batch_source_types(graph)
+    seen = set()
+    while node_id in nodes and node_id not in seen and eligible(nodes[node_id]):
+        seen.add(node_id)
+        upstream = parents.get(node_id, ())
+        if len(upstream) != 1 or not source_types[node_id] & CANDIDATE_ARTIFACTS:
+            break
+        node_id = upstream[0]
+        parent = nodes.get(node_id, {})
+        if not parent:
+            break
+        if not parent.get('enabled', True) or parent.get('retained_run_dir'):
+            break
+        if batch_override(parent) and scheduler_batch_unit(parent['kind'], source_types[node_id]):
+            return parent
+    return None
 
 
 def dispatch_limits(kind, settings):
@@ -819,19 +904,18 @@ def tick(parent, node, current, source, params, key, settings, *, graph, owner_i
             if collects_md or cpu_redock or (request['workflow'].startswith('analysis.') and not quality_workflows.get(request['workflow'], {}).get('gpu', False)):
                 selected_gpu = 'none'
                 request['resources']['min_vram_gb'] = 0
-            if str(selected_gpu) == 'all':
+            if selected_gpu == 'all':
                 selected_gpu = 'auto'
-                if request['workflow'] == 'refolding.optimized_prediction':
-                    from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
-                    p = request['parameters']
-                    if int(ENGINE_PROFILES[p['engine']].get('gpu_count', {}).get(p.get('optimization_mode', 'off'), 1)) > 1:
-                        selected_gpu = 'all'
             batch['status'] = 'submitting'
             persist()
             started = time.monotonic()
             if settings['placement'] != 'local':
                 if remote_dispatch:
                     request['resources']['gpu_device'] = selected_gpu
+                    if selected_gpu == 'auto':
+                        from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
+
+                        request['resources']['gpu_count'] = workflow_gpu_count(request['workflow'], request['parameters'])
                     dispatch_settings = {**settings, 'placement': source_node or manifest.get('workstation') or settings['placement']}
                     if settings.get('one_batch_per_workstation'):
                         dispatch_settings['batch_step_group'] = digest([str(parent), node['id']])

@@ -20,6 +20,7 @@ export type SequenceSelection = {
 
 export type StreamlitComponentValue = {
     sequenceSelections: SequenceSelection[];
+    rangeEnd?: Omit<NonNullable<StreamlitComponentValue["residuePick"]>, "eventId">;
     residuePick?: {
         eventId: string;
         chainId: string;

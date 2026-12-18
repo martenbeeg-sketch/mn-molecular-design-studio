@@ -460,7 +460,9 @@ def test_binder_picker_catalog_and_draft_use_the_same_routes(api_data):
                                     interface_constraints=True)
     modular = client.post("/api/v1/pipelines/drafts", json=request)
     assert modular.status_code == 200, modular.text
-    assert [node["data"]["kind"] for node in modular.json()["graph"]["nodes"]][1:5] == ["binder_context", "rfd4", "rf3", "ipsae"]
+    steps = [node["data"] for node in modular.json()["graph"]["nodes"]]
+    assert [step["kind"] for step in steps][1:4] == ["rfd4", "rf3", "ipsae"]
+    assert steps[1]["interface_overrides"] == {}
     request["configuration"]["refold_engine"] = "wrong-engine"
     assert client.post("/api/v1/pipelines/drafts", json=request).status_code == 422
 
@@ -1024,7 +1026,7 @@ def test_pipeline_campaign_tile_submits_through_normal_api_without_dispatching_i
     assert config["workstation_selection"] == "eligible"
     assert config["max_concurrent_batches"] == 2
     assert config["max_concurrent_validations"] == 3
-    assert captured["gpu_device"] == "all"
+    assert captured["gpu_device"] == "auto"
 
 
 def test_shared_generator_objective_validates_and_runs_through_normal_pipeline_api(api_data, tmp_path, monkeypatch):
@@ -1817,3 +1819,33 @@ def test_archived_pipeline_draft_is_restorable_through_mcp(api_data):
             assert (await tool("list_saved_pipelines", {"project_id": project}))["items"][0]["graph"] == graph
 
     asyncio.run(journey())
+
+
+def test_pipeline_readiness_uses_node_local_residues_for_connected_designs(api_data):
+    import shutil
+
+    from mn_molecular_design_studio.auth import user_input_root
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program, connect_blocks
+    from mn_molecular_design_studio.rfdiffusion3_input import ASSETS
+
+    target = user_input_root(api_data["admin"]["id"]) / "crambin.pdb"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ASSETS.parent / "inverse_folding" / "1CRN.pdb", target)
+    graph, source = add_block(blank_program(), "target")
+    graph["nodes"][0]["data"]["params"].update(target_pdb=str(target), target_chains="A")
+    graph, genie = add_block(graph, "genie3", source=source)
+    graph, redesign = add_block(graph, "tile_design_boltzgen_tasks", source=source, target_port="target")
+    graph, results = add_block(graph, "results")
+    graph = connect_blocks(graph, genie, "out", results, "in")
+    graph = connect_blocks(graph, redesign, "out", results, "in")
+    by_id = {node["id"]: node["data"] for node in graph["nodes"]}
+    by_id[genie]["interface_overrides"] = {"hotspots": "A10", "target_chains": "A"}
+    by_id[redesign]["params"]["workflow_parameters"] = {"task": "redesign"}
+    by_id[redesign]["interface_overrides"] = {"hotspots": "A12", "target_chains": "A"}
+
+    response = api_data["client"].post("/api/v1/pipelines/validate", json={
+        "project_id": api_data["project"]["id"], "graph": graph,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["ready_to_run"]
+    assert by_id[source]["params"]["hotspots"] == ""

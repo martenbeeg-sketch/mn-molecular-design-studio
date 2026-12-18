@@ -76,11 +76,11 @@ def read_json_raw(path: Path) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def read_json(path: Path) -> dict:
+def read_json(path: Path, *, preserve_foreign: bool = False) -> dict:
     payload = read_json_raw(path)
     if Path(path).name == "command.json":
         return payload
-    return resolve_managed_paths(payload, run_dir=_job_dir_for_path(Path(path)))
+    return resolve_managed_paths(payload, run_dir=_job_dir_for_path(Path(path)), preserve_foreign=preserve_foreign)
 
 
 _RESULT_PARAMETER_KEYS = {

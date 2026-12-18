@@ -8,7 +8,7 @@ import streamlit as st
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
 
 
-def render_preparation_settings(pdb_data, settings, *, key):
+def render_preparation_settings(pdb_data, settings, *, key, source_connected=False):
     values = dict(settings)
     chains = ligand_tools._pdb_polymer_chain_ranges(pdb_data) if pdb_data else {}
     ready = True
@@ -43,7 +43,10 @@ def render_preparation_settings(pdb_data, settings, *, key):
 
     with st.expander("Trim or extend protein chains"):
         if not chains:
-            st.caption("Select a PDB to see its protein chains and residue ranges.")
+            if source_connected:
+                st.caption("Chain and residue settings require a readable PDB from the connected step.")
+            else:
+                st.caption("Select a PDB to see its protein chains and residue ranges.")
         else:
             source_key = key + "-" + hashlib.sha256(pdb_data.encode()).hexdigest()[:12]
             ready = _render_chain_settings(chains, values, key=source_key) and ready

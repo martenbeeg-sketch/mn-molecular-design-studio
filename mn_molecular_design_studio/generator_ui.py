@@ -15,10 +15,11 @@ from mn_molecular_design_studio.studio_layout import render_tool_header
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import generator_input as inputs
 from mn_molecular_design_studio.auth import user_input_root
+from mn_molecular_design_studio.dataset_structure_input import readable_input_path
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization, molstar_custom_component
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
-from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_target_editor, render_target_source
+from mn_molecular_design_studio.target_editor import TargetSource, _hash, _target_widget_keys, render_input_structure, render_target_editor, render_target_source
 
 
 def public_parameters(engine,p):
@@ -101,8 +102,8 @@ def _regions(p, count, prefix, *, label='Lengths to replace each designed region
     p['region_lengths']=values
 
 
-def _preview(source,prefix):
-    with st.expander('Structure preview',expanded=False):
+def _preview(source, prefix, *, expanded=False):
+    with st.expander('Structure preview', expanded=expanded):
         molstar_custom_component([StructureVisualization(pdb=source.path.read_text(),color='chain-id',representation_type='cartoon')],
             key=prefix+'-preview-'+_hash(str(source.path)),height=400,show_structure_tools=False)
 
@@ -117,17 +118,23 @@ def _file(label,current,prefix,owner_id):
     return current
 
 
-def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=None,include_jobs=True):
+def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=None,include_jobs=True,
+                  show_connected_preview=True):
     spec=inputs.ENGINES[engine];initial=copy.deepcopy(initial or {})
     st.markdown("**Choose task**")
     task=st.pills('Design task',list(spec['tasks']),format_func=spec['tasks'].get,selection_mode='single',
         default=initial.get('task','binder'),key=key_prefix+'-task',label_visibility='collapsed') or 'binder'
     p=inputs.default_parameters(engine,task)
-    if connected_target:p.update({k:v for k,v in connected_target.items() if k in p and v not in ('',None,[])})
     if initial.get('task','binder')==task:p.update({k:v for k,v in initial.items() if v not in ('',None,[])})
     preset=st.session_state.get(key_prefix+'-preset',{})
     if preset.get('task')==task:p.update(preset)
     p['task']=task
+    needs_structure = task not in {'unconditional','symmetry'}
+    inherits_input = connected_target is not None and needs_structure
+    if inherits_input:
+        p.update(target_pdb=connected_target.get('target_pdb'),
+                 target_chains=connected_target.get('target_chains') or [],
+                 hotspots=connected_target.get('hotspots', ''))
     if isinstance(p.get('target_chains'),str):p['target_chains']=[c for c in re.split(r'[,;\s]+',p['target_chains']) if c]
     prefix=key_prefix+'-fields-'+task;error=None
     descriptions={'binder':'Given a target structure, design a binder to bind to your target.',
@@ -141,16 +148,21 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
         'unconditional':'Generate proteins without an input structure.',
         'multichain':'Generate multiple chains with optional fixed chains or functional motifs.'}
     st.caption(descriptions[task])
-    examples=inputs.examples(engine,task)
+    examples = [] if inherits_input else inputs.examples(engine, task)
     if examples:
         a,b=st.columns([2.2,1],vertical_alignment='bottom')
         example=a.selectbox('Examples',examples,format_func=lambda e:e['label'],key=prefix+'-example-choice')
         b.button('Load example inputs',icon=':material/science:',key=prefix+'-load-example',use_container_width=True,
             on_click=_load_example,args=(engine,example,owner_id,key_prefix))
-    needs_structure=task not in {'unconditional','symmetry'}
     source=TargetSource()
     with st.container(key=key_prefix+'-input-card', border=True):
-        if needs_structure:
+        if inherits_input:
+            path = readable_input_path(p['target_pdb'])
+            if path:
+                source = TargetSource(path=path, name=path.stem, owner_id=owner_id)
+            else:
+                error = 'Choose an available structure in the connected Target step.'
+        elif needs_structure:
             format_value=st.pills('Structure format',['PDB','CIF'],selection_mode='single',default='CIF' if Path(p.get('target_pdb') or '').suffix.lower() in {'.cif','.mmcif'} else 'PDB',key=prefix+'-format',label_visibility='collapsed') or 'PDB'
             source=render_target_source(key_prefix=prefix,label='Target' if task in {'binder','fold'} else 'Input',
                 owner_id=owner_id,allow_cif=True,allow_non_protein=task=='motif',upload_file_types=['pdb','ent'] if format_value=='PDB' else ['cif','mmcif'],)
@@ -162,11 +174,16 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
         if source.path:
             try:
                 if task in {'binder','fold'}:
-                    _picker(source,p,prefix)
+                    if inherits_input:
+                        if show_connected_preview:
+                            render_input_structure(source.path.read_text(), key=prefix+'-connected-view',
+                                                   chains=p['target_chains'], highlights=p['hotspots'])
+                    else:
+                        _picker(source,p,prefix)
                 elif engine=='protpardelle' and task=='partial':
                     st.success(source.name+' loaded')
                     st.caption('Partial diffusion uses the entire input structure and preserves its chain lengths.')
-                    _preview(source,prefix)
+                    _preview(source, prefix, expanded=inherits_input)
                 elif task in {'motif','redesign','partial'}:
                     official=engine=='genie3' and bool(p.get('motif_example')) and st.checkbox('Use official MotifBench layout',value=True,key=prefix+'-official-layout')
                     if engine=='genie3' and not official:p['motif_example']=''
@@ -174,14 +191,14 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
                     if official:
                         st.success(source.name+' loaded')
                         st.caption('Using the official MotifBench layout: '+p['motif_example'])
-                        _preview(source,prefix)
+                        _preview(source, prefix, expanded=inherits_input)
                     elif native:
                         st.success(source.name+' loaded')
                         p['motif_contig']=st.text_input('Motif contig',str(p.get('motif_contig') or ''),key=prefix+'-motif-contig',help='Use semicolons within a chain and ;/; between chains.')
-                        _preview(source,prefix)
+                        _preview(source, prefix, expanded=inherits_input)
                     else:
                         field='motif_residues' if task=='motif' else 'designed_residues'
-                        _picker(source,p,prefix,field,'Motif residues' if task=='motif' else 'Designed residues' if task=='redesign' else 'Diffused residues',allow_trimming=task=='motif')
+                        _picker(source,p,prefix,field,'Motif residues' if task=='motif' else 'Designed residues' if task=='redesign' else 'Diffused residues',allow_trimming=task=='motif' and not inherits_input)
                         if task=='motif':
                             p['motif_contig']=''
                             count=len(inputs.residue_ranges(p[field],inputs.inventory(source.path)))+1
@@ -192,10 +209,16 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
                 else:
                     st.success(source.name+' loaded')
                     info=inputs.inventory(source.path)
-                    if task=='multichain':
+                    if task == 'multichain':
                         chain_options=[c for c,row in info['chains'].items() if row['kind']=='protein']
-                        p['target_chains']=st.multiselect('Fixed target chains (optional)',chain_options,default=[c for c in p['target_chains'] if c in chain_options],key=prefix+'-target-chains')
-                    _preview(source,prefix)
+                        selected = initial.get('target_chains', []) if inherits_input and initial.get('task') == task else p['target_chains']
+                        if isinstance(selected, str):
+                            selected = [c for c in re.split(r'[,;\s]+', selected) if c]
+                        p['target_chains'] = st.multiselect(
+                            'Fixed target chains (optional)', chain_options,
+                            default=[c for c in selected if c in chain_options], key=prefix+'-target-chains',
+                        )
+                    _preview(source, prefix, expanded=inherits_input)
             except (ValueError,KeyError,OSError) as exc:error=str(exc)
         if task=='custom':p['contig']=st.text_input('Contigs',str(p.get('contig') or ''),key=prefix+'-contig',placeholder='A1-150/0 70-100',help='Fixed PDB residue ranges and designed lengths, separated by /; use /0 and a space for chain breaks.')
         if task=='symmetric_motif':
@@ -219,7 +242,7 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
             p['chain_lengths']=st.text_input('Total lengths for scaffold chains',p['chain_lengths'],key=prefix+'-chain-lengths',help='One length or range per chain, separated by semicolons, e.g. 128;100-120.')
         if engine=='rfdiffusion' and task=='fold':
             choices=['library','custom','tim_barrel']
-            p['scaffold_preset']=st.pills('Binder fold',choices,format_func={'library':'Scaffold library','custom':'Upload / fetch binder','tim_barrel':'TIM barrel'}.get,selection_mode='single',
+            p['scaffold_preset']=st.pills('Binder fold',choices,format_func={'library':'Scaffold library','custom':'Choose binder from Datasets','tim_barrel':'TIM barrel'}.get,selection_mode='single',
                 default=p['scaffold_preset'],key=prefix+'-scaffold-preset') or 'library'
             if p['scaffold_preset']=='custom':
                 scaffold=render_target_source(key_prefix=prefix+'-scaffold',label='Binder',owner_id=owner_id,allow_cif=True,)
@@ -294,6 +317,11 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
             prepared=inputs.prepare_request(engine,p)
             if engine=='rfdiffusion' and prepared.get('contig'):st.caption('Contigs preview: ['+prepared['contig']+']')
         except (ValueError,TypeError,OSError) as exc:error=str(exc)
+    if inherits_input:
+        # Keep the graph edge as the source of truth when the upstream target changes.
+        p.update(target_pdb=None, hotspots='')
+        if task != 'multichain':
+            p['target_chains'] = []
     return p,jobs,error
 
 

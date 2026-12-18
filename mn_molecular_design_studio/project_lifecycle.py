@@ -631,7 +631,10 @@ class ProjectNode:
                     origin["project_deleted"] = operation_id
                     connection.execute("UPDATE molecule_groups SET origin=? WHERE id=?", (json.dumps(origin), raw["id"]))
             if plan["mode"] == "delete":
+                from mn_molecular_design_studio.dataset_access import revoke_deleted_project
+
                 connection.execute("UPDATE project_lifecycle_locks SET state='deleted' WHERE project_id=? AND operation_id=?", (plan["project_id"], operation_id))
+                revoke_deleted_project(connection, plan["project_id"])
             else:
                 connection.execute("DELETE FROM project_lifecycle_locks WHERE project_id=? AND operation_id=?", (plan["project_id"], operation_id))
         if not project.get("deleted_at"):

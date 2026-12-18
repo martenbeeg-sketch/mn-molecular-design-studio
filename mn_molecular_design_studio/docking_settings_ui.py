@@ -13,6 +13,49 @@ DOCKING_WORKFLOWS = {
 }
 
 
+BOX_FIELDS = {f"{part}_{axis}" for part in ("center", "size") for axis in "xyz"}
+
+
+def compound_limit_max(workflow, initial=None):
+    """Match the tool's limit while keeping larger saved pipeline values editable."""
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import MAX_COMPOUNDS_PER_LAUNCH
+
+    limit = MAX_COMPOUNDS_PER_LAUNCH if workflow == "ligand.docking.unidock_pro" else 5000
+    return max(limit, min((initial or {}).get("compound_limit") or 0, MAX_COMPOUNDS_PER_LAUNCH))
+
+
+def render_box_coordinates(initial, *, key, include_size=True, widget_keys=None):
+    keys = widget_keys or {name: f"{key}-{name}" for name in BOX_FIELDS}
+    centers = st.columns(3)
+    center = {axis: initial.get(f"center_{axis}") for axis in "xyz"}
+    box = {
+        f"center_{axis}": column.number_input(
+            f"Box center {axis.upper()} (Å)", value=float(center[axis]) if center[axis] is not None else None,
+            step=0.1, format="%.3f", key=keys[f"center_{axis}"],
+        )
+        for axis, column in zip("xyz", centers)
+    }
+    if include_size:
+        sizes = st.columns(3)
+        box.update({
+            f"size_{axis}": column.number_input(
+                f"Box {label} (Å)", value=min(60.0, max(1.0, float(initial[f"size_{axis}"]))),
+                min_value=1.0, max_value=60.0, step=1.0, key=keys[f"size_{axis}"],
+            )
+            for axis, label, column in zip("xyz", ("width", "height", "depth"), sizes)
+        })
+    return box
+
+
+def docking_box_structure(coordinates, box, *, highlights=()):
+    from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import StructureVisualization
+
+    return StructureVisualization(
+        pdb=coordinates, color="uniform", color_params={"value": "318c70"}, representation_type="cartoon",
+        highlighted_selections=list(highlights), docking_box=box,
+    )
+
+
 def _choice(container, label, labels, initial, *, key):
     options = list(labels)
     return container.selectbox(label, options, index=options.index(initial) if initial in labels else 0,
@@ -121,7 +164,12 @@ def render_search_settings(workflow, initial, *, key, max_compounds, standalone=
             "rescore": "Rescore poses", "refinement": "Refine and rescore",
             "all": "CNN throughout docking", "none": "Empirical scoring only",
         }, initial.get("cnn_scoring", "rescore").strip().lower(), key=key + "-cnn-scoring")
-        maximum = max(1, min(4, values["cpu_cores"], values["compound_limit"])) if standalone else 4
+        maximum = max(1, min(4, values["cpu_cores"], values["compound_limit"]))
+        # Older pipelines allowed up to four workers independently of the limit.
+        # Preserve these explicit selections on reopen.
+        saved = initial.get("compound_workers")
+        if saved and saved > maximum:
+            maximum = 4
         values["compound_workers"] = st.number_input("Concurrent compounds", 1, maximum,
                                                      initial.get("compound_workers", min(2, maximum)),
                                                      key=key + "-compound-workers")

@@ -166,7 +166,7 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
     with database.connection() as connection:
         connection.execute("BEGIN")
         from mn_molecular_design_studio.entity_names import visible_records
-        entity_names = visible_records(connection, groups)
+        entity_names = visible_records(connection, groups, user)
         members = connection.execute(
             "SELECT m.id,m.components,m.created_at,mm.components AS member_components,mm.group_id,mm.name," +
             _projection("mm.metadata", _MEMBER_FIELDS) + " AS metadata_fields,"
@@ -361,7 +361,7 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
                 molecule["component_roles"].setdefault(identity, set()).add("target")
                 molecule["target_record"] = True
                 molecule["target_names"].update(molecule["import_names"])
-    index = {"molecules": molecules, "runs": runs, "groups": groups,
+    index = {"molecules": molecules, "runs": runs, "groups": groups, "local_node": local_node,
             "visible_ids": visible_ids, "evidence_runs": evidence_runs, "evidence_inputs": evidence_inputs,
             "entity_names": entity_names}
     index["target_references"] = target_references
@@ -696,7 +696,15 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
                       if key not in {"validation_acceptance", "distributed_campaign", "acceptance_status"}}
         receipt = outcome_receipt(context, source=source, origin=index["groups"][group_id].get("origin"),
             member=member, native_flags=values.pop("native_flags", None))
-        return {"id": _key([kind, evidence_id]), "kind": kind, "molecule_id": molecule_id,
+        # A replica has a local group ID. Use the owning workstation's reference
+        # for saved links, including runs whose identity includes the group.
+        original = index["groups"][group_id].get("origin", {}).get("_replica_group")
+        link = {}
+        if original and run:
+            reference = run["reference"]
+            link = {"source_collection_id": original,
+                    "source_run_key": run_key if reference[1] else _reference_key((*reference, original))}
+        return {"id": _key([kind, evidence_id]), "kind": kind, "molecule_id": molecule_id, **link,
                 "group_id": group_id, "name": molecule.get("member_names", {}).get(group_id, molecule["name"]), "run_key": run_key,
                 "run_id": run.get("run_id") or context.get("run_id") or "",
                 "tool": context.get("tool") or context.get("source_tool") or ", ".join(sorted(run.get("tools", set()))),

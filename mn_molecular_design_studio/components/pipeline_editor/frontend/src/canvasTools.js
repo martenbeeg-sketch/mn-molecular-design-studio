@@ -10,6 +10,7 @@ export const fitsCanvas = (nodes, edges, extraNodes, extraEdges) =>
 export function missingInputs(nodes, edges, catalog) {
   const wired = new Set(edges.map(edge => edge.target + '/' + (edge.targetHandle || 'in')));
   return nodes.flatMap(node => {
+    if (node.data.enabled === false || node.data.retained_run_dir) return [];
     const ports = catalog[node.data.kind]?.capabilities?.inputs || [];
     return ports.filter(port => port.required && !wired.has(node.id + '/' + port.id))
       .map(port => ({node, port}));
@@ -61,11 +62,21 @@ export function nodeSize(node) {
   };
 }
 
-export function freePosition(position, nodes) {
+export function cardsOverlap(nodes) {
+  const boxes = nodes.filter(node => node.type !== 'frame' && !node.hidden).map(node => {
+    const {x,y} = node.position;
+    const {width,height} = nodeSize(node);
+    return {x,y,right:x+width,bottom:y+height};
+  });
+  return boxes.some((a,i) => boxes.some((b,j) =>
+    i < j && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom));
+}
+
+export function freePosition(position, nodes, size = nodeSize({})) {
   const {x} = position;
   let y = position.y;
   const gap = 32;
-  const {width, height} = nodeSize({});
+  const {width, height} = size;
   const neighbors = nodes.filter(node => x < node.position.x + nodeSize(node).width + gap &&
     x + width + gap > node.position.x)
     .sort((a, b) => a.position.y - b.position.y);
@@ -76,11 +87,11 @@ export function freePosition(position, nodes) {
   return {x, y};
 }
 
-export function nextStepPosition(source, nodes) {
+export function nextStepPosition(source, nodes, upstream = false) {
   const {width, height} = nodeSize(source);
   const newWidth = nodeSize({}).width;
   const origin = source.position.x + (width - newWidth) / 2;
-  const y = source.position.y + height + 64;
+  const y = source.position.y + (upstream ? -nodeSize({}).height - 64 : height + 64);
   for (let lane = 0; lane <= nodes.length; lane++) {
     const offset = Math.ceil(lane / 2) * (lane % 2 ? 1 : -1);
     const x = origin + offset * (newWidth + 64);
@@ -168,21 +179,203 @@ export function pasteOffset(selection, occupied) {
   return {x, y};
 }
 
-export function matchesStep(node, query, catalog, pending) {
-  const normalize = value => value.toLowerCase().replaceAll('_', ' ');
-  const spec = catalog[node.data.kind];
-  const text = normalize([node.data.label, spec?.label, node.data.kind, node.id,
-    ...(pending.get(node.id) || [])].join(' '));
-  return normalize(query).trim().split(/\s+/).every(word => text.includes(word));
+// Highlight one hop in each direction without changing the saved graph.
+export function stepContext(id, edges) {
+  const neighbors = new Set([id]), wires = new Set();
+  for (const edge of edges) {
+    if (edge.source !== id && edge.target !== id) continue;
+    neighbors.add(edge.source);
+    neighbors.add(edge.target);
+    wires.add(edge.id);
+  }
+  return {neighbors, wires};
 }
 
+// Two short lines remain readable in a fitted overview. Keep requests distinct from results.
+export function overviewLines({facts, batching, readiness, count, kind}) {
+  const status = readiness?.status;
+  if (status === 'Disabled' || status === 'Reusing results') return [status];
+  if (status === 'Invalid' || status === 'Needs attention') return [status];
+  const {counts = [], settings = []} = facts || {};
+  const input = counts[0]?.replace(/sequence–compound pair(s?)/, 'pair$1');
+  const batch = batching?.find(text => text.includes('per scheduler batch')) || batching?.[0];
+  const batchSize = batch?.match(/^([\d,]+) .*per scheduler batch/)?.[1] ||
+    batch?.match(/batch.* · ([\d,]+)$/i)?.[1];
+  const design = settings.find(text => text.startsWith('Designs requested'));
+  const requested = counts.find(text => text.endsWith('predictions requested') || text.endsWith('prediction requested'));
+  const setting = design?.replace('Designs requested · ', 'Designs · ') ||
+    requested?.replace(/ predictions? requested$/, ' requested') ||
+    (batchSize ? batchSize + ' per batch' : '') ||
+    settings[0]?.replace(' per input · ', ' · ');
+  const actual = count !== undefined ? count + (count === 1 ? ' candidate' : ' candidates') : '';
+  const rule = kind === 'filter' || kind === 'shared_filter';
+  return [actual || input || (rule && facts?.name), setting].filter(Boolean);
+}
+
+export function pendingSteps(nodes, missing, readiness) {
+  const pending = new Map();
+  for (const {node, port} of missing) {
+    if (!pending.has(node.id)) pending.set(node.id, []);
+    pending.get(node.id).push('Connect ' + port.label);
+  }
+  for (const node of nodes) {
+    if (readiness[node.id]?.issues.length) pending.set(node.id, readiness[node.id].issues);
+  }
+  return pending;
+}
+
+// Route each hint to an existing editor. The server still owns readiness and submission.
+export function guidedHint(nodes, missing, pending, generalIssues, ready) {
+  if (!nodes.length) return null;
+  if (missing.length) {
+    const {node, port} = missing[0];
+    return {action:'connect', id:node.id, label:'Choose source', text:node.data.label+' needs '+port.label+'.'};
+  }
+  const problem = nodes.find(node => pending.get(node.id)?.length);
+  if (problem) return {action:'configure', id:problem.id, label:'Configure '+problem.data.label,
+    text:pending.get(problem.id)[0]};
+  if (generalIssues.length) return {action:'issues', label:'Show issues', text:generalIssues[0]};
+  if (ready) return {action:'review', label:'Review run', text:'Check inputs and expected work before submitting.'};
+  return {action:'steps', label:'Show steps', text:'Use + on an output to add a compatible step.'};
+}
+
+// Index displayed names, tile labels and internal keys consistently. Keep word
+// boundaries so short aliases cannot match across unrelated metadata fields.
+export function searchText(value) {
+  return String(value || '').toLowerCase().replace(/[_·\-–—]+/g,' ')
+    .replace(/\b(?:alpha\s*fold|af)\s*3\b/g,'af3')
+    .replace(/\brf\s*d?\s*4\b/g,'rfd4')
+    .replace(/\buni\s*dock\b/g,'unidock')
+    .replace(/\brosetta\s*ligand\b/g,'rosettaligand')
+    .replace(/\s+/g,' ').trim();
+}
+
+export function searchMatches(fields, query) {
+  const text = fields.filter(Boolean).map(searchText).join(' ');
+  return searchText(query).split(' ').every(word => text.includes(word));
+}
+
+export function matchesStep(node, query, catalog, pending) {
+  const spec = catalog[node.data.kind];
+  return searchMatches([node.data.label, spec?.label, node.data.kind, node.id,
+    ...(spec?.tile_labels || []), ...(spec?.capabilities?.inputs || []).map(port => port.label),
+    ...(pending.get(node.id) || [])], query);
+}
 
 // Scope only discovery. Existing steps keep their ports, settings and connections.
 export function canAddTool(spec, preset) {
   return Boolean(spec && !spec.hidden && (!preset || preset.nodes.includes(spec.key)));
 }
 
+export function canCopySteps(nodes, preset) {
+  return !preset || nodes.every(node => preset.nodes.includes(node.data.kind));
+}
+
+export function compatibleSources(catalog, wires, targetKind, input) {
+  const sources = {};
+  for (const spec of Object.values(catalog)) {
+    if (spec.hidden) continue;
+    const matches = (spec.capabilities?.outputs || []).filter(output =>
+      wires[spec.key]?.[output.id]?.[targetKind]?.[input.id] &&
+      output.artifact_types.some(type => input.artifact_types.includes(type)));
+    if (matches.length) sources[spec.key] = matches;
+  }
+  return sources;
+}
+
+export function toolRank(spec, query) {
+  const term = searchText(query);
+  const names = [spec.label, ...(spec.tile_labels || [])].map(searchText);
+  // A standalone tile may be exposed by multiple nodes with different roles.
+  // An exact node name should also win when explaining why it is unavailable.
+  if (names[0] === term) return -1;
+  if (names.includes(term)) return 0;
+  if (names.some(name => name.startsWith(term))) return 1;
+  if (names.some(name => name.includes(term)) || searchText(spec.key) === term) return 2;
+  return 3;
+}
+
 export function libraryTools(catalog, preset, branch) {
   return Object.values(catalog).filter(spec =>
     canAddTool(spec, preset) && (!branch || branch.inlets[spec.key]));
+}
+
+export function acceptsTarget(source, kind, matrix) {
+  return source.data.kind !== 'target' || source.data.params?.target_input !== 'idr'
+    || matrix.sequence_target_steps.includes(kind);
+}
+
+export function taskProblem(params, spec, inputs=[]) {
+  const task = params?.task_type;
+  if (!task || !spec?.molecule_tasks?.length) return '';
+  if (!spec.molecule_tasks.includes(task)) {
+    return spec.label+' does not support '+task.replaceAll('_','–')+'. Choose another model or edit Molecular inputs.';
+  }
+  const connected = handle => inputs.some(wire => wire.targetHandle === handle);
+  if (spec.requires_target_structure && (params.sequence_file || connected('sequences'))) {
+    return spec.label+' needs a fixed target structure. Start from a structure or use the collection as partner sequences.';
+  }
+  const format = connected('compounds') || params.compound_set_file ? 'smiles' : params.ligand_input_type || 'smiles';
+  if (task==='protein_ligand' && spec.ligand_input_formats?.length && !spec.ligand_input_formats.includes(format)) {
+    return spec.label+' does not accept '+format.toUpperCase()+' inputs. Choose another model.';
+  }
+  return '';
+}
+
+export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTypes) {
+  const {source, target, sourceHandle, targetHandle} = wire;
+  const from = nodes.find(node => node.id === source), to = nodes.find(node => node.id === target);
+  if (!from || !to || source === target) return 'Connect two different steps.';
+  const a = from.data.kind, b = to.data.kind;
+  if (!acceptsTarget(from, b, matrix)) return to.data.label + ' needs a structure instead of a target sequence.';
+  if (a === 'cofold_input') {
+    const reason = taskProblem(from.data.params, catalog[b], edges.filter(e=>e.target===source));
+    if (reason) return reason;
+  }
+  const input = catalog[b].capabilities.inputs.find(port => port.id === targetHandle);
+  if (!input || !matrix.wires[a]?.[sourceHandle]?.[b]?.[targetHandle] ||
+      !emittedTypes(from, sourceHandle, edges, nodes).some(type => input.artifact_types.includes(type))) {
+    const output = catalog[a]?.capabilities?.outputs?.find(port=>port.id===sourceHandle);
+    const needsAssembly = input?.artifact_types.includes('molecule_task') &&
+      ['sequence_set_input','compound_set_input','target'].includes(a);
+    const hint = needsAssembly ? ' Add Molecular inputs between these steps.' :
+      input ? ' Accepts '+input.artifact_types.map(type=>type.replaceAll('_',' ')).join(', ')+'.' : '';
+    return (output?.label || from.data.label) + ' cannot supply ' + (input?.label || 'this input') + ' on ' + to.data.label + '.' + hint;
+  }
+  const occupied = edges.filter(e => e.target === target && (e.targetHandle || 'in') === targetHandle);
+  if (occupied.some(e => e.source === source && (e.sourceHandle || 'out') === sourceHandle))
+    return 'These ports are already connected.';
+  if (occupied.length && !input.multiple) return input.label + ' accepts one wire. Disconnect its current source first.';
+  if (matrix.screening_feedback?.join('/') === [a, sourceHandle, b, targetHandle].join('/')) return '';
+  const seen = new Set();
+  function reachesSource(id) {
+    if (id === source) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return edges.some(e => e.source === id && !e.loop_back && reachesSource(e.target));
+  }
+  return reachesSource(target) ? 'This connection would create a cycle. Choose an earlier source.' : '';
+}
+
+
+// Keep parallel producers at the same distance from their shared result.
+// A short branch must not appear to pass through a longer branch's tool.
+export function monitorLayout(nodes, edges) {
+  const links = edges.filter(e => !e.loop_back);
+  const inverse = links.map(e => ({source:e.target, target:e.source}));
+  const arranged = arrangeNodes(nodes, inverse);
+  const bottom = Math.max(0, ...arranged.map(n => n.position.y));
+  const result = arranged.map(n => ({...n, position:{
+    x:n.position.x, y:(bottom - n.position.y) * .8,
+  }}));
+  const byId = new Map(result.map(n => [n.id,n]));
+  for (const n of [...result].sort((a,b) => a.position.y-b.position.y)) {
+    const parents = links.filter(e => e.target===n.id).map(e => byId.get(e.source)).filter(Boolean);
+    if (!parents.length) continue;
+    const x = parents.reduce((sum,p) => sum+p.position.x,0)/parents.length;
+    const collision = result.some(peer => peer!==n && peer.position.y===n.position.y &&
+      Math.abs(x-peer.position.x) < nodeSize(n).width+24);
+    if (!collision) n.position.x=x;
+  }
+  return result;
 }

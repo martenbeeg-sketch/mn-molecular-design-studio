@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import bundles, capabilities, config, context, progress as job_progress, tool_presets, transport, workstation_access as access
+from .result_history import migration_targets
 from mn_molecular_design_studio.native_filter_metrics import native_filter_evidence
 
 log = logging.getLogger(__name__)
@@ -388,6 +389,9 @@ class Agent:
                     item["candidate_summary"] = compact_candidates
                 if execution_stamp != (0, 0):
                     item["pipeline_batch_jobs"] = graph_batch_jobs(run, *execution_stamp)
+                    pipeline_id = read_json_raw(run / "graph_snapshot.json").get("id")
+                    if pipeline_id:
+                        item["pipeline_graph_id"] = pipeline_id
                 item["worker_metadata"] = {
                     "resource_allocation": metadata.get("resource_allocation") or {},
                     "scheduler_worker_id": metadata.get("scheduler_worker_id") or metadata.get("worker_id"),
@@ -417,6 +421,7 @@ class Agent:
             body = {"snapshot": snapshot, "jobs": batch}
             if storage_online and index == len(batches) - 1:
                 body["known_references"] = sorted(self._known_references)
+                body["migration_targets"] = migration_targets(self.node_id)
             response = transport.node_request("/heartbeat", body, method="POST", timeout=45)
             for row in batch:
                 self._published[row["task_group"] + "/" + row["run_id"]] = tuple(row["_signature"])
@@ -459,7 +464,8 @@ class Agent:
         for index in range(0, max(1, len(jobs)), 1000):
             batch = jobs[index:index+1000]
             known = sorted(self._known_references) if index + 1000 >= len(jobs) and self.storage_online() else None
-            store.heartbeat(self.node_id, snapshot, batch, known)
+            targets = migration_targets(self.node_id) if known is not None else None
+            store.heartbeat(self.node_id, snapshot, batch, known, migration_targets=targets)
             for row in batch:
                 self._published[row["task_group"] + "/" + row["run_id"]] = tuple(row["_signature"])
         with locked():
@@ -705,6 +711,13 @@ class Agent:
             log.warning("Library output transfer for job %s will retry: %s", job_id, exc)
 
     def execute(self, command):
+        if command["kind"] == "pipeline_structure_preview":
+            from mn_molecular_design_studio.pipeline_preview_transfer import execute
+
+            try:
+                return execute(command), None
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError) as exc:
+                return {}, str(exc)
         if command["kind"] == "candidate_table":
             # A bounded, read-only view is safe to regenerate after a lost reply.
             from mn_molecular_design_studio.candidate_table import CollectionChanged, TableQuery, read_page
@@ -966,7 +979,7 @@ class Agent:
                     if node["data"]["kind"] == "md_source" and node["data"].get("enabled", True):
                         validate_source_selections(node["data"]["params"], owner_id=command["owner_id"], project_id=command["project_id"])
                 run = enqueue_graph_pipeline(graph, pipeline_name=graph["name"], owner_id=command["owner_id"],
-                                             project_id=command["project_id"], reuse_completed=prepared.get("reuse_completed", True), gpu_device=prepared.get("gpu_device", "all"))
+                                             project_id=command["project_id"], reuse_completed=prepared.get("reuse_completed", True), gpu_device=prepared.get("gpu_device", "auto"))
                 result = {"job": job_reference(run)}
             else:
                 request_file = staging / "request.json"

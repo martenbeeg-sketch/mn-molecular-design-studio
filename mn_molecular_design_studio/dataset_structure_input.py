@@ -1,12 +1,12 @@
 """Choose coordinate files from the reusable input catalogue."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 import hashlib
 import json
-import os
 from pathlib import Path
-import sqlite3
 
 import streamlit as st
 
@@ -27,13 +27,40 @@ class DatasetFile:
         return self.path.read_bytes()
 
 
+def readable_input_path(value, formats=COORDINATE_FORMATS):
+    """Resolve a saved input the current Studio account can read."""
+    from mn_molecular_design_studio.auth import accessible_project_ids, user_input_root
+    from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
+    from mn_molecular_design_studio.job_catalog import path_is_within_accessible_job
+    from mn_molecular_design_studio.runtime import reference_root
+
+    user = st.session_state.get("_molecular_database_user")
+    if not value or not user:
+        return None
+    try:
+        path = resolve_stored_path(value, must_exist=True)
+        if path is None or path.suffix.lower().lstrip(".") not in formats or not path.is_file():
+            return None
+        path = path.resolve()
+        owner_id = str(user["id"])
+        if ((user.get("role") == "admin" and not user.get("mcp_session"))
+                or path.is_relative_to(user_input_root(owner_id))
+                or path.is_relative_to(reference_root().resolve())
+                or path_is_within_accessible_job(
+                    path, access_owner_id=owner_id, accessible_project_ids=accessible_project_ids(user))):
+            return path
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search=""):
     from mn_molecular_design_studio.dataset_inventory import (
-        ACCESSION_SEARCH, INPUT_COORDINATES, PROJECT_REPRESENTATION, structure_accession, structure_title,
+        ACCESSION_SEARCH, INPUT_COORDINATES, PROJECT_REPRESENTATION, structure_accession, structure_title, version_label,
     )
 
     groups = {group["id"]: group for group in datasets.catalog(database, user, source="imported")
-              if not group["project_id"] or not project_id or project_id in group["project_references"]}
+              if not project_id or datasets.in_scope(group, user, project_id)}
     captured = [identifier for identifier, group in groups.items() if group.get("source_kind") == "project_inputs"
                 and group.get("import_method") in {"tool_inputs", "agent_inputs"}]
     formats = sorted({str(value).lower().lstrip(".") for value in formats})
@@ -59,7 +86,7 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
         name = Path(context.get("source_filename") or (row["name"] + "." + row["format"])).name
         if Path(name).suffix.lower().lstrip(".") != row["format"]:
             name = Path(name).stem + "." + row["format"]
-        version = (context.get("input_version") or {}).get("label") or row["label"]
+        version = version_label(context, row["label"])
         title = structure_title(row["name"], version, context, structure_accession(context, json.loads(row["metadata"])))
         answer.append({"id": row["id"], "molecule_id": row["molecule_id"], "name": name,
                        "content_sha256": context.get("content_sha256"),
@@ -67,62 +94,38 @@ def options(database, user, *, project_id="", formats=COORDINATE_FORMATS, search
     return sorted(answer, key=lambda row: row["label"].casefold())
 
 
-def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
-                         initial_path=None):
-    from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
-    from mn_molecular_design_studio.database_actions_ui import read_only_workspace
-    from mn_molecular_design_studio.navigation import request_dataset_import
+_pipeline_project = ContextVar("pipeline_dataset_project", default=None)
 
-    formats = tuple(formats)
-    ligand = formats == ("sdf",)
-    import_label = "Import ligand coordinates in Datasets" if ligand else "Import coordinates in Datasets"
-    if st.button(import_label, key=key + "-datasets", disabled=read_only_workspace()):
-        request_dataset_import(st.session_state, "structure", project_id=project_id or "",
-                               return_to=st.session_state.get("page", ""))
-        st.rerun(scope="app")
-    user = st.session_state.get("_molecular_database_user")
-    if not user:
-        return [] if multiple else None
-    search = st.text_input("Find a saved ligand" if ligand else "Find a saved structure",
-                           placeholder="PDB ID, name or dataset", key=key + "-find",
-                           persist_state="session")
-    try:
-        root = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
-        database = ReadOnlyLibrary(Path(root) if root else None)
-        available = {row["id"]: row for row in options(database, user, project_id=project_id, formats=formats, search=search)
-                     } if database.path.is_file() else {}
-        scope = (project_id or "", search, tuple(formats))
-        choice_key = key + "-selection-" + hashlib.sha256(repr(scope).encode()).hexdigest()[:10]
-        if multiple:
-            remembered = st.session_state.get(choice_key, [])
-            visible = [identifier for identifier in remembered if identifier in available]
-            if visible != remembered:
-                st.session_state[choice_key] = visible
-            selected = st.multiselect(label, list(available), format_func=lambda value: available[value]["label"],
-                                      key=choice_key, help=help, persist_state="session")
-        else:
-            if st.session_state.get(choice_key) is not None and st.session_state[choice_key] not in available:
-                st.session_state.pop(choice_key, None)
-            initial = None
-            if initial_path and Path(initial_path).parent.name == "database_structures":
-                saved = Path(initial_path)
-                initial = next((index for index, row in enumerate(available.values())
-                                if row["content_sha256"] == saved.stem
-                                and Path(row["name"]).suffix.lower() == saved.suffix.lower()), None)
-            selected = st.selectbox(label, list(available), index=initial, format_func=lambda value: available[value]["label"],
-                                    key=choice_key, help=help, persist_state="session")
-            selected = [selected] if selected else []
-        files = []
-        for identifier in selected:
-            row = available[identifier]
-            path = database.structure_file(user, identifier)
-            files.append(DatasetFile(row["name"], path, row["molecule_id"], identifier))
-        if not available:
-            st.caption("No saved ligand SDF files match." if ligand else "No saved structures match.")
-        return files if multiple else next(iter(files), None)
-    except (OSError, ValueError, PermissionError, sqlite3.Error) as exc:
-        st.error(f"Could not read saved structures: {exc}")
-        return [] if multiple else None
+
+def pipeline_project():
+    return _pipeline_project.get()
+
+
+def pipeline_dataset_picker(render):
+    """Scope shared tile inputs to the project of the pipeline being edited."""
+    @wraps(render)
+    def wrapped(*args, **kwargs):
+        token = _pipeline_project.set(kwargs.get("project_id") or "")
+        try:
+            return render(*args, **kwargs)
+        finally:
+            _pipeline_project.reset(token)
+    return wrapped
+
+
+def select_dataset_files(label, *, key, formats=COORDINATE_FORMATS, multiple=False, project_id="", help=None,
+                         initial_path=None, initial_paths=()):
+    from mn_molecular_design_studio.dataset_picker import choose
+
+    scope = pipeline_project() if pipeline_project() is not None else (project_id or None)
+    files = choose("structure", label, key=key, project_id=scope, formats=formats, multiple=multiple, help=help)
+    if multiple and not files and initial_paths:
+        if st.checkbox(f"Clear saved {label.lower()}", key=key+"-clear-saved"):
+            return []
+        files = [DatasetFile(path.name, path, "", "") for value in initial_paths
+                 if (path := readable_input_path(value, formats)) is not None]
+        st.caption(f"Keeping {len(files)} saved structures.")
+    return files if multiple else next(iter(files), None)
 
 
 def register_example(path, owner_id):

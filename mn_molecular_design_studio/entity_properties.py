@@ -85,6 +85,8 @@ def dataset_snapshot(database, user, group_id):
     snapshot.update(type_label="Dataset / collection", scope_label="This dataset's descriptive properties only. Its members, project assignment and original imports do not change.")
     with database.connection() as connection:
         snapshot["source"]["Members (read-only)"] = connection.execute("SELECT count(*) FROM molecule_members WHERE group_id=?", (group_id,)).fetchone()[0]
+        if group.get("shared_reader"):
+            return snapshot
         snapshot["source"]["Original import files"] = [dict(row) for row in connection.execute(
             "SELECT source_name,source_sha256,created_at FROM molecule_import_batches WHERE group_id=? ORDER BY created_at DESC LIMIT 10", (group_id,))]
     return snapshot

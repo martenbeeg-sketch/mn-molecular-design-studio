@@ -51,22 +51,26 @@ def _worker_choices(owner_id=None):
     return sorted(by_id.values(), key=lambda item: (not item["local"], item["name"].casefold()))
 
 
-def render_fingerprint_options(initial, *, key, sdf_only=False):
+def render_fingerprint_options(initial, *, key, sdf_only=False, dataset=False):
     """Edit source columns and row selection in both library setup surfaces."""
-    fields = st.columns(3)
-    id_column = fields[0].text_input(
-        "ID column / SDF property", value=initial.get("id_column", "id"),
-        help="For SDF, leave blank to generate IDs from file and record order.",
-        key=key + "-id",
-    )
-    name_column = fields[1].text_input(
-        "Name column / SDF property (optional)", value=initial.get("name_column", ""),
-        help="Leave blank to use the compound ID as the display name.", key=key + "-name-column",
-    )
-    smiles_column = fields[2].text_input(
-        "SMILES column (blank for SDF)", value=initial.get("smiles_column", "" if sdf_only else "smiles"),
-        help="Required for tables. For SDF, Studio can derive SMILES from the structure.", key=key + "-smiles",
-    )
+    if dataset:
+        id_column, name_column, smiles_column = "id", "name", "smiles"
+        st.caption("The dataset supplies compound IDs, names and SMILES.")
+    else:
+        fields = st.columns(3)
+        id_column = fields[0].text_input(
+            "ID column / SDF property", value=initial.get("id_column", "id"),
+            help="For SDF, leave blank to generate IDs from file and record order.",
+            key=key + "-id",
+        )
+        name_column = fields[1].text_input(
+            "Name column / SDF property (optional)", value=initial.get("name_column", ""),
+            help="Leave blank to use the compound ID as the display name.", key=key + "-name-column",
+        )
+        smiles_column = fields[2].text_input(
+            "SMILES column (blank for SDF)", value=initial.get("smiles_column", "" if sdf_only else "smiles"),
+            help="Required for tables. For SDF, Studio can derive SMILES from the structure.", key=key + "-smiles",
+        )
     modes = {"first_rows": "First rows (0 = all rows)", "random_sample": "Random sample across all source rows"}
     mode = st.selectbox(
         "Record selection", list(modes), index=list(modes).index(initial.get("selection_mode", "first_rows")),

@@ -6,9 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
-from mn_molecular_design_studio import molecule_imports as imports
+from mn_molecular_design_studio import molecule_imports as imports, dataset_imports
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.molecular_database_ingest import sync_workspace_async
 
@@ -37,6 +37,8 @@ class ImportRequest(BaseModel):
     sheet_name: str = ""
     review_small_molecules: bool = False
     include_ligands: bool = True
+    model_number: StrictInt | None = Field(default=None, ge=1, description="One-based model position in the file")
+    archive_model_numbers: dict[str, StrictInt] = Field(default_factory=dict, description="ZIP member path to one-based model position")
     records: list[dict] = Field(default_factory=list)
     identifier_source: str = "PDB"
     reusable_dataset: bool = False
@@ -53,6 +55,13 @@ class DatasetRequest(BaseModel):
 class DatasetProjectsRequest(BaseModel):
     model_config = {"extra": "forbid"}
     project_references: list[str] = Field(default_factory=list)
+    expected_revision: str = Field(min_length=64, max_length=64)
+
+
+class DatasetSharingRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    visibility: str
+    projects: list[str] = Field(default_factory=list)
     expected_revision: str = Field(min_length=64, max_length=64)
 
 
@@ -134,6 +143,14 @@ def install(app, current_user):
         from mn_molecular_design_studio.datasets import save_project_references
         return call(save_project_references, MolecularDatabase(), user, group_id, payload.project_references,
             expected_revision=payload.expected_revision)
+
+    @router.patch("/datasets/{group_id}/sharing")
+    def dataset_sharing(group_id: str, payload: DatasetSharingRequest, user=Depends(current_user)):
+        from mn_molecular_design_studio.dataset_access import save_sharing
+        from mn_molecular_design_studio.datasets import source_revision
+        group = call(save_sharing, MolecularDatabase(), user, group_id, payload.visibility,
+                     payload.projects, expected_revision=payload.expected_revision)
+        return {**group, "reference_revision": source_revision(group)}
 
     @router.get("/output-vocabulary")
     def output_vocabulary(user=Depends(current_user)):
@@ -221,9 +238,11 @@ def install(app, current_user):
                 filename = descriptor["name"]
             audit = None
             if payload.method in {"fasta", "sequences"}:
-                records = imports.parse_sequences(payload.text or data.decode("utf-8-sig"), kind=payload.sequence_type)
+                records = imports.parse_sequences(payload.text or data.decode("utf-8-sig"), kind=payload.sequence_type,
+                                                  source_name="Pasted sequences" if payload.text else filename)
             elif payload.method == "smiles":
-                records = imports.parse_smiles(payload.text or data.decode("utf-8-sig"))
+                records = imports.parse_smiles(payload.text or data.decode("utf-8-sig"),
+                                               source_name="Pasted SMILES" if payload.text else filename)
             elif payload.method == "table":
                 if payload.review_small_molecules:
                     mapped = payload.chain_columns
@@ -241,12 +260,16 @@ def install(app, current_user):
                     records = imports.parse_table(data, filename, chain_columns=payload.chain_columns,
                         name_column=payload.name_column, id_column=payload.id_column, sheet_name=payload.sheet_name)
             elif payload.method in {"sdf", "structure"}:
-                records = imports.parse_structure(data, filename, include_ligands=payload.include_ligands)
+                records = dataset_imports.structure_records(data, filename, include_ligands=payload.include_ligands,
+                                                           model_number=payload.model_number)
             elif payload.method == "zip":
-                records = imports.parse_archive(data)
+                records = imports.parse_archive(data, include_ligands=payload.include_ligands,
+                                                model_numbers=payload.archive_model_numbers, filename=filename)
             elif payload.method == "identifier":
                 filename, content = imports.fetch_identifier(payload.text, payload.identifier_source)
-                records = imports.parse_sequences(content.decode()) if payload.identifier_source == "UniProt" else imports.parse_structure(content, filename)
+                records = imports.parse_sequences(content.decode(), source_name=filename) if payload.identifier_source == "UniProt" else (
+                    dataset_imports.structure_records(content, filename, include_ligands=payload.include_ligands,
+                                                     model_number=payload.model_number))
             elif payload.method == "records":
                 records = [{"name": row.get("name"), "components": row["components"], "metadata": row.get("metadata") or {}} for row in payload.records]
             else:

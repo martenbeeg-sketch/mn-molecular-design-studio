@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from mn_molecular_design_studio import ligand_compounds, molecular_database
+from mn_molecular_design_studio import ligand_compounds
 from mn_molecular_design_studio.auth import user_input_root
 from test_database_browser import database
 from test_molecular_database import A, B
@@ -51,7 +51,7 @@ def test_compound_choices_require_access_and_unmixed_members(database):
 
 def test_selecting_a_dataset_only_writes_a_snapshot_on_apply(database, monkeypatch):
     group = database.import_records(A, [_sample("First", "001", 0)], name="Input records")
-    monkeypatch.setattr(molecular_database, "MolecularDatabase", lambda: database)
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     app = AppTest.from_string(f"""
 import streamlit as st
 from mn_molecular_design_studio.pipeline_graph_ui import _compound_set_choice
@@ -60,12 +60,16 @@ values, snapshot = _compound_set_choice(node, {A!r}, "project-1", "test")
 if st.button("Apply"):
     st.session_state["path"] = snapshot() if snapshot else values["input"]["compound_set_file"]
 """).run()
-    app.button[0].click().run()
+    next(button for button in app.button if button.label == "Apply").click().run()
     assert app.session_state["path"] == "previous.json"
-    app.selectbox[0].select(group["group_id"]).run()
+    from test_pipeline_saved_inputs import _open, _use
+    _open(app, "test-compounds")
+    app.checkbox(key="test-compounds-whole-"+group["group_id"]).check()
+    _open(app, "test-compounds")
+    _use(app, "test-compounds")
     assert not app.exception
     assert not (user_input_root(A["id"]) / "database_selections").exists()
-    app.button[0].click().run()
+    next(button for button in app.button if button.label == "Apply").click().run()
     assert not app.exception
     frozen = ligand_compounds.load_compound_set(Path(app.session_state["path"]))
     assert (frozen["project_id"], frozen["name"]) == ("project-1", "Input records")

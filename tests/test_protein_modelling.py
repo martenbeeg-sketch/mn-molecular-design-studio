@@ -81,7 +81,8 @@ def test_dataset_gap_editor_queues_only_confirmed_input(gapped_pdb, monkeypatch)
         default_timeout=30,
     ).run()
     assert not app.exception
-    app.selectbox(key="test-operation").set_value("Rebuild missing residues or a loop").run()
+    app.radio(key="test-mode").set_value("Manual edits").run()
+    app.radio(key="test-operation").set_value("Rebuild missing residues or a loop").run()
     assert app.button(key="test-run-preparation").disabled
     gap = next(value for value in app.multiselect[0].options if "G20–P22" in value)
     app.session_state["viewer"] = _pick(1, 20, "GLY")
@@ -115,7 +116,8 @@ def test_viewer_picks_preserve_author_identity_and_require_confirmation_to_trim(
         "render_protein_tools({}, source, source.read_bytes(), {}, 'test', [{'id':'p1','name':'Project'}],"
         " ['p1'], None, viewer_key='viewer')",
     ).run()
-    app.selectbox(key="test-operation").set_value("Substitute amino acids").run()
+    app.radio(key="test-mode").set_value("Manual edits").run()
+    app.radio(key="test-operation").set_value("Substitute amino acids").run()
     app.session_state["viewer"] = _pick(1, 9, "ALA", insertion="A")
     app.run()
     assert app.multiselect(key="test-A-substitutions").value == []
@@ -128,7 +130,7 @@ def test_viewer_picks_preserve_author_identity_and_require_confirmation_to_trim(
     app.run()
     assert app.multiselect(key="test-A-substitutions").value == []
 
-    app.selectbox(key="test-operation").set_value("Remodel an existing loop").run()
+    app.radio(key="test-operation").set_value("Remodel an existing loop").run()
     app.session_state["viewer"] = _pick(4, 9, "ALA")
     app.run()
     app.session_state["viewer"] = _pick(5, 7, "ILE")
@@ -136,7 +138,7 @@ def test_viewer_picks_preserve_author_identity_and_require_confirmation_to_trim(
     assert app.selectbox(key="test-loop-A-start").value == "7"
     assert app.selectbox(key="test-loop-A-end").value == "9"
 
-    app.selectbox(key="test-operation").set_value("Extend the C-terminus").run()
+    app.radio(key="test-operation").set_value("Extend the C-terminus").run()
     app.text_input(key="test-extension-sequence").set_value("G").run()
     app.session_state["viewer"] = _pick(6, 9, "ALA")
     app.run()

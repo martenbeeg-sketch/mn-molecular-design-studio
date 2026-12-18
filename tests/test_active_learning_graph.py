@@ -1,6 +1,7 @@
 """The study drawing is an iteration, with convergence before retraining."""
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -513,14 +514,15 @@ def test_first_database_receptor_selection_prefills_saved_ligand_centered_box(mo
         "align_longest_axis_to_x": True,
         "alignment_ligand_sdf": "/database/reference-ligand.sdf",
     }
-    option = ("Database · THRα 4LNW", "/database/receptor.pdb", "THRα 4LNW", box)
-    monkeypatch.setattr(pipeline_graph_ui, "_active_target_options", lambda: [option])
-    monkeypatch.setattr(pipeline_graph_ui.st, "selectbox", lambda *_args, **_kwargs: option[1])
-    monkeypatch.setattr(pipeline_graph_ui.st, "caption", lambda *_args, **_kwargs: None)
+    from mn_molecular_design_studio import dataset_picker
+    from mn_molecular_design_studio.dataset_structure_input import DatasetFile
 
+    receptor = DatasetFile("receptor.pdb", Path("/database/receptor.pdb"), "m", "s")
+    monkeypatch.setattr(dataset_picker, "choose", lambda *_args, **_kwargs: [
+        (receptor, {"name": "THRα 4LNW", "docking_box": box})])
     selected = pipeline_graph_ui._render_active_target({}, "test-target")
 
-    assert selected["target_pdb"] == option[1]
+    assert selected["target_pdb"] == str(receptor.path)
     assert [selected[f"center_{axis}"] for axis in "xyz"] == [box["center"][axis] for axis in "xyz"]
     assert [selected[f"size_{axis}"] for axis in "xyz"] == [30, 20, 20]
     assert selected["align_longest_axis_to_x"] is True

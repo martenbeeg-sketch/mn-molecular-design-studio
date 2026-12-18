@@ -133,7 +133,30 @@ Use `GET /molecules/datasets/{group_id}/members` for the same input records
 shown in Datasets. It accepts `query`, `limit` and `offset` and returns
 `next_offset`. Appending to a reusable dataset rejects project-reference
 fields. Update the references separately with the revision-checked
-`PATCH /molecules/datasets/{group_id}/projects`.
+`PATCH /molecules/datasets/{group_id}/projects`. Project references organise
+the library and leave permissions unchanged.
+
+`GET /molecules/datasets` includes `owner_id`, `visibility`, `shared_projects`,
+`read_only` and `reference_revision`. Readers see only their own project
+memberships in the list of grants. To share an independent reusable dataset,
+the owner or an administrator can send
+`PATCH /molecules/datasets/{group_id}/sharing` with the latest revision.
+
+```json
+{
+  "visibility": "project",
+  "projects": ["<project-id>"],
+  "expected_revision": "<reference_revision from the dataset listing>"
+}
+```
+
+Use one or more accessible projects for `project`. Omit `projects` or send an
+empty list for `personal` or `lab`. Only administrators can set `lab`. The
+response contains the updated `reference_revision`. Sharing and project
+references use the same revision. On HTTP 409, fetch the current dataset
+and review the changes before retrying. Update a replica at its source.
+See [Share a dataset](manual-workflows.md#share-a-dataset) for the effect on
+access and previously saved copies.
 
 `GET /runs/{reference}/results?project_id=…` reads local results and polls
 existing remote inspections. It returns sources requiring inspection in

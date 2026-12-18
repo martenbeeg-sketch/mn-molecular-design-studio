@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -330,13 +329,13 @@ def _mmcif_sequence_entries_by_chain(path: Path) -> dict[str, list[tuple[int, st
 
 def _saved_protein_inputs(database, user, *, project_id="", query="", sequences=False, limit=100):
     """Read each representation from its own authorized input membership."""
-    from mn_molecular_design_studio.datasets import is_input_dataset, project_references
+    from mn_molecular_design_studio.datasets import in_scope, is_input_dataset
     from mn_molecular_design_studio.entity_names import resolve_record, visible_records
 
     groups = {
         group["id"]: group for group in database.groups(user, scope="all", collection="all")
         if (group["collection_kind"] in {"curated", "reference", "inputs"} or is_input_dataset(group))
-        and ((not group["project_id"] and group["owner_id"] == user["id"]) or project_id in project_references(group))
+        and in_scope(group, user, project_id)
         and (group["import_method"] in {"user_uploads", "tool_inputs", "agent_inputs"} or is_input_dataset(group))
     }
     if not groups:
@@ -356,7 +355,7 @@ def _saved_protein_inputs(database, user, *, project_id="", query="", sequences=
             ORDER BY mm.added_at DESC, s.id
             """, (json.dumps(list(groups)),),
         ).fetchall()
-        names = visible_records(connection, groups)
+        names = visible_records(connection, groups, user)
 
     options = {}
     for row in rows:
@@ -429,99 +428,31 @@ def saved_protein_structure_options(database, user, *, project_id="", query="", 
     return _saved_protein_inputs(database, user, project_id=project_id, query=query, limit=limit)
 
 
-def _saved_target_options(owner_id, project_id, query, *, sequences=False):
-    user = st.session_state.get("_molecular_database_user")
-    if not isinstance(user, dict) or str(user.get("id") or "") != str(owner_id or ""):
-        return []
-    from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    try:
-        database = MolecularDatabase()
-        if sequences:
-            return _saved_protein_inputs(database, user, project_id=project_id, query=query, sequences=True)
-        return saved_protein_structure_options(database, user, project_id=project_id, query=query)
-    except (OSError, ValueError, PermissionError, sqlite3.Error):
-        return []
-
-
 def render_saved_target_sequence(*, owner_id, project_id, key, destination_key=None):
-    caption = "Choose a sequence for this input." if destination_key else "View and copy sequences for sequence-based steps."
-    with st.expander("Saved target sequences"):
-        st.caption(caption)
-        query = st.text_input("Search saved target sequences", placeholder="Search by name, fragment or sequence",
-                              key=f"{key}-sequence-query").strip()
-        options = {row["molecule_id"]: row for row in _saved_target_options(owner_id, project_id, query, sequences=True)}
-        if not options:
-            st.caption("No saved target sequences match.")
-            return
-        selected = st.selectbox(
-            "Saved target sequence", ["", *options], key=f"{key}-sequence-option-{_hash(query)}",
-            format_func=lambda value: options[value]["label"] if value else "Choose a sequence",
-        )
-        if selected and destination_key:
-            st.button("Use this sequence", key=f"{key}-use-sequence",
-                      on_click=st.session_state.update, args=({destination_key: options[selected]["sequence"]},))
-        elif selected:
-            st.code(options[selected]["sequence"], language=None)
+    from mn_molecular_design_studio.dataset_picker import choose
 
-
-def render_import_protein_link(*, project_id, key):
-    from mn_molecular_design_studio.database_actions_ui import read_only_workspace
-    from mn_molecular_design_studio.navigation import request_dataset_import
-
-    if st.button("Import protein in Datasets", key=key, disabled=read_only_workspace()):
-        request_dataset_import(st.session_state, "protein", project_id=project_id or "",
-                               return_to=st.session_state.get("page", ""))
-        st.rerun(scope="app")
+    rows = choose("protein", "Saved target sequence", project_id=project_id, key=key+"-sequence")
+    if rows and destination_key:
+        st.button("Use this sequence", key=f"{key}-use-sequence",
+                  on_click=st.session_state.update, args=({destination_key: rows[0]["sequence"]},))
+    elif rows:
+        st.code(rows[0]["sequence"], language=None)
 
 
 def render_saved_protein_source(*, owner_id, project_id, key_prefix, formats=(),
                                 initial_molecule_id="", initial_structure_id=""):
     """Choose a registered input and materialize its verified coordinates."""
-    render_import_protein_link(project_id=project_id, key=f"{key_prefix}-import-protein")
-    query = st.text_input(
-        "Search saved protein targets",
-        placeholder="Search by target name or sequence",
-        key=f"{key_prefix}-saved-target-search",
-    ).strip()
-    saved_options = _saved_target_options(owner_id, project_id, query)
-    option_by_id = {item["structure_id"]: item for item in saved_options if not formats or item["format"] in formats}
-    choices = [""] + list(option_by_id)
-    query_key = hashlib.sha1(query.casefold().encode()).hexdigest()[:10]
-    choice_key = f"{key_prefix}-saved-target-choice-{query_key}"
-    if choice_key not in st.session_state or st.session_state[choice_key] not in choices:
-        preferred = str(initial_structure_id or "")
-        if not preferred:
-            preferred = next((item["structure_id"] for item in option_by_id.values()
-                              if item["molecule_id"] == str(initial_molecule_id or "")), "")
-        st.session_state[choice_key] = preferred if preferred in option_by_id else ""
-    selected_structure_id = st.selectbox(
-        "Saved protein structure", choices,
-        format_func=lambda value: "Choose a saved structure" if not value else option_by_id[value]["label"],
-        key=choice_key,
-    )
-    if not option_by_id:
-        st.caption("No saved protein inputs match.")
-    if selected_structure_id:
-        selected = option_by_id[selected_structure_id]
-        materialized_key = f"{key_prefix}-saved-target-materialized-{selected_structure_id}"
-        materialized_path = Path(str(st.session_state.get(materialized_key) or ""))
-        if not materialized_path.is_file():
-            user = st.session_state.get("_molecular_database_user")
-            try:
-                from mn_molecular_design_studio.molecular_database import MolecularDatabase
-                materialized_path = Path(MolecularDatabase().structure_file(
-                    user, selected_structure_id, materialize=True,
-                ))
-                st.session_state[materialized_key] = str(materialized_path)
-            except (OSError, ValueError, PermissionError, sqlite3.Error) as exc:
-                st.error(f"Could not open this saved target structure: {exc}")
-                return TargetSource(owner_id=owner_id)
-        return TargetSource(
-            materialized_path, selected["name"], owner_id,
-            molecule_id=selected["molecule_id"], structure_id=selected_structure_id,
-        )
+    from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, pipeline_project
+    from mn_molecular_design_studio.dataset_picker import choose
 
-    return TargetSource(owner_id=owner_id)
+    scope = pipeline_project() if pipeline_project() is not None else project_id
+    files = choose("structure", "Saved protein structure", project_id=scope, key=key_prefix+"-target",
+                   formats=formats or COORDINATE_FORMATS, initial_id=initial_structure_id, include_metadata=True)
+    if not files:
+        return TargetSource(owner_id=owner_id)
+    file, record = files[0]
+    return TargetSource(file.path, record["name"], owner_id,
+                        molecule_id=file.molecule_id, structure_id=file.structure_id)
 
 
 def render_target_source(
@@ -545,21 +476,19 @@ def render_target_source(
     stored_name_key = fetched_name_key or f"{key_prefix}-fetched-target-name"
     fetched = st.session_state.get(stored_path_key)
     if allow_saved_targets and not allow_non_protein:
-        with st.expander("Select a saved target structure", expanded=not fetched):
-            selected = render_saved_protein_source(
-                owner_id=owner_id, project_id=project_id, key_prefix=key_prefix, formats=saved_formats,
-                initial_molecule_id=initial_molecule_id, initial_structure_id=initial_structure_id,
-            )
+        selected = render_saved_protein_source(
+            owner_id=owner_id, project_id=project_id, key_prefix=key_prefix, formats=saved_formats,
+            initial_molecule_id=initial_molecule_id, initial_structure_id=initial_structure_id,
+        )
         if selected.path:
             return selected
     else:
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
-        with st.expander(f"Select a saved {label.lower()} structure", expanded=not fetched):
-            selected = select_dataset_files(
-                f"{label} structure", key=f"{key_prefix}-dataset",
-                project_id=project_id, formats=upload_file_types or (("pdb", "ent", "cif", "mmcif") if allow_cif else ("pdb", "ent")),
-            )
+        selected = select_dataset_files(
+            f"{label} structure", key=f"{key_prefix}-dataset",
+            project_id=project_id, formats=upload_file_types or (("pdb", "ent", "cif", "mmcif") if allow_cif else ("pdb", "ent")),
+        )
         if selected:
             return TargetSource(selected.path, Path(selected.name).stem, owner_id,
                                 molecule_id=selected.molecule_id, structure_id=selected.structure_id)
@@ -670,6 +599,9 @@ def render_target_editor(
     residue_selection_input_label: str = "Chosen residues",
     show_structure_tools: bool = True,
     allow_trimming: bool = True,
+    show_chain_selection: bool = True,
+    show_residue_selection: bool = True,
+    show_coldspots: bool = False,
     viewer_height: int = 640,
     rerun_scope: str | None = None,
     before_residue_selection: Callable[[TargetDesignInput], None] | None = None,
@@ -718,7 +650,10 @@ def render_target_editor(
         if not current_chains and st.session_state[chain_key]:
             current_chains = [preferred]
         st.session_state[chain_key] = current_chains
-    target.chains = st.multiselect(chain_selection_label or f"{label} chains", chain_options, key=chain_key, disabled=chain_selection_disabled)
+    if show_chain_selection:
+        target.chains = st.multiselect(chain_selection_label or f"{label} chains", chain_options, key=chain_key, disabled=chain_selection_disabled)
+    else:
+        target.chains = st.session_state[chain_key] or [preferred]
 
     if is_mmcif:
         if not sequence_carrier:
@@ -754,7 +689,12 @@ def render_target_editor(
         for number, _ in target.sequence_by_chain.get(chain, [])
     }
     residue_count = sum(len(target.sequence_by_chain.get(chain, [])) for chain in target.chains)
-    st.caption(f"{len(target.chains)} chain(s) selected · {residue_count:,} residues" + (" after trimming" if allow_trimming else ""))
+    if show_chain_selection:
+        st.caption(f"{len(target.chains)} chain(s) selected · {residue_count:,} residues" + (" after trimming" if allow_trimming else ""))
+
+    if not show_residue_selection:
+        render_input_structure(target.design_text, key=key_prefix + "-structure", height=viewer_height)
+        return target
 
     keys = _target_widget_keys(key_prefix, source.path)
     hotspot_key = keys["hotspots"]
@@ -770,9 +710,9 @@ def render_target_editor(
         st.session_state[hotspot_key] = st.session_state.pop(pending_key)
     revision_key = hotspot_key + "-revision"
     st.session_state.setdefault(revision_key, 0)
-    normalized_hotspots = _hotspot_text(_hotspot_pairs(st.session_state[hotspot_key]) & target.valid_residues)
-    if normalized_hotspots != st.session_state[hotspot_key]:
-        st.session_state[hotspot_key] = normalized_hotspots
+    # Send the canonical value to the input on fragment reruns, including
+    # when MolView reports the selection that it just restored.
+    st.session_state[hotspot_key] = _hotspot_text(_hotspot_pairs(st.session_state[hotspot_key]) & target.valid_residues)
 
     if before_residue_selection is not None:
         before_residue_selection(target)
@@ -845,12 +785,12 @@ def render_target_editor(
 
     viewer_kind = "hotspots"
     summary_highlights = None
-    if inherited_interface is not None:
+    if show_coldspots or inherited_interface is not None:
         from mn_molecular_design_studio.binder_pipeline import effective_interface_constraints
 
         render_target_coldspots(target, key_prefix=key_prefix, rerun_scope=rerun_scope, show_viewer=False)
         descriptions = effective_interface_constraints(
-            {"hotspots": target.hotspots, "coldspots": target.coldspots}, inherited_interface)
+            {"hotspots": target.hotspots, "coldspots": target.coldspots}, inherited_interface or {})
         contact, avoid = (_hotspot_pairs(descriptions[kind]) & target.valid_residues for kind in ("hotspots", "coldspots"))
         st.caption(f"Hotspots: {len(contact)} · Coldspots: {len(avoid)} on this branch")
         if overlap := (contact & avoid):
@@ -887,6 +827,27 @@ def render_target_editor(
     target.hotspots = st.session_state[hotspot_key]
     target.coldspots = st.session_state.get(keys["coldspots"], "")
     return target
+
+
+def render_input_structure(
+    coordinates: str, *, key: str, chains=(), highlights="", representation="cartoon", height=400,
+) -> None:
+    """Show an input structure without changing its upstream selections."""
+    is_cif = coordinates.lstrip().startswith("data_")
+    if chains and not is_cif:
+        coordinates = filter_pdb_text(coordinates, keep_chains=set(chains))
+    st.markdown("#### MolView")
+    if chains and is_cif:
+        st.caption("MolView displays the full mmCIF. Selected chains: " + ", ".join(chains) + ".")
+    molstar_custom_component(
+        [StructureVisualization(
+            pdb=coordinates,
+            color="molecule-type" if representation == "cartoon+ball-and-stick" else "chain-id",
+            representation_type=representation,
+            highlighted_selections=[f"{chain}{residue}" for chain, residue in sorted(_hotspot_pairs(highlights))],
+        )],
+        key=key, height=height, show_controls=True, show_structure_tools=False,
+    )
 
 
 def _render_residue_viewer(
@@ -984,9 +945,7 @@ def render_target_coldspots(
         st.session_state[coldspot_key] = st.session_state.pop(pending_key)
     revision_key = coldspot_key + "-revision"
     st.session_state.setdefault(revision_key, 0)
-    normalized = _hotspot_text(_hotspot_pairs(st.session_state[coldspot_key]) & target.valid_residues)
-    if normalized != st.session_state[coldspot_key]:
-        st.session_state[coldspot_key] = normalized
+    st.session_state[coldspot_key] = _hotspot_text(_hotspot_pairs(st.session_state[coldspot_key]) & target.valid_residues)
 
     with st.container(border=True):
         st.markdown("#### Coldspot residues")

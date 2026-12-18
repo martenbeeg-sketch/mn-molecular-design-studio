@@ -220,16 +220,15 @@ def test_student_can_import_coordinates_return_to_setup_and_open_results(api_dat
         app.checkbox(key="openmm-mmgbsa").check().run()
     widgets = app.text_input if isinstance(value, str) else app.number_input
     widgets(key=setting).set_value(value).run()
-    app.button(key=picker + "-datasets").click().run()
+    from test_pipeline_saved_inputs import _open, _pick, _use
+    _open(app, picker)
+    app.button(key=picker + "-import").click().run()
     assert not app.exception
     assert app.session_state["page"] == "Datasets"
+    from dataset_wizard import destination, identify
+    identify(app, "1LYZ", opening=False)
+    destination(app, "Student input", inspect=True)
     assert app.selectbox(key="molecular-import-project").value == project_id
-
-    app.text_input(key="molecular-import-group-name").set_value("Student input").run()
-    app.button(key="molecular-import-next").click().run()
-    app.radio(key="molecular-import-method").set_value("PDB coordinates").run()
-    app.text_input(key="molecular-import-identifier").set_value("1LYZ").run()
-    app.button(key="molecular-import-fetch").click().run()
     app.button(key="molecular-import-commit").click().run()
     assert not app.exception
     group = datasets.catalog(MolecularDatabase(), api_data["student"])[0]
@@ -248,10 +247,12 @@ def test_student_can_import_coordinates_return_to_setup_and_open_results(api_dat
     if workflow == "ligand.md.openmm":
         assert app.number_input(key="ligand-openmm-temperature").value == 310.0
         assert app.checkbox(key="openmm-mmgbsa").value
-    saved_file = next(field for field in app.selectbox if field.key and field.key.startswith(picker + "-selection-"))
-    assert len(saved_file.options) == 1 and "Student input" in saved_file.options[0]
-    saved_file.select(saved_file.options[0]).run()
-    assert not app.exception
+    _open(app, picker)
+    assert len(next(table for table in app.dataframe if picker+"-members-" in table.proto.id).value) == 1
+    _pick(app, picker)
+    _use(app, picker)
+    assert any("Student input" in caption.value for caption in app.caption)
+    assert app.session_state["page"] == "Workflow setup"
 
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job
     from mn_molecular_design_studio.workspace import mark_studio_job

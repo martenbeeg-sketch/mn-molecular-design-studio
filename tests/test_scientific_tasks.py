@@ -127,7 +127,11 @@ def test_specialists_and_optional_shortlist_preserve_specific_stages():
     assert "ligandmpnn" not in kinds(new_task_graph("template_peptide_idr"))
     assert "ligandmpnn" in kinds(new_task_graph("template_peptide_idr", {"methods": ["kejia_idr"]}))
     fold = new_task_graph("new_protein_fold")
-    assert fold["nodes"][0]["data"]["params"]["task"] == "unconditional"
+    assert kinds(fold) == ["protpardelle", "ligandmpnn", "esmfold", "results"]
+    params = fold["nodes"][0]["data"]["params"]
+    assert params["task"] == "unconditional"
+    assert params["model_name"] == "cc58"
+    assert not params["target_pdb"]
     for task in ("ligand_conditioned_pocket", "catalytic_motif_scaffolding"):
         rfd4 = next(n for n in new_task_graph(task)["nodes"] if n["data"]["kind"] == "rfd4")
         assert rfd4["data"]["params"]["options_json"] == "{}"
@@ -143,6 +147,7 @@ def test_legacy_constructors_and_saved_roundtrips_remain_available(template):
     original = graph.new_graph(template)
     cleaned = graph.validate_graph(json.loads(json.dumps(original)))["graph"]
     assert kinds(cleaned) == kinds(original)
+    assert "binder_context" not in kinds(cleaned)
     assert cleaned["nodes"] == graph.clean_graph(original)["nodes"]
     if template.endswith("_generated"):
         assert kinds(cleaned)[0] in {"generation_source", "backbone_source"}
@@ -174,9 +179,10 @@ def test_failed_method_does_not_block_successful_independent_results(execution_h
         assert evidence["pipeline_task"] == "targeted_protein_binder"
         assert any(item["kind"] == "rfd4" for item in evidence["pipeline_method_nodes"])
     states = payload["outputs"]["pipeline_nodes"]
-    assert states["method-0-rfd3-stage-2"]["status"] == "failed"
+    method_ids = {node["data"]["kind"]: node["id"] for node in result["nodes"] if node["data"]["kind"] in {"rfd3", "rfd4"}}
+    assert states[method_ids["rfd3"]]["status"] == "failed"
     assert states["method-1-rfd4-results"]["status"] == "completed"
-    assert states["method-1-rfd4-stage-2"]["execution_specification"]["effective_parameters"]["seed"] == 43
+    assert states[method_ids["rfd4"]]["execution_specification"]["effective_parameters"]["seed"] == 43
 
 
 def test_comparison_branches_are_disjoint_and_settings_remain_method_specific():
@@ -393,7 +399,7 @@ def test_shared_protein_design_routes_open_and_save_independently(api_data):
             assert used["id"] != preview["graph"]["id"]
             assert used["nodes"] == preview["graph"]["nodes"]
 
-    assert kinds(previews["protein_design_native"]["graph"]) == ["target", "binder_context", "bindcraft2", "results"]
+    assert kinds(previews["protein_design_native"]["graph"]) == ["target", "bindcraft2", "results"]
     for internal, suffix in ((True, "native"), (False, "external")):
         route = previews[f"protein_design_rfd4_{suffix}"]["graph"]
         kind = "rfd4_full" if internal else "rfd4_engine"
@@ -458,7 +464,7 @@ render_pipeline_builder(owner_id="test-user", project_selector=lambda _:None,
     assert not app.exception
     composed = app.session_state[prefix + "-graph"]
     assert composed["id"] == blank["id"]
-    assert kinds(composed) == ["target", "binder_context", "rfd3", "foundry_mpnn", "rf3", "results"]
+    assert kinds(composed) == ["target", "rfd3", "foundry_mpnn", "rf3", "results"]
 
 
 def test_task_ui_creates_every_task_and_blank_without_starting_jobs():

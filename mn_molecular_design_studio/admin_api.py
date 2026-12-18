@@ -25,6 +25,11 @@ class ResetPassword(Contract):
     temporary_password: SecretStr
 
 
+class RenameUser(Contract):
+    username: str = Field(min_length=3, max_length=254)
+    expected_username: str = Field(min_length=3, max_length=254)
+
+
 class ProjectGrants(Contract):
     project_ids: list[str]
 
@@ -117,6 +122,15 @@ def install(app, current_user, admin_user):
         get_user(user_id)
         call(auth.reset_user_password, user_id, payload.temporary_password.get_secret_value(), actor=user)
         return {"status": "password_reset", "must_change_password": True, "sessions_revoked": True}
+
+    @router.post("/users/{user_id}/username")
+    def rename(user_id: str, payload: RenameUser, user=Depends(admin_user)):
+        from mn_molecular_design_studio.account_rename import rename_user
+
+        local_authority()
+        username = call(rename_user, user_id, payload.username,
+                        expected_username=payload.expected_username, actor=user)
+        return {"id": user_id, "username": username}
 
     @router.put("/users/{user_id}/projects")
     def grants(user_id: str, payload: ProjectGrants, user=Depends(admin_user)):
