@@ -106,6 +106,9 @@ def _choose_source(kind, source):
             text = st.text_area("Sequences, SMILES or a table with headers",
                                 placeholder="Paste FASTA, one entry per line, or cells copied from a spreadsheet",
                                 height=145, key="molecular-import-paste", persist_state="session")
+            if not text.strip():
+                st.caption("For SMILES, paste one molecule per line, for example CCO ethanol. "
+                           "Include column headers for IDs and properties.")
             method = _text_method(text)
             if method == "Table":
                 files = [SourceFile("pasted-table.csv", text.encode("utf-8"))]
@@ -154,7 +157,10 @@ def _sample(records, audit, issues):
             ui._count(summary["unique_structures"], "unique compound", "unique compounds"),
             f"{summary['invalid_rows'] + summary['empty_rows']:,} invalid or blank",
         ]))
-        rows = [{"Row": item["row_number"], "Name": item["name"], "SMILES": item["raw_smiles"],
+        if summary["invalid_rows"] or summary["empty_rows"]:
+            st.caption("Check the input layout here. You can fix individual SMILES in Review issues.")
+        rows = [{"Row": item["row_number"], **({"ID": item["source_id"]} if audit["mapping"]["id_column"] else {}),
+                 "Name": item["name"], "SMILES": item["raw_smiles"],
                  "Status": item["status"]} for item in audit["rows"][:5]]
     else:
         st.caption(ui._count(len(records), "valid entry", "valid entries") + " · " + ui._count(len(issues), "issue", "issues"))

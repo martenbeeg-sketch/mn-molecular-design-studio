@@ -597,19 +597,17 @@ def analyze_small_molecule_table(
     }
 
 
-def analyze_smiles_text(text: str, *, corrections=None) -> dict:
+def analyze_smiles_text(text: str, *, corrections=None, layout=None) -> dict:
     """Row-wise SMILES validation for pasted text or SMI files."""
     import pandas as pd
     if len(str(text).encode("utf-8")) > MAX_BYTES:
         raise ValueError("The SMILES input exceeds 100 MB.")
+    from mn_molecular_design_studio.smiles_lines import read_entries
+
     lines, positions = [], []
-    for line_no, raw_line in enumerate(str(text).splitlines(), 1):
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        values = line.split(maxsplit=1)
+    for line_no, smiles, name in read_entries(text, **(layout or {})):
         positions.append(line_no)
-        lines.append({"SMILES": values[0], "Name": values[1] if len(values) > 1 else ""})
+        lines.append({"SMILES": smiles, "Name": name})
         check_compound_import_size(len(lines))
     if not lines:
         raise ValueError("Enter at least one SMILES string.")
@@ -619,6 +617,8 @@ def analyze_smiles_text(text: str, *, corrections=None) -> dict:
         table_bytes.getvalue(), "pasted-smiles.csv", smiles_column="SMILES", name_column="Name",
         corrections=corrections, input_lines=positions
     )
+    if layout:
+        audit["mapping"]["line_layout"] = layout
     audit.update(source_name="pasted-smiles.smi", source_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
     return audit
 

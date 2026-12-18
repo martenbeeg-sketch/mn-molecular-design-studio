@@ -149,8 +149,13 @@ job and its input to retain this view.
 ## Review a compound import
 
 1. Open **Datasets → Import**. Use **Upload files** for a table or **Paste
-   data** for SMILES.
-2. Choose **Inspect data**. Check **Column mapping** for the ID, display
+   data** for SMILES. For a list, enter one molecule per line, such as
+   `CCO ethanol`. Two columns can also use tabs, commas or semicolons.
+   Use a table with headers for additional properties.
+2. Choose **Inspect data**. For a list, check **Line order** and
+   **First entry is a header** against the preview. A name can come
+   before or after the SMILES. Lines starting with `#` are comments.
+   For a table, check **Column mapping** for the ID, display
    name and SMILES columns. Use a text column in the source spreadsheet if
    leading zeros carry meaning. Choose **Review issues**.
 3. Compare **Source rows** with **Unique structures**, **Duplicates** and

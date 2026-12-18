@@ -192,11 +192,11 @@ def _sheet_names(content, filename):
 
 
 @st.cache_data(scope="session", max_entries=1, ttl=600, show_spinner="Checking compounds…")
-def _compound_preview(content, filename, **mapping):
+def _compound_preview(content, filename, *, layout=None, **mapping):
     """Cache only source analysis. Destination access and identity checks stay live."""
     if mapping:
         return imports.analyze_small_molecule_table(content, filename, **mapping)
-    audit = imports.analyze_smiles_text(content.decode("utf-8-sig"))
+    audit = imports.analyze_smiles_text(content.decode("utf-8-sig"), **({"layout": layout} if layout else {}))
     audit.update(source_name=Path(filename).name, source_sha256=hashlib.sha256(content).hexdigest())
     return audit
 
@@ -231,6 +231,28 @@ def _structure_input(content, filename, include_ligands=True, *, history=None):
     from functools import partial
     return dataset_imports.structure_records(content, filename, include_ligands=include_ligands,
         choose_model=partial(_choose_model, ""), history=history)
+
+
+def _inspect_smiles(content, filename):
+    from mn_molecular_design_studio.smiles_lines import layout_hint
+
+    if len(content) > imports.MAX_BYTES:
+        raise ValueError("The SMILES input exceeds 100 MB.")
+    token = hashlib.sha256(content).hexdigest()[:16]
+    separator, header, label_first, pairs = layout_hint(content.decode("utf-8-sig"))
+    if header or pairs:
+        left, right = st.columns([3, 2], vertical_alignment="bottom")
+        if pairs:
+            order = left.radio("Line order", ["SMILES first", "Name first"], index=int(label_first),
+                               horizontal=True, key="molecular-import-order-" + token, persist_state="session")
+            label_first = order == "Name first"
+        header = right.checkbox("First entry is a header", value=header, key="molecular-import-header-" + token,
+                                persist_state="session")
+    layout = dict(separator=separator, header=header, label_first=label_first) if separator or header or label_first else None
+    audit = _compound_preview(content, filename, layout=layout)
+    if pairs:
+        st.caption("Check the names and SMILES below. Changing the order applies to every line.")
+    return audit
 
 
 def _import_content(method, *, issues, recover_preparation=False, uploads=None, text=None, sequence_hint=None):
@@ -383,7 +405,7 @@ def _import_content(method, *, issues, recover_preparation=False, uploads=None, 
             text = text if text is not None else st.text_area("SMILES", placeholder="CCO ethanol\nCC(=O)Oc1ccccc1C(=O)O aspirin", key="molecular-import-smiles", height=150)
             if text.strip():
                 source_content = text.encode("utf-8")
-                audit = _compound_preview(source_content, "pasted-smiles.smi")
+                audit = _inspect_smiles(source_content, "pasted-smiles.smi")
                 records = audit.pop("records")
         else:
             upload = uploads[0] if uploads else st.file_uploader(source, type=["sdf", "mol"] if source == "SDF file" else ["smi", "smiles", "txt"], key="molecular-import-smiles-file-" + source)
@@ -392,7 +414,7 @@ def _import_content(method, *, issues, recover_preparation=False, uploads=None, 
                     records = imports.parse_sdf(upload.getvalue(), upload.name, issues=issues)
                 else:
                     source_content = upload.getvalue()
-                    audit = _compound_preview(source_content, upload.name)
+                    audit = _inspect_smiles(source_content, upload.name)
                     records = audit.pop("records")
     elif method == "Draw molecule":
         from mn_molecular_design_studio.molecule_sketcher import render_sketcher
@@ -692,7 +714,8 @@ def _review_compounds(database, user, destination_group, records, audit, source_
     # SMI analysis normalizes comments and spacing into a temporary CSV.
     # Bind corrections and confirmation to the original upload as well.
     source_key = hashlib.sha256(
-        (audit["source_name"] + "\0" + audit["source_sha256"]).encode()
+        (audit["source_name"] + "\0" + audit["source_sha256"] + "\0" +
+         json.dumps(audit["mapping"].get("line_layout"), sort_keys=True)).encode()
     ).hexdigest()[:20]
     review_key = f"compound-import-{import_instance}-{source_key}-{audit['batch_id']}"
     records, audit, invalid, changes = _compound_review_state(method, audit, records, source_content, review_key,

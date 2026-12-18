@@ -97,7 +97,8 @@ def apply_reviews(source, audit, reviews, *, manual=None, pasted=False):
     if not replacements:
         return None
     if pasted:
-        revised = molecule_imports.analyze_smiles_text(source.decode("utf-8-sig"), corrections=replacements)
+        revised = molecule_imports.analyze_smiles_text(source.decode("utf-8-sig"), corrections=replacements,
+                                                      layout=audit["mapping"].get("line_layout"))
         revised.update(source_name=audit["source_name"], source_sha256=audit["source_sha256"])
     else:
         mapping = dict(audit["mapping"])
