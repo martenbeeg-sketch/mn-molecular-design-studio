@@ -390,6 +390,24 @@ class DatasetView:
         return {"items": list(records.values()), "total": total,
             "next_offset": offset + len(rows) if offset + len(rows) < total else None}
 
+    def matching_ids(self, user, ids, *, query="", member_kinds=(), coordinates=None):
+        """Recheck off-page selections without loading their molecules or structures."""
+        from mn_molecular_design_studio import dataset_inventory as inventory
+        from mn_molecular_design_studio.entity_names import visible_records
+
+        if not ids:
+            return set()
+        group = self.database.group(self.group_id, user)
+        project_inputs = inventory.filtered_project_inputs({**group, "collection_kind": self.database._collection_kind(group)})
+        with self.database.connection() as connection:
+            connection.execute("BEGIN")
+            labels = visible_records(connection, {self.group_id: group}) if query else []
+            clause, parameters, join = self._member_clause(
+                connection, group, labels, project_inputs, query=query, member_kinds=member_kinds,
+                molecule_ids=list(ids), coordinates=coordinates)
+            return {row[0] for row in connection.execute(
+                "SELECT mm.molecule_id FROM molecule_members mm" + join + " WHERE " + clause, parameters)}
+
     def molecules_by_ids(self, user, ids):
         records = self.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
         if {record["id"] for record in records} != set(ids):

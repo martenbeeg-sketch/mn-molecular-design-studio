@@ -135,11 +135,11 @@ def _member_page(view, user, signature, *, dataset_size=None, **filters):
             st.button("Show full dataset", type="tertiary", on_click=_show_whole_dataset,
                       key="datasets-show-all-members")
     if pages > 1:
-        controls = st.columns([1, 2, 1], vertical_alignment="bottom")
-        controls[0].button("Previous", key="datasets-member-prev", disabled=page == 1, width="stretch",
+        controls = st.columns([1, 2, 1], vertical_alignment="center", gap="small")
+        controls[0].button("←", key="datasets-member-prev", help="Previous page", disabled=page == 1, width="stretch",
                            on_click=st.session_state.update, kwargs={key: page - 1})
-        controls[1].number_input("Member page", min_value=1, max_value=pages, step=1, key=key)
-        controls[2].button("Next", key="datasets-member-next", disabled=page == pages, width="stretch",
+        controls[1].number_input("Member page", min_value=1, max_value=pages, step=1, key=key, label_visibility="collapsed")
+        controls[2].button("→", key="datasets-member-next", help="Next page", disabled=page == pages, width="stretch",
                            on_click=st.session_state.update, kwargs={key: page + 1})
         st.caption(f"{(page - 1) * size + 1:,}–{min(page * size, total):,} of {total:,} members · Page {page:,} of {pages:,}")
     return page, listing["items"]
@@ -388,8 +388,9 @@ def member_table(records, selected_ids, *, key, names=None, accessions=None, sur
     return [records[pos]["id"] for pos in table.selection.rows if 0 <= pos < len(records)]
 
 
-def member_heading(record, title, *, version=""):
-    st.subheader(title, anchor=False)
+def member_heading(record, title, *, version="", show_name=True):
+    if show_name:
+        st.subheader(title, anchor=False)
     label = inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"])
     if not version and len(record["structures"]) == 1:
         label += " · " + record["structures"][0]["label"]
@@ -427,16 +428,33 @@ def _render_bound_ligand_actions(database, user, group_id, molecule_id, structur
 
 
 def _set_page_rows(context, ids, revision):
-    st.session_state["datasets-page-selection"] = {"context": context, "ids": ids, "revision": revision + 1}
+    previous = st.session_state.get("datasets-page-selection") or {}
+    st.session_state["datasets-page-selection"] = {
+        "context": context, "ids": ids, "revision": revision + 1,
+        "entries": previous.get("entries", {}) if ids and previous.get("context") == context else {},
+    }
 
 
-def selectable_page(records, context, *, key, compact, **columns):
-    """Keep the selected IDs stable across view changes and revalidate them on each page."""
+def selectable_page(records, context, *, key, compact, view, user, filters, only_surface=False, **columns):
+    """Merge checks in this page into the current dataset and filter context."""
     retained = st.session_state.get("datasets-page-selection") or {}
-    previous = retained.get("ids", []) if retained.get("context") == context else []
+    if retained.get("context") != context:
+        retained = {}
+    previous = retained.get("ids", [])
     page_ids = [record["id"] for record in records]
+    off_page = set(previous).difference(page_ids)
+    if off_page:
+        valid = view.matching_ids(user, off_page, **filters)
+        valid.intersection_update(retained.get("entries", {}))
+        if only_surface:
+            valid.intersection_update(columns["surface_members"])
+        if valid != off_page:
+            st.warning("Some checked members are no longer available in this view. Review your selection.")
+            previous = [mid for mid in previous if mid not in off_page or mid in valid]
+            off_page = valid
     snapshot = hashlib.sha256(json.dumps(page_ids).encode()).hexdigest()[:16]
     revision = retained.get("revision", 0)
+    summary = st.empty() if off_page else None
     toolbar = st.container(horizontal=True, vertical_alignment="center", gap="small")
     compounds = all(row["member_kind"] == "small_molecule" and len(row["components"]) == 1
                     and row["components"][0].get("smiles") for row in records)
@@ -445,11 +463,17 @@ def selectable_page(records, context, *, key, compact, **columns):
     st.space("small")
     selected = member_table(records, previous, key=f"{key}-{snapshot}-{revision}", compact=compact,
                             compounds=compounds, **columns)
-    st.session_state["datasets-page-selection"] = {"context": context, "ids": selected, "revision": revision}
+    keep = off_page.union(selected)
+    ids = [mid for mid in previous if mid in keep]
+    ids.extend(mid for mid in selected if mid not in previous)
+    entries = {mid: entry for mid, entry in retained.get("entries", {}).items() if mid in keep}
+    st.session_state["datasets-page-selection"] = {"context": context, "ids": ids, "revision": revision, "entries": entries}
+    if off_page:
+        summary.caption(f"{len(ids):,} selected · {len(off_page):,} on other pages")
     with toolbar:
-        if selected:
+        if ids:
             actions = st.container(horizontal=True, width="content")
-            st.button("Clear", key="datasets-clear-selection", type="tertiary", help="Clear the selection",
+            st.button("Clear", key="datasets-clear-selection", type="tertiary", help="Clear all checked members across pages",
                       on_click=_set_page_rows, args=(context, [], revision))
         else:
             actions = toolbar
@@ -458,8 +482,50 @@ def selectable_page(records, context, *, key, compact, **columns):
         if len(selected) < len(page_ids):
             st.button("Select page" if len(page_ids) > 1 else "Select", type="tertiary",
                       icon=":material/select_all:", key="datasets-select-page",
-                      on_click=_set_page_rows, args=(context, page_ids, revision))
+                      on_click=_set_page_rows, args=(context, list(dict.fromkeys([*ids, *page_ids])), revision))
     return selected, actions
+
+
+def _preview_member(names, checked, preferred, *, key):
+    """Follow new table checks. Browsing the preview must never check a row."""
+    if len(names) < 2 or preferred not in names:
+        return preferred
+    label_counts = Counter(names.values())
+    options = list(names)
+    token = hashlib.sha256(repr((key, list(names.items()))).encode()).hexdigest()[:16]
+    widget = "datasets-preview-" + token
+    last = st.session_state.get("datasets-preview-checks")
+    if last != (token, checked):
+        st.session_state[widget] = options.index(preferred)
+    st.session_state["datasets-preview-checks"] = (token, checked)
+
+    def label(i):
+        name = names[options[i]]
+        return name if label_counts[name] == 1 else f"{name} · {options[i][-8:]}"
+
+    index = st.selectbox("Preview member", range(len(options)), format_func=label, key=widget,
+                         help="Preview a member on this page without changing which rows are checked.")
+    return options[index]
+
+
+def _remembered_structure(mid):
+    entry = st.session_state["datasets-page-selection"]["entries"].get(mid, {})
+    return entry.get("structure_id") or ""
+
+
+def _selected_entries(records, selected, group_id, preview, focus, chosen_structure, *, results=False):
+    """Retain the exact version used when a checked member was last inspected."""
+    state = st.session_state["datasets-page-selection"]
+    entries = state["entries"]
+    by_id = {row["id"]: row for row in records}
+    for mid in selected:
+        if mid == focus and preview:
+            if preview["id"] != mid:
+                st.caption("Using the displayed input version · " + preview["name"])
+            entries[mid] = member_selection(preview, group_id, results=results, focused_structure=chosen_structure)
+        elif mid not in entries:
+            entries[mid] = member_selection(by_id[mid], group_id, results=results)
+    return [entries[mid] for mid in state["ids"]]
 
 
 def _dataset_details(database, user, projects, group, project_names, *, read_only, scoped):
@@ -531,6 +597,19 @@ def render_datasets(user, projects, *, database=None, submit=None):
 
     st.html("""<style>
         .st-key-datasets-header h1 { font-size: 2rem; padding: 0.4rem 0; }
+        .st-key-datasets-panes { container: library / inline-size; }
+        @container library (max-width: 700px) {
+            .studio-pane-split { flex-wrap: wrap !important; row-gap: 1rem !important; }
+            .studio-pane-split > .studio-pane-divider { display: none; }
+            .studio-pane-split > [data-testid="stColumn"]:first-child {
+                flex: 0 0 100% !important; max-height: 200px; overflow-y: auto;
+            }
+            .studio-pane-split > [data-testid="stColumn"]:nth-child(2) { flex: 1.25 1 0% !important; }
+            .studio-pane-split > [data-testid="stColumn"]:nth-child(3) { flex: 1 1 0% !important; }
+        }
+        @container library (max-width: 470px) {
+            .studio-pane-split > [data-testid="stColumn"]:nth-child(n) { flex: 0 0 100% !important; }
+        }
         .st-key-datasets-panes h3 { font-size: 1.14rem; padding: .35rem 0; overflow-wrap: anywhere; }
         .st-key-datasets-panes [data-testid="stColumn"] > div { gap: .65rem; }
     </style>""")
@@ -749,7 +828,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 st.info("There are no members in this view.")
             _dataset_history(database, user, group)
             return
-        context = (selected, scope_id, member_query, page, molecule_type, coordinates)
+        context = (selected, scope_id, member_query, molecule_type, coordinates)
         accessions, names = {}, {}
         if scoped_entries:
             accession = coordinate_entry["accession"]
@@ -764,6 +843,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     if (accession := inventory.structure_accession(item["context"], record["metadata"]))}))
         selected_ids, actions = selectable_page(
             records, context, key=f"datasets-members-{signature}-{page}", compact=compact,
+            view=view, user=user, only_surface=only_surface, filters=dict(query=member_query, member_kinds=member_kinds, coordinates=coordinates),
             names=names, accessions=accessions, surface_members=surface_members,
         )
         focus = st.session_state.pop("datasets-focus-molecule", "")
@@ -775,6 +855,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         record = None
         _dataset_history(database, user, group)
     with right:
+        focus = _preview_member(names, selected_ids, focus, key=(signature, page))
         if not focus:
             st.caption("Select an input member to inspect its sequence, chemistry and saved coordinates.")
         else:
@@ -786,7 +867,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
 
                 heading = st.container()
                 selected_structure = coordinate_entry.get("structure_id", "") if coordinate_entry.get("molecule_id") == focus else ""
-                record, input_version = select_input_version(view, user, record, surface_members.get(record["id"], {}), preferred_id=selected_structure)
+                remembered = _remembered_structure(focus)
+                record, input_version = select_input_version(view, user, record, surface_members.get(record["id"], {}),
+                                                             preferred_id=selected_structure, initial_id=remembered)
                 reference = next((item for item in record["structures"] if item["id"] == (input_version or selected_structure)), None)
                 title = record["name"]
                 if reference:
@@ -795,7 +878,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         reference_accession = reference_accession or coordinate_entry.get("accession", "")
                     title = inventory.structure_title(title, reference["label"], reference["context"], reference_accession)
                 with heading:
-                    member_heading(record, title, version=input_version)
+                    member_heading(record, title, version=input_version, show_name=len(names) == 1 or title != names.get(focus))
                 if record["structures"]:
                     from mn_molecular_design_studio.data_browser_ui import _render_structure
                     from mn_molecular_design_studio.dataset_preparation_ui import COORDINATE_FORMATS
@@ -821,7 +904,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     preferred = input_version or selected_structure or next(iter(representation_counts), "")
                     chosen_structure = _render_structure(
                         view, user, structure_record, preferred, render_overlay=surface_overlay, inspect_dataset=True,
-                        select_structure=not input_version and len(record["structures"]) > 1,
+                        select_structure=not input_version and len(record["structures"]) > 1, initial_structure=remembered,
                     )
                     render_surface_results_links(links)
                     selected_file = next((item for item in record["structures"] if item["id"] == chosen_structure), {})
@@ -865,15 +948,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         st.rerun()
                     render_result_details(st, record["metadata"])
     with actions:
-        by_id = {row["id"]: row for row in records}
-        chosen = []
-        for identifier in selected_ids:
-            if identifier == focus and record:
-                if record["id"] != identifier:
-                    st.caption("Using the displayed input version · " + record["name"])
-                chosen.append(member_selection(record, selected, focused_structure=chosen_structure))
-            else:
-                chosen.append(member_selection(by_id[identifier], selected))
+        chosen = _selected_entries(records, selected_ids, selected, record, focus, chosen_structure)
         render_selection_actions(view, user, projects, chosen)
     request = st.session_state.get("datasets-prepare-request")
     if (request and request["group_id"] == selected and managed_dataset and not read_only and not group["read_only"]

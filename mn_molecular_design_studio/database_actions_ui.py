@@ -285,6 +285,10 @@ def _selection_dialog(database, user, projects, entries, project_id):
             if len(members) > 3:
                 names.append(f"+{len(members) - 3:,} more")
             st.text(" · ".join(names))
+            if len(members) > 3:
+                with st.expander("Review all selected members"):
+                    st.dataframe([{"Name": m["name"], "Type": m["type"]} for m in members],
+                                 hide_index=True, width="stretch")
         files, by_molecule = _chosen_files(database, user, entries)
     except ERRORS as exc:
         st.error(str(exc))

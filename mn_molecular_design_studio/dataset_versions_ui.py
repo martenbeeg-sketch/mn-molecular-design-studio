@@ -3,7 +3,7 @@
 import streamlit as st
 
 
-def select_input_version(view, user, record, attached, *, preferred_id=""):
+def select_input_version(view, user, record, attached, *, preferred_id="", initial_id=""):
     """Keep the saved structure ID intact when changing the version in the viewer."""
     versions = [item["context"].get("input_version") for item in record["structures"]]
     family = next((version["family"] for version in versions if version and version.get("family")), None)
@@ -28,7 +28,7 @@ def select_input_version(view, user, record, attached, *, preferred_id=""):
     previous_key = key + "-member"
     member = (record["id"], preferred_id)
     if st.session_state.get(previous_key) != member or st.session_state.get(key) not in options:
-        st.session_state[key] = preferred
+        st.session_state[key] = initial_id if initial_id in options else preferred
         st.session_state[previous_key] = member
 
     selected = st.selectbox(

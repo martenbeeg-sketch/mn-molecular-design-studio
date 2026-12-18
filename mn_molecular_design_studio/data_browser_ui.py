@@ -193,7 +193,7 @@ def _result_table_cell(field, value):
 
 
 def _render_structure(database, user, record, preferred, *, render_overlay=None, select_structure=True,
-                      preparation_first=False, preview_key=None, inspect_dataset=False):
+                      preparation_first=False, preview_key=None, inspect_dataset=False, initial_structure=None):
     structures = record["structures"]
     if not structures:
         if (record.get("selected_evaluation") or {}).get("representation_id"):
@@ -209,7 +209,7 @@ def _render_structure(database, user, record, preferred, *, render_overlay=None,
     selected_evaluation = record.get("selected_evaluation") or {}
     model_context = (record["id"], preferred, selected_evaluation.get("id"))
     remembered = st.session_state.get("data-browser-model-choice") or {}
-    default = remembered.get("chosen") if remembered.get("context") == model_context else preferred
+    default = remembered.get("chosen") if remembered.get("context") == model_context else initial_structure or preferred
     if select_structure:
         chosen = st.selectbox("Saved structure", list(lookup),
             index=list(lookup).index(default) if default in lookup else 0,

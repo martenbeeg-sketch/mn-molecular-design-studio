@@ -66,3 +66,83 @@ def test_paging_selection_and_removal_do_not_retarget_rows(database, monkeypatch
     app.run()
     assert not app.exception
     assert len(next(frame for frame in app.dataframe if "datasets-members-" in frame.proto.id).value) == 100
+
+
+def _many(database):
+    return database.import_records(USER, [{"name": f"Sample {i:03d}", "components": [
+        {"chain": "A", "type": "protein", "sequence": "A" * i}]} for i in range(1, 106)],
+        name="Paged sequences", origin=datasets.input_origin(USER))
+
+
+def test_preview_is_independent_and_checked_members_follow_pages(database, monkeypatch):
+    imported = _many(database)
+    app = _app(database, monkeypatch, inputs=True)
+    table = "datasets-members-"
+    preview = next(box for box in app.selectbox if box.label == "Preview member")
+    preview.select_index(2).run()
+    assert not app.session_state["datasets-page-selection"]["ids"]
+    _select_rows(app, table, [1])
+    preview = next(box for box in app.selectbox if box.label == "Preview member")
+    assert preview.value == 1
+    first = app.session_state["datasets-page-selection"]["ids"][0]
+    app.button(key="datasets-member-next").click().run()
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (1)"
+    assert any("1 on other pages" in m.value for m in app.caption)
+    _select_rows(app, table, [0])
+    first_again, second = app.session_state["datasets-page-selection"]["ids"]
+    assert first_again == first and second != first
+    app.button(key="datasets-member-prev").click().run()
+    assert app.button(key="data-browser-selection-actions").label == "Use selection (2)"
+    app.button(key="data-browser-selection-actions").click().run()
+    assert not app.exception and not app.error
+    names = {m["name"] for m in datasets.DatasetView(database, imported["group_id"]).molecules_by_ids(USER, [first, second])}
+    assert any(all(name in line.value for name in names) for line in app.text)
+
+
+def test_checks_deleted_on_another_page_are_pruned_and_clear_is_global(database, monkeypatch):
+    imported = _many(database)
+    app = _app(database, monkeypatch, inputs=True)
+    _select_rows(app, "datasets-members-", [0, 1])
+    first, second = app.session_state["datasets-page-selection"]["ids"]
+    app.button(key="datasets-member-next").click().run()
+    app.button(key="datasets-select-page").click().run()
+    assert len(app.session_state["datasets-page-selection"]["ids"]) == 7
+    database.remove_from_group(USER, imported["group_id"], [first])
+    app.run()
+    assert not app.exception and any("no longer available" in m.value for m in app.warning)
+    selected = app.session_state["datasets-page-selection"]["ids"]
+    assert first not in selected and second in selected and len(selected) == 6
+    app.button(key="datasets-clear-selection").click().run()
+    app.button(key="datasets-member-prev").click().run()
+    assert not app.session_state["datasets-page-selection"]["ids"]
+
+
+def test_results_paging_preserves_result_actions(database, monkeypatch):
+    imported = _many(database)
+    saved = datasets.create_dataset(database, USER, "Saved", molecule_ids=imported["molecule_ids"])
+    app = _app(database, monkeypatch, inputs=True, state={"datasets-open-group": saved["id"]})
+    _select_rows(app, "saved-selection-table-", [0])
+    app.button(key="datasets-member-next").click().run()
+    _select_rows(app, "saved-selection-table-", [0])
+    app.button(key="data-browser-selection-actions").click().run()
+    assert not app.exception and not app.error
+    assert any("2 molecules" in line.value for line in app.caption)
+    assert app.button(key="data-browser-collect-selection").label == "Save result selection"
+
+
+def test_checked_model_remains_exact_when_preview_moves_and_returns(database, monkeypatch):
+    from test_dataset_selection_integrity import _versions
+    from mn_molecular_design_studio import molecule_imports
+    group, molecule, versions = _versions(database)
+    database.import_records(USER, molecule_imports.parse_sequences(">Other\nGGLL"), group_id=group)
+    app = _app(database, monkeypatch, inputs=True)
+    table = next(frame.value for frame in app.dataframe if "datasets-members-" in frame.proto.id)
+    pos = table["Name"].tolist().index("first")
+    _select_rows(app, "datasets-members-", [pos])
+    next(s for s in app.selectbox if s.label == "Saved structure").select(versions["Second file"]).run()
+    next(s for s in app.selectbox if s.label == "Preview member").select_index(1 - pos).run()
+    assert app.session_state["datasets-page-selection"]["entries"][molecule]["structure_id"] == versions["Second file"]
+    next(s for s in app.selectbox if s.label == "Preview member").select_index(pos).run()
+    assert next(s for s in app.selectbox if s.label == "Saved structure").value == versions["Second file"]
+    app.button(key="data-browser-selection-actions").click().run()
+    assert any("Selected structure · Second file" in item.value for item in app.caption)
