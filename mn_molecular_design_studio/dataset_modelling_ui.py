@@ -313,7 +313,7 @@ def _preparation_project(user, projects, preferred_projects, key):
 
 def render_protein_tools(user, source_path, selected_pdb, input_history, key, projects, preferred_projects, submit,
                          *, viewer_key="", coordinate_coverage=None):
-    from mn_molecular_design_studio.dataset_repairs_ui import render_repairs
+    from mn_molecular_design_studio.dataset_repairs_ui import openmm_context, render_repairs
 
     mode = st.radio("Preparation", ["Repair findings", "Manual edits"], horizontal=True,
                     key=key + "-mode", label_visibility="collapsed")
@@ -336,6 +336,8 @@ def render_protein_tools(user, source_path, selected_pdb, input_history, key, pr
             if site and (message := _apply_pick(site, operation, chains, gaps, key, viewer_key)):
                 st.info(message)
             parameters, ready, selected = _operation_parameters(operation, chains, gaps, key, viewer_key, coordinate_coverage or {})
+            if parameters.get("repair") and parameters.get("refine_rebuilt_positions"):
+                parameters["modelling_options"] = openmm_context(selected_pdb, key)
             for chain, label in selected:
                 number, insertion = chains[chain][label].id[1:]
                 highlights.append(f"{chain}:{number}^{insertion.strip() or '_'}")

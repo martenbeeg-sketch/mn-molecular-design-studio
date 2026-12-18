@@ -1689,6 +1689,7 @@ def run_protein_cleaning_job(
     internal_gap_definitions: list[dict[str, Any]] | None = None,
     confirmed_gaps_only: bool = False,
     separate_open_gaps: bool = False,
+    openmm_ligands: list[str] | None = None,
 ) -> tuple[JobRecord, dict[str, Any]]:
     source_job = load_protein_import_job(import_run_id)
     source_ref = imported_target(source_job)
@@ -1783,6 +1784,7 @@ def run_protein_cleaning_job(
             "skip_terminal_missing_residues": skip_terminal_missing_residues,
             "max_internal_gap": int(max_internal_gap),
             "refine_rebuilt_positions": refine_rebuilt_positions,
+            "openmm_ligands": openmm_ligands,
             "preserve_original_backbone": preserve_original_backbone,
             "biological_assembly_id": str(biological_assembly_id or ""),
             "preserve_nonwater_heterogens": bool(preserve_nonwater_heterogens),
@@ -1809,6 +1811,7 @@ def run_protein_cleaning_job(
             "skip_terminal_missing_residues": skip_terminal_missing_residues,
             "max_internal_gap": int(max_internal_gap),
             "refine_rebuilt_positions": refine_rebuilt_positions,
+            "openmm_ligands": openmm_ligands,
             "preserve_original_backbone": preserve_original_backbone,
             "biological_assembly_id": str(biological_assembly_id or ""),
             "preserve_nonwater_heterogens": bool(preserve_nonwater_heterogens),

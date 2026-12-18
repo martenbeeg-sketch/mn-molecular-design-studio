@@ -113,9 +113,12 @@ before the final geometry check.
 
 **Run order** shows the selected operations. Trimming happens first. MODELLER
 applies requested replacements and inserts confirmed gaps. PDBFixer then
-checks missing atoms, followed by optional OpenMM refinement. With multiple
-ligands, OpenMM can use one ligand as context. Check the repair report for
-the site used. HiQBind ligand checks run separately after geometry validation.
+checks missing atoms, followed by optional OpenMM refinement. **Ligands for
+OpenMM** starts with the first bound ligand. Choose any combination of sites
+or clear the field for protein-only refinement. The selected poses stay fixed
+and the other ligands remain in the complex. If a selected pose cannot be
+used, the job reports an error. The repair report records the sites used.
+HiQBind ligand checks run separately after geometry validation.
 
 **Manual edits** provides whole-protein cleaning, sequence substitutions,
 terminal extension and loop modelling as separate operations.

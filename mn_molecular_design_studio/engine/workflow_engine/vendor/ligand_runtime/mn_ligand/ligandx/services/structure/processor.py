@@ -231,6 +231,24 @@ def sanitize_pdb_for_rdkit(pdb_data: str) -> str:
     # Only fix malformed atom serial numbers - trust element column for everything else
     return fix_malformed_pdb_serials(pdb_data)
 
+def _refinement_ligands(ligands, requested):
+    """Preserve automatic selection for legacy jobs. An explicit empty list means protein alone."""
+    if requested is None:
+        return [item for item in ligands.values() if item.get("sdf_data")][:1]
+    by_site = {}
+    for item in ligands.values():
+        key = "|".join((item["name"].strip(), item["chain"].strip() or "_", str(item["residue_number"]),
+                        item.get("insertion_code") or "_"))
+        by_site[key] = item
+    result = []
+    for key in requested:
+        ligand = by_site.get(key)
+        if not ligand or not ligand.get("sdf_data") or not ligand.get("has_valid_3d_coords"):
+            raise ValueError(f"OpenMM cannot use the original pose at {key}. Check the ligand or deselect it.")
+        result.append(ligand)
+    return result
+
+
 class StructureProcessor:
     """
     Service for processing protein structures and identifying components.
@@ -417,7 +435,7 @@ class StructureProcessor:
                     )
                 )
                 options = dict(repair_options or {})
-                primary_ligand = next((item for item in ligands.values() if item.get("sdf_data")), None)
+                context = _refinement_ligands(ligands, options.get("openmm_ligands"))
                 cleaning_result = self.protein_preparer.repair_imported_structure(
                     repair_input,
                     ph=float(options.get("ph", 7.4)),
@@ -429,7 +447,7 @@ class StructureProcessor:
                     refine_rebuilt_positions=bool(
                         options.get("refine_rebuilt_positions", True)
                     ),
-                    ligand_sdf_data=primary_ligand["sdf_data"] if primary_ligand else None,
+                    ligand_sdf_data=[item["sdf_data"] for item in context],
                     preserve_original_backbone=bool(options.get("preserve_original_backbone", False)),
                 )
                 cleaned_protein_data = cleaning_result["pdb_data"]
@@ -446,10 +464,12 @@ class StructureProcessor:
                 }
                 
                 refinement = repair_report.get("refinement") or {}
-                if primary_ligand and refinement.get("ligand_context"):
-                    refinement["ligand_site"] = {
-                        field: primary_ligand[field] for field in ("name", "chain", "residue_number")
-                    }
+                if refinement.get("engine"):
+                    sites = [{field: item[field] for field in ("name", "chain", "residue_number", "insertion_code")
+                              if item.get(field) != ""} for item in context]
+                    refinement["ligand_sites"] = sites
+                    if len(sites) == 1:
+                        refinement["ligand_site"] = sites[0]
                 # Reinsert ligands into cleaned protein
                 if ligands or retained_heterogens:
                     cleaned_protein_data = self.reinsert_ligands(
@@ -549,7 +569,8 @@ class StructureProcessor:
             res_id = residue.get_id()[1]
             
             # Create a unique ID for the ligand
-            ligand_id = f"{res_name}_{chain_id}_{res_id}"
+            insertion = residue.get_id()[2].strip()
+            ligand_id = f"{res_name}_{chain_id}_{res_id}{insertion}"
             
             # Get center of mass
             center_of_mass = self.component_analyzer.calculate_center_of_mass(residue)
@@ -676,6 +697,7 @@ class StructureProcessor:
                 "residue_number": int(res_id),
                 "pdb_data": ligand_pdb,
                 "atom_count": int(atom_count),
+                "insertion_code": insertion,
                 "center_of_mass": center_of_mass_native,
                 "original_coordinates": original_coordinates,  # Full atom coordinates
                 "has_valid_3d_coords": bool(has_valid_3d_coords),

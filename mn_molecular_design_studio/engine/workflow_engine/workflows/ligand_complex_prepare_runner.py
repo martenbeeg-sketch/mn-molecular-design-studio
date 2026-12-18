@@ -236,7 +236,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
     history_text = params.pop("input_preparation_history_text", "")
     input_history = parse_history_text(history_text, source_sha256) if history_text else None
     source_data = source_bytes.decode("utf-8", errors="replace")
-    if selected is not None:
+    if selected is not None or "openmm_ligands" in modelling:
         available = catalogue(source_data)
         validate_selection(modelling, available)
     import_job = create_protein_import_job(
@@ -276,6 +276,7 @@ def run(input_path: Path, output_dir: Path, params_path: Path) -> None:
             refine_rebuilt_positions=bool(params.get("refine_rebuilt_positions", True)),
             preserve_original_backbone=bool(params.get("preserve_original_backbone", False)),
             preserve_nonwater_heterogens=False,
+            openmm_ligands=modelling.get("openmm_ligands"),
             noncanonical_replacements=replacements,
             internal_gap_definitions=gap_definitions,
             confirmed_gaps_only=selected is not None or bool(gap_definitions),

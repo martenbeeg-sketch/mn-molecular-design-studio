@@ -92,7 +92,7 @@ def report_steps(report):
         refinement = fixer.get("refinement") or {}
         if refinement.get("engine") or refinement.get("potential_energy_after_kj_mol") is not None:
             add("OpenMM minimization", {key: refinement[key] for key in (
-                "engine", "forcefield", "ligand_context", "ligand_site", "restraint_strategy",
+                "engine", "forcefield", "ligand_context", "ligand_site", "ligand_sites", "restraint_strategy",
                 "potential_energy_before_kj_mol", "potential_energy_after_kj_mol")
                                        if key in refinement})
     if replacements := (report.get("selected_replacements") or {}).get("replacements"):

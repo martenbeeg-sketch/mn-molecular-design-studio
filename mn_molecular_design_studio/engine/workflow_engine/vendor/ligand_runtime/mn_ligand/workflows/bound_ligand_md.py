@@ -1770,6 +1770,7 @@ def prepare_structure(config: dict[str, Any], output_path: Path) -> dict[str, An
             ),
             "max_internal_gap": config.get("max_internal_gap", 15),
             "refine_rebuilt_positions": bool(config.get("refine_rebuilt_positions", True)),
+            "openmm_ligands": config.get("openmm_ligands"),
             "preserve_original_backbone": bool(config.get("preserve_original_backbone", False)),
         },
     )

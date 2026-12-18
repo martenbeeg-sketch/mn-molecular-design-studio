@@ -1032,9 +1032,9 @@ def _validate_complex_preparation_request(parameters: dict[str, Any], *, require
             validate_history(history, sha256(source_bytes))
         pdb_data = source_bytes.decode("utf-8", errors="replace")
         chains = _pdb_polymer_chain_ranges(pdb_data)
-        if "findings" in options:
+        if "findings" in options or "openmm_ligands" in options:
             validate_selection(options, inspect_preparation_findings(source_bytes))
-        elif options:
+        if options.get("substitutions") or "loop" in options:
             observed = observed_chains(pdb_data)
             if options.get("substitutions"):
                 substitution_sites(observed, options["substitutions"])

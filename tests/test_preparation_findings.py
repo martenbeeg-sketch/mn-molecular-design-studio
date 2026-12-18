@@ -279,3 +279,47 @@ st.session_state["plan"] = render_repairs(data, inspect_structure(data, "x.pdb")
     assert app.session_state["plan"][0]["modelling_options"]["findings"] == {"modified": [CAS]}
     assert _plan({"modified": [CAS], "atoms": [HIS], "ligands": ["T3|X|500|_"]}, [{}], True) == (
         "Apply trim → MODELLER replacements → MODELLER gaps → PDBFixer → OpenMM → Check geometry → HiQBind")
+
+
+def test_openmm_pose_choices_do_not_request_hiqbind_or_fall_back(monkeypatch):
+    monkeypatch.syspath_prepend(str(ligand_tools._studio_ligand_runtime_root()))
+    from mn_ligand.ligandx.services.structure.processor import _refinement_ligands
+
+    one, two = "T3|A|501|_", "T3|A|501|B"
+    available = {"ligands": {one: {"ccd": "T3"}, two: {"ccd": "T3"}}}
+    poses = {i: {"name": "T3", "chain": "A", "residue_number": 501, "insertion_code": code,
+                 "sdf_data": str(i), "has_valid_3d_coords": True} for i, code in enumerate(["", "B"])}
+    assert _refinement_ligands(poses, None) == [poses[0]]
+    for keys, indexes in [([], []), ([two], [1]), ([two, one], [1, 0])]:
+        options = parse_preparation_options({"modelling_options": {"openmm_ligands": keys}})
+        validate_selection(options, available)
+        assert _refinement_ligands(poses, options["openmm_ligands"]) == [poses[i] for i in indexes]
+    for invalid in [True, [one, one], [CAS], [one, None]]:
+        with pytest.raises(ValueError):
+            validate_selection(parse_preparation_options({"modelling_options": {"openmm_ligands": invalid}}), available)
+    with pytest.raises(ValueError, match="OpenMM"):
+        parse_preparation_options({"modelling_options": {"openmm_ligands": [two]}, "refine_rebuilt_positions": False})
+    poses[1]["has_valid_3d_coords"] = False
+    with pytest.raises(ValueError, match="original pose"):
+        _refinement_ligands(poses, [one, two])
+
+
+def test_openmm_selection_ui_sends_exact_pose_list():
+    from streamlit.testing.v1 import AppTest
+
+    data = PDB.replace("END", PDB.splitlines()[-2].replace("X 500", "X 501") + "\nEND")
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_repairs_ui import render_repairs
+st.session_state["plan"] = render_repairs({data.encode()!r}, {{}}, "test")
+""", default_timeout=20).run()
+    next(b for b in app.button if b.label == "Select all sites").click().run()
+    assert not app.exception
+    a, b = "T3|X|500|_", "T3|X|501|_"
+    for subset in ([a], [b], [a, b], []):
+        app.multiselect[0].set_value(subset).run()
+        settings, ready, _ = app.session_state["plan"]
+        options = settings["modelling_options"]
+        assert ready and options["openmm_ligands"] == subset and "ligands" not in options["findings"]
+    next(box for box in app.checkbox if "OpenMM" in box.label).uncheck().run()
+    assert "openmm_ligands" not in app.session_state["plan"][0]["modelling_options"]

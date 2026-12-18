@@ -99,6 +99,19 @@ def _set_atom_choices(keys, value):
         st.session_state[widget] = value
 
 
+def openmm_context(content, key):
+    """Select fixed poses independently of HiQBind checks or retained components."""
+    sites = list(_inspect(content).get("ligands", {}))
+    if not sites:
+        return {"openmm_ligands": []}
+    chosen = st.multiselect("Ligands for OpenMM", sites, default=sites[:1],
+                            format_func=lambda site: _site(site)[0], placeholder="Protein only",
+                            key=key + "-context-" + sha256(content))
+    st.caption("Selected poses stay fixed during refinement. Clear all for protein only. "
+               "Every retained ligand stays in the complex.")
+    return {"openmm_ligands": chosen}
+
+
 def _plan(selected, gaps, refine):
     steps = ["Apply trim"]
     if selected.get("modified"):
@@ -191,14 +204,12 @@ def render_repairs(content, report, key):
         st.caption("PDBFixer checks the protein. Only missing heavy atoms at the checked sites are added to the complex.")
         refine = st.checkbox("Refine rebuilt atoms with OpenMM", value=True, key=scope + "-openmm",
                              help="Relax the new positions while keeping the observed protein backbone fixed.")
-        if refine and len(available.get("ligands", {})) > 1:
-            st.caption("OpenMM uses the first ligand with available coordinates and chemistry. "
-                       "The complex retains the other poses. The repair report names the ligand used.")
+    context = openmm_context(content, key) if refine else {}
     st.markdown(f"**Run order**  \n{_plan(selected, gaps, refine)}")
     if selected.get("ligands"):
         st.caption("MN-Ligand checks the ligand against its reference and writes separate SDF files. "
                    "The bound pose is retained. An uncertain match is labelled for review.")
-    options = {"findings": selected}
+    options = {"findings": selected, **context}
     if references:
         options["ligand_references"] = references
     parameters = {"repair": bool(selected.get("atoms")), "map_modified_residues": False, "max_internal_gap": 0,

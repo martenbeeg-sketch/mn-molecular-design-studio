@@ -23,9 +23,24 @@ def missing_protein_atoms(name, observed):
     return sorted(expected.difference(observed))
 
 
+def _validate_sites(sites):
+    if (not isinstance(sites, list) or len(sites) > 500 or
+            not all(isinstance(site, str) and re.fullmatch(r"[A-Z0-9]{1,3}\|[A-Za-z0-9_]\|-?\d{1,4}\|[A-Za-z0-9_]", site)
+                    for site in sites) or len(set(sites)) != len(sites)):
+        raise ValueError("Choose at most 500 distinct sites per finding type.")
+
+
 def parse_preparation_options(parameters):
     """Legacy jobs retain their settings. A checklist must never imply global repair."""
     value = parameters.get("modelling_options")
+    if isinstance(value, dict) and "openmm_ligands" in value:
+        if not parameters.get("repair", True) or not parameters.get("refine_rebuilt_positions", True):
+            raise ValueError("Ligand context requires OpenMM refinement.")
+        rest = dict(value)
+        sites = rest.pop("openmm_ligands")
+        _validate_sites(sites)
+        options = parse_preparation_options({**parameters, "modelling_options": rest or None})
+        return {**options, "openmm_ligands": sites}
     if not isinstance(value, dict) or "findings" not in value:
         return parse_options(value)
     selected = value["findings"]
@@ -33,10 +48,7 @@ def parse_preparation_options(parameters):
             or set(selected) - {"atoms", "modified", "ligands"}):
         raise ValueError("Choose only supported findings for this preparation.")
     for sites in selected.values():
-        if (not isinstance(sites, list) or len(sites) > 500 or
-                not all(isinstance(site, str) and re.fullmatch(r"[A-Z0-9]{1,3}\|[A-Za-z0-9_]\|-?\d{1,4}\|[A-Za-z0-9_]", site)
-                        for site in sites) or len(set(sites)) != len(sites)):
-            raise ValueError("Choose at most 500 distinct sites per finding type.")
+        _validate_sites(sites)
     options = parse_options({"gaps": value["gaps"]}) if "gaps" in value else {}
     refs = value.get("ligand_references", {})
     if not isinstance(refs, dict) or set(refs) - set(selected.get("ligands", [])):
@@ -87,6 +99,11 @@ def catalogue(source):
 
 
 def validate_selection(options, available):
+    for key in options.get("openmm_ligands", []):
+        if key not in available["ligands"]:
+            raise ValueError(f"{key} is not a bound ligand in this trim. Review the OpenMM selection.")
+    if "findings" not in options:
+        return
     selected = options["findings"]
     for kind, keys in selected.items():
         for key in keys:
