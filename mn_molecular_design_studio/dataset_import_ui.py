@@ -278,9 +278,18 @@ def _save(database, user, projects, project, instance):
     else:
         matched = ui._preview_members(records, database, user, group, coordinate_preview=selected is not None)
     if not group:
-        st.caption("The dataset belongs to you. Project references help organize it without granting access.")
+        st.caption("Personal · Only you and administrators can open it. Use Sharing after import to grant access. "
+                   "Project references help you find it.")
+    else:
+        from mn_molecular_design_studio.dataset_sharing_ui import audience_label
+        from mn_molecular_design_studio.datasets_ui import _project_names
+
+        target = database.group(group, user)
+        if target["visibility"] != "personal":
+            st.warning("These additions will be shared · " + audience_label(target, _project_names(projects)))
     previous = st.session_state.get("molecular-import-matches")
-    st.session_state["molecular-import-matches"] = (group, matched)
+    preview = (group, matched, destination.get("expected_revision"))
+    st.session_state["molecular-import-matches"] = preview
     ready = bool(destination["name"])
     footer = _footer(3)
     prepare = False
@@ -290,7 +299,7 @@ def _save(database, user, projects, project, instance):
     label = "Save validation report" if not records else "Add to dataset" if group else "Create dataset"
     save = footer.button(label, type="primary", disabled=not ready, key="molecular-import-commit")
     if ready and (save or prepare):
-        if previous != (group, matched):
+        if previous != preview:
             st.warning("The destination changed. Check the updated matches and confirm again.")
             return
         ui._save_import(database, user, destination, records, audit, content, instance, matched,

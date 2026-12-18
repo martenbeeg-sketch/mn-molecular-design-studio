@@ -619,7 +619,8 @@ def _import_destination(database, user, projects, *, dataset_mode, default_refer
         format_func=lambda value: labels.get(value, new), key="molecular-import-group", persist_state="session")
     if group_id:
         group = next(row for row in groups if row["id"] == group_id)
-        return {"group_id": group_id, "name": group["name"], "project_id": group["project_id"]}
+        return {"group_id": group_id, "name": group["name"], "project_id": group["project_id"],
+                "expected_revision": group.get("reference_revision")}
     name = st.text_input("New dataset name" if dataset_mode else "New group name",
                          placeholder="Give this collection a name", key="molecular-import-group-name", persist_state="session")
     project = _projects(projects, "molecular-import-project", default=default_reference_project,

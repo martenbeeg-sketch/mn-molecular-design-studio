@@ -35,6 +35,11 @@ def project_references(group):
     return sorted(set(values) | ({group["project_id"]} if group.get("project_id") else set()))
 
 
+def associated_projects(group):
+    """Discoverable through an organisational reference or a project share."""
+    return sorted(set(group["project_references"]) | set(group.get("shared_projects", [])))
+
+
 def install_schema(connection):
     missing = not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dataset_project_links'").fetchone()
     connection.execute("CREATE TABLE IF NOT EXISTS dataset_project_links ("
@@ -242,7 +247,7 @@ def search_folders(database, groups, query, *, member_kinds=(), surface=None, co
         for group in groups:
             gid = group["id"]
             names = [group["name"], *group.get("name_aliases", []), *group.get("entity_properties", {}).values()]
-            names.extend((project_names or {}).get(pid, "") for pid in group["project_references"])
+            names.extend((project_names or {}).get(pid, "") for pid in associated_projects(group))
             member_query = "" if any(query.casefold() in str(name).casefold() for name in names) else query
             if not member_query and coordinates is None and (surface is None or not member_kinds):
                 matches[gid] = ""

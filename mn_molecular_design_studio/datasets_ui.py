@@ -13,6 +13,7 @@ from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 from mn_molecular_design_studio import dataset_inventory as inventory, dataset_pins, datasets
 from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
+from mn_molecular_design_studio.dataset_sharing_ui import audience_label, owner_label, sharing_control
 from mn_molecular_design_studio.database_actions_ui import (
     ERRORS, _dismiss_actions, _remove_members, member_selection, read_only_workspace, render_library_actions, render_library_notice, render_selection_actions,
 )
@@ -137,8 +138,8 @@ def _library_filters(project_names, *, compact, saved=False):
 
 
 def _project_groups(groups, project):
-    return [group for group in groups if not project or project in group["project_references"]
-            or (project == _UNLINKED and not group["project_references"])]
+    return [group for group in groups if not project or project in datasets.associated_projects(group)
+            or (project == _UNLINKED and not datasets.associated_projects(group))]
 
 
 def _show_whole_dataset():
@@ -184,6 +185,7 @@ def _can_organise(group, user, read_only):
 def _reference_action(group, *, key, label, disabled=False, style="secondary"):
     if st.button(label, key=key, icon=":material/folder_open:", disabled=disabled, type=style,
                  help="Edit which projects reference this dataset. Access stays the same."):
+        st.session_state.pop("datasets-sharing-request", None)
         st.session_state["datasets-project-editor"] = {"group": group, "revision": group["reference_revision"]}
 
 
@@ -216,7 +218,9 @@ def organise_dialog(database, user, projects):
     links = _reference_labels(group, _project_names(projects))
     with st.container(border=True, gap="xxsmall"):
         st.text(f"{count:,} member{'s' if count != 1 else ''} · {group['category']} · Updated {group['updated_at'][:10]}")
-        st.text("Projects · " + (", ".join(links) or "No project reference"))
+        st.text("Owner · " + owner_label(group, user))
+        st.text(audience_label(group, _project_names(projects)))
+        st.text("Project links · " + (", ".join(links) or "No project reference"))
         properties = group.get("entity_properties", {})
         if tags := properties.get("tags"):
             st.text("Tags · " + tags)
@@ -303,7 +307,7 @@ def dataset_tree(groups, *, by_project=False, projects=()):
     names = _project_names(projects)
     buckets, choices = {}, {}
     for group in groups:
-        categories = ([(project_id, names.get(project_id, "Unavailable project")) for project_id in group["project_references"]]
+        categories = ([(project_id, names.get(project_id, "Unavailable project")) for project_id in datasets.associated_projects(group)]
             or [("independent", "Independent libraries")]) if by_project else [(group["category"], group["category"])]
         if group.get("pinned") and not by_project:
             categories = [("pinned", "Pinned")]
@@ -574,15 +578,15 @@ def _dataset_details(database, user, projects, group, project_names, *, read_onl
     managed = datasets.is_dataset(group)
     with st.popover("Details", icon=":material/info:", key="datasets-details"):
         st.write(group["name"])
-        st.caption("Private to its owner" if not group["project_id"] else
-                   "Shared through " + project_names.get(group["project_id"], "its original project"))
+        st.text("Owner · " + owner_label(group, user))
+        st.caption(audience_label(group, project_names))
         labels = _reference_labels(group, project_names)
         st.caption("Project references · " + (", ".join(labels) or "None"))
         if scoped:
             st.button("Browse the full dataset", on_click=_show_whole_dataset, key="datasets-whole-group",
                       help="Include other structures and members without coordinates.")
         scope = {"id": "dataset:" + selected, "label": group["name"], "entity": {"kind": "dataset", "group_id": selected}}
-        render_folder_properties(database, user, {}, scope, projects, read_only=read_only or not managed,
+        render_folder_properties(database, user, {}, scope, projects, read_only=not _can_organise(group, user, read_only),
                                  key_prefix="datasets-folder")
         if managed:
             _reference_action(group, key="datasets-project-references", label="Edit project references",
@@ -607,7 +611,9 @@ def _organisation(database, user, projects, group, project_names, read_only):
                 st.warning("Could not update your pins. Check dataset access and local storage.")
             else:
                 st.rerun(scope="app")
-        if _can_organise(group, user, read_only):
+        can_edit = _can_organise(group, user, read_only)
+        sharing_control(database, user, group, project_names, can_edit=can_edit)
+        if can_edit:
             _reference_action(group, key="datasets-quick-links", label=label, style="tertiary")
             if group.get("source_kind") == "results" and st.button("Edit name and tags", key="saved-selection-edit",
                                                                    type="tertiary", icon=":material/edit:"):
@@ -768,7 +774,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
             _set_filter("datasets-molecule-type", "All molecules")
             _set_filter("datasets-coordinates", "Any")
             st.session_state["datasets-member-query"] = ""
-            if st.session_state.get("datasets-project") not in requested_group["project_references"]:
+            if st.session_state.get("datasets-project") not in datasets.associated_projects(requested_group):
                 _set_filter("datasets-project", "")
         else:
             st.warning("The requested dataset is no longer accessible. No other dataset has been substituted.")
@@ -987,7 +993,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     can_prepare = (any(structure["format"] in COORDINATE_FORMATS for structure in record["structures"])
                                    and any(component.get("sequence") for component in record["components"]))
                     if can_prepare and st.button("Prepare structure", key="dataset-prepare-" + record["id"],
-                                                disabled=read_only or group["read_only"] or not managed_dataset):
+                                                disabled=not _can_organise(group, user, read_only)):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],
                                                                         "structure_id": chosen_structure}
                 render_components(record, compact=compact)
@@ -995,7 +1001,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
 
                 render_member_reviews(record)
                 with st.expander("Molecule details"):
-                    render_record_properties(database, user, record, read_only=read_only or not managed_dataset,
+                    render_record_properties(database, user, record, read_only=not _can_organise(group, user, read_only),
                                              key_prefix="datasets-member", label="Molecule properties")
                     if st.button("View molecule results", key="datasets-member-results"):
                         open_dataset_results(st.session_state, selected, record["id"])
@@ -1005,8 +1011,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
         chosen = _selected_entries(records, selected_ids, selected, record, focus, chosen_structure)
         render_selection_actions(view, user, projects, chosen)
     request = st.session_state.get("datasets-prepare-request")
-    if (request and request["group_id"] == selected and managed_dataset and not read_only and not group["read_only"]
-            and not any(st.session_state.get(key) for key in ("molecular-import-open", "data-browser-management", "datasets-project-editor"))):
+    if (request and request["group_id"] == selected and _can_organise(group, user, read_only)
+            and not any(st.session_state.get(key) for key in ("molecular-import-open", "data-browser-management", "datasets-project-editor", "datasets-sharing-request"))):
         from mn_molecular_design_studio.dataset_preparation_ui import render_preparation_dialog
 
         target = next(iter(view.list_molecules(user, molecule_ids=[request["molecule_id"]], limit=1)["items"]), None)

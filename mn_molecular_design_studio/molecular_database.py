@@ -1074,7 +1074,7 @@ class MolecularDatabase:
         return self.verified_import_source(user, batch_id)[0]
 
     def import_records(self, user: dict, records: list[dict], *, name="Imported molecules", project_id="", group_id=None, import_method="user_uploads", origin=None, import_audit=None, source_content=None,
-                       request_id=None, expected_matches=None) -> dict:
+                       request_id=None, expected_matches=None, expected_revision=None) -> dict:
         from mn_molecular_design_studio.molecule_schema import validate_record
         if (not records and not import_audit) or len(records) > imports.MAX_ROWS:
             raise ValueError("Import between 1 and 100,000 molecules, or save a validation report.")
@@ -1101,6 +1101,10 @@ class MolecularDatabase:
                 group_id = self._create_group(connection, user, name, project_id=project_id,
                                               import_method=import_method, origin=origin)
             group = self._group(connection, group_id, user, write=True)
+            if expected_revision is not None:
+                from mn_molecular_design_studio.datasets import source_revision, DatasetConflictError
+                if source_revision(group) != expected_revision:
+                    raise DatasetConflictError("Dataset sharing or links changed. Review the destination again.")
             if expected_matches is not None:
                 actual = {row[0] for row in connection.execute(
                     "SELECT mm.molecule_id FROM json_each(?) incoming JOIN molecules m ON m.fingerprint=incoming.value "

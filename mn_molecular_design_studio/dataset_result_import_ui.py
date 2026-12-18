@@ -374,8 +374,8 @@ def _save(database, user, projects, project, sources, files, run_name, selected)
                   disabled=name == suggestion, width="stretch")
     reference = database_ui._projects(projects, "molecular-import-result-project", default=project,
                                      label="Project reference (optional)", persist_state="session")
-    st.caption("A new dataset will open in Datasets → From results. A project reference keeps access unchanged. "
-               "The original results stay in Data browser.")
+    st.caption("This personal dataset will open in Datasets → From results. Choose Sharing there to give others access. "
+               "Project links leave access unchanged. The original results stay in Data browser.")
     if name and any(g["name"].casefold() == name.casefold()
                     for g in datasets.catalog(database, user, source="results",
                                               summary_cache=st.session_state.setdefault("saved-selection-summary-cache", {}))):
