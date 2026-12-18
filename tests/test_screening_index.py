@@ -117,7 +117,7 @@ def test_completion_is_idempotent_and_does_not_admit_results(database, monkeypat
 
 def test_only_final_compounds_are_browsable_and_evidence_is_separate(database):
     earlier = _campaign("r1", kind="tile_hybrid_pose_assessment")
-    assert not index.register_campaign(earlier)
+    assert index.register_campaign(earlier)
     assert not index.register_campaign(_campaign("r0", kind="docked_pose_rank"))
     assert index.register_campaign(_campaign())
     assert index.register_campaign(_campaign("r3", target="Target B"))
@@ -127,8 +127,9 @@ def test_only_final_compounds_are_browsable_and_evidence_is_separate(database):
     rows = index.comparison(ready, ("A", "CO"))
     assert len(rows) == 4 and len({(r["target"], r["engine"]) for r in rows}) == 4
     assert not index.comparison(ready, ("A", "CC"))
-    facts = index.earlier_interactions(ready[0][0], evidence)
-    assert set(facts) == {("r1", ("A", "CO"), "primary", True), ("r1", ("B", "CC"), "primary", False)}
+    facts = index.earlier_interactions(ready[0][0], evidence, ("A", "CO"))
+    assert len(facts) == 2 and all(r["details"]["primary_side_chain_hydrogen_bond"] == "True" for r in facts)
+    assert not index.earlier_interactions(ready[0][0], evidence, ("A", "CC"))
 
 
 @pytest.mark.parametrize("damage", ["duplicate", "count", "identity", "pose", "missing", "score"])
@@ -270,3 +271,49 @@ def test_pending_registration_can_be_retried_from_home_by_admin(database, monkey
     assert not app.exception
     assert index.summary(index.source(path, database.root))["compounds"] == 2
     assert app.button(key="home-redocking-r2")
+
+
+def test_saved_contact_analysis_requires_exact_pose_for_provenance(database):
+    contacts = _campaign("r0", kind="docked_pose_rank")
+    paired = _campaign("r1", kind="tile_hybrid_pose_assessment")
+    graph = json.loads((contacts / "graph_snapshot.json").read_text())
+    graph["nodes"].append({"id": "check", "data": {"kind": "docked_pose_assess",
+                           "params": {"target_contacts": [{"residue": "A:2:SER", "region": "side_chain"}]}}})
+    _write(contacts / "graph_snapshot.json", graph)
+    for path in (contacts, paired):
+        table = path / "artifacts/paired_pose_assessment.csv"
+        with table.open() as stream:
+            rows = list(csv.DictReader(stream))
+        normalized = path / "artifacts/normalized_candidates/candidates.jsonl"
+        entries = [json.loads(line) for line in normalized.read_text().splitlines()]
+        for entry in entries:
+            key = entry["candidate_id"]
+            row = next(r for r in rows if r["candidate_id"] == key)
+            if path == contacts:
+                row["candidate_id"] = entry["raw_metadata"]["pipeline_original_candidate_id"] = key[4:]
+                entry["raw_metadata"]["shortlist_docking_score"] = -1.5
+            else:
+                metrics = {"primary_assessment_run": "campaign/r0",
+                           "primary_pose_id": key[4:] if "method1" in key else "another-pose"}
+                row.update(metrics)
+                entry["metrics"].update(metrics)
+        normalized.write_text("\n".join(map(json.dumps, entries)))
+        if path == contacts:
+            table = table.rename(table.with_name("docked_pose_shortlist.csv"))
+        with table.open("w") as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+        assert index.register_campaign(path)
+    assert index.register_campaign(_campaign())
+    ready, pending, evidence = index.campaigns(database.root, USER, {})
+    assert len(ready) == 1 and len(evidence) == 2 and not pending
+    facts = index.earlier_interactions(ready[0][0], evidence, ("A", "CO"))
+    assert [link for row in facts for link in row["links"]] == [("campaign/r0", "method1:A")]
+    assert all(r["contacts"][0]["residue"] == "A:2:SER" and r["details"]["shortlist_docking_score"] == -1.5
+               for r in facts if r["run"] == "r0")
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("UPDATE jobs SET hidden=1 WHERE run_id='r0'")
+    ready, _, evidence = index.campaigns(database.root, USER, {})
+    facts = index.earlier_interactions(ready[0][0], evidence, ("A", "CO"))
+    assert all(row["run"] == "r1" and not row["links"] for row in facts)

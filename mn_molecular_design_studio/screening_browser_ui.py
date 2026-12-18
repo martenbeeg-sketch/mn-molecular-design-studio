@@ -1,7 +1,6 @@
 """Small Molecule Scope drill-down for final redocking sets."""
 from __future__ import annotations
 
-from collections import defaultdict
 from pathlib import Path
 import re
 import sqlite3
@@ -28,14 +27,14 @@ def available(database, user, filters):
     if pending:
         from .database_actions_ui import read_only_workspace
 
-        title = "1 redocking run needs indexing" if len(pending) == 1 else f"{len(pending)} redocking runs need indexing"
+        title = "1 screening run needs indexing" if len(pending) == 1 else f"{len(pending)} screening runs need indexing"
         with st.expander(title):
             st.write("The original results stay in Results. If indexing fails again, "
                      "ask an administrator to check the source files and ownership.")
             st.text("\n".join(pending))
             if user.get("role") == "admin" and not read_only_workspace():
                 if st.button("Retry indexing", key="screen-retry"):
-                    with st.spinner("Checking saved redocking results…"):
+                    with st.spinner("Checking saved screening results…"):
                         screening.retry_pending(database.root, pending)
                     st.rerun()
     groups = {}
@@ -110,33 +109,42 @@ def _contact_label(label):
     return label.replace("_", " ")
 
 
-def _history(campaign, evidence, identity):
-    sources = [e for e in evidence if e.project == campaign.project and e.owner == campaign.owner and e.run < campaign.run]
-    if not sources:
+def _history(campaign, evidence, identity, user):
+    if not evidence:
         return
-    key = (campaign.signature, *(e.signature for e in sources))
-    cached = st.session_state.get("screen-interactions")
-    if not cached or cached[0] != key:
-        if not st.button("Check earlier interactions", icon=":material/history:",
-                         help="Match the selected set to earlier assessments by compound ID and exact SMILES."):
-            return
-        with st.spinner("Checking recorded interactions…"):
-            cached = (key, screening.earlier_interactions(campaign, sources))
-            st.session_state["screen-interactions"] = cached
-    grouped = defaultdict(lambda: defaultdict(set))
-    for run, pair, label, value in cached[1]:
-        grouped[run, label][pair].add(value)
-    if not grouped:
-        st.caption("No matching earlier side-chain hydrogen bond measurements.")
+    earlier = screening.earlier_interactions(campaign, evidence, identity)
+    if not earlier:
+        st.caption("No matching earlier interaction analyses for this compound.")
         return
-    with st.container(border=True):
-        st.markdown("**Earlier side-chain hydrogen bonds** · Matched by compound ID and SMILES")
-        for (run, label), measurements in sorted(grouped.items()):
-            value = measurements.get(identity)
-            status = "Yes" if value == {True} else "No" if value == {False} else "Mixed" if value else "Unknown"
-            yes = sum(v == {True} for v in measurements.values())
-            st.text(f"{_contact_label(label)}   ·   {status} for this compound   ·   {yes:,} of {len(measurements):,} positive   ·   {run}")
-        st.caption("These earlier measurements describe the original poses. The table shows the new poses.")
+    earlier.sort(key=lambda r: r["run"])
+    table, flags = [], []
+    for row in earlier:
+        fields = row["details"]
+        residue = ", ".join(rule["residue"] for rule in row["contacts"] if rule.get("residue"))
+        for field, value in fields.items():
+            if field.endswith("_side_chain_hydrogen_bond"):
+                label = field.removesuffix("_side_chain_hydrogen_bond")
+                label = (residue or row["target"]) if label == "target" else _contact_label(label)
+                flags.append(f"{label} · " + {"True": "Yes", "False": "No"}.get(value, "Unknown"))
+        visible = _display(row)
+        table.append({"Analysis": residue or row["target"], "Original score": visible["Reported score"],
+                      "Contacts": visible["Contacts"], "H-bonds": visible["H-bonds"],
+                      "Hydrophobic": fields.get("native_ligand_hydrophobic_residues", "—").removesuffix(".0"),
+                      "Salt bridges": fields.get("native_ligand_salt_bridge_residues", "—").removesuffix(".0"),
+                      "Interface (REU)": visible["Interface (REU)"], "Status": visible["Assessment"]})
+    st.markdown("**Earlier interaction analysis**")
+    if flags:
+        st.text("Side-chain hydrogen bonds   ·   " + "     |     ".join(sorted(set(flags))))
+    st.dataframe(table, hide_index=True, width="stretch", row_height=32)
+    with st.expander("Original poses, measurements and sources"):
+        st.caption("Matched by exact compound ID and SMILES. These measurements describe earlier poses.")
+        for row in earlier:
+            st.text(f"{row['target']}  ·  {row['run']}  ·  {row['source_count']:,} compounds in this analysis")
+            for reference, pose in row["links"]:
+                st.caption("Verified earlier pose reference · " + _plain(reference) + " · " + _plain(pose))
+            _pose(row, user)
+            st.json({"contacts": row["contacts"], "pose": row["pose"], "measurements": row["details"]},
+                    expanded=False)
 
 
 def _pose(row, user):
@@ -145,7 +153,8 @@ def _pose(row, user):
         st.caption("No original pose reference was saved.")
         return
     digest = locator.get("sha256", "")
-    if not st.toggle("Show original pose in Mol*", key="screen-pose-" + digest):
+    key = row["run"] + "-" + row["candidate"]
+    if not st.toggle("Show original pose in Mol*", key="screen-pose-" + key):
         return
 
     def remote(jid, relative):
@@ -167,7 +176,7 @@ def _pose(row, user):
 
         name = Path(locator["artifact"]).name
         structures = pose_visualizations(data.decode("utf-8"), name)
-        molstar_custom_component(structures, key="screen-structure-" + digest, height=440,
+        molstar_custom_component(structures, key="screen-structure-" + key, height=440,
                                  show_controls=False, show_structure_tools=False)
         st.caption("Verified original file · " + _plain(name) +
                    (" · Ligand coordinates only" if name.endswith(".pdbqt") else ""))
@@ -250,9 +259,10 @@ def render_screening(groups, evidence, user, projects):
         st.warning("The saved results changed or became unavailable. Return to Home to refresh.")
         return
     try:
-        _history(item, evidence, identity)
-    except (OSError, ValueError, KeyError, TypeError):
+        _history(item, evidence, identity, user)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         st.warning("Earlier interactions could not be verified.")
+    st.markdown("**Redocking results**")
     display = [_display(row) for row in rows]
     st.dataframe(display, hide_index=True, width="stretch", row_height=32)
     st.caption("Scores are specific to each engine. Contacts and H-bonds count residues. "

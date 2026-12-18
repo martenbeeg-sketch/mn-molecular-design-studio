@@ -249,23 +249,28 @@ name or a SMILES fragment. Each comparison keeps the recorded engine,
 target, score units, assessment status and original pose reference. The
 pose viewer checks access and verifies the original bytes on demand.
 
-**Check earlier interactions** looks for earlier paired assessments owned by
-the same user in the same project. Matches require both the compound ID and
-the exact SMILES. This shows recorded observations on earlier poses. A match
-alone cannot establish why a compound was selected or what a new pose does.
+**Earlier interaction analysis** shows saved scores, contacts and
+residue-specific observations on the original poses. The earlier ranked
+and paired analysis tables are indexed separately. Only observations
+matching the selected compound ID and exact SMILES from the same owner
+and project appear here. A verified upstream reference also requires a
+matching run and original pose ID. A match alone cannot establish why a
+compound was selected or what a new pose does.
 
-Completed visual pipelines with a pose redocking node are indexed locally
-on completion and retried on workspace refresh. The index lives under
-`database/screening` on the workstation holding the parent run. It is
-rebuildable from Results. It does not publish library records, change
-collection policy, or add training rounds and preliminary score screens.
+Completed visual pipelines with pose redocking, paired assessment or
+ranked contact analysis are indexed locally on completion and retried on
+workspace refresh. The index lives under `database/screening` on the
+workstation holding the parent run. It is rebuildable from Results.
+It does not publish library records, change collection policy, or add
+training rounds and preliminary score screens. Only redocking sets are
+listed on Home.
 A project member still needs access to a pose's originating job to open it.
 
 If a run needs attention, expand the notice on Home to see its ID. On a
 writable workstation, an administrator can select **Retry indexing** for
 the displayed runs.
 
-On each workstation, an administrator can check existing redocking runs
+On each workstation, an administrator can check existing screening runs
 using the Studio runtime environment. The first command reports pending
 indexes and exits with status 1 if any need attention. The second builds
 only missing or stale indexes. Both leave the source runs unchanged.
@@ -276,7 +281,7 @@ python -m mn_molecular_design_studio.screening_index --apply
 ```
 
 If a run stays pending, check its ownership, final Results node counts,
-saved compound set, normalized candidates and paired assessment CSV.
+saved compound set, normalized candidates and assessment or shortlist CSV.
 An unmatched candidate, conflicting pose reference or conflicting displayed
 measurement prevents publication of the incomplete index. Rows without a
 measurement remain visible when the source explicitly includes them.

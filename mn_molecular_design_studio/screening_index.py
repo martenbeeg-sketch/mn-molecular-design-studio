@@ -22,11 +22,13 @@ from .runtime import app_home, runs_root
 from .workspace import is_studio_job
 
 _LOG = logging.getLogger(__name__)
-_VERSION = 2
+_VERSION = 3
 _DISPLAY_METRICS = (
     "pose_engine", "analysis_status", "qc_status", "shortlist_status", "prediction_iptm",
     "prediction_best_score_kcal_mol", "prediction_estimated_dg_reu", "rosetta_ligand_interface_reu",
     "native_ligand_contact_residues", "native_ligand_hydrogen_bond_residues",
+    "native_ligand_hydrophobic_residues", "native_ligand_salt_bridge_residues",
+    "shortlist_preferred_contacts_matched", "shortlist_target_contacts_passed",
 )
 _SCHEMA = """
 CREATE TABLE candidates (
@@ -92,10 +94,11 @@ def source(path, database_root, job=None):
     kinds = {node["data"]["kind"] for node in _json(graph)["nodes"]}
     if "tile_pose_redocking" in kinds:
         kind = "redocking"
-    elif "tile_hybrid_pose_assessment" in kinds and table.is_file():
-        # Earlier interaction evidence can be checked on demand, never indexed
-        # as an additional set of final compounds.
-        kind = "evidence"
+    elif "tile_hybrid_pose_assessment" in kinds:
+        kind = "paired"
+    elif "docked_pose_assess" in kinds and "docked_pose_rank" in kinds:
+        table = artifacts / "docked_pose_shortlist.csv"
+        kind = "contacts"
     else:
         return None
     studio = _json(marker) if marker.exists() else {}
@@ -120,7 +123,16 @@ def _graph_info(campaign):
     outputs = [node for node in nodes if node["data"]["kind"] == "results"]
     targets = [node["data"].get("label") for node in nodes if node["data"]["kind"] == "target"]
     expected = sum(int(execution["nodes"][node["id"]]["candidate_count"]) for node in outputs)
-    return dict(expected=expected, target=(targets[0] or "") if len(targets) == 1 else "")
+    contacts = []
+    for node in nodes:
+        params = node["data"].get("params") or {}
+        residue = (params.get("workflow_parameters") or {}).get("contact_residue")
+        if residue:
+            contacts.append({"residue": residue})
+        for rule in params.get("target_contacts") or []:
+            if isinstance(rule, dict):
+                contacts.append({k: rule[k] for k in ("residue", "region", "mode", "interaction") if rule.get(k)})
+    return dict(expected=expected, target=(targets[0] or "") if len(targets) == 1 else "", contacts=contacts)
 
 
 def _identity(raw):
@@ -134,7 +146,9 @@ def _identity(raw):
 
 def _validate_metrics(fields, metrics):
     # CSV writers may turn integers into floats in columns with missing values.
-    for name in _DISPLAY_METRICS:
+    extra = {k for k in fields.keys() | metrics.keys()
+             if k.endswith(("_side_chain_hydrogen_bond", "_vina_score", "_pose_id", "_assessment_run"))}
+    for name in (*_DISPLAY_METRICS, *extra):
         value = metrics.get(name)
         saved = fields.get(name, "")
         if saved == str(value if value is not None else ""):
@@ -157,7 +171,9 @@ def _assessment_rows(campaign, connection):
             item = json.loads(line)
             raw = item["raw_metadata"]
             key = item["candidate_id"]
-            match = connection.execute("DELETE FROM evidence WHERE id=? RETURNING payload", (key,)).fetchone()
+            # Ranked contact tables are exported before graph finalization namespaces the IDs.
+            exported = raw.get("pipeline_original_candidate_id", key) if campaign.kind == "contacts" else key
+            match = connection.execute("DELETE FROM evidence WHERE id=? RETURNING payload", (exported,)).fetchone()
             if not match:
                 raise ValueError("Unmatched candidate in screening export")
             fields = json.loads(match[0])
@@ -239,7 +255,7 @@ def summary(campaign):
 
 def register_campaign(path, *, database_root=None):
     campaign = source(Path(path), database_root or app_home() / "database")
-    if not campaign or campaign.kind != "redocking" or summary(campaign):
+    if not campaign or summary(campaign):
         return False
     campaign.index.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=campaign.index.parent) as temp:
@@ -299,12 +315,10 @@ def campaigns(database_root, user, filters):
             item = source(path, database_root, job)
             if not item:
                 continue
-            if item.kind == "evidence":
-                evidence.append(item)
-                continue
             info = summary(item)
             if info:
-                ready.append((item, info))
+                destination = ready if item.kind == "redocking" else evidence
+                destination.append((item, info))
             else:
                 pending.append(item.run)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
@@ -343,38 +357,33 @@ def comparison(group, identity):
     return rows
 
 
-def earlier_interactions(campaign, evidence):
-    """Look up only matching compounds. Never assign earlier contacts to redocked poses."""
+def earlier_interactions(campaign, evidence, identity):
+    """Return saved analyses for this exact compound, keeping each original pose distinct."""
     with _open(campaign) as db:
         _check(db, campaign)
-        selected = {tuple(r) for r in db.execute("SELECT DISTINCT compound, smiles FROM candidates")}
-    records = []
-    for item in evidence:
-        if ((item.project, item.owner) != (campaign.project, campaign.owner)
-                or item.run >= campaign.run or item.kind != "evidence"):
-            continue
-        if _signature(item.path, item.files) != item.signature:
-            raise ValueError("Source evidence changed")
-        nodes = _json(item.files[3])["nodes"]
-        targets = [n["data"].get("label") for n in nodes if n["data"]["kind"] == "target"]
-        target = targets[0] if len(targets) == 1 else ""
-        residues = {n["id"]: (n["data"].get("params", {}).get("workflow_parameters") or {}).get("contact_residue")
-                    for n in nodes}
-        with item.files[1].open(encoding="utf-8") as stream:
-            for line in stream:
-                entry = json.loads(line)
-                raw = entry["raw_metadata"]
-                identity = _identity(raw)
-                if identity not in selected:
-                    continue
-                for field, value in entry["metrics"].items():
-                    if field.endswith("_side_chain_hydrogen_bond") and isinstance(value, bool):
-                        label = field.removesuffix("_side_chain_hydrogen_bond")
-                        if label == "target":
-                            residue = residues.get(raw.get("pipeline_source_node"))
-                            label = " · ".join(filter(None, (target, residue))) or "target"
-                        records.append((item.run, identity, label, value))
-    return records
+        if not db.execute("SELECT 1 FROM candidates WHERE compound=? AND smiles=?", identity).fetchone():
+            return []
+    sources = [(item, info) for item, info in evidence
+               if (item.project, item.owner) == (campaign.project, campaign.owner)
+               and item.run < campaign.run and item.kind in ("contacts", "paired")]
+    rows = comparison(sources, identity)
+    by_run = {item.run: info for item, info in sources}
+    poses = {(r["run"], r["details"]["candidate_id"]) for r in rows}
+    for row in rows:
+        details = row["details"]
+        facts = by_run[row["run"]]
+        row["contacts"] = facts["contacts"]
+        row["source_count"] = facts["compounds"]
+        row["links"] = []
+        # An explicit upstream run AND original pose ID are required to claim a
+        # provenance link. Repeated compound identity alone only permits comparison.
+        for key, reference in details.items():
+            if not key.endswith("_assessment_run"):
+                continue
+            pose = details.get(key.removesuffix("_assessment_run") + "_pose_id")
+            if pose and reference.startswith("campaign/") and (reference[9:], pose) in poses:
+                row["links"].append((reference, pose))
+    return rows
 
 
 def pose_bytes(user, locator, remote=None):
@@ -424,19 +433,19 @@ def retry_pending(root, pending):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check local final redocking indexes without changing Results.")
+    parser = argparse.ArgumentParser(description="Check local redocking and interaction indexes without changing Results.")
     parser.add_argument("--apply", action="store_true", help="Build missing or stale local indexes")
     args = parser.parse_args()
     root = app_home() / "database"
-    ready, pending, _ = campaigns(root, {"role": "admin"}, {})
-    print(f"{len(ready)} ready, {len(pending)} need attention")
+    ready, pending, evidence = campaigns(root, {"role": "admin"}, {})
+    print(f"{len(ready)} redocking runs and {len(evidence)} analyses ready, {len(pending)} need attention")
     if not args.apply:
         for run in pending:
             print(run, "pending")
     else:
         retry_pending(root, pending)
-        ready, pending, _ = campaigns(root, {"role": "admin"}, {})
-    for item, info in ready:
+        ready, pending, evidence = campaigns(root, {"role": "admin"}, {})
+    for item, info in ready + evidence:
         print(item.run, info["compounds"], "compounds,", info["expected"], "rows,", info["measured"], "measured")
     return int(bool(pending))
 
