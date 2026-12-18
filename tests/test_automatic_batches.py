@@ -252,27 +252,40 @@ def test_pipeline_database_protein_selection_needs_no_structure(tmp_path):
     assert {task["name"] for task in tasks} == {f"protein_{i}" for i in range(3)}
 
 
-def test_prediction_tile_submits_full_compound_selection_without_batch_switch(monkeypatch, compound_file):
-    from types import SimpleNamespace
+def test_prediction_tile_submits_full_compound_selection_without_batch_switch(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
-    from mn_molecular_design_studio import design_validation_ui, molecular_database
-    path = compound_file()
-    monkeypatch.setattr(molecular_database, "MolecularDatabase", lambda: SimpleNamespace(compound_options=lambda user: [
-        {"path": str(path), "name": "Selected compounds", "compound_count": 3}]))
+    from mn_molecular_design_studio import design_validation_ui
+    from mn_molecular_design_studio.molecular_database import MolecularDatabase
+    from test_molecular_database import A
+    from test_pipeline_saved_inputs import _open, _pick, _use
+
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    database = MolecularDatabase(tmp_path / "database")
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    database.import_records(A, [
+        {"name": f"Compound {i}", "components": [{"chain": "L", "type": "small_molecule", "smiles": smiles}],
+         "metadata": {"compound_id": f"compound_{i}"}}
+        for i, smiles in enumerate(("CCO", "CCN", "CCC"))
+    ], name="Selected compounds")
     monkeypatch.setattr(design_validation_ui, "render_molecule_editor", lambda *args, **kwargs: (
         {"protein_sequences": "ACDEFGHIK", "molecule_chain_options": [{"id": "A", "use_msa": True}]},
-        {"optimization_mode": "off", "samples": 1, "cpu_cores": 4, "use_potentials": True}, True))
-    app = AppTest.from_string('''
+        {"optimization_mode": "off", "samples": 1, "cpu_cores": 4, "use_potentials": True}, kwargs["can_submit"]))
+    app = AppTest.from_string(f'''
 import streamlit as st
 from mn_molecular_design_studio.design_validation_ui import render_batch_controls
 from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
-st.session_state['_molecular_database_user'] = {'id': 'owner'}
-st.session_state['design-validation-boltz2-project-kind'] = 'Compound collection'
+st.session_state['_molecular_database_user'] = {A!r}
+st.session_state['design-validation-boltz2-project-1-kind'] = 'Compound collection'
 def submit(schema, workflow, parameters, project, settings, label):
     st.session_state['submitted'] = parameters
-render_batch_controls('boltz2', ENGINE_PROFILES['boltz2'], 'project', 'prediction', {}, search_jobs=lambda **kwargs: {}, submit=submit)
+render_batch_controls('boltz2', ENGINE_PROFILES['boltz2'], 'project-1', 'prediction', {{}}, search_jobs=lambda **kwargs: {{}}, submit=submit)
 ''').run()
     assert not app.exception
+    key = "design-validation-boltz2-project-1-collection-compounds"
+    _open(app, key)
+    _pick(app, key, 0, 1, 2)
+    assert "submitted" not in app.session_state
+    _use(app, key)
     parameters = app.session_state['submitted']
     assert len(parameters['tasks']) == 3
     assert all(task['molecule_chain_options'] == [{"id": "A", "use_msa": True}] for task in parameters['tasks'])

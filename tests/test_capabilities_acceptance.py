@@ -303,7 +303,7 @@ def test_monomer_label_in_prediction_input_editor(monkeypatch):
     assert pipeline_node_ui._render_field(field, {"task_type": "protein"}, "test") == "protein"
 
 
-def test_library_editor_accepts_paths_and_keeps_centroids_in_a_separate_step(monkeypatch, tmp_path):
+def test_library_editor_preserves_saved_paths_and_keeps_centroids_in_a_separate_step(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
 
     reference = tmp_path / "reference"
@@ -315,13 +315,23 @@ from mn_molecular_design_studio.pipeline_node_ui import _render_tile_workflow_se
 from mn_molecular_design_studio.pipeline_tile_workflows import TILES
 node = {"id": "prep", "data": {"kind": "tile_prepare_library", "label": "Prepare library"}}
 values, ready = _render_tile_workflow_settings(
-    TILES["tile_prepare_library"], {}, node, {"nodes": [node], "edges": []}, "library",
+    TILES["tile_prepare_library"], st.session_state.get("saved", {}), node,
+    {"nodes": [node], "edges": []}, "library", render_input=lambda: st.session_state.get("selection", {}),
 )
 st.session_state["values"] = values
+st.session_state["ready"] = ready
 """).run()
     assert not app.exception
     assert "external reference directory" in app.caption[0].value
     assert not any(control.label == "Create centroids" for control in app.checkbox)
     paths = [str(reference / "compounds.csv"), str(reference / "compounds.sdf")]
-    app.text_area(key="library-source_files").set_value("\n\n".join(paths)).run()
+    assert all(field.key != "library-source_files" for field in app.text_area)
+    assert not app.session_state["ready"]
+    app.session_state["selection"] = {"prep": {"compound_set_file": "confirmed.json"}}
+    app.run()
+    assert not app.exception and app.session_state["ready"]
+    app.session_state["selection"] = {}
+    app.session_state["saved"] = {"source_files": paths}
+    app.run()
+    assert not app.exception and app.session_state["ready"]
     assert app.session_state["values"]["source_files"] == paths

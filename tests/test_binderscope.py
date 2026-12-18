@@ -186,15 +186,22 @@ def test_vendored_source_inventory_is_self_contained_and_unchanged():
     assert "git clone" not in dockerfile and "COPY mn_molecular_design_studio/vendor/binderscope" in dockerfile
 
 
-def test_tile_configuration_queues_only_on_explicit_action(monkeypatch):
+def test_tile_configuration_queues_only_on_explicit_action(monkeypatch, database):
+    from test_molecular_database import A
+    from test_molecular_database_policy import _pdb_acd
+    from test_pipeline_saved_inputs import _open, _pick, _use
     from streamlit.testing.v1 import AppTest
     monkeypatch.delenv("MDS_READ_ONLY_PREVIEW", raising=False)
     monkeypatch.delenv("MDS_API_BASE_URL", raising=False)
-    app = AppTest.from_string('''
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    content = _pdb_acd()
+    database.import_records(A, [{"name": "Target", "components": [{"type": "protein", "chain": "A", "sequence": "ACD"}],
+                                 "files": [{"name": "target.pdb", "content": content.encode()}]}], name="Targets")
+    app = AppTest.from_string(f'''
 import streamlit as st
 from mn_molecular_design_studio.binderscope_ui import render_setup
 from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
-user = {"id": "a" * 32}
+user = st.session_state["_molecular_database_user"] = {A!r}
 def submit(*args):
     st.session_state["submitted"] = args
 render_setup(workflow_schema("analysis.binderscope"), user=user, project_selector=lambda key: "project-1", submit=submit)
@@ -204,11 +211,18 @@ render_setup(workflow_schema("analysis.binderscope"), user=user, project_selecto
     assert not app.radio
     assert "Advanced · original campaign inputs" in [item.label for item in app.expander]
     app.text_area(key="binderscope-native-folders").set_value("/original/campaign")
-    app.text_input(key="binderscope-native-target").set_value("/original/target.pdb").run()
+    key = "binderscope-native-target_pdb"
+    _open(app, key)
+    _pick(app, key)
+    assert app.button(key="binderscope-submit").disabled
+    _use(app, key)
+    assert "submitted" not in app.session_state
+    assert not app.button(key="binderscope-submit").disabled
     app.button(key="binderscope-submit").click().run()
     assert not app.exception
     assert app.session_state["submitted"][1] == "analysis.binderscope"
     assert app.session_state["submitted"][2]["native_run_dirs"] == ["/original/campaign"]
+    assert Path(app.session_state["submitted"][2]["target_pdb"]).read_text() == content
 
 
 def test_metadata_suggestions_are_per_design_and_do_not_invent_confidence():
