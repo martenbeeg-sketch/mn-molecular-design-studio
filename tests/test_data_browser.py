@@ -162,7 +162,7 @@ def test_new_browser_has_tree_and_details_without_changing_original_browser_stat
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
     tree_nodes = []
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda nodes, **kwargs: tree_nodes.extend(nodes))
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     app = AppTest.from_string(
         "import streamlit as st\nst.session_state['database-browser-view']='Collections'\n"
         "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
@@ -337,7 +337,7 @@ def test_reference_only_inputs_are_not_presented_as_scientific_outcomes(database
     imported = _import(database, name="Protein Library", method="user_uploads", kind="reference", run_id="",
         records=[_record("EFG", name="Tau R3", components=[{"type": "protein", "chain": "A", "sequence": "EFG", "role": "target"}])])
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
     scopes = scientific_scopes(build_browser_index(database, USER, collection="library", include_related=True), [])
     index = build_browser_index(database, USER, collection="library", include_related=True)
@@ -380,7 +380,7 @@ def test_nested_folder_selection_survives_sql_commits(database, design, monkeypa
     from mn_molecular_design_studio.scientific_browser_tree import scientific_scopes
     _pass_design(database, design)
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     index, raw, outcomes = inventory(database)
     scopes = scientific_scopes(index, [])
     expand_scope(scopes, index, "project:personal")
@@ -402,7 +402,7 @@ def test_folder_search_can_be_cleared_and_does_not_carry_to_another_folder(datab
 
     _pass_design(database, design)
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
     app = AppTest.from_string("import streamlit as st\n"
         "st.session_state.setdefault('data-browser-result-query', 'stale search before upgrade')\n"
@@ -429,7 +429,7 @@ def test_search_survives_same_folder_sql_refresh_and_empty_state_resets_refineme
 
     _pass_design(database, design)
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
-    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args: None)
+    monkeypatch.setattr(data_browser_ui, "_render_structure", lambda *args, **kwargs: None)
     monkeypatch.setattr(data_browser_ui, "render_tree", lambda *args, **kwargs: None)
     app = AppTest.from_string("from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
         f"render_data_browser({USER!r}, [])", default_timeout=30).run()

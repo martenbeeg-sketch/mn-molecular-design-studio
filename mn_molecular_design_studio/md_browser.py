@@ -42,9 +42,6 @@ def study_summary(originals):
             production.setdefault(identity, result)
         elif result.get("tool", "").startswith("md."):
             analyses.setdefault(tool_label(result["tool"]), set()).add(result.get("observation_id") or result["id"])
-            if (result["tool"] == "md.analysis" and context.get("source_production_segment_duration_ns") is not None
-                    and context.get("source_production_run_id") and context.get("replica_index") is not None):
-                production.setdefault((context["source_production_run_id"], str(context["replica_index"])), result)
     replicas = {str(result["md"]["replica_index"]) for result in production.values()
                 if result.get("md", {}).get("replica_index") is not None}
     statuses = {str(result.get("md", {}).get("production_status") or "not recorded").casefold()
@@ -63,6 +60,34 @@ def study_identity(index, result):
     return (run.get("node", ""), run.get("owner_id", ""), run.get("project_id", ""),
         result["molecule_id"], context.get("study_id") or result["run_key"],
         context.get("selected_complex_run_id", ""), result.get("target_pdb_id", ""))
+
+
+def split_pose_conflicts(studies):
+    """Preserve existing outcome IDs unless the same study actually names different poses."""
+    for key, originals in studies.items():
+        by_pose = {}
+        for result in originals:
+            pose = (result.get("md") or {}).get("source_pose_id") or ""
+            by_pose.setdefault(pose, []).append(result)
+        if len(by_pose) == 1:
+            yield key, originals
+        else:
+            for pose, rows in by_pose.items():
+                yield (*key, pose), rows
+
+
+def segment_observations(observations, replica, production_id):
+    """Narrow the study to recorded segment links, including multi-segment endpoints."""
+    selected = []
+    for row in observations:
+        context = row["context"]
+        if replica is not None and str(context.get("replica_index")) != str(replica):
+            continue
+        if production_id and context.get("source_production_run_id") != production_id:
+            if not row["namespace"].startswith("md.mmgbsa") or production_id not in endpoint_segments(context):
+                continue
+        selected.append(row)
+    return selected
 
 
 def study_label(result, originals=()):
@@ -104,10 +129,6 @@ def experiment_production(observations):
         metrics = observation["metrics"]
         if observation["namespace"] == "md.production" or context.get("workflow_role") == "molecular_dynamics":
             duration = metrics.get("production_actual_duration_ns", metrics.get("production_recorded_segment_duration_ns"))
-        elif observation["namespace"] == "md.analysis":
-            duration = context.get("source_production_segment_duration_ns")
-            if duration is None or identifier in segments:
-                continue
         else:
             continue
         segments[identifier] = {
@@ -156,13 +177,8 @@ def endpoint_segments(context):
 
 def report_choices(observations, *, replica=None, category="production", production_id=None):
     selected = {}
-    for observation in observations:
+    for observation in segment_observations(observations, replica, production_id):
         context = observation["context"]
-        if replica is not None and str(context.get("replica_index")) != str(replica):
-            continue
-        if (production_id and context.get("source_production_run_id") != production_id
-                and (category != "endpoint" or production_id not in endpoint_segments(context))):
-            continue
         namespace = observation["namespace"]
         matches = (namespace == "md.production" or context.get("workflow_role") == "molecular_dynamics") if category == "production" else (
             namespace == "md.analysis" if category == "analysis" else namespace.startswith("md.mmgbsa"))

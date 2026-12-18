@@ -1102,7 +1102,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
                     render_record_properties(database, user, record, read_only=not _can_organise(group, user, read_only),
                                              key_prefix="datasets-member", label="Molecule properties")
                     if st.button("View molecule results", key="datasets-member-results"):
-                        open_dataset_results(st.session_state, selected, record["id"])
+                        source = selected_context.get("source_structure_id") if saved and chosen_structure else ""
+                        open_dataset_results(st.session_state, selected, record["id"], structure_id=source or "")
                         st.rerun()
                     render_result_details(st, record["metadata"])
     with actions:

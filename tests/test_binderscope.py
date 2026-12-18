@@ -394,11 +394,13 @@ def test_browser_launcher_uses_table_rows_or_all_matching_pages(monkeypatch, cou
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio import binderscope_ui as ui
-entries = [{"id": str(number), "outcome": {"outcome_kind": "Design"}} for number in range(COUNT)]
+index = {"molecules": {"protein": {"components": [{"type": "protein", "role": "binder"}]}}}
+entries = [{"id": str(number), "outcome": {"outcome_kind": "Design"},
+            "result": {"molecule_id": "protein", "structure_ids": [str(number)]}} for number in range(COUNT)]
 def dialog(database, user, index, chosen, token, **kwargs):
     st.session_state["chosen"] = [entry["id"] for entry in chosen]
 ui._browser_dialog = dialog
-ui.render_browser_action(None, {"id": "test-user"}, {}, entries, entries[:2], signature="scope")
+ui.render_browser_action(None, {"id": "test-user"}, index, entries, entries[:2], signature="scope")
 '''.replace("COUNT", str(count))).run()
     assert not app.exception
     assert any(radio.key.startswith("binderscope-browser-selection-scope-")
@@ -418,21 +420,25 @@ def test_browser_checked_subset_changes_scope_without_marking_designs_as_assesse
     app = AppTest.from_string('''
 import streamlit as st
 from mn_molecular_design_studio import binderscope_ui as ui
-entries = [{"id": str(number), "outcome": {"outcome_kind": "Design"}} for number in range(75)]
+index = {"molecules": {"protein": {"components": [{"type": "protein", "role": "binder"}]}}}
+entries = [{"id": str(number), "outcome": {"outcome_kind": "Design"},
+            "result": {"molecule_id": "protein", "structure_ids": [str(number)]}} for number in range(75)]
 checked = st.checkbox("Test a checked row")
 def dialog(database, user, index, chosen, token, **kwargs):
     st.session_state["chosen"] = [entry["id"] for entry in chosen]
 ui._browser_dialog = dialog
-ui.render_browser_action(None, {"id": "test-user"}, {}, entries, entries[:1] if checked else [], signature="scope")
+ui.render_browser_action(None, {"id": "test-user"}, index, entries, entries[:1] if checked else [], signature="scope")
 ''').run()
+    assert app.button(key="binderscope-browser-open-scope").disabled
+    app.radio[0].set_value("All matching designs").run()
     app.button(key="binderscope-browser-open-scope").click().run()
     assert len(app.session_state["chosen"]) == 75
     app.checkbox[0].check().run()
     app.button(key="binderscope-browser-open-scope").click().run()
     assert app.session_state["chosen"] == ["0"]
     app.checkbox[0].uncheck().run()
-    app.button(key="binderscope-browser-open-scope").click().run()
-    assert len(app.session_state["chosen"]) == 75
+    assert app.button(key="binderscope-browser-open-scope").disabled
+    assert app.session_state["chosen"] == ["0"]
 
 
 def test_per_design_settings_survive_authorization_and_change_collection_identity(database, tmp_path):
@@ -729,3 +735,20 @@ def test_replicated_native_cif_analysis_attaches_and_replays_without_modifying_s
     with receiver.connection() as connection:
         connection.execute("UPDATE molecule_members SET metadata='{}' WHERE group_id=? AND molecule_id=?", (remote_group, saved["id"]))
     assert _database_analysis_subject(receiver, USER, USER["id"], "", source) is None
+
+
+def test_browser_candidates_require_protein_design_and_exact_structure():
+    from mn_molecular_design_studio.browser_selection import binder_candidate
+
+    index = {"molecules": {kind: {"components": [{"type": kind}]} for kind in ("protein", "small_molecule", "dna", "rna")}}
+    def candidate(kind, **kwargs):
+        return {"outcome": {"outcome_kind": "Design", "target_id": "target"},
+                "result": {"molecule_id": kind, "structure_ids": ["pose"], **kwargs}}
+    for kind in ("small_molecule", "dna", "rna", "unknown"):
+        assert not binder_candidate(index, candidate(kind))
+    assert not binder_candidate(index, candidate("protein", structure_ids=[]))
+    assert not binder_candidate(index, {**candidate("protein"), "outcome": {"outcome_kind": "Design"}})
+    multi = candidate("protein", structure_ids=["a", "b"])
+    assert not binder_candidate(index, multi)
+    assert not binder_candidate(index, {**multi, "structure_id": "stale"})
+    assert binder_candidate(index, {**multi, "structure_id": "b"})

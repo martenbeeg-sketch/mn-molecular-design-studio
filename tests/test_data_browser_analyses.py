@@ -179,11 +179,15 @@ def test_mixed_activity_folders_have_overview_not_a_misleading_single_activity_p
     assert table_profile([{"Activity": "Docking"}, {"Activity": "Protein design"}]) == "Overview"
 
 
-@pytest.mark.parametrize("boundary", [None, "replica", "segment", "study"])
+@pytest.mark.parametrize("boundary", [None, "replica", "segment", "study", "source_pose_id", "selected_complex_run_id"])
 def test_md_analysis_requires_exact_recorded_segment_replica_and_study(database, boundary):
     production = _add_md(database)
     analysis = _add_md(database, namespace="md.analysis", run="analysis", replica=2 if boundary == "replica" else 1,
                        study="other-study" if boundary == "study" else "study-one")
+    if boundary in {"source_pose_id", "selected_complex_run_id"}:
+        with database.connection() as connection:
+            connection.execute("UPDATE molecule_observations SET context=json_set(context,?,?) WHERE id=?",
+                               ("$." + boundary, "conflicting-source", analysis))
     if boundary == "segment":
         with database.connection() as connection:
             connection.execute("UPDATE molecule_observations SET context=json_set(context,'$.source_production_run_id','other-segment') WHERE id=?", (analysis,))
@@ -191,6 +195,8 @@ def test_md_analysis_requires_exact_recorded_segment_replica_and_study(database,
     raw = subject_results(database, index, {"molecule_ids": set(index["molecules"]), "group_ids": set(index["groups"])})
     original = next(result for result in raw if result["observation_id"] == production)
     outcome = next(outcome for outcome in saved_results(index, raw) if any(row["observation_id"] == production for row in outcome["originals"]))
+    if boundary in {"source_pose_id", "selected_complex_run_id"}:
+        assert all(row.get("observation_id") != analysis for row in outcome["originals"])
     entry = {"outcome": outcome, "result": original, "structure_id": ""}
     row = result_table(database, index, [entry])[0]
     if boundary:
