@@ -53,6 +53,8 @@ def render_workspace_navigation(user, *, development=False):
                 st.session_state.pop("dataset-import-return", None)
                 discard_import(st.session_state)
             st.session_state["page"] = page
+            if page == "My runs":
+                st.session_state["cluster-results-force-refresh"] = True
             if page == "All tools":
                 st.session_state.pop("selected_workflow", None)
                 st.session_state.pop("selected_workflow_group", None)
@@ -76,7 +78,7 @@ def open_project_results(state, project_id):
         "cluster-results-query": "", "cluster-results-machine": "",
         "cluster-results-status-filter": [], "results-page": 0,
         "cluster-results-show-removed": False,
-        "cluster-results-page": 1, "results-selected-jobs": {},
+        "cluster-results-page": 1, "cluster-results-force-refresh": True, "results-selected-jobs": {},
         "cluster-results-selected": {}, "cluster-results-reset-selection": True,
     })
     for key in list(state):

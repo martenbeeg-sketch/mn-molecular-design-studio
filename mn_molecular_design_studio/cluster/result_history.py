@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from functools import lru_cache
 from pathlib import Path
 
 from . import config
+
+LABEL_KIND = "result_label"
+LABEL_FEATURE = "result-labels.v1"
+_LABELS = ("Retired", "Test")
+_LEGACY_IMPORTED = "result-labels-imported.v1"
 
 # Exact workstation + task group + run identities verified against temporary
 # test workspaces in the December 2026 audit. Never infer intent from a title,
@@ -147,7 +153,7 @@ def valid_target(value):
     return isinstance(value, str) and (value == "prerequisite" or bool(re.fullmatch("[a-f0-9]{64}", value)))
 
 
-def category(row, labels):
+def category(row, labels=None):
     if (row.get("status") not in ("completed", "succeeded", "failed", "cancelled", "canceled")
             or row.get("data_state") != "not_found"):
         return "Current"
@@ -156,7 +162,8 @@ def category(row, labels):
     key = identity(row)
     if key in _AUDITED_TESTS:
         return "Test"
-    return labels.get(key, "Unavailable")
+    label = labels.get(key) if labels is not None else row.get("history_label")
+    return label if label in _LABELS else "Unavailable"
 
 
 def replacements(rows):
@@ -177,32 +184,92 @@ def replacement(row, lookup):
     return None
 
 
-def load_labels():
-    """Admin classifications are presentation preferences for this installation."""
+def validate_label_record(key, value):
+    """Only share a workstation-qualified fingerprint and a label or clear."""
+    if not re.fullmatch(LABEL_KIND + ":[0-9a-f]{64}", key):
+        raise ValueError("Invalid Results label identity.")
+    if value is not None and (not isinstance(value, dict) or set(value) != {"label"}
+                              or value["label"] not in _LABELS):
+        raise ValueError("Invalid Results label.")
+
+
+def migrate_local_labels(replica):
+    """Seed older JSON choices once without overwriting newer edits or clears."""
+    from .replication import locked
+
+    path = config.home() / "result-labels.json"
+    if not path.is_file() or replica.state(_LEGACY_IMPORTED, False):
+        return
     try:
-        labels = json.loads((config.home() / "result-labels.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    if not isinstance(labels, dict) or any(v not in ("Test", "Retired") for v in labels.values()):
-        raise ValueError("Invalid Results labels.")
-    return labels
+        labels = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(labels, dict):
+            raise ValueError("Invalid Results labels.")
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning("Could not import the previous Results labels. Will retry.")
+        return
+    with locked(), replica.db() as db:
+        if db.execute("SELECT 1 FROM state WHERE key=?", (_LEGACY_IMPORTED,)).fetchone():
+            return
+        for digest, label in labels.items():
+            key = LABEL_KIND + ":" + digest
+            value = {"label": label}
+            try:
+                validate_label_record(key, value)
+            except ValueError:
+                logging.getLogger(__name__).warning("Skipping an invalid legacy Results label.")
+                continue
+            if not db.execute("SELECT 1 FROM records WHERE key=?", (key,)).fetchone():
+                # Version 1 is reserved for old local preferences. A late
+                # workstation upgrade cannot resurrect a cleared label.
+                replica._write(db, key, LABEL_KIND, value, counter=1)
+        db.execute("INSERT INTO state VALUES (?, 'true')", (_LEGACY_IMPORTED,))
 
 
-def set_label(user, row, label):
-    import fcntl
+def load_labels():
+    from .replication import Replica
+
+    replica = Replica()
+    migrate_local_labels(replica)
+    with replica.db() as db:
+        return {key.split(":", 1)[1]: json.loads(value)["label"] for key, value in db.execute(
+            "SELECT key,value FROM records WHERE key GLOB 'result_label:*' AND value!='null'"
+        )}
+
+
+def attach_labels(rows):
+    """Decorate only the caller's authorized catalog page, never the job payload."""
+    labels = None
+    for row in rows:
+        row.pop("history_label", None)
+        if category(row, {}) != "Unavailable":
+            continue
+        if labels is None:
+            labels = load_labels()
+        if label := labels.get(identity(row)):
+            row["history_label"] = label
+
+
+def set_label(user, row, label, *, expected=None):
     from mn_molecular_design_studio.database_actions_ui import read_only_workspace
+    from .replication import Replica, locked
 
-    if user.get("role") != "admin" or read_only_workspace():
+    if user.get("role") != "admin" or user.get("mcp_session") or read_only_workspace():
         raise PermissionError("Only an administrator can edit Results labels.")
-    if (category(row, {}) != "Unavailable" or label not in ("Test", "Retired", "Unavailable")
+    if (category(row, {}) != "Unavailable" or label not in (*_LABELS, "Unavailable")
             or not all(row.get(field) for field in ("node_id", "task_group", "run_id"))):
         raise ValueError("Only unresolved history records can be labelled.")
-    path = config.home() / "result-labels.json"
-    with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        labels = load_labels()
-        if label == "Unavailable":
-            labels.pop(identity(row), None)
-        else:
-            labels[identity(row)] = label
-        config.atomic_json(path, labels)
+    replica = Replica()
+    migrate_local_labels(replica)
+    key = LABEL_KIND + ":" + identity(row)
+    with locked(), replica.db() as db:
+        previous = db.execute("SELECT value FROM records WHERE key=?", (key,)).fetchone()
+        current = (json.loads(previous[0]) if previous else None) or {}
+        current_label = current.get("label", "Unavailable")
+        if label == current_label:
+            return
+        if expected is not None and expected != current_label:
+            raise ValueError("This label has changed. Refresh Results and try again.")
+        # Reserve the lowest version for legacy imports even on an empty peer.
+        db.execute("INSERT OR IGNORE INTO state VALUES ('clock','1')")
+        value = None if label == "Unavailable" else {"label": label}
+        replica._write(db, key, LABEL_KIND, value)

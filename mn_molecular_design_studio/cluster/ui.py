@@ -2700,7 +2700,15 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 return
             _navigate_to_job_details(_job_details_reference(target))
 
-        result_history_ui.render_records(record_kind, chosen, project_names, targets, user, stale, open_replacement)
+        def save_label(row, label, expected):
+            from urllib.parse import quote
+
+            _request("/jobs/" + quote(row["cluster_job_id"], safe="") + "/history-label", token, {
+                "identity": result_history.identity(row), "label": label, "expected": expected,
+            }, method="PUT")
+
+        result_history_ui.render_records(record_kind, chosen, project_names, targets, user, stale,
+                                         open_replacement, save_label)
         return
     selected_jobs = st.session_state.setdefault("cluster-results-selected", {})
     row_by_ref = {_results_job_reference(row): row for row in rows}

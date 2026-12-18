@@ -6,16 +6,11 @@ from collections import Counter
 import streamlit as st
 
 from mn_molecular_design_studio.database_actions_ui import read_only_workspace
-from . import config, result_history as history
+from . import config, result_history as history, transport
 
 
 def choose_records(rows, show_removed):
-    try:
-        labels = history.load_labels()
-    except (OSError, ValueError):
-        labels = {}
-        st.warning("Could not read the local Results labels. Unresolved jobs are shown as unavailable.")
-    groups = [(row, history.category(row, labels)) for row in rows]
+    groups = [(row, history.category(row)) for row in rows]
     counts = Counter(kind for row, kind in groups if show_removed or not row.get("hidden"))
     selected = "Current"
     if any(kind != "Current" for kind in counts):
@@ -28,24 +23,28 @@ def choose_records(rows, show_removed):
     return selected, [row for row, kind in groups if kind == selected]
 
 
-def _edit_label(user, row, kind, key):
+def _edit_label(row, kind, key, save_label):
     with st.popover("Change label", key="classify-" + key):
-        st.caption("This label applies to everyone using this Studio installation. Files and job status stay unchanged.")
+        st.caption("This change syncs across workstations for everyone with access to this job. "
+                   "Files and job status stay unchanged.")
         for label in ("Retired", "Test", "Unavailable"):
             if label == kind:
                 continue
             title = "Clear label" if label == "Unavailable" else "Mark as " + label.lower()
             if st.button(title, key=f"history-{label}-{key}"):
                 try:
-                    history.set_label(user, row, label)
-                except (OSError, ValueError):
-                    st.error("Could not save this label. Check the local Results settings.")
+                    save_label(row, label, kind)
+                except (OSError, ValueError, transport.ClusterUnavailable):
+                    st.error("Could not confirm the change. Refresh Results to check the latest label.")
                     return
-                st.session_state["cluster-results-flash"] = f"Updated the Results label to {label}."
+                st.session_state["cluster-results-force-refresh"] = True
+                st.session_state["cluster-results-flash"] = (
+                    "Cleared the shared label." if label == "Unavailable" else f"Shared label saved as {label}."
+                )
                 st.rerun(scope="app")
 
 
-def render_records(kind, rows, project_names, lookup, user, stale, open_replacement):
+def render_records(kind, rows, project_names, lookup, user, stale, open_replacement, save_label):
     explanations = {
         "Migrated": "Studio keeps these files in its own workdir. Each replacement job can contain multiple original runs.",
         "Retired": "An administrator marked these missing runs as intentionally retired.",
@@ -96,6 +95,6 @@ def render_records(kind, rows, project_names, lookup, user, stale, open_replacem
                     info.caption("The replacement is unavailable in this view. Refresh when the workstation is online.")
             elif kind == "Test" and history.category(row, {}) == "Test":
                 info.caption("Verified temporary test run")
-            elif can_label:
+            elif can_label and row.get("cluster_job_id"):
                 with action:
-                    _edit_label(user, row, kind, key)
+                    _edit_label(row, kind, key, save_label)

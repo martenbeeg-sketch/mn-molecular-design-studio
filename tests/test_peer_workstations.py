@@ -1418,3 +1418,134 @@ def test_peer_analysis_from_remote_source_submits_to_coordinator_with_owned_arti
     assert captured[0][1]["payload"]["parameters"]["selected_structure_path"].startswith(f"cluster://{node_id}/")
     assert captured[0][1]["placement"] == "auto"
     assert captured[0][2]["token"] == "session-token"
+
+
+def test_results_admin_labels_use_authorized_job_identity_and_sync_both_ways(peers, monkeypatch):
+    from mn_molecular_design_studio import api
+    from mn_molecular_design_studio.cluster import result_history as history
+
+    nodes, on = peers
+    network(peers, monkeypatch, set())
+    admin, project = account(on)
+    node = nodes[0]["id"]
+    job_id = config.job_id(node, "analysis/demo")
+    path = "/api/v1/cluster/jobs/" + job_id
+    with on(0):
+        student = auth.create_user("student", "Student", PASSWORD, actor=admin)
+        auth.change_password(student["id"], NEW_PASSWORD, forced=True)
+        auth.grant_project_access(project["id"], student["id"], actor=admin)
+        outside = auth.create_user("outside", "Outside", PASSWORD, actor=admin)
+        auth.change_password(outside["id"], NEW_PASSWORD, forced=True)
+        store = Store()
+        row = dict(task_group="analysis", run_id="demo", status="completed",
+                   owner_id=admin["id"], project_id=project["id"])
+        store.heartbeat(node, SNAPSHOT, [row])
+        store.heartbeat(node, SNAPSHOT, [], [])
+        before = store.job(job_id, admin)
+        Replica().capture_jobs()
+        edit = dict(identity=history.identity(before), label="Retired", expected="Unavailable")
+        with TestClient(api.app) as client:
+            token = auth.authenticate("scientist", PASSWORD)[1]
+            headers = {"Authorization": "Bearer " + token}
+            assert client.put(path + "/history-label", json=edit).status_code == 401
+            for bad in (dict(edit, identity="another"), dict(edit, label="Migrated")):
+                assert client.put(path + "/history-label", headers=headers, json=bad).status_code == 422
+            assert client.put(path + "/history-label", headers=headers, json=edit).status_code == 200
+            assert client.get(path, headers=headers).json()["history_label"] == "Retired"
+        config.save({"share_molecular_database": False})
+        sync_peer(nodes[1], SNAPSHOT)
+    with on(1), TestClient(api.app) as client:
+        config.save({"share_molecular_database": False})
+        for login in ("outside", "student", "scientist"):
+            token = auth.authenticate(login, PASSWORD if login == "scientist" else NEW_PASSWORD)[1]
+            headers = {"Authorization": "Bearer " + token}
+            page = client.get("/api/v1/cluster/jobs", headers=headers).json()
+            if login == "outside":
+                assert page["items"] == []
+                assert client.get(path, headers=headers).status_code == 404
+            else:
+                assert page["items"][0]["history_label"] == "Retired"
+            change = dict(edit, expected="Retired", label="Test")
+            response = client.put(path + "/history-label", headers=headers, json=change)
+            assert response.status_code == (200 if login == "scientist" else 403)
+        sync_peer(nodes[0], SNAPSHOT)
+    with on(0):
+        assert history.load_labels() == {edit["identity"]: "Test"}
+        assert Store().job(job_id, admin) == before
+        with TestClient(api.app) as client:
+            token = auth.authenticate("scientist", PASSWORD)[1]
+            clear = dict(edit, expected="Test", label="Unavailable")
+            response = client.put(path + "/history-label", headers={"Authorization": "Bearer " + token}, json=clear)
+            assert response.status_code == 200
+        sync_peer(nodes[1], SNAPSHOT)
+    with on(1):
+        assert history.load_labels() == {}
+        assert Store().job(job_id, admin)["status"] == "completed"
+
+
+def test_result_labels_converge_through_relay_and_late_import_cannot_restore_a_clear(peers):
+    from mn_molecular_design_studio.cluster import result_history as history
+
+    nodes, on = peers
+    admin = {"role": "admin"}
+    first = dict(task_group="analysis", run_id="demo", status="completed", node_id=nodes[0]["id"],
+                 data_state="not_found")
+    second = dict(first, node_id=nodes[1]["id"])
+    key, other = history.identity(first), history.identity(second)
+    with on(0):
+        history.set_label(admin, first, "Retired")
+        history.set_label(admin, second, "Test")
+    with on(1):
+        history.set_label(admin, first, "Test")
+    # Two disconnected admins edited the same label. The workstations must
+    # agree after reconnecting, independent of delivery order.
+    old_records = transfer(on, 0, 1)
+    transfer(on, 1, 0)
+    with on(0):
+        expected = history.load_labels()
+        assert expected[other] == "Test"
+    with on(1):
+        assert history.load_labels() == expected
+        history.set_label(admin, first, "Unavailable")
+    with on(2):
+        config.atomic_json(config.home() / "result-labels.json", {key: "Retired"})
+        assert history.load_labels() == {key: "Retired"}
+    transfer(on, 1, 2)
+    with on(2):
+        Replica().receive(old_records)
+        assert history.load_labels() == {other: "Test"}
+    transfer(on, 2, 0)
+    with on(0):
+        assert history.load_labels() == {other: "Test"}
+
+
+def test_result_labels_wait_for_peer_upgrade_without_blocking_ordinary_records(peers, monkeypatch):
+    from mn_molecular_design_studio.cluster import result_history as history
+
+    nodes, on = peers
+    network(peers, monkeypatch, set())
+    admin, _ = account(on)
+    row = dict(task_group="analysis", run_id="demo", status="completed", node_id=nodes[0]["id"],
+               data_state="not_found")
+    real_request = transport.request
+
+    def older_peer(path, payload=None, **options):
+        if path.endswith("/peer/records") and payload:
+            assert all(item["kind"] != history.LABEL_KIND for item in payload["records"])
+        response = real_request(path, payload, **options)
+        if path.endswith("/peer/hello"):
+            response["replication_features"].remove(history.LABEL_FEATURE)
+        return response
+
+    with on(0):
+        history.set_label(admin, row, "Retired")
+        with monkeypatch.context() as legacy:
+            legacy.setattr(transport, "request", older_peer)
+            sync_peer(nodes[1], SNAPSHOT)
+    with on(1):
+        assert history.load_labels() == {}
+        assert auth.authenticate("scientist", PASSWORD)[0]["id"] == admin["id"]
+    with on(0):
+        sync_peer(nodes[1], SNAPSHOT)
+    with on(1):
+        assert history.load_labels() == {history.identity(row): "Retired"}

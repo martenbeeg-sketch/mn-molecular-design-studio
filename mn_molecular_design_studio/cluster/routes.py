@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
-from . import bundles, config, service, tool_presets, workstation_access as access
+from . import bundles, config, result_history, service, tool_presets, workstation_access as access
 from .store import Store, TERMINAL
 
 
@@ -134,12 +134,26 @@ def install(app, current_user, admin_user):
              limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
              include_hidden: bool = False,
              user=Depends(current_user), store=Depends(coordinator)):
-        return call(store.search, service.user_record(user), query=query, project_id=project_id, node_id=node_id, task_group=task_group,
-                    statuses=statuses, tools=tools, limit=limit, offset=offset, include_hidden=include_hidden)
+        page = call(store.search, service.user_record(user), query=query, project_id=project_id, node_id=node_id,
+                    task_group=task_group, statuses=statuses, tools=tools, limit=limit, offset=offset,
+                    include_hidden=include_hidden)
+        call(result_history.attach_labels, page["items"])
+        return page
 
     @router.get("/jobs/{job_id}")
     def job(job_id: str, user=Depends(current_user), store=Depends(coordinator)):
-        return call(store.job, job_id, service.user_record(user))
+        row = call(store.job, job_id, service.user_record(user))
+        call(result_history.attach_labels, [row])
+        return row
+
+    @router.put("/jobs/{job_id}/history-label")
+    def change_history_label(job_id: str, payload: dict = Body(...), user=Depends(admin_user), store=Depends(coordinator)):
+        row = call(store.job, job_id, service.user_record(user))
+        if (set(payload) != {"identity", "label", "expected"} or payload["identity"] != result_history.identity(row)
+                or payload["expected"] not in ("Unavailable", "Retired", "Test")):
+            raise HTTPException(422, "Refresh Results before editing this label.")
+        call(result_history.set_label, user, row, payload["label"], expected=payload["expected"])
+        return {"label": payload["label"]}
 
     @router.post("/jobs/{job_id}/actions", status_code=202)
     def action(job_id: str, payload: dict = Body(...), user=Depends(current_user), store=Depends(coordinator)):
@@ -358,6 +372,7 @@ def install(app, current_user, admin_user):
 
         if payload.get("node_id") != actor["id"] or actor["id"] == config.identity():
             raise HTTPException(403, "A peer can publish only its own resource snapshot.")
+        result_history.migrate_local_labels(replica)
         snapshot = payload.get("snapshot", {})
         jobs = payload.get("jobs", [])
         if not isinstance(jobs, list) or len(jobs) > 1000:
@@ -383,7 +398,7 @@ def install(app, current_user, admin_user):
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
-                                     OPENMM_PROTOCOL_FEATURE],
+                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE],
         }
 
     @router.get("/node/peer/records")
@@ -392,7 +407,7 @@ def install(app, current_user, admin_user):
         include_molecular: bool = Query(True), include_review_annotations: bool = Query(False),
         include_entity_names: bool = Query(False),
         include_entity_properties: bool = Query(False),
-        include_openmm_protocols: bool = Query(False),
+        include_openmm_protocols: bool = Query(False), include_result_labels: bool = Query(False),
         actor=Depends(node), replica=Depends(peer_replica),
     ):
         response.headers["Cache-Control"] = "no-store"
@@ -402,7 +417,7 @@ def install(app, current_user, admin_user):
             include_review_annotations=include_review_annotations and sharing_enabled,
             include_entity_names=include_entity_names and sharing_enabled,
             include_entity_properties=include_entity_properties and sharing_enabled,
-            include_openmm_protocols=include_openmm_protocols,
+            include_openmm_protocols=include_openmm_protocols, include_result_labels=include_result_labels,
         )
 
     @router.post("/node/peer/records")

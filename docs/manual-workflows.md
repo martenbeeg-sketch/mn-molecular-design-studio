@@ -404,8 +404,10 @@ The original execution status stays visible.
   not move its jobs here.
 
 For an unresolved job, administrators can use **Change label** to mark it
-retired or test. **Clear label** reverses the choice. These labels apply to
-everyone using this Studio installation and leave files and project access
+retired or test. **Clear label** reverses the choice. Other workstations get
+these changes on their next successful sync, including after reconnecting.
+Reopen **My results** or use **Refresh** to see changes. Only people with
+access to the job see its label. Files, job status and project access stay
 unchanged. A returning folder appears under **Current** on the next refresh.
 
 In the pipeline steps view, **Inspect first issue** opens the first step with

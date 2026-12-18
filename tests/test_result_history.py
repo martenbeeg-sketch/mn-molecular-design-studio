@@ -175,3 +175,45 @@ def test_worker_reports_migrations_only_for_complete_storage_checks(isolated, mo
     monkeypatch.setattr(worker, "storage_online", lambda: True)
     worker.heartbeat()
     assert history.category(store.job("job-old", admin), {}) == "Unavailable"
+
+
+def test_legacy_label_import_is_once_and_stale_clients_cannot_overwrite_edits(isolated):
+    from mn_molecular_design_studio.cluster.replication import Replica
+
+    row = job()
+    admin = {"role": "admin"}
+    key = history.identity(row)
+    path = config.home() / "result-labels.json"
+    original = json.dumps({key: "Test", "invalid": "Test", "0" * 64: "Unknown"})
+    path.write_text(original)
+    assert history.load_labels() == {key: "Test"}
+    history.set_label(admin, row, "Retired", expected="Test")
+    with pytest.raises(ValueError, match="changed"):
+        history.set_label(admin, row, "Unavailable", expected="Test")
+    history.set_label(admin, row, "Unavailable", expected="Retired")
+    assert history.load_labels() == {}
+    record, = Replica().export()["records"]
+    assert record["key"] == f"result_label:{key}" and record["value"] is None
+    assert path.read_text() == original
+    # Neither a restart nor re-running migration may undo the admin's clear.
+    history.migrate_local_labels(Replica())
+    assert history.load_labels() == {}
+    with pytest.raises(PermissionError):
+        history.set_label(dict(admin, mcp_session=True), row, "Test")
+
+
+def test_only_valid_labels_are_presented_for_unresolved_jobs(isolated):
+    from mn_molecular_design_studio.cluster.replication import Replica
+
+    key = "result_label:" + history.identity(job())
+    for bad_key, bad_value in ((key, {"label": "Migrated"}), (key, {"label": "Test", "job": "private"}),
+                               ("result_label:invalid", None), (key, "Test")):
+        with pytest.raises(ValueError):
+            history.validate_label_record(bad_key, bad_value)
+    history.set_label({"role": "admin"}, job(), "Test")
+    jobs = [job(), job(data_state="present"), job(migration_target="prerequisite"),
+            job(node_id="unrelated", history_label="Test")]
+    history.attach_labels(jobs)
+    assert [history.category(row) for row in jobs] == ["Test", "Current", "Migrated", "Unavailable"]
+    assert [row.get("history_label") for row in jobs] == ["Test", None, None, None]
+    assert Replica().export(include_result_labels=False)["records"] == []
