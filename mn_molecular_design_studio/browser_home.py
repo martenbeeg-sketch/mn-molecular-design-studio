@@ -7,7 +7,7 @@ import hashlib
 import json
 
 from mn_molecular_design_studio.cluster import config
-from mn_molecular_design_studio.data_browser import result_label, result_search_text, saved_results, scientific_inventory
+from mn_molecular_design_studio.data_browser import matches_type, result_label, result_search_text, saved_results, scientific_inventory
 from mn_molecular_design_studio.database_browser import subject_results
 from mn_molecular_design_studio.database_browser_labels import tool_label
 from mn_molecular_design_studio.database_design_evaluations import _design_identity
@@ -26,11 +26,10 @@ def views_for(index, row):
     """A cofold can be explored from either partner. Keep trajectory studies together."""
     if row["outcome_kind"] == "Dynamics":
         return {"ensemble"}
-    types = {c["type"] for c in index["molecules"][row["molecule_id"]]["components"]}
     views = set()
-    if "protein" in types or row["activity"] == "Protein design":
+    if matches_type(index, row, "protein") or row["activity"] == "Protein design":
         views.add("protein")
-    if "small_molecule" in types or row["activity"] in {"Docking", "Binding affinity", "Small-molecule design"}:
+    if matches_type(index, row, "small_molecule") or row["activity"] in {"Docking", "Binding affinity", "Small-molecule design"}:
         views.add("small")
     return views
 

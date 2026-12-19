@@ -11,14 +11,15 @@ import streamlit as st
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
 from mn_molecular_design_studio.data_browser import (
-    ReadOnlyLibrary, admission_measurements, concise_result_label, expand_scope, listed_results, load_saved_record, matches_search,
+    PROTEIN_TYPES, ReadOnlyLibrary, admission_measurements, concise_result_label, expand_scope, listed_results, load_saved_record, matches_search,
+    matches_type, molecule_type,
     navigation_tree, producing_evaluations, saved_receptor_file, scientific_inventory, scope_path, source_collection_scope, dataset_results_scope,
 )
 from mn_molecular_design_studio.browser_home import VIEWS, view_inventory
-from mn_molecular_design_studio.browser_home_ui import home_filters, resolve_home
+from mn_molecular_design_studio.browser_home_ui import home_filters, open_partner_scope, resolve_home
 from mn_molecular_design_studio.database_browser_cache import BrowserCache
 from mn_molecular_design_studio.browser_selection import (
-    exact_model, identity, push_view, reconcile, restore_view, save_view, set_page_checks,
+    MODEL_OUTCOMES, coordinate_role, exact_model, identity, model_options, model_reference, push_view, reconcile, restore_view, save_view, set_page_checks,
 )
 from mn_molecular_design_studio.database_browser_labels import calculation_label, run_label, tool_label
 from mn_molecular_design_studio.database_design_evaluations import analysis_results, connected_evaluations, design_subject
@@ -118,7 +119,10 @@ def _inspect_row(key, context, identifiers):
 
 def _remember_version(key, entry_id):
     state = st.session_state["data-browser-page-selection"]
-    state["versions"][entry_id] = st.session_state[key]
+    if st.session_state[key]:
+        state["versions"][entry_id] = st.session_state[key]
+    else:
+        state["versions"].pop(entry_id, None)
 
 
 def _inspect_choice(key):
@@ -378,25 +382,66 @@ def render_structure_preview(database, user, record, preferred, *, render_overla
     return chosen, True
 
 
+def _model_control(index, entry):
+    """Choose one coordinate file and follow its own result into the inspector."""
+    outcome = entry["outcome"]
+    if outcome["outcome_kind"] not in MODEL_OUTCOMES:
+        return entry
+    options = model_options(entry)
+    version = st.session_state.get("data-browser-page-selection", {}).get("versions", {}).get(entry["id"])
+    current = entry["result"].get("structure_ids") or []
+    chosen = entry.get("structure_id") or version or next(iter(current), "")
+    evaluations = {row["evaluation_id"]: row for row in outcome["originals"] if row.get("evaluation_id")}
+    if not entry.get("structure_id") and (len(evaluations) > 1 or len(options) > 1):
+        counts = [f"{len(options)} saved model" + ("s" if len(options) != 1 else ""),
+                  f"{len(evaluations)} evaluation" + ("s" if len(evaluations) != 1 else "")]
+        missing = sum(not row.get("structure_ids") for row in evaluations.values())
+        if missing:
+            counts.append(f"{missing} without linked coordinates")
+        st.caption(" · ".join(counts))
+    if not entry.get("structure_id") and (len(options) > 1 or (options and not current)):
+        labels = {} if current else {"": "Selected evaluation · scores only"}
+        for number, (sid, row) in enumerate(options.items(), 1):
+            parts = [f"{number} of {len(options)}", coordinate_role(row) or tool_label(row.get("tool"))]
+            if row.get("replicate") is not None:
+                replicate = row["replicate"]
+                parts.append("Replicate " + (format(replicate, "g") if isinstance(replicate, float) else str(replicate)))
+            if row.get("model") not in (None, ""):
+                parts.append("Model " + str(row["model"]))
+            labels[sid] = " · ".join(filter(None, parts))
+        key = "data-browser-model-" + hashlib.sha256(repr(identity(entry)).encode()).hexdigest()[:20]
+        chosen = st.selectbox("Saved structure", list(labels), index=list(labels).index(chosen),
+            format_func=labels.get, key=key, on_change=_remember_version, args=(key, entry["id"]),
+            help="Each coordinate file appears once. Changing models also changes the displayed evaluation and its scores.")
+    scope = st.session_state.get("data-browser-scope")
+    if scope in {"protein", "small"} and matches_type(index, outcome, "protein_ligand"):
+        partner = "protein" if scope == "small" else "small"
+        st.button("Open in " + VIEWS[partner][0], icon=":material/swap_horiz:", key="data-browser-open-partner",
+            on_click=open_partner_scope, args=(partner, model_reference(entry, chosen),
+                "All saved structures" if entry.get("structure_id") else "Saved results"))
+    if chosen:
+        return {**entry, "result": options[chosen], "structure_id": chosen}
+    return entry
+
+
 def _render_details(database, user, cache, index, entry):
+    st.markdown("#### " + concise_result_label(entry["outcome"]))
+    entry = _model_control(index, entry)
     result = entry["result"]
     record = load_saved_record(database, user, result)
     if record is None:
         st.warning("This result is no longer accessible. Choose another folder or refresh.")
         return
-    heading = concise_result_label(entry["outcome"])
-    st.markdown("#### " + heading)
     from mn_molecular_design_studio.entity_properties_ui import render_record_properties
     render_record_properties(database, user, record, index=index, outcome=entry["outcome"],
         read_only=read_only_workspace(), key_prefix="data-browser-result")
     st.caption(" · ".join(value for value in [entry["outcome"].get("target_reference_label") or entry["outcome"].get("target_name"),
         ", ".join(tool_label(tool) for tool in entry["outcome"]["origin_tools"]),
         entry["outcome"].get("design_created_at") if entry["outcome"]["outcome_kind"] == "Design" else run_label(result["run_id"])] if value))
-    st.caption(entry["outcome"]["activity"] + " · " + entry["outcome"]["eligibility"])
+    st.caption(" · ".join(filter(None, (molecule_type(index, entry["outcome"]), entry["outcome"]["activity"],
+                                        entry["outcome"]["eligibility"], coordinate_role(result)))))
     from mn_molecular_design_studio.rfd4_representations import expects_refolded_model
-    if result.get("receipt", {}).get("representation_role") == "refolded_validation":
-        st.caption("Refolded validation model · generated coordinates remain attached for comparison. Scores belong to their recorded model.")
-    elif expects_refolded_model(record):
+    if not coordinate_role(result) and expects_refolded_model(record):
         st.warning("Only the generated model is saved for this result. Refolding scores exist, but the refolded coordinates have not been recovered; this model is not a substitute.")
     version = st.session_state.get("data-browser-page-selection", {}).get("versions", {}).get(entry["id"])
     chosen = _render_structure(database, user, record, entry["structure_id"],
@@ -441,7 +486,9 @@ def _render_details(database, user, cache, index, entry):
                     st.caption("No original measurements are recorded on this SQL result. Missing values are not zero.")
             for original in original_results:
                 label = calculation_label(original)
-                with st.expander(label, expanded=len(original_results) == 1 or original["evaluation_id"] == result["evaluation_id"]):
+                if original["evaluation_id"] != result["evaluation_id"]:
+                    label += " · " + (coordinate_role(original) or original["structure_relation"])
+                with st.expander(label, expanded=original["evaluation_id"] == result["evaluation_id"]):
                     st.caption(original["structure_relation"])
                     _render_evaluation_measurements(original, compact=True)
             st.markdown("**Attached post-analysis**")
@@ -449,7 +496,8 @@ def _render_details(database, user, cache, index, entry):
                 st.caption("No post-analysis is recorded for this design / target context.")
             for analysis in analyses:
                 with st.expander(tool_label(analysis["tool"]) + " · " + analysis["structure_relation"],
-                                 expanded=analysis["tool"] == "binderscope" and len(analyses) == 1):
+                                 expanded=analysis["tool"] == "binderscope" and len(analyses) == 1
+                                 and analysis["structure_relation"] == "Selected structure"):
                     if analysis["tool"] == "binderscope":
                         from mn_molecular_design_studio.binderscope_ui import render_design_result
                         from mn_molecular_design_studio.binderscope import saved_result
@@ -467,7 +515,8 @@ def _render_details(database, user, cache, index, entry):
                         st.markdown("**" + tool_label(validation["tool"]) + "**")
                         _render_evaluation_measurements(validation, compact=True)
             if unresolved:
-                st.caption(f"{unresolved} calculations have unresolved links and are not presented as attached scores.")
+                noun = "calculation" if unresolved == 1 else "calculations"
+                st.caption(f"Could not verify the link to {unresolved} other {noun}. Their scores are excluded here.")
     if parameters_tab.open:
         with parameters_tab:
             validation = record.get("metadata", {}).get("validation_acceptance")
@@ -534,7 +583,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             if str(key).startswith("screen-") or key == "data-browser-screening":
                 st.session_state.pop(key, None)
         for key in ("data-browser-home", "data-browser-home-catalogue", "data-browser-home-root",
-                    "data-browser-home-origin", "data-browser-home-request", "home-search", "home-category", "home-project"):
+                    "data-browser-home-origin", "data-browser-home-request", "data-browser-model-link",
+                    "home-search", "home-category", "home-project"):
             st.session_state.pop(key, None)
         for key in ("data-browser-back-stack", "data-browser-current-view", "data-browser-page-selection",
                     "data-browser-model-choice", "data-browser-recent-pages", "md-browser-controls", "binderscope-browser-preflight"):
@@ -714,9 +764,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     with left:
         query = st.text_input("Find a folder", placeholder="Find a folder…", label_visibility="collapsed", key="data-browser-folder-query")
         with st.expander("Refine this level"):
-            molecule_type = st.selectbox("Molecule type", ["", "protein", "small_molecule", "dna", "rna"],
-                format_func=lambda value: {"": "All molecule types", "small_molecule": "Small molecules", "protein": "Proteins", "dna": "DNA", "rna": "RNA"}[value],
-                key="data-browser-type")
+            type_options = {"": "All molecule types", "protein": "Proteins", **PROTEIN_TYPES,
+                            "small_molecule": "Small molecules", "dna": "DNA", "rna": "RNA"}
+            selected_type = st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type")
             activities = sorted({row["activity"] for row in inventory})
             activity = st.selectbox("Activity", ["", *activities], format_func=lambda value: value or "All activities", key="data-browser-activity-" + scope_id)
             construct_inventory = [row for row in inventory if not activity or row["activity"] == activity]
@@ -730,7 +780,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             coordinates_only = st.checkbox("With saved coordinates", key="data-browser-coordinates")
             st.caption("These controls refine the selected folder, not the stored records.")
         limit = st.session_state.get("data-browser-folder-limit", 100)
-        nodes, hidden = navigation_tree(scopes, active_scope=scope_id, children=children, query=query, limit=limit, root=root, molecule_type=molecule_type)
+        nodes, hidden = navigation_tree(scopes, active_scope=scope_id, children=children, query=query, limit=limit, root=root,
+            molecule_type="" if selected_type in PROTEIN_TYPES else selected_type)
         expanded = [*scope_path(scopes, scope_id), *st.session_state.get("data-browser-expanded", [])]
         if selected_id in selections:
             expanded += [node["id"] for node in children if selected_id.startswith(node["id"])]
@@ -786,7 +837,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     from mn_molecular_design_studio.navigation import open_datasets
                     open_datasets(st.session_state, group_id=scope["entity"]["group_id"])
                     st.rerun()
-        requested_entry = ""
+        model_link = st.session_state.pop("data-browser-model-link", None)
+        requested_entry = model_link[0] if model_link else ""
         if requested_structure:
             candidates = [e for e in listed_results(inventory, selection=selection, structures=True)
                           if e["result"]["molecule_id"] == dataset_request["molecule_id"]
@@ -803,7 +855,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             else:
                 listing = "Saved results"
                 if not foldseek_structures:
-                    listing = st.segmented_control("Listing", ["Saved results", "All saved structures"], default="Saved results", key="data-browser-listing", label_visibility="collapsed",
+                    st.session_state.setdefault("data-browser-listing", "Saved results")
+                    listing = st.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
                         help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
                         on_change=push_view, args=(st.session_state,)) or "Saved results"
                 search_column, clear_column = st.columns([5, 1], vertical_alignment="bottom")
@@ -824,12 +877,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             return ((not activity or row["activity"] == activity)
                     and (not construct or row.get("target_id") == construct)
                     and (not coordinates_only or row["structure_count"])
-                    and (not molecule_type or any(component["type"] == molecule_type
-                         for component in index["molecules"][row["molecule_id"]]["components"]))
+                    and matches_type(index, row, selected_type)
                     and matches_search(row, terms))
 
         entries = [entry for entry in all_entries if included(entry["outcome"])]
         entries.sort(key=lambda entry: not bool(entry["result"]["structure_ids"]))
+        context_key = (*search_context, user.get("role"), listing, bool(st.session_state.get("data-browser-indexed-history")),
+                       tuple(sorted(foldseek_structures.items())))
         signature = hashlib.sha256(json.dumps([viewer, scope_id, selected_id, query, listing,
             [identity(entry) for entry in entries]]).encode()).hexdigest()[:20]
         measurement_key = ""
@@ -840,8 +894,18 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             with result_controls:
                 original = entries
                 measurement_key = "data-browser-explore-" + signature
-                entries, measurement = explore_measurements(database, index, entries, scopes_key, signature, cache=cache)
-                if entries is not original:
+                previous = st.session_state.get("data-browser-page-selection") or {}
+                if previous.get("context") == context_key and previous.get("versions"):
+                    versions = previous["versions"]
+                    measured = [exact_model(previous, row) if row["id"] in versions and
+                                previous["identities"].get(row["id"]) == identity(row) else row for row in entries]
+                    snapshot = (scopes_key, tuple(sorted(versions.items())))
+                else:
+                    measured, snapshot = entries, scopes_key
+                matches, measurement = explore_measurements(database, index, measured, snapshot, signature, cache=cache)
+                if matches is not measured:
+                    by_id = {entry["id"]: entry for entry in original}
+                    entries = [by_id[match["id"]] for match in matches]
                     signature = hashlib.sha256(json.dumps([signature, measurement,
                         [(entry["id"], entry["structure_id"]) for entry in entries]]).encode()).hexdigest()[:20]
         if md_selected:
@@ -852,9 +916,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             with window_control:
                 visible, page, view_signature = _listing_window(entries, signature,
                     focus_molecule=st.session_state.get("data-browser-focus-molecule", ""), focus_entry=requested_entry)
-        context_key = (*search_context, user.get("role"), listing, bool(st.session_state.get("data-browser-indexed-history")),
-                       tuple(sorted(foldseek_structures.items())))
         page_selection = _page_selection(context_key, page, visible, inventory=all_entries)
+        if model_link:
+            match = next((row for row in visible if row["id"] == requested_entry), None)
+            if match and model_reference(match, model_link[1]) == model_link:
+                page_selection["inspected"] = page_selection["focused"] = requested_entry
+                if model_link[1] and not match.get("structure_id"):
+                    page_selection["versions"][requested_entry] = model_link[1]
+            else:
+                page_selection["needs_choice"] = True
         if requested_structure:
             if requested_entry and any(row["id"] == requested_entry for row in visible):
                 page_selection["inspected"] = page_selection["focused"] = requested_entry
@@ -872,8 +942,11 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         if visible and md_selected:
             focused = visible[0]
         elif visible:
+            displayed = [exact_model(page_selection, entry) for entry in visible]
+            model_snapshot = (scopes_key, tuple(sorted(page_selection["versions"].items())))
             with result_controls:
-                rows, columns = _table_controls(database, index, entries, visible, scopes_key, view_signature, page, cache=cache)
+                rows, columns = _table_controls(database, index, [exact_model(page_selection, entry) for entry in entries],
+                    displayed, model_snapshot, view_signature, page, cache=cache)
             if layout == "Structure":
                 lookup = {entry["id"]: entry for entry in visible}
                 focus_key = "data-browser-focused-result-" + view_signature + str(page)
@@ -944,9 +1017,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             from mn_molecular_design_studio.binderscope_ui import render_saved_browser_action, render_saved_row_request
             if layout == "Structure" and focused:
                 position = next(position for position, entry in enumerate(visible) if entry["id"] == focused["id"])
-                render_saved_browser_action(database, user, index, focused, rows[position], signature=signature)
+                render_saved_browser_action(database, user, index, displayed[position], rows[position], signature=signature)
             else:
-                render_saved_row_request(database, user, index, visible, context=context)
+                render_saved_row_request(database, user, index, displayed, context=context)
         else:
             focused = None
             if measurement:
@@ -954,7 +1027,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             elif inventory:
                 st.info(f'No saved results match the search “{query}” in this folder. The search does not remove SQL data.' if query else
                     "No saved results match the current refinements. This does not mean the SQL data was removed.")
-                if query or activity or construct or coordinates_only or molecule_type:
+                if query or activity or construct or coordinates_only or selected_type:
                     st.button("Show this folder’s saved data", key="data-browser-reset-result-refinements",
                         on_click=_reset_folder_refinements, args=(scope_id, selected_id),
                         help="Clear the search and result refinements without changing any saved records.")

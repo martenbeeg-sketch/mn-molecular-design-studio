@@ -32,6 +32,7 @@ def _reset_explorer():
             "data-browser-current-view", "data-browser-focus-molecule", "data-browser-model-choice",
             "data-browser-recent-pages", "data-browser-listing", "binderscope-browser-preflight",
             "data-browser-home-root", "data-browser-home-origin", "data-browser-home-request", "data-browser-screening",
+            "data-browser-model-link",
         }:
             state.pop(key, None)
     state.update({"data-browser-result-query": "", "data-browser-folder-query": "",
@@ -42,6 +43,18 @@ def _launch(key):
     _reset_explorer()
     st.session_state.update({"data-browser-home-request": key, "data-browser-view": "Results",
                              "data-browser-home-origin": True})
+
+
+def open_partner_scope(key, reference=None, listing="Saved results"):
+    from .browser_selection import push_view
+
+    state = st.session_state
+    if reference:
+        push_view(state)
+    history = state.get("data-browser-back-stack", []) if reference else []
+    _launch(key)
+    state.update({"data-browser-type": "protein_ligand", "data-browser-back-stack": history,
+                  "data-browser-listing": listing, "data-browser-model-link": reference})
 
 
 def home_filters(projects, home, project_control):
@@ -92,6 +105,11 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
         col.button(f"*{total}* **{name}**  \n{description}", key="home-card-" + key,
                    width="stretch", on_click=launch if screening else _launch, args=() if screening else (key,),
                    help=f"Open {name} for this project filter.")
+        if screening:
+            shared = sum("protein" in item.views and "small" in item.views for item in items.values())
+            if shared:
+                col.button(f"Protein–ligand complexes · {shared:,}", key="home-shared-complexes",
+                           on_click=open_partner_scope, args=("small",), width="stretch")
     pins = favourite_keys(database, user, items)
     if st.session_state.pop("home-pin-error", False):
         st.warning("Could not save this favourite on this workstation.")

@@ -7,7 +7,7 @@ import json
 import sqlite3
 import threading
 
-from mn_molecular_design_studio.database_browser import build_browser_index, component_subjects, molecular_subjects, run_subjects, subject_results
+from mn_molecular_design_studio.database_browser import build_browser_index, component_subjects, molecular_subjects, run_subjects
 from mn_molecular_design_studio.database_outcomes import scientific_outcomes
 
 
@@ -101,6 +101,8 @@ class BrowserCache:
             return self.subjects[key]
 
     def get_results(self, database, index, subject, *, run_view=False, include_inputs=False, include_metrics=False):
+        from mn_molecular_design_studio.database_browser import subject_results
+
         with self.lock:
             if index is not self.index or not subject["group_ids"] <= index["groups"].keys():
                 raise ValueError("This molecular snapshot is no longer current. Refresh the browser.")
