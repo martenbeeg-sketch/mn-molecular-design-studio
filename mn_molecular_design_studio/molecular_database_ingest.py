@@ -411,6 +411,50 @@ def _candidate_structure_correspondence(field, components, candidate, primary_co
     return True, ""
 
 
+def _database_relaxation(candidate, run_dir):
+    """Check the input separately from the intentionally moved FastRelax output."""
+    raw = candidate.get("raw_metadata") or {}
+    manifest = raw.get("database_source") or {}
+    provenance = raw.get("ligand_provenance") or {}
+    if (not isinstance(manifest, dict) or not isinstance(provenance, dict)
+            or manifest.get("workflow") != "analysis.rosetta_fastrelax"
+            or not isinstance(manifest.get("structure_path"), str) or not manifest.get("structure_digest")
+            or manifest.get("structure_digest") != provenance.get("source_structure_digest")
+            or (candidate.get("metrics") or {}).get("analysis_status") != "measured"):
+        return None
+    # The Database adapter stages exactly one candidate. Do not follow paths
+    # supplied by arbitrary candidate metadata to discover its coordinates.
+    root = run_dir.resolve()
+    folder = root / "artifacts/analysis/item_000000"
+    before = root / "artifacts/input/item_000000" / ("complex_pdb" + Path(manifest["structure_path"]).suffix)
+    after = folder / "refined_complex.pdb"
+    for path, digest in ((before, manifest["structure_digest"]), (after, raw.get("structure_digest")),
+                         (folder / "refined_ligand.sdf", provenance.get("pose_coordinates_sha256")),
+                         (folder / "refined_receptor.pdb", provenance.get("receptor_coordinates_sha256"))):
+        if not path.resolve().is_relative_to(root) or not path.is_file() or not digest or _file_sha256(path) != digest:
+            return None
+    from .engine.workflow_engine.workflows.rosetta_fastrelax import same_backbone_frame
+    try:
+        if not same_backbone_frame(before, after):
+            return None
+    except (OSError, ValueError):
+        return None
+    candidate = {**candidate, "complex_pdb": str(before), "target_pdb": None}
+    record = _record(candidate, run_dir)
+    refined = _record({**candidate, "complex_pdb": str(after)}, run_dir)
+    if not record or not refined or _candidate_calculation_digest(refined) != raw["structure_digest"]:
+        return None
+    if _candidate_calculation_digest(record) != manifest["structure_digest"]:
+        return None
+    if (not _protein_chain_composition(record["components"])
+            or _protein_chain_composition(record["components"]) != _protein_chain_composition(refined["components"])
+            or not any(c["type"] == "small_molecule" for c in refined["components"])):
+        return None
+    record["relaxed_pose"] = {**refined["files"][0], "label": "FastRelax · refined complex",
+                              "source_file_field": "refined_complex_pdb"}
+    return candidate, record
+
+
 def _candidate_calculation_digest(record):
     """Return the validated digest for the exact coordinates analyzed by a candidate."""
     files = (record or {}).get("files") or []
@@ -2100,7 +2144,15 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
     for candidate in candidates:
         if prediction_run and (candidate.get("metrics") or {}).get("complex_refolding_backend") == "contract_only":
             continue  # Legacy handoff rows carry input coordinates rather than a prediction.
-        record = _record(candidate, run_dir)
+        if (candidate.get("source_tool") == "rosetta_fastrelax" and metadata.get("upstream_source_kind") == "database"
+                and (candidate.get("raw_metadata") or {}).get("refined_complex_pdb")):
+            relaxed = _database_relaxation(candidate, run_dir)
+            if not relaxed:
+                log.warning("Skipped FastRelax assessment with unverified source or refined coordinates in %s", run_dir)
+                continue
+            candidate, record = relaxed
+        else:
+            record = _record(candidate, run_dir)
         if record is not None:
             candidate_records.append((candidate, record))
     input_target_record = _target_sequence_record(inputs, metadata, run_dir)
@@ -2464,6 +2516,8 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
 
         attach_candidate_structure = (database_subject is None) and (not prediction_run or id(candidate) in best_prediction_ids)
         candidate_files = (record.get("files") or []) if attach_candidate_structure else []
+        if database_subject is not None and record.get("relaxed_pose"):
+            candidate_files = [record["relaxed_pose"]]
         candidate_structure_ids = {}
         for item in candidate_files:
             selected_item = dict(item)
@@ -2535,6 +2589,10 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
                 "source_sequence_sha256": database_subject.get("source_sequence_sha256") or "",
                 "is_representative": bool(database_subject["structure_id"]),
             } if database_subject is not None else {})
+            if "refined_complex_pdb" in candidate_structure_ids:
+                refined_digest = record["relaxed_pose"]["validated_content_sha256"]
+                analysis_source_context.update(calculation_structure_digest=refined_digest,
+                                               structure_digest=refined_digest, refined_structure_digest=refined_digest)
             if database_subject is None and candidate_structure_ids:
                 selected_structure_id = next((candidate_structure_ids[key] for key in (
                     "complex_pdb", "binder_pdb", "validation_complex_pdb", "target_pdb")

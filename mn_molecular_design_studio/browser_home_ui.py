@@ -77,16 +77,18 @@ def _change_page(page):
     st.session_state["data-browser-home"]["page"] = page
 
 
-def render_home(database, user, home, items, counts, groups=None):
+def render_home(database, user, home, items, counts, groups=None, *, has_docking=False):
     from .screening_browser_ui import launch, shortcuts
 
     st.html(home_style())
     for col, (key, (name, description)) in zip(st.columns(3), VIEWS.items()):
         n = counts[key]
         total = f"{n:,} result" + ("s" if n != 1 else "")
-        screening = key == "small" and groups
-        if screening:
+        screening = key == "small" and (groups or has_docking)
+        if key == "small" and groups:
             total = f"{len(groups):,} redocking set" + ("s" if len(groups) != 1 else "")
+            if has_docking:
+                total += " + imported docking"
         col.button(f"*{total}* **{name}**  \n{description}", key="home-card-" + key,
                    width="stretch", on_click=launch if screening else _launch, args=() if screening else (key,),
                    help=f"Open {name} for this project filter.")
@@ -166,7 +168,9 @@ def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, g
     else:
         _, items, counts = cached
     if show:
-        render_home(database, user, home, items, counts, groups)
+        has_docking = any(row.get("task_group") == "docking" and str(row.get("run_id")).startswith("mnligand-")
+                          for row in index["runs"].values())
+        render_home(database, user, home, items, counts, groups, has_docking=has_docking)
         return
     if root not in VIEWS and root not in items:
         _reset_explorer()

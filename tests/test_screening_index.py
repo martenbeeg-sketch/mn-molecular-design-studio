@@ -245,7 +245,9 @@ def test_browser_search_and_access_change(database, monkeypatch):
     assert not app.exception
     assert app.text_input(key="screen-query").value == "CO"
     assert app.selectbox(key="screen-set").value == "r2"
-    assert app.dataframe[0].value["Engine"].tolist() == ["method1", "method2"]
+    tables = [table.value for table in app.dataframe]
+    assert next(t for t in tables if "Compound" in t)["Compound"].tolist() == ["A"]
+    assert next(t for t in tables if "Engine" in t)["Engine"].tolist() == ["method1", "method2"]
     with sqlite3.connect(job_catalog.catalog_path()) as db:
         db.execute("UPDATE jobs SET hidden=1")
     app.run()
@@ -394,3 +396,14 @@ def test_manual_cli_matches_earlier_analysis_to_final_results_only(database, mon
     monkeypatch.setattr(sys, "argv", ["screening_index", "--run", "r1", "--run", "r2", "--apply"])
     assert index.main() == 0
     assert index.compounds(index.source(earlier, database.root)) == (1, [("A", "CO")])
+
+
+def test_analysis_columns_are_preserved_if_only_in_normalized_output():
+    fields = {"posebusters_passed_all": "False", "pharmit_features_required": "5.0"}
+    index._validate_metrics(fields, {"posebusters_passed_all": False, "pharmit_features_required": 5,
+                                     "pharmit_fraction_matched": 0.0, "rosetta_fastrelax_total_reu": -2})
+    assert fields["posebusters_passed_all"] == "False"
+    assert fields["pharmit_fraction_matched"] == "0.0"
+    assert fields["rosetta_fastrelax_total_reu"] == "-2"
+    with pytest.raises(ValueError):
+        index._validate_metrics(fields, {"pharmit_features_required": 4})

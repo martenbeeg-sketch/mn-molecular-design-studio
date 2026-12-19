@@ -276,7 +276,12 @@ def test_biotite_source_job_submission_keeps_existing_job_acl_and_project_bounda
     assert denied.value.status_code == 404
 
     access["owner_id"] = USER_ID = "analysis-owner"
-    user = {"id": USER_ID, "role": "user"}
+    user = {"id": USER_ID, "role": "user", "_cluster_project_ids": []}
+    # Owning a project job does not grant access after project membership ends.
+    with pytest.raises(HTTPException) as former_member:
+        api._resolve_api_job("prediction/source", user)
+    assert former_member.value.status_code == 404
+    user["_cluster_project_ids"] = ["source-project"]
     row = api._resolve_api_job("prediction/source", user)
     assert row["run_id"] == "source"
     with pytest.raises(HTTPException) as wrong_project:
