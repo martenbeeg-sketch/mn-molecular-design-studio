@@ -45,8 +45,11 @@ def page_hashes(db):
 
 
 def _entry(item, facts):
-    return dict(run=item.run, title=item.title, owner=item.owner, project=item.project,
-                signature=item.signature, kind=item.kind, facts=facts)
+    entry = dict(run=item.run, title=item.title, owner=item.owner, project=item.project,
+                 signature=item.signature, kind=item.kind, facts=facts)
+    if not item.files:
+        entry["retained"] = True
+    return entry
 
 
 def _allowed(actor):
@@ -68,11 +71,9 @@ def inventory(actor):
 def read_page(actor, run, signature, number):
     if number < 0 or not _allowed(actor):
         raise PermissionError("Database sharing is disabled")
-    job = next(index._catalog({"role": "admin"}, {}, ("campaign", run)), None)
-    if not job or not re.fullmatch(r"[a-zA-Z0-9_-]+", run):
-        raise LookupError("Unknown screening run")
-    item = index.source(index.runs_root() / job["run_relative_path"], app_home() / "database", job)
-    if not item or item.signature != signature or not item.index.is_file():
+    ready, _, evidence = index.campaigns(app_home() / "database", {"role": "admin"}, {}, include_peers=False)
+    item = next((item for item, _ in ready + evidence if item.run == run and item.signature == signature), None)
+    if not item or not re.fullmatch(r"[a-zA-Z0-9_-]+", run):
         raise LookupError("Screening publication changed")
     with index._open(item) as db:
         index._check(db, item)
@@ -92,7 +93,7 @@ def _item(root, node, entry):
         raise ValueError("Invalid screening publication")
     folder = Path(root) / "screening" / "peers" / str(uuid.UUID(node))
     # Bind the materialized file to its owner and ACL as well as its contents.
-    stamp = hashlib.sha256(_encoded(entry)).hexdigest()
+    stamp = hashlib.sha256(_encoded({k: v for k, v in entry.items() if k != "retained"})).hexdigest()
     return index.Campaign(Path(run), folder / (stamp + ".sqlite3"), entry["owner"], entry["project"],
                           entry["title"], (), signature, entry["kind"], peer=node)
 
@@ -193,12 +194,17 @@ def visible_replicas(root, user, filters):
                     continue
                 if filters.get("scope") == "mine" and (item.project or item.owner != user["id"]):
                     continue
-                job = db.execute("""SELECT owner_id,project_id FROM jobs
-                    WHERE node_id=? AND local_ref=? AND data_state='present'
-                    AND json_extract(payload,'$.status')='completed'
-                    AND NOT coalesce(json_extract(payload,'$.hidden'),0)""", (node, "campaign/" + item.run)).fetchone()
-                if not job or (job["owner_id"], job["project_id"] or "") != (item.owner, item.project):
+                job = db.execute("""SELECT owner_id,project_id,data_state,json_extract(payload,'$.status') AS status,
+                    json_extract(payload,'$.hidden') AS hidden FROM jobs
+                    WHERE node_id=? AND local_ref=?""", (node, "campaign/" + item.run)).fetchone()
+                if job and (job["owner_id"], job["project_id"] or "") != (item.owner, item.project):
                     continue
+                if job and (job["hidden"] or job["status"] != "completed"):
+                    continue
+                if (not job or job["data_state"] != "present") and entry.get("retained") is not True:
+                    continue
+                if not job:
+                    job = dict(owner_id=item.owner, project_id=item.project)
                 if user.get("role") != "admin" and not auth.job_in_scope(dict(job), user["id"], projects):
                     continue
                 info = index.summary(item)

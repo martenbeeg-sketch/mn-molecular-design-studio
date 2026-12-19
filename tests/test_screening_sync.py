@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 import sqlite3
 
@@ -116,3 +117,38 @@ def test_corrupt_page_is_not_published(receiver, publication):
     sync.sync_peer(PEER)
     assert index.campaigns(root, ADMIN, {}) == ([], [], [])
     assert not list(Path(root).rglob("*.partial"))
+
+
+def test_automatic_pose_sync_only_accepts_registered_bundles(receiver, publication, tmp_path, monkeypatch):
+    from mn_molecular_design_studio import analysis_files as files, analysis_sync
+    from test_screening_index import POSE, DIGEST
+
+    root, _ = receiver
+    sync.sync_peer(PEER)
+    item, facts = index.campaigns(root, USER, {})[0][0]
+    assert index.pending_poses(root, item, facts) == {NODE}
+    original = tmp_path / "verified.pdb"
+    original.write_bytes(POSE)
+    producer = files.location(tmp_path / "producer", NODE, files.screen_key(item, facts))
+    files.write(producer, [(DIGEST, original, DIGEST)])
+    info = files.verify(producer)
+    requests = []
+
+    def node_request(path, **kwargs):
+        requests.append(path)
+        if path == "/peer/analysis-files":
+            return {"node": NODE, "items": [dict(info, id="f" * 64), info]}
+        assert info["id"] in path and kwargs["raw"]
+        return producer.read_bytes()
+
+    monkeypatch.setattr(transport, "node_request", node_request)
+    analysis_sync.sync_peer(PEER)
+    assert len(requests) == 2
+    assert not index.pending_poses(root, item, facts)
+    shutil.rmtree(producer.parent)
+    monkeypatch.setattr(transport, "node_request", lambda *a, **kw: pytest.fail("Unexpected remote read"))
+    row = index.comparison([(item, facts)], ("A", "CO"))[0]
+    args = item.run, row["candidate"], row["pose"]
+    assert index.registered_pose(USER, *args) == POSE
+    with pytest.raises(PermissionError):
+        index.registered_pose(dict(USER, _cluster_project_ids=[]), *args)

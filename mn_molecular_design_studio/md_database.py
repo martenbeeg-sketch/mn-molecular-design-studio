@@ -403,7 +403,7 @@ def _production_details(root: Path, entry: dict[str, Any]) -> dict[str, Any]:
     return details
 
 
-def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase, user: dict[str, Any], current_run_id: str, owner_id: str, run_metadata: dict[str, Any]) -> dict[str, Any]:
+def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase, user: dict[str, Any], current_run_id: str, owner_id: str, run_metadata: dict[str, Any], pending: list) -> dict[str, Any]:
     study_id = str(study.get("study_id") or "")
     identity, error = _identity(study, database, user)
     if error:
@@ -482,7 +482,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
         method = context["method"] or context["backend"] or "unspecified"
         for namespace, metrics in observations:
             source_key = ":".join(("md-study", owner_id, current_run_id, study_id, identity_ok["group_id"], identity_ok["molecule_id"], endpoint_run_id, context["backend"], method, namespace))
-            _write_observation(database, identity_ok, namespace, current_run_id, source_key, metrics, context)
+            pending.append((identity_ok, namespace, current_run_id, source_key, metrics, context))
             report["observations"] += 1
 
     for analysis_entry in study.get("analysis_runs") or []:
@@ -567,7 +567,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
                     except (OSError, ValueError):
                         continue
             source_key = ":".join(("md-study", owner_id, current_run_id, study_id, identity_ok["group_id"], identity_ok["molecule_id"], analysis_id, "analysis-summary"))
-            _write_observation(database, identity_ok, "md.analysis", current_run_id, source_key, metrics, context)
+            pending.append((identity_ok, "md.analysis", current_run_id, source_key, metrics, context))
             report["observations"] += 1
             continue
         for replica in replica_rows:
@@ -603,7 +603,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
                 context["contact_map_summary_sha256"] = digest
                 context["contact_map_source"] = "inline contact_matrix in analysis summary; full residue data remains in Results artifact"
             source_key = ":".join(("md-study", owner_id, current_run_id, study_id, identity_ok["group_id"], identity_ok["molecule_id"], analysis_id, replica_run_id, "analysis"))
-            _write_observation(database, identity_ok, "md.analysis", current_run_id, source_key, metrics, context)
+            pending.append((identity_ok, "md.analysis", current_run_id, source_key, metrics, context))
             report["observations"] += 1
 
     for production_entry in study.get("production_runs") or []:
@@ -657,7 +657,7 @@ def _ingest_study(root: Path, study: dict[str, Any], database: MolecularDatabase
             },
         })
         source_key = ":".join(("md-study", owner_id, current_run_id, study_id, identity_ok["group_id"], identity_ok["molecule_id"], production_id, "production_stats"))
-        _write_observation(database, identity_ok, "md.production", current_run_id, source_key, metrics, context)
+        pending.append((identity_ok, "md.production", current_run_id, source_key, metrics, context))
         report["observations"] += 1
 
     if report["withheld"] and not report["observations"]:
@@ -697,14 +697,28 @@ def ingest_md_studies(run_dir: str | Path, *, database: MolecularDatabase | None
         user = {"id": owner, "role": "admin", "project_id": project}
     elif not user.get("id"):
         return {"status": "error", "reason": "Database user identity is missing.", "studies": [], "observations": 0}
-    records = []
+    records, pending = [], []
     for study in manifest["studies"]:
         if not isinstance(study, dict):
             records.append({"study_id": "", "status": "withheld", "reason": "study record is not an object", "observations": 0})
             continue
         records.append(_ingest_study(root, {**study, "study_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest()},
-            database, user, root.name, owner, metadata))
-    return {"status": "ok", "studies": records, "observations": sum(row.get("observations", 0) for row in records)}
+            database, user, root.name, owner, metadata, pending))
+    if pending:
+        from .analysis_files import key, save_md
+        from .cluster import config
+
+        contexts = [entry[-1] for entry in pending]
+        # A reanalysis may reuse the manifest but replace a report. Retain both revisions.
+        revision = key(hashlib.sha256(manifest_bytes).hexdigest(),
+                       sorted({(x["source_summary_relative_path"], x["source_summary_sha256"]) for x in contexts}))
+        save_md(database.root, config.identity(), root, revision, contexts,
+                access={"owner_id": owner, "project_id": project})
+        for entry in pending:
+            entry[-1]["analysis_revision"] = revision
+            _write_observation(database, *entry)
+    return {"status": "ok", "studies": records, "observations": len(pending)}
+
 
 
 def ingest_completed_md_run(run_dir, *, database=None, force=False):

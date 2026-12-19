@@ -296,12 +296,110 @@ def _previous_scope(campaign):
             return identities
 
 
+def _retain(item, facts):
+    """Retain this workstation's share. Missing files stay visible as pending."""
+    from . import analysis_files
+    from .cluster import config
+
+    root = item.index.parents[3] if item.peer else item.index.parent.parent
+    if not item.peer:
+        folder = root / "screening/registered"
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        marker = folder / (item.index.stem + ".json")
+        entry = dict(run=item.run, title=item.title, owner=item.owner, project=item.project,
+                     signature=item.signature, kind=item.kind)
+        if not marker.is_file() or _json(marker) != entry:
+            config.atomic_json(marker, entry)
+    node = config.identity()
+    path = analysis_files.location(root, node, analysis_files.screen_key(item, facts))
+    if analysis_files.receipt(path) or node not in pose_sources(item):
+        return
+    try:
+        analysis_files.save_poses(root, node, item, facts)
+    except (OSError, ValueError, sqlite3.Error):
+        _LOG.warning("Pose retention incomplete for %s; will retry", item.run, exc_info=True)
+
+
+def pose_sources(item):
+    with _open(item) as db:
+        return {r[0] for r in db.execute(
+            "SELECT DISTINCT json_extract(pose,'$.workstation_id') FROM candidates WHERE pose!='{}'")}
+
+
+def pending_poses(root, item, facts):
+    from . import analysis_files
+    identifier = analysis_files.screen_key(item, facts)
+    return {node for node in pose_sources(item)
+            if not node or not analysis_files.receipt(analysis_files.location(root, node, identifier))}
+
+
+def _retained_campaigns(root, user, filters):
+    """Keep approved registrations when the producing Results directory is removed.
+
+    Never override a current job's hidden flag or a change in owner/project.
+    """
+    folder = Path(root) / "screening/registered"
+    if not folder.is_dir() or not job_catalog.catalog_path().is_file():
+        return
+    projects = auth.accessible_project_ids(user) if user.get("role") != "admin" else []
+    with closing(sqlite3.connect(job_catalog.catalog_path().as_uri() + "?mode=ro", uri=True)) as db:
+        for marker in folder.glob("*.json"):
+            entry = _json(marker)
+            run = entry["run"]
+            if not run or Path(run).name != run or run in (".", ".."):
+                continue
+            path = runs_root() / "campaign" / run
+            if (path.exists() or path.is_symlink() or marker.stem != hashlib.sha256(str(path).encode()).hexdigest()):
+                continue
+            owner, project = entry["owner"], entry["project"]
+            job = db.execute("SELECT owner_id,project_id,hidden FROM jobs WHERE storage_root_id=? AND "
+                             "task_group='campaign' AND run_id=?", (job_catalog._root_id(runs_root()), run)).fetchone()
+            if job and (job[2] or (job[0], job[1] or "") != (owner, project)):
+                continue
+            if filters.get("project_id") and project != filters["project_id"]:
+                continue
+            if filters.get("scope") == "mine" and (project or owner != user["id"]):
+                continue
+            acl = dict(owner_id=owner, project_id=project)
+            if user.get("role") != "admin" and not auth.job_in_scope(acl, user["id"], projects):
+                continue
+            item = Campaign(path, folder.parent / (marker.stem + ".sqlite3"), owner, project, entry["title"],
+                            (), entry["signature"], entry["kind"])
+            info = summary(item)
+            if info:
+                yield item, info
+
+
+def registered_pose(user, run, candidate, locator):
+    """Authorize a current registration and exact row before reading a local copy."""
+    from . import analysis_files
+
+    root = app_home() / "database"
+    ready, _, evidence = campaigns(root, user, {})
+    for item, facts in ready + evidence:
+        if item.run != run:
+            continue
+        with _open(item) as db:
+            _check(db, item)
+            row = db.execute("SELECT pose FROM candidates WHERE candidate=?", (candidate,)).fetchone()
+            if not row or json.loads(row[0]) != locator:
+                continue
+        node, _, _, _ = analysis_files.pose_info(locator)
+        path = analysis_files.location(root, node, analysis_files.screen_key(item, facts))
+        data = analysis_files.read(path, locator["sha256"])
+        if data is not None and analysis_files.sha(data) != locator["sha256"]:
+            raise ValueError("Saved pose digest mismatch")
+        return data
+    raise PermissionError("Screening row is no longer available")
+
+
 def register_campaign(path, *, database_root=None, automatic=False, identities=None):
     campaign = source(Path(path), database_root or app_home() / "database")
     if not campaign or (automatic and not campaign.automatic and not campaign.index.exists()):
         return False
     current = summary(campaign)
     if current and (identities is None or "source_rows" not in current):
+        _retain(campaign, current)
         return False
     if campaign.kind != "redocking" and campaign.index.exists():
         previous = _previous_scope(campaign)
@@ -314,12 +412,13 @@ def register_campaign(path, *, database_root=None, automatic=False, identities=N
         target = Path(temp) / "index.sqlite3"
         with closing(sqlite3.connect(target)) as db:
             with db:
-                _build(campaign, db, identities)
+                facts = _build(campaign, db, identities)
             db.execute("VACUUM")
         if _signature(campaign.path, campaign.files) != campaign.signature:
             raise ValueError("Campaign changed during registration")
         target.chmod(0o600)
         os.replace(target, campaign.index)
+    _retain(campaign, facts)
     return True
 
 
@@ -397,6 +496,8 @@ def campaigns(database_root, user, filters, *, include_peers=True):
         except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
             _LOG.warning("Cannot verify screening campaign %s", job["run_id"], exc_info=True)
             pending.append(job["run_id"])
+    for item, info in _retained_campaigns(database_root, user, filters):
+        (ready if item.kind == "redocking" else evidence).append((item, info))
     if include_peers:
         from .screening_sync import visible_replicas
         for item, info in visible_replicas(database_root, user, filters):
@@ -407,7 +508,7 @@ def campaigns(database_root, user, filters, *, include_peers=True):
 
 def _check(db, campaign):
     if (not db.execute("SELECT 1 FROM receipt WHERE signature=?", (campaign.signature,)).fetchone()
-            or (not campaign.peer and _signature(campaign.path, campaign.files) != campaign.signature)):
+            or (campaign.files and not campaign.peer and _signature(campaign.path, campaign.files) != campaign.signature)):
         raise ValueError("Screening results have changed")
 
 
@@ -468,18 +569,9 @@ def pose_bytes(user, locator, remote=None):
     """Resolve the original pose only. Local and peer results must match its recorded SHA-256."""
     from .cluster import config
 
-    node = locator.get("workstation_id")
-    reference = locator.get("job_reference", "")
-    artifact = locator.get("artifact", "")
-    prefix = f"cluster://{node}/{reference}/"
-    if not node or not isinstance(artifact, str) or not artifact.startswith(prefix) or reference.count("/") != 1:
-        raise ValueError("Incomplete pose identity")
-    group, run = reference.split("/")
-    relative = artifact[len(prefix):]
-    if (not relative.startswith("artifacts/") or Path(relative).as_posix() != relative
-            or ".." in Path(relative).parts or Path(relative).suffix.lower() not in {".pdb", ".pdbqt", ".cif", ".mmcif"}
-            or any(part in {"", ".", ".."} for part in (group, run))):
-        raise ValueError("Invalid pose path")
+    from .analysis_files import pose_info
+    node, group, run, relative = pose_info(locator)
+    reference = locator["job_reference"]
     limit = 32 * 1024 * 1024
     if node == (config.home() / "node-id").read_text().strip():
         if not next(_catalog(user, {}, (group, run)), None):

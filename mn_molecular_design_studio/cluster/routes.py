@@ -366,7 +366,16 @@ def install(app, current_user, admin_user):
         from .replication import Replica
         return Replica()
 
-    from mn_molecular_design_studio import screening_sync
+    from mn_molecular_design_studio import analysis_sync, screening_sync
+
+    @router.get("/node/peer/analysis-files")
+    def peer_analysis_files(actor=Depends(node)):
+        return call(analysis_sync.inventory, actor["id"])
+
+    @router.get("/node/peer/analysis-files/{identifier}/{digest}/{offset}")
+    def peer_analysis_chunk(identifier: str, digest: str, offset: int, actor=Depends(node)):
+        return Response(call(analysis_sync.chunk, actor["id"], identifier, digest, offset),
+                        media_type="application/octet-stream")
 
     @router.get("/node/peer/screening")
     def peer_screening(actor=Depends(node)):
@@ -408,7 +417,7 @@ def install(app, current_user, admin_user):
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
-                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE],
+                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE, analysis_sync.FEATURE],
         }
 
     @router.get("/node/peer/records")
