@@ -96,9 +96,10 @@ def write(path, files, *, access=None):
                     if expected and bundle.getinfo(name).comment.decode() != expected:
                         raise ValueError("Conflicting analysis file identity")
                     continue
-                if file.stat().st_size > MAX_MEMBER:
+                size = len(file) if isinstance(file, bytes) else file.stat().st_size
+                if size > MAX_MEMBER:
                     raise ValueError("Analysis file exceeds the supported size")
-                data = file.read_bytes()
+                data = file if isinstance(file, bytes) else file.read_bytes()
                 actual = sha(data)
                 if expected and actual != expected:
                     raise ValueError("Original file disagrees with the saved checksum")

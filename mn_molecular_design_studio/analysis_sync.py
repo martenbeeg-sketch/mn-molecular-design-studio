@@ -80,10 +80,22 @@ def pull(root, node, info, fetch, deadline):
 
 def _registered(root, node, campaigns):
     """Do not accept unrelated files just because a peer advertises them."""
+    from . import scope_reports
+
     keys = {files.screen_key(item, facts) for item, facts in campaigns}
+    for item, facts in campaigns:
+        source_key, reports_key = scope_reports.keys(item, facts)
+        if item.peer == node:
+            keys.add(source_key)
+        keys.add(reports_key)
     library = root / "molecular_library.sqlite3"
     if library.is_file():
         with closing(sqlite3.connect(library.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            keys.update(r[0] for r in db.execute("""
+                SELECT json_extract(context, '$.native_report')
+                FROM molecule_observations WHERE namespace='native_ligand_interactions'
+                AND json_extract(context, '$._replica_node')=?
+                AND json_type(context, '$.native_report')='text'""", (node,)))
             rows = db.execute("SELECT context FROM molecule_observations WHERE namespace LIKE 'md.%' "
                               "AND json_extract(context, '$._replica_node')=?", (node,))
             for row in rows:

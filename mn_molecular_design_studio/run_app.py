@@ -8338,6 +8338,12 @@ def _render_legacy_database() -> None:
 
 
 def _render_database() -> None:
+    if is_development_mode():
+        for module in ("ligand_pose_contacts", "ligand_pose_interactions_ui", "screening_index",
+                       "small_molecule_scope", "scope_analysis", "scope_reports",
+                       "scope_interactions", "scope_interactions_ui", "scope_batch_ui", "small_molecule_scope_ui",
+                       "browser_home_ui", "screening_browser_ui", "data_browser_ui"):
+            reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio.data_browser_ui import render_data_browser
     render_data_browser(CURRENT_USER, _studio_projects(include_archived=True), start_page="Home",
                         workflow_schema=workflow_schema, submit=_submit_cofolding_job)

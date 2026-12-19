@@ -28,6 +28,8 @@ _WORKFLOWS = {
     "analysis.plip",
     "analysis.pandamap",
     "analysis.posebusters",
+    "analysis.pharmit_pose_match",
+    "analysis.rosetta_fastrelax",
     "analysis.native_ligand_interactions",
     "analysis.reference_placement",
     "analysis.reference_environment",
@@ -44,7 +46,9 @@ _SELECTION_FIELDS = {
     "molecule_id", "structure_id", "group_id", "evaluation_id", "model_id",
     "binder_chains", "target_chains", "ligand_selection", "source_component_chain",
 }
-_LIGAND_WORKFLOWS = {"analysis.plip", "analysis.pandamap", "analysis.posebusters", "analysis.native_ligand_interactions"}
+_POSE_WORKFLOWS = {"analysis.pharmit_pose_match", "analysis.rosetta_fastrelax"}
+_LIGAND_WORKFLOWS = {"analysis.plip", "analysis.pandamap", "analysis.posebusters",
+                     "analysis.native_ligand_interactions", *_POSE_WORKFLOWS}
 
 
 def _string(value: Any, field: str) -> str:
@@ -748,7 +752,10 @@ def _build_database_analysis_source(
         "components": source_components,
         "database_source": source_manifest,
         "complex_analysis_selection": selection_context,
-        "model_index": source["model_id"],
+        # A saved pose has passed the single-model check. The pose workflows
+        # read the exact ligand selector from the candidate. A model override
+        # would rebuild that selection and discard the residue identity.
+        "model_index": "" if workflow_id in _POSE_WORKFLOWS else source["model_id"],
     }
     if numbering:
         raw_metadata[FIELD] = numbering
@@ -1388,6 +1395,14 @@ def apply_database_analysis_source(payload: dict, user: dict, project_id: str | 
         parameters.pop("binder_chains", None)
         parameters.pop("target_chains", None)
         parameters["ligand_selection"] = dict(adapter["source"]["ligand_selection"])
+        if workflow_id in _POSE_WORKFLOWS:
+            # These two workflows consume the single fully specified candidate.
+            # Its complex_analysis_selection carries the exact model and ligand.
+            for field in ("selected_structure_path", "selected_model_id", "ligand_selection"):
+                parameters.pop(field)
+            if workflow_id == "analysis.pharmit_pose_match":
+                from .scope_analysis import verified_query
+                parameters["pharmacophore_query"] = str(verified_query(user, parameters.get("pharmacophore_query")))
     elif workflow_id in {"analysis.reference_placement", "analysis.reference_environment"}:
         parameters.pop("binder_chains", None)
         parameters.pop("target_chains", None)

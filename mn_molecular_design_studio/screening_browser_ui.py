@@ -1,4 +1,4 @@
-"""Small Molecule Scope drill-down for final redocking sets."""
+"""Small Molecule Scope navigation, verified poses and earlier evidence."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,10 +9,9 @@ import streamlit as st
 
 from . import screening_index as screening
 from .browser_home_ui import _launch, _plain, _reset_explorer
-
-_ENGINES = {"unidock_pro": "Uni-Dock Pro", "mol1": "Mol1", "alphafold3": "AlphaFold 3",
-            "rosetta_ligand": "RosettaLigand"}
-_PAGE = 25
+from . import small_molecule_scope as scope
+from . import small_molecule_scope_ui as ui
+from .small_molecule_scope import ENGINES as _ENGINES
 
 
 def available(database, user, filters):
@@ -96,8 +95,8 @@ def _display(row):
     return {"Receptor": " · ".join(row["target"].split(" · ")[:2]),
             "Engine": _ENGINES.get(row["engine"], row["engine"]), "Reported score": _score(d),
             "Interface (REU)": d.get("rosetta_ligand_interface_reu", "—"),
-            "Contacts": d.get("native_ligand_contact_residues", "—").removesuffix(".0"),
-            "H-bonds": d.get("native_ligand_hydrogen_bond_residues", "—").removesuffix(".0"),
+            "Contacts": str(d.get("native_ligand_contact_residues", "—")).removesuffix(".0"),
+            "H-bonds": str(d.get("native_ligand_hydrogen_bond_residues", "—")).removesuffix(".0"),
             "Assessment": row["status"], "Shortlist": d.get("shortlist_status", "—")}
 
 
@@ -129,13 +128,29 @@ def _history(campaign, evidence, identity, user):
         visible = _display(row)
         table.append({"Analysis": residue or row["target"], "Original score": visible["Reported score"],
                       "Contacts": visible["Contacts"], "H-bonds": visible["H-bonds"],
-                      "Hydrophobic": fields.get("native_ligand_hydrophobic_residues", "—").removesuffix(".0"),
-                      "Salt bridges": fields.get("native_ligand_salt_bridge_residues", "—").removesuffix(".0"),
+                      "Hydrophobic": str(fields.get("native_ligand_hydrophobic_residues", "—")).removesuffix(".0"),
+                      "Salt bridges": str(fields.get("native_ligand_salt_bridge_residues", "—")).removesuffix(".0"),
+                      "PoseBusters": scope.measures(fields)["PoseBusters"], "Pharmit (%)": scope.measures(fields)["Pharmit (%)"],
                       "Interface (REU)": visible["Interface (REU)"], "Status": visible["Assessment"]})
     st.markdown("**Earlier interaction analysis**")
     if flags:
         st.text("Side-chain hydrogen bonds   ·   " + "     |     ".join(sorted(set(flags))))
     st.dataframe(table, hide_index=True, width="stretch", row_height=32)
+    from .scope_interactions_ui import _load, show_report
+    from .scope_interactions import saved_reports
+    from .cluster import config
+
+    if st.toggle("Inspect earlier contact maps", key="scope-previous-"+scope.digest(identity)):
+        registered = screening.earlier_sources(campaign, evidence)
+        saved = saved_reports(registered, screening.app_home() / "database", config.identity(), _load)
+        choices = [r for r in earlier if (r["run"], r["candidate"]) in saved]
+        if choices:
+            item = st.selectbox("Earlier assessment", range(len(choices)), key="scope-previous-choice",
+                                format_func=lambda i: choices[i]["target"] + " · " + choices[i]["run"])
+            prior = choices[item]
+            show_report(saved[prior["run"], prior["candidate"]], prior, prefix="prior-")
+        else:
+            st.caption("No detailed reports are available for the earlier poses on this workstation.")
     with st.expander("Original poses, measurements and sources"):
         st.caption("Matched by exact compound ID and SMILES. These measurements describe earlier poses.")
         for row in earlier:
@@ -147,14 +162,14 @@ def _history(campaign, evidence, identity, user):
                     expanded=False)
 
 
-def _pose(row, user):
+def _pose(row, user, *, show=False):
     locator = row["pose"]
     if not locator or not locator.get("sha256"):
         st.caption("No original pose reference was saved.")
         return
     digest = locator.get("sha256", "")
     key = row["run"] + "-" + row["candidate"]
-    if not st.toggle("Show original pose in Mol*", key="screen-pose-" + key):
+    if not show and not st.toggle("Show original pose in Mol*", key="screen-pose-" + key):
         return
 
     def remote(jid, relative):
@@ -174,71 +189,14 @@ def _pose(row, user):
         if data is None:
             st.button("Check pose transfer")
             return
-        from .docking_results import pose_visualizations
-        from .engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
-
         name = Path(locator["artifact"]).name
-        structures = pose_visualizations(data.decode("utf-8"), name)
-        molstar_custom_component(structures, key="screen-structure-" + key, height=440,
-                                 show_controls=False, show_structure_tools=False)
-        st.caption("Verified original file · " + _plain(name) +
-                   (" · Ligand coordinates only" if name.endswith(".pdbqt") else ""))
+        return ui.viewer(data, name, key)
     except (OSError, ValueError, sqlite3.Error):
         st.warning("The original pose is unavailable or could not be verified. No substitute is shown.")
 
 
-def _choose_compound(item):
-    search, choice, nav = st.columns([3, 3, 3], vertical_alignment="bottom")
-    query = search.text_input("Find a compound", placeholder="ID, name or SMILES fragment",
-                          key="screen-query", icon=":material/search:").strip()
-    if st.session_state.get("screen-filter") != (item.signature, query):
-        st.session_state.update({"screen-filter": (item.signature, query), "screen-page": 0})
-    page = st.session_state["screen-page"]
-    count, pairs = screening.compounds(item, query, offset=page * _PAGE, limit=_PAGE)
-    if not pairs:
-        st.info("No matching compounds in this set. Try a shorter ID or another set.")
-        return None
-    selected = choice.selectbox("Compare a compound", range(len(pairs)), format_func=lambda i: pairs[i][0],
-                                key=f"screen-compound-{item.run}-{page}-{query}")
-    with nav.container(horizontal=True, vertical_alignment="center", gap="small"):
-        st.button("Previous", disabled=page == 0, on_click=st.session_state.update, args=({"screen-page": page-1},))
-        st.caption(f"{page*_PAGE+1}–{page*_PAGE+len(pairs)} of {count:,}")
-        st.button("Next", disabled=(page+1)*_PAGE >= count, on_click=st.session_state.update,
-                  args=({"screen-page": page+1},))
-    return pairs[selected]
-
-
-def render_screening(groups, evidence, user, projects):
-    title, switch = st.columns([3, 1], vertical_alignment="center")
-    title.subheader("Small Molecule Scope")
-    switch.button("Library results", on_click=_launch, args=("small",), width="stretch")
-    if not groups:
-        st.info("No indexed redocking sets are available for this account and project.")
-        return
-    options = {group[0][0].run: group for group in groups.values()}
-    names = {p["id"]: p["name"] for p in projects}
-    requested = st.session_state["data-browser-screening"]
-    if requested is not True:
-        requested = next((key for key, group in options.items() if any(item.run == requested for item, _ in group)), None)
-    if requested is not True and requested not in options:
-        st.warning("That set is no longer available. Return to Home to choose another.")
-        return
-
-    def label(run):
-        group = options[run]
-        project = group[0][0].project
-        name = names.get(project, "Project") if project else "Personal"
-        return _label(group) if _label(group).startswith(name + " · ") else name + " · " + _label(group)
-
-    run = st.selectbox("Redocked compound set", options.keys(), format_func=label,
-                       index=list(options).index(requested) if requested is not True else 0, key="screen-set")
-    group = options[run]
-    item, info = group[0]
-    total = sum(i["expected"] for _, i in group)
-    measured = sum(i["measured"] for _, i in group)
-    engines = {engine for _, i in group for engine in i["engines"]}
-    st.markdown(f"**{info['compounds']:,} compounds**  ·  {len(group)} runs  ·  {len(engines)} engines  ·  "
-                f"{total:,} rows  ·  {measured:,} measured  ·  {total-measured:,} without a measured assessment")
+def _sources(group, evidence):
+    item = group[0][0]
     root = screening.app_home() / "database"
     waiting = [c for c, i in [*group, *evidence] if (c.owner, c.project) == (item.owner, item.project)
                and screening.pending_poses(root, c, i)]
@@ -247,8 +205,8 @@ def render_screening(groups, evidence, user, projects):
     gaps = [(c, i) for c, i in group if i.get("requested", i["compounds"]) != i["compounds"]
             or any(n < i["compounds"] for n in i["coverage"].values())]
     if gaps:
-        st.warning("Some inputs are missing from the recorded outputs. Check Source runs and completeness.")
-    with st.expander("Source runs and completeness"):
+        st.warning("Some inputs are missing from the recorded outputs. Check Source runs.")
+    with st.popover("Source runs", width="stretch"):
         for campaign, facts in group:
             st.text(campaign.title + "  ·  " + campaign.run)
             st.caption(f"{facts['poses']:,} pose references · {facts['expected']:,} recorded rows · "
@@ -260,28 +218,156 @@ def render_screening(groups, evidence, user, projects):
             if facts.get("requested", facts["compounds"]) != facts["compounds"]:
                 st.warning(f"Only {facts['compounds']:,} of {facts['requested']:,} input compounds appear in this output.")
         st.caption("Each row was matched to its saved candidate. Pose files are verified individually when opened.")
+
+
+def _screen_data(group, evidence):
+    # A session cache avoids decoding thousands of assessments on each selection.
+    # Revalidate all receipts and source files even on a hit.
+    item = group[0][0]
+    stamps = []
+    for c, facts in [*group, *screening.earlier_sources(item, evidence)]:
+        with screening._open(c) as db:
+            screening._check(db, c)
+        stamps.append((c, c.index.stat().st_mtime_ns, facts.get("pages")))
+    key = "screen-snapshot"
+    cached = st.session_state.get(key)
+    if not cached or stamps != cached[0]:
+        cached = stamps, scope.by_compound(scope.screen_rows(group)), scope.earlier_flags(item, evidence)
+        st.session_state[key] = cached
+    return cached[1:]
+
+
+def _library_data(database, user, filters):
+    result = {}
+    for row in scope.library_rows(database, user, filters):
+        result.setdefault(row["cohort"], []).append(row)
+    return result
+
+
+def _inspect(database, user, group, chosen, workflow_schema, submit):
+    pose = None
+    viewer, controls = st.columns([3, 2], gap="medium")
+    contacts = st.container()
+    with viewer:
+        if group:
+            rows = screening.comparison(group, chosen["identity"])
+            row = next(r for r in rows if (r["candidate"], r["run"]) == (chosen["candidate"], chosen["run"]))
+            pose = _pose(row, user, show=True)
+            details, reference = row["details"], row["pose"]
+            project = group[0][0].project
+        else:
+            details, path, receptor = scope.library_pose(database, user, chosen)
+            reference = chosen["structure_id"]
+            project = chosen["cohort"][1]
+            if path:
+                pose = ui.viewer(path.read_bytes(), path.name, chosen["candidate"], receptor)
+            else:
+                st.caption("No exact pose is linked to this replicate.")
+    with controls:
+        ui.analysis_panel(database, user, project, chosen, pose, workflow_schema, submit, contacts, details)
+        with st.expander("Recorded metrics and provenance"):
+            st.text(chosen["target"] + "  ·  " + chosen["run"] + "  ·  " + chosen["candidate"])
+            st.json({"pose": reference, "measurements": details})
+
+
+def render_screening(groups, evidence, user, projects, database, filters, workflow_schema, submit):
+    title, switch = st.columns([3, 1], vertical_alignment="center")
+    title.subheader("Small Molecule Scope")
+    switch.button("Library results", on_click=_launch, args=("small",), width="stretch")
+    names = {p["id"]: p["name"] for p in projects}
+    requested = st.session_state["data-browser-screening"]
+    labels, sources = {}, {}
+    for cohort, group in groups.items():
+        item = group[0][0]
+        project = names.get(item.project, "Project") if item.project else "Personal"
+        labels[item.run] = _label(group) if _label(group).startswith(project + " · ") else project + " · " + _label(group)
+        sources[item.run] = (group, cohort, None)
+        if any(c.run == requested for c, _ in group):
+            requested = item.run
     try:
-        identity = _choose_compound(item)
-        if not identity:
-            return
-        rows = screening.comparison(group, identity)
-    except (ValueError, sqlite3.Error, OSError):
-        st.warning("The saved results changed or became unavailable. Return to Home to refresh.")
+        for cohort, rows in _library_data(database, user, filters).items():
+            project = names.get(cohort[1], "Project") if cohort[1] else "Personal"
+            key = "library-" + scope.digest(cohort)
+            library = scope.by_compound(rows)
+            labels[key] = f"{project} · {rows[0]['target']} · {len(library):,} compounds"
+            sources[key] = (None, cohort, library)
+    except (OSError, ValueError, sqlite3.Error):
+        st.warning("The imported docking library could not be checked.")
+    if not labels:
+        st.info("No indexed redocking sets or imported docking runs are available for this account and project.")
         return
+    if requested is not True and requested not in sources:
+        st.warning("That set is no longer available. Return to Home to choose another.")
+        return
+    collection, sources_panel = st.columns([4, 1], vertical_alignment="bottom")
+    key = collection.selectbox("Compound collection", list(labels), format_func=labels.get,
+                       index=list(labels).index(requested) if requested is not True else 0, key="screen-set")
+    group, cohort, compounds = sources[key]
+    # Compare overlapping collections only within the same ownership/project
+    # boundary. Earlier measurements stay in their own lanes.
+    extra = {k: v for k, v in sources.items() if k != key and v[1][:2] == cohort[:2] and bool(v[0]) == bool(group)}
+    if group:
+        for item, info in screening.earlier_sources(group[0][0], evidence):
+            token = "prior-" + item.run
+            labels[token] = "Earlier · " + (info["target"] or item.title) + " · " + item.run
+            extra[token] = ([(item, info)], (item.owner, item.project, item.run), None)
+    comparison = None
+    if extra:
+        with st.expander("Include another collection or earlier assessment"):
+            comparison = st.selectbox("Compare shared compounds", [None, *extra],
+                                      format_func=lambda k: labels.get(k, "Current collection only"),
+                                      key="scope-join-" + key)
+            st.caption("Only exact matches on compound ID and SMILES within this owner and project are included.")
+    flags = {}
     try:
-        _history(item, evidence, identity, user)
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-        st.warning("Earlier interactions could not be verified.")
-    st.markdown("**Redocking results**")
-    display = [_display(row) for row in rows]
-    st.dataframe(display, hide_index=True, width="stretch", row_height=32)
-    st.caption("Scores are specific to each engine. Contacts and H-bonds count residues. "
-               "Measured means the assessment ran, independent of shortlist eligibility.")
-    chosen = st.selectbox("Inspect a pose", range(len(rows)),
-                          format_func=lambda i: f"{display[i]['Receptor']} · {display[i]['Engine']} · {rows[i]['run']}")
-    row = rows[chosen]
-    _pose(row, user)
-    with st.expander("Recorded metrics and provenance"):
-        st.text(identity[0] + "  ·  " + identity[1])
-        st.text(row["target"] + "  ·  " + row["run"] + "  ·  " + row["candidate"])
-        st.json({"pose": row["pose"], "measurements": row["details"]})
+        if group:
+            with sources_panel:
+                _sources(group, evidence)
+            compounds, flags = _screen_data(group, evidence)
+        else:
+            with sources_panel.popover("Source runs", width="stretch"):
+                for lane, entries in ui._series(compounds)[0].items():
+                    st.text(f"{_ENGINES.get(lane[0], lane[0])} · {len(entries):,} poses · {lane[1]}")
+        if comparison:
+            from .scope_interactions import merge_collections
+
+            other, other_cohort, more = extra[comparison]
+            if other:
+                more = scope.by_compound(scope.screen_rows(other))
+                if comparison.startswith("prior-"):
+                    for lanes in more.values():
+                        for entries in lanes.values():
+                            for r in entries:
+                                r["target"] = "Earlier · " + r["target"]
+                group = [*group, *other]
+            compounds = merge_collections(compounds, more)
+            cohort = (cohort, other_cohort)
+            if not compounds:
+                st.info("These collections have no exact compound matches. Choose another collection.")
+                return
+            st.caption(f"{len(compounds):,} shared compounds. Choose the two runs below.")
+        if not compounds:
+            st.info("No saved compounds.")
+            return
+        selected = ui.explore(database, user, compounds, cohort, flags, group=group,
+                              workflow_schema=workflow_schema, submit=submit)
+        if not selected:
+            return
+        identity, primary, section, reports, residue, kind, region = selected
+        chosen = ui.inspect_pose(compounds, identity, primary)
+        from .scope_interactions_ui import show_report
+        report = reports.get((chosen["run"], chosen["candidate"]))
+        if report and (section == "Interactions" or st.toggle("Open saved interaction map", key="scope-view-report")):
+            show_report(report, chosen, residue, kind, region)
+            if st.toggle("Show original pose and other analyses", key="scope-view-original"):
+                _inspect(database, user, group, chosen, workflow_schema, submit)
+        else:
+            _inspect(database, user, group, chosen, workflow_schema, submit)
+    except (ValueError, StopIteration, sqlite3.Error, OSError):
+        st.warning("The selected results or files could not be verified. Return to Home to refresh.")
+        return
+    if group:
+        try:
+            _history(group[0][0], evidence, identity, user)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            st.warning("Earlier interactions could not be verified.")

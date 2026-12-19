@@ -151,6 +151,14 @@ def _identity(raw):
 
 
 def _validate_metrics(fields, metrics):
+    # Retain supported assessment scalars even when the summary CSV omits a column.
+    # Older exports can also contain measurements absent from normalized candidates.
+    for name, value in metrics.items():
+        if name.startswith(("native_ligand_", "posebusters_", "pharmit_", "rosetta_")) and isinstance(value, (str, float, int)):
+            if name in fields and fields[name] != str(value):
+                if not isinstance(value, (float, int)) or float(fields[name]) != value:
+                    raise ValueError(f"Conflicting assessment field {name}")
+            fields.setdefault(name, str(value))
     # CSV writers may turn integers into floats in columns with missing values.
     extra = {k for k in fields.keys() | metrics.keys()
              if k.endswith(("_side_chain_hydrogen_bond", "_vina_score", "_pose_id", "_assessment_run"))}
@@ -311,6 +319,11 @@ def _retain(item, facts):
         if not marker.is_file() or _json(marker) != entry:
             config.atomic_json(marker, entry)
     node = config.identity()
+    from . import scope_reports
+    try:
+        scope_reports.retain(root, node, item, facts)
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        _LOG.warning("Interaction report retention incomplete for %s", item.run, exc_info=True)
     path = analysis_files.location(root, node, analysis_files.screen_key(item, facts))
     if analysis_files.receipt(path) or node not in pose_sources(item):
         return
@@ -536,15 +549,19 @@ def comparison(group, identity):
     return rows
 
 
+def earlier_sources(campaign, evidence):
+    return [(item, info) for item, info in evidence
+            if (item.project, item.owner) == (campaign.project, campaign.owner)
+            and item.run < campaign.run and item.kind in ("contacts", "paired")]
+
+
 def earlier_interactions(campaign, evidence, identity):
     """Return saved analyses for this exact compound, keeping each original pose distinct."""
     with _open(campaign) as db:
         _check(db, campaign)
         if not db.execute("SELECT 1 FROM candidates WHERE compound=? AND smiles=?", identity).fetchone():
             return []
-    sources = [(item, info) for item, info in evidence
-               if (item.project, item.owner) == (campaign.project, campaign.owner)
-               and item.run < campaign.run and item.kind in ("contacts", "paired")]
+    sources = earlier_sources(campaign, evidence)
     rows = comparison(sources, identity)
     by_run = {item.run: info for item, info in sources}
     poses = {(r["run"], r["details"]["candidate_id"]) for r in rows}

@@ -92,7 +92,17 @@ def _freeze_inputs(payload, root, identity):
                 path.write_text("".join(json.dumps(rewrite(json.loads(line)), sort_keys=True) + "\n"
                                         for line in path.read_text().splitlines() if line.strip()))
         manifest = json.loads((temporary / "complex_analysis_source.json").read_text())
-        structure = Path(parameters["selected_structure_path"]).resolve().relative_to(source)
+        if payload["workflow"] in {"analysis.pharmit_pose_match", "analysis.rosetta_fastrelax"}:
+            structure = Path(manifest["structure_path"]).relative_to(destination)
+            if payload["workflow"] == "analysis.pharmit_pose_match":
+                query = Path(parameters["pharmacophore_query"])
+                content = query.read_bytes()
+                if query.name != f"pharmit-{hashlib.sha256(content).hexdigest()}.json":
+                    raise ValueError("The Pharmit query changed before admission.")
+                (temporary / "query.json").write_bytes(content)
+                parameters["pharmacophore_query"] = str(destination / "query.json")
+        else:
+            structure = Path(parameters["selected_structure_path"]).resolve().relative_to(source)
         if hashlib.sha256((temporary / structure).read_bytes()).hexdigest() != manifest["structure_digest"]:
             raise ValueError("Assessment coordinates changed before admission.")
         os.rename(temporary, destination)
@@ -113,6 +123,9 @@ def _submit_database_assessment(user, project_id, payload, operation):
     parameters = payload["parameters"]
     manifest = json.loads((Path(parameters["source_run_dir"]) / "complex_analysis_source.json").read_text())
     source = _subject_identity(manifest)
+    if method == "analysis.pharmit_pose_match":
+        from .scope_analysis import verified_query
+        source["pharmacophore_query"] = verified_query(user, parameters.get("pharmacophore_query")).name
     defaults = {field["name"]: field["default"] for field in workflow_schema(method)["parameters"] if "default" in field}
     canonical = {"workflow": method, "source": source,
                  "settings": scientific_parameters({**defaults, **parameters}, method),

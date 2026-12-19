@@ -583,6 +583,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     mode = navigation.segmented_control("Browse", ["Home", "Results", "Saved selections"],
         format_func=lambda value: "Explore" if value == "Results" else value,
         label_visibility="collapsed", required=True, key="data-browser-view", on_change=_resume_explorer)
+    if mode != "Results" or not st.session_state.get("data-browser-screening"):
+        st.session_state.pop("screen-snapshot", None)
     if mode == "Saved selections":
         from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
 
@@ -596,7 +598,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
 
         groups, evidence = available(database, user, filters)
         if mode == "Results":
-            render_screening(groups, evidence, user, projects)
+            render_screening(groups, evidence, user, projects, database, filters,
+                             workflow_schema=workflow_schema, submit=submit)
             return
     if not database.path.is_file():
         if mode == "Home" and groups:

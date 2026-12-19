@@ -217,6 +217,7 @@ def scientific_outcomes(index, results):
         selected = [row for row in retained if row["eligibility"] == eligibility]
         selected.sort(key=lambda row: (not has_saved_refold(row), not bool(row["structure_ids"]),
                                       not bool(row["evaluation_id"]), row.get("run_key") or "",
+                                      not (kind == "Binding/docking" and row.get("evaluation", {}).get("preferred")),
                                       row.get("candidate") or "", row["model"], row["id"]))
         primary = selected[0]
         admitted = [row for row in retained if row["eligibility"] in {"Passed", "Recorded", "Manually selected"}] or selected

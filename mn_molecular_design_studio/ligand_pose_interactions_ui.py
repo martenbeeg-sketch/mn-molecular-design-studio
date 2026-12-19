@@ -11,42 +11,45 @@ from mn_molecular_design_studio.ligand_pose_contacts import (
 from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, build_interaction_diagram
 
 
-_contact_map = st.components.v2.component(
-    "studio_ligand_contact_map",
-    html='<div class="map" role="group" aria-label="Select a contacting residue from the 2D diagram"></div>',
-    css="""
-        .map { position: relative; width: 100%; }
-        .map img { display: block; width: 100%; }
-        .map button {
-            position: absolute; transform: translate(-50%, -50%);
-            background: transparent; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
-        }
-        .map button:hover, .map button:focus-visible, .map button[aria-pressed=true] {
-            outline: 2px solid #16695a; background: #16695a12;
-        }
-    """,
-    js="""
-        export default function({data, parentElement, setTriggerValue}) {
-            const map = parentElement.querySelector('.map');
-            const image = document.createElement('img');
-            image.src = data.image;
-            image.alt = 'Ligand and its recorded contacting residues';
-            const buttons = data.nodes.map(([residue, x, y, radius]) => {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.setAttribute('aria-label', 'Inspect residue ' + (data.labels[residue] || residue));
-                button.setAttribute('aria-pressed', String(data.active === residue));
-                button.style.left = (100 * x / 900) + '%';
-                button.style.top = (100 * y / 790) + '%';
-                button.style.width = (200 * radius / 900) + '%';
-                button.style.height = (200 * radius / 790) + '%';
-                button.onclick = () => setTriggerValue('residue', residue);
-                return button;
-            });
-            map.replaceChildren(image, ...buttons);
-        }
-    """,
-)
+def _contact_map(**kwargs):
+    # Register with the active Streamlit runtime, including isolated AppTest sessions.
+    return st.components.v2.component(
+        "studio_ligand_contact_map",
+        html='<div class="map" role="group" aria-label="Select a contacting residue from the 2D diagram"></div>',
+        css="""
+            .map { position: relative; width: 100%; }
+            .map img { display: block; width: 100%; }
+            .map button {
+                position: absolute; transform: translate(-50%, -50%);
+                background: transparent; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+            }
+            .map button:hover, .map button:focus-visible, .map button[aria-pressed=true] {
+                outline: 2px solid #16695a; background: #16695a12;
+            }
+        """,
+        js="""
+            export default function({data, parentElement, setTriggerValue}) {
+                const map = parentElement.querySelector('.map');
+                const image = document.createElement('img');
+                image.src = data.image;
+                image.alt = 'Ligand and its recorded contacting residues';
+                const buttons = data.nodes.map(([residue, x, y, radius]) => {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.setAttribute('aria-label', 'Inspect residue ' + (data.labels[residue] || residue));
+                    button.setAttribute('aria-pressed', String(data.active === residue));
+                    button.style.left = (100 * x / 900) + '%';
+                    button.style.top = (100 * y / 790) + '%';
+                    button.style.width = (200 * radius / 900) + '%';
+                    button.style.height = (200 * radius / 790) + '%';
+                    button.onclick = () => setTriggerValue('residue', residue);
+                    return button;
+                });
+                map.replaceChildren(image, ...buttons);
+            }
+        """,
+    )(**kwargs)
+
 
 def ligand_block(atoms):
     rows = [atom.pdb_line for atom in atoms.values() if atom.ligand]
@@ -169,7 +172,8 @@ def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, select
 
 
 def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", numbering=None, key,
-                             features=(), add_contact_rule=None, contact_filter_key=None, plip_archive_order=False):
+                             features=(), add_contact_rule=None, contact_filter_key=None, plip_archive_order=False,
+                             initial_kind="", initial_region=""):
     atoms = pose_atoms(pdb)
     if not ligand_pdb:
         ligand_pdb = ligand_block(atoms)
@@ -201,8 +205,9 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         types = sorted({contact.label for contact in contacts}, key=str.casefold)
         columns = st.columns(min(2, len(types)))
         preferences = st.session_state.setdefault(contact_filter_key, {}) if contact_filter_key else {}
+        enabled_by_default = {c.label for c in contacts if c.kind == initial_kind}
         checked = [
-            columns[index % len(columns)].checkbox(label, value=preferences.get(label, True), key=f"{key}-type-{index}")
+            columns[index % len(columns)].checkbox(label, value=preferences.get(label, not enabled_by_default or label in enabled_by_default), key=f"{key}-type-{index}")
             for index, label in enumerate(types)
         ]
         preferences.update(zip(types, checked))
@@ -212,6 +217,7 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         regions = {"all": "All protein regions", **{region: label for region, label in PROTEIN_REGIONS.items()
                     if any(contact.protein_region == region for contact in contacts)}}
         region = st.selectbox("Protein region", list(regions), format_func=regions.get, key=key + "-region",
+                              index=list(regions).index(initial_region) if initial_region in regions else 0,
                               on_change=clear_focus)
 
     filtered = [contact for contact in contacts

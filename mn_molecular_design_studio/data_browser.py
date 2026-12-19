@@ -692,7 +692,9 @@ def listed_results(results, *, selection=None, query="", structures=False):
             if not originals:
                 continue
             primary = result["primary"] if result["primary"] in originals else min(originals,
-                key=lambda row: (not has_saved_refold(row), not bool(row["structure_ids"]), not bool(row["evaluation_id"]), row["id"]))
+                key=lambda row: (not has_saved_refold(row), not bool(row["structure_ids"]), not bool(row["evaluation_id"]),
+                                 not (result["outcome_kind"] == "Binding/docking" and row.get("evaluation", {}).get("preferred")),
+                                 row["id"]))
             result = {**result, "primary": primary, "originals": originals,
                 "origin_tools": ([selection["tool"]] if selection.get("tool") else
                     result["origin_tools"] if result["outcome_kind"] == "Design" else sorted({row["tool"] for row in originals})),
