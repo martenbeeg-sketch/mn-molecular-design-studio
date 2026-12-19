@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from mn_molecular_design_studio import dataset_access, molecule_imports as imports
-from mn_molecular_design_studio.preparation_history import COORDINATE_SUFFIXES, validate_history
+from mn_molecular_design_studio.preparation_history import validate_history
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.output_vocabulary import PREFIX, normalize_metrics, sql_common_metrics
 
@@ -588,8 +588,7 @@ class MolecularDatabase:
                 context.pop("source_run_id", None)
             elif source.get("run_id"):
                 context["source_run_id"] = source["run_id"]
-            if path.suffix in COORDINATE_SUFFIXES:
-                context.update(portable=True, portable_sha256=path.stem)
+            context.update(portable=True, portable_sha256=path.stem)
             files[sid] = (str(path), _json(context))
         return rows, files
 
@@ -703,7 +702,7 @@ class MolecularDatabase:
         return self.group(group_id, user)
 
     def _put(self, connection, group_id: str, record: dict, *, source_key="", origin=None, stamp=None,
-             preserve_existing=False, portable_upload=False):
+             preserve_existing=False):
         components, fingerprint, kind = imports.canonical_components(record["components"])
         if record.get("identity_context"):
             fingerprint = hashlib.sha256((fingerprint + _json(record["identity_context"])).encode()).hexdigest()
@@ -742,30 +741,36 @@ class MolecularDatabase:
             source_path = item.get("path")
             path = Path(source_path) if source_path else self._store_file(item["name"], item["content"])
             context = {**(origin or {}), **{key: value for key, value in item.items() if key not in {"path", "content", "name", "label"}}}
-            content_digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+            content = path.read_bytes()
+            content_digest = hashlib.sha256(content).hexdigest()
             if content_digest:
                 context.setdefault("content_sha256", content_digest)
             history = context.pop("preparation_history", None)
             if history:
                 validate_history(history, content_digest)
             structure_id = _id("structure-", _json([molecule_id, group_id, str(path), context]))
-            portable = portable_upload and not source_path and path.suffix.lower() in COORDINATE_SUFFIXES
-            if portable:
-                expected = context.get("portable_sha256") or context.get("sha256") or context.get("content_sha256")
-                if expected != content_digest:
-                    raise ValueError("The uploaded structure does not match its recorded checksum.")
-                context.update(portable=True, portable_sha256=content_digest)
+            original_label = str(item.get("label") or path.name)
+            path = self._retain_structure(path, content, context)
             inserted = connection.execute("INSERT OR IGNORE INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
-                structure_id, molecule_id, group_id, str(path), str(item.get("label") or path.name),
+                structure_id, molecule_id, group_id, str(path), original_label,
                 path.suffix.lower().lstrip("."), _json(context), stamp))
-            if portable and not inserted.rowcount:
+            if not inserted.rowcount:
                 # Reimports keep the existing structure ID and any saved annotations.
-                connection.execute("UPDATE molecule_structures SET context=json_set(context, '$.portable', json('true'), "
-                                   "'$.portable_sha256', ?) WHERE id=?", (content_digest, structure_id))
+                connection.execute("UPDATE molecule_structures SET path=?,context=json_set(context, '$.portable', json('true'), "
+                                   "'$.portable_sha256', ?) WHERE id=?", (str(path), content_digest, structure_id))
             if history:
                 _set_preparation_history(connection, structure_id, history)
         connection.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (stamp, group_id))
         return molecule_id
+
+    def _retain_structure(self, path, content, context):
+        digest = hashlib.sha256(content).hexdigest()
+        if not content or any(context.get(field) and context[field] != digest
+                              for field in ("portable_sha256", "content_sha256", "sha256", "validated_content_sha256")):
+            raise ValueError("The structure does not match its recorded checksum.")
+        destination = self._store_file(path.name, content)
+        context.update(portable=True, portable_sha256=digest)
+        return destination
 
     def _store_file(self, name: str, content: bytes) -> Path:
         suffix = Path(name).suffix.lower()
@@ -1164,7 +1169,7 @@ class MolecularDatabase:
                 if audit_batch_id and record.get("source_row_number"):
                     source_key = f"import-row:{audit_batch_id}:{int(record['source_row_number'])}"
                 ids.append(self._put(connection, group_id, record, source_key=source_key, origin=origin,
-                                     preserve_existing=preserve, portable_upload=True))
+                                     preserve_existing=preserve))
             self._save_import_audit(connection, user, group_id, import_audit, records, ids,
                                     source_content=source_content, batch_id=audit_batch_id)
         return {"group_id": group_id, "molecule_ids": list(dict.fromkeys(ids)), "imported_count": len(records), "unique_count": len(set(ids)),
@@ -1246,15 +1251,8 @@ class MolecularDatabase:
             # Coordinate revisions are immutable scientific subjects. A path
             # can be reused by a producer, so its bytes must participate in
             # representation identity before a portable copy replaces it.
-            if item.get("content") is not None:
-                content_bytes = bytes(item["content"])
-                content_digest = hashlib.sha256(content_bytes).hexdigest()
-            elif path.is_file():
-                content_bytes = path.read_bytes()
-                content_digest = hashlib.sha256(content_bytes).hexdigest()
-            else:
-                content_bytes = b""
-                content_digest = ""
+            content_bytes = path.read_bytes()
+            content_digest = hashlib.sha256(content_bytes).hexdigest()
             validated_digest = str(item.get("validated_content_sha256") or "")
             if validated_digest and validated_digest != content_digest:
                 raise ValueError("The source structure changed after molecular validation.")
@@ -1291,17 +1289,23 @@ class MolecularDatabase:
                     if (existing_context.get("candidate_id") and structure_context.get("candidate_id")
                             and existing_context.get("candidate_id") != structure_context.get("candidate_id")):
                         continue
+                    if not existing_context.get("portable") and not existing_context.get("_replica_node"):
+                        saved = self._retain_structure(path, content_bytes, existing_context)
+                        connection.execute("UPDATE molecule_structures SET path=?,context=? WHERE id=?",
+                                           (str(saved), _json(existing_context), existing["id"]))
                     if preparation_history and not existing_context.get("preparation_history"):
                         _set_preparation_history(connection, existing["id"], preparation_history)
                     connection.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (created_at or _now(), group_id))
                     return str(existing["id"])
-            structure_context["content_sha256"] = content_digest
+            structure_context.setdefault("content_sha256", content_digest)
             identity_context = {key: value for key, value in structure_context.items()
                                 if key not in {"preparation_history", "target_residue_numbering", "target_numbering_maps"}}
             structure_id = _id("structure-", _json([molecule_id, group_id, str(path), content_digest, identity_context]))
+            label = str(item.get("label") or path.name)
+            path = self._retain_structure(path, content_bytes, structure_context)
             stamp = created_at or _now()
             connection.execute("INSERT OR IGNORE INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
-                structure_id, molecule_id, group_id, str(path), str(item.get("label") or path.name),
+                structure_id, molecule_id, group_id, str(path), label,
                 path.suffix.lower().lstrip("."), _json(structure_context), stamp))
             connection.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (stamp, group_id))
         return structure_id

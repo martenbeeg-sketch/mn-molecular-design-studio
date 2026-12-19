@@ -234,6 +234,7 @@ def publish_final_selection(run_dir, user, limit, *, database=None, selected_com
                         "AND json_extract(context,'$.run_id')=? AND json_extract(context,'$.compound_id')=?",
                         (molecule_id, group_id, str(path), run_dir.name, row["compound_id"])).fetchone()
                     representation = existing[0] if existing else _id("structure-", _json([molecule_id, group_id, str(path), structure_context]))
+                    structure_context.update(portable=True, portable_sha256=path.stem, content_sha256=path.stem)
                     connection.execute("INSERT INTO molecule_structures VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET context=excluded.context", (
                         representation, molecule_id, group_id, str(path), item["label"], path.suffix.lstrip("."), _json(structure_context), stamp))
                 context = {**origin, "workflow_role": "docking", "compound_id": row["compound_id"], "units": units,

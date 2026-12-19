@@ -282,6 +282,27 @@ class MDArtifactReader:
             raise ValueError("Only small analysis reports and structure snapshots can be opened here.")
         if expected and not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise ValueError("MD artifact has an invalid recorded SHA-256 identity.")
+        from . import analysis_files, auth
+        from .cluster import config
+
+        context = self.observation["context"]
+        node = context.get("_replica_node") or context.get("source_node") or config.identity()
+        if (context.get("source_task_group") and context.get("source_run_id")
+                and self.source[1:] == (context["source_task_group"], context["source_run_id"])):
+            revision = context.get("analysis_revision") or context.get("study_manifest_sha256")
+            identifier = analysis_files.md_key(*self.source[1:], revision)
+            stored = analysis_files.location(self.database.root, node, identifier)
+            facts = analysis_files.receipt(stored)
+            if facts:
+                access = facts.get("access") or {}
+                if not access.get("owner_id") or access["owner_id"] != context.get("source_owner_id"):
+                    raise PermissionError("The saved MD report has different ownership.")
+                auth.require_job_access(self.user, access)
+            data = analysis_files.read(stored, relative) if facts else None
+            if data is not None:
+                if len(data) > MAX_ARTIFACT_BYTES or expected and analysis_files.sha(data) != expected:
+                    raise ValueError("Stored MD artifact exceeds the limit or has a digest mismatch.")
+                return data.decode("utf-8")
         key = cache_key(self.source, relative)
         cached = self.cache_root / (key + ".json")
         payload = None

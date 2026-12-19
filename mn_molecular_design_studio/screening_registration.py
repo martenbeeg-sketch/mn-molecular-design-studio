@@ -95,6 +95,12 @@ def render_registration(run, user, *, node=""):
                 _open(run)
         if info:
             st.caption(f"Data Browser · {info['compounds']:,} compounds · {info['expected']:,} registered rows")
+            if index.pending_poses(index.app_home() / "database", current, info):
+                st.warning("Some pose files still need to be verified and copied. Keep the source results until syncing finishes.")
+                if ((user.get("role") == "admin" or user["id"] == current.owner)
+                        and st.button("Retry saving poses", key="retry-screen-poses", disabled=read_only_workspace())):
+                    index.register_campaign(current.path)
+                    st.rerun()
         if user.get("role") != "admin" and user["id"] != current.owner:
             return
         if info and current.kind != "redocking":

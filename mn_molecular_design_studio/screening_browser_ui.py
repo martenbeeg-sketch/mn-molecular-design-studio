@@ -167,7 +167,10 @@ def _pose(row, user):
                                             "original pose", max_bytes=32 * 1024 * 1024)
 
     try:
-        data = screening.pose_bytes(user, locator, remote)
+        data = screening.registered_pose(user, row["run"], row["candidate"], locator)
+        if data is None:
+            st.caption("Local copy pending. Checking the original workstation.")
+            data = screening.pose_bytes(user, locator, remote)
         if data is None:
             st.button("Check pose transfer")
             return
@@ -236,6 +239,11 @@ def render_screening(groups, evidence, user, projects):
     engines = {engine for _, i in group for engine in i["engines"]}
     st.markdown(f"**{info['compounds']:,} compounds**  ·  {len(group)} runs  ·  {len(engines)} engines  ·  "
                 f"{total:,} rows  ·  {measured:,} measured  ·  {total-measured:,} without a measured assessment")
+    root = screening.app_home() / "database"
+    waiting = [c for c, i in [*group, *evidence] if (c.owner, c.project) == (item.owner, item.project)
+               and screening.pending_poses(root, c, i)]
+    if waiting:
+        st.warning(f"Pose files are still syncing for {len(waiting)} runs. Some structures may require their original workstation.")
     gaps = [(c, i) for c, i in group if i.get("requested", i["compounds"]) != i["compounds"]
             or any(n < i["compounds"] for n in i["coverage"].values())]
     if gaps:
