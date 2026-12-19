@@ -8,8 +8,7 @@ from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, _occup
 from mn_molecular_design_studio.md_interaction_layout import distribute_labels, place_edge_percentages, reduce_crossings
 
 
-COLORS = {"contact": "#777777", "hydrogen_bond": "#800000", "hydrophobic": "#62a854",
-    "water_bridge": "#1e90ff", "salt_bridge": "#cc33aa"}
+COLORS = {kind: color for kind, (_, _, color) in INTERACTIONS.items()}
 TIME_PLOTS = {
     "backbone_rmsd": ("Protein backbone RMSD", "RMSD (Å)", ("backbone_rmsd_angstrom",)),
     "ligand_rmsd": ("Ligand RMSD", "RMSD (Å)", ("ligand_rmsd_angstrom",)),
