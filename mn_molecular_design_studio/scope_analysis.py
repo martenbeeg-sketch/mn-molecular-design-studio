@@ -18,8 +18,12 @@ METHODS = {
 
 
 def source_ref(row, data):
+    return source_digest(row, analysis_files.sha(data))
+
+
+def source_digest(row, checksum):
     return digest([row["owner"], row["project"], row["run"], row.get("original_id") or row["candidate"], row["engine"],
-                   row["identity"], analysis_files.sha(data)])
+                   row["identity"], checksum])
 
 
 def prepared_pose(data, name, receptor, smiles):
@@ -94,16 +98,19 @@ def save_input(database, user, project, row, data, prepared):
     return dict(molecule_id=molecule, structure_id=sid, group_id=group, ligand_selection=selection)
 
 
-def followups(database, user, project, ref):
+def followups(database, user, project, ref=None):
     """Link only visible observations of the retained analysis input, including peer ID remaps."""
     ids = database._visible_ids(user, scope="all" if project else "mine", project_id=project, collection="all")
     if not ids:
         return []
     visible = json.dumps(ids)
     with database.connection() as db:
-        return [dict(method=r[0], run=r[1], metrics=json.loads(r[2]), refined=r[3], refined_digest=r[4])
+        return [dict(method=r[0], run=r[1], metrics=json.loads(r[2]), refined=r[3], refined_digest=r[4],
+                     ref=r[5], report=r[6], node=r[7])
                 for r in db.execute("""
-            SELECT o.namespace,o.run_id,o.metrics,f.id,json_extract(o.context,'$.refined_structure_digest')
+            SELECT o.namespace,o.run_id,o.metrics,f.id,json_extract(o.context,'$.refined_structure_digest'),
+                   json_extract(s.context,'$.scope_pose'), json_extract(o.context,'$.native_report'),
+                   json_extract(o.context,'$._replica_node')
             FROM molecule_structures s
             JOIN molecule_observations o ON o.molecule_id=s.molecule_id
               AND json_extract(o.context,'$.representation_id')=s.id
@@ -114,8 +121,9 @@ def followups(database, user, project, ref):
               AND json_extract(f.context,'$.portable_sha256')=json_extract(o.context,'$.refined_structure_digest')
             WHERE s.group_id IN (SELECT value FROM json_each(?))
               AND o.group_id IN (SELECT value FROM json_each(?))
-              AND json_extract(s.context,'$.scope_pose')=?
-            ORDER BY o.created_at DESC""", (visible, visible, ref))]
+              AND json_extract(s.context,'$.scope_pose') IS NOT NULL
+              AND (? IS NULL OR json_extract(s.context,'$.scope_pose')=?)
+            ORDER BY o.created_at DESC""", (visible, visible, ref, ref))]
 
 
 def verified_query(user, value):

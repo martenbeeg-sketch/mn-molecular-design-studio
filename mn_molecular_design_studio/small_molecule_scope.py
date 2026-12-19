@@ -54,10 +54,10 @@ def screen_rows(group):
     for item, info in group:
         with screening._open(item) as db:
             screening._check(db, item)
-            for row in db.execute("SELECT compound, smiles, name, candidate, engine, status, details FROM candidates"):
+            for row in db.execute("SELECT compound, smiles, name, candidate, engine, status, details, json_extract(pose,'$.sha256') AS checksum FROM candidates"):
                 details = json.loads(row["details"])
                 yield dict(identity=(row["compound"], row["smiles"]), name=row["name"] or "",
-                           candidate=row["candidate"], run=item.run, engine=row["engine"], owner=item.owner, project=item.project,
+                           candidate=row["candidate"], checksum=row["checksum"], run=item.run, engine=row["engine"], owner=item.owner, project=item.project,
                            target=info["target"] or item.title, status=row["status"], replicate=None,
                            preferred=False, shortlist=details.get("shortlist_status"),
                            issue=details.get("fastrelax_error") or details.get("qc_error"), **measures(details))

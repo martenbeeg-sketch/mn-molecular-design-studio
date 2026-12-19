@@ -319,6 +319,11 @@ def _retain(item, facts):
         if not marker.is_file() or _json(marker) != entry:
             config.atomic_json(marker, entry)
     node = config.identity()
+    from . import scope_reports
+    try:
+        scope_reports.retain(root, node, item, facts)
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        _LOG.warning("Interaction report retention incomplete for %s", item.run, exc_info=True)
     path = analysis_files.location(root, node, analysis_files.screen_key(item, facts))
     if analysis_files.receipt(path) or node not in pose_sources(item):
         return

@@ -2618,6 +2618,15 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
                             source_structure_digest=representation.get("generated_sha256") or "",
                             design_representation_role="refolded_validation",
                             b_factor_interpretation=representation.get("b_factor_interpretation") or "uninterpreted")
+            if (tool == "native_ligand_interactions" and database_subject is not None
+                    and metrics.get("native_ligand_contact_residues") is not None):
+                from .scope_reports import retain_evaluation
+
+                try:
+                    if report := retain_evaluation(database.root, run_dir, candidate):
+                        analysis_source_context["native_report"] = report
+                except (KeyError, OSError, TypeError, ValueError):
+                    log.warning("Native interaction detail could not be verified for %s", run_dir.name, exc_info=True)
             database.add_observation(destination, molecule_id, tool, run_dir.name, metrics,
                 context={**provenance, **evaluation_target, **analysis_source_context,
                          "candidate": candidate_context, "settings": settings,

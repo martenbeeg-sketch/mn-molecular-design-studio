@@ -186,6 +186,7 @@ def pose_contacts(method, data, atoms, *, limit=20000, plip_archive_order=False)
     # back to the original frame serials, where stripping TER can leave gaps.
     plip_order = dict(enumerate(atoms.values(), start=1)) if method == "plip" else {}
     plip_atoms = plip_order if plip_archive_order else atoms
+    atom_order = list(atoms.values())
     native_names = defaultdict(list)
     ligand_names = defaultdict(list)
     for atom in atoms.values():
@@ -249,6 +250,21 @@ def pose_contacts(method, data, atoms, *, limit=20000, plip_archive_order=False)
                 right = [second] if second and second.ligand and second.name == ligand else []
             except ValueError:
                 left, right = [], []
+        elif method == "native_ligand_interactions" and row.get("protein_atom_index") and row.get("ligand_atom_index"):
+            # Native reports use zero-based input indices. SDF names can differ
+            # from PDB names (F20 vs F2). Require matching atoms AND geometry.
+            try:
+                i, j = int(row["protein_atom_index"]), int(row["ligand_atom_index"])
+                first, second = atom_order[i], atom_order[j]
+                element = second.pdb_line[76:78].strip().upper()
+                if (i >= 0 and j >= 0 and not first.ligand and second.ligand
+                        and (first.residue, first.name) == (residue, protein)
+                        and element and ligand.upper().rstrip("0123456789") == element
+                        and distance is not None and kind != "water_bridge"
+                        and abs(math.dist(first.position, second.position) - distance) <= 0.06):
+                    left, right, ligand = [first], [second], second.name
+            except (ValueError, IndexError):
+                pass
         endpoints = None
         # Reported distances for bridges and group contacts are not direct atom-pair distances.
         if len(left) == len(right) == 1 and distance is not None and kind != "water_bridge":
