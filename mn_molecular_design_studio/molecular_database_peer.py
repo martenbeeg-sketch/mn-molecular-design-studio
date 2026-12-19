@@ -1088,6 +1088,23 @@ def materialize_portable_structures(*, database=None, peer=None):
                     and current_context.get("portable_sha256", current_context.get("sha256")) == digest):
                 connection.execute("UPDATE molecule_structures SET path=? WHERE id=?", (str(destination), row["id"]))
                 materialized += 1
+    # Confidence matrices and their exact oracle models are part of a refold.
+    # Retry these even when its coordinate file was already materialized earlier.
+    with database.connection() as connection:
+        paired = connection.execute(
+            "SELECT s.id,s.context,g.owner_id FROM molecule_structures s "
+            "JOIN molecule_groups g ON g.id=s.group_id "
+            "WHERE json_type(s.context,'$.rfd4_pae')='object' AND "
+            "json_extract(s.context,'$._replica_node') IS NOT NULL").fetchall()
+    for row in paired:
+        context = json.loads(row["context"])
+        if context["_replica_node"] not in {p["id"] for p in peers}:
+            continue
+        for kind in ("matrix", "model"):
+            try:
+                database.rfd4_pae_file({"id": row["owner_id"], "role": "user"}, row["id"], kind)
+            except (OSError, ValueError):
+                continue
     return materialized
 
 

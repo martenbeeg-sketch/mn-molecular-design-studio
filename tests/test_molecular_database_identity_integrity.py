@@ -1,6 +1,7 @@
 """Audit regressions at scientific identity and authorized file boundaries."""
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +28,15 @@ def attach(subject, tmp_path, name, **identity):
         "run_id": "run-1", "candidate_id": "candidate-1", **identity,
     })
     return structure, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def retained_path(database, sid):
+    with database.connection() as conn:
+        row = conn.execute("SELECT path, context FROM molecule_structures WHERE id=?", (sid,)).fetchone()
+    assert json.loads(row["context"])["portable"]
+    path = Path(row["path"])
+    assert path.is_relative_to(database.root / "molecular_files")
+    return path
 
 
 def observe(subject, context, *, source_key="same-measurement"):
@@ -124,7 +134,7 @@ def test_peer_qualified_representation_stays_with_its_source_group(subject, tmp_
 def test_changed_source_is_rejected_before_any_scientific_reuse(subject, tmp_path, operation):
     database, _, _ = subject
     sid, _ = attach(subject, tmp_path, "changed", model_id="1")
-    (tmp_path / "changed.cif").write_text("data_different_model\n")
+    retained_path(database, sid).write_text("data_different_model\n")
     with pytest.raises(ValueError, match="digest"):
         if operation == "portable":
             database.make_structure_portable(USER, sid)
@@ -141,6 +151,7 @@ def test_verified_snapshot_survives_source_replacement(subject, tmp_path):
     replacement = tmp_path / "replacement.cif"
     replacement.write_text("data_replacement\n")
     replacement.replace(source)
+    assert database.structure_file(USER, sid).read_bytes() == original
     assert delivered != source
     assert delivered.read_bytes() == original
     assert hashlib.sha256(delivered.read_bytes()).hexdigest() == digest
@@ -154,7 +165,7 @@ def test_corrupted_local_peer_copy_is_rejected(subject, tmp_path, digest_field):
         row = connection.execute("SELECT context FROM molecule_structures WHERE id=?", (sid,)).fetchone()
         context = {**json.loads(row["context"]), digest_field: digest, "_replica_node": "peer-b"}
         connection.execute("UPDATE molecule_structures SET context=? WHERE id=?", (json.dumps(context), sid))
-    (tmp_path / "peer-copy.cif").write_text("data_corrupt\n")
+    retained_path(database, sid).write_text("data_corrupt\n")
     with pytest.raises(ValueError, match="digest"):
         database.structure_file(USER, sid)
 
@@ -163,7 +174,8 @@ def test_legacy_digestless_external_source_is_explicitly_unverified(subject, tmp
     database, _, _ = subject
     sid, _ = attach(subject, tmp_path, "legacy", model_id="1")
     with database.connection() as connection:
-        connection.execute("UPDATE molecule_structures SET context='{}' WHERE id=?", (sid,))
+        connection.execute("UPDATE molecule_structures SET path=?,context='{}' WHERE id=?",
+                           (str(tmp_path / "legacy.cif"), sid))
     with pytest.raises(ValueError, match="[Ll]egacy.*digest"):
         database.structure_file(USER, sid)
     with database.connection() as connection:
@@ -209,7 +221,7 @@ def test_missing_and_unauthorized_structures_never_reuse_a_prior_snapshot(subjec
     database, _, _ = subject
     sid, _ = attach(subject, tmp_path, "unavailable", model_id="1")
     assert database.structure_file(USER, sid).is_file()
-    (tmp_path / "unavailable.cif").unlink()
+    retained_path(database, sid).unlink()
     with pytest.raises(PermissionError):
         database.structure_file({"id": "b" * 32, "role": "user"}, sid)
     with pytest.raises(FileNotFoundError):
@@ -223,7 +235,7 @@ def test_download_api_rejects_changed_bytes_and_serves_a_verified_snapshot(subje
 
     database, _, _ = subject
     sid, _ = attach(subject, tmp_path, "api", model_id="1")
-    source = tmp_path / "api.cif"
+    source = retained_path(database, sid)
     original = source.read_bytes()
     monkeypatch.setattr(molecular_database_api, "MolecularDatabase", lambda: database)
     app = FastAPI()
@@ -251,7 +263,7 @@ def test_database_analysis_adapter_rejects_changed_source_without_an_evaluation(
 
     database, group, molecule = subject
     sid, _ = attach(subject, tmp_path, "analysis", model_id="1")
-    (tmp_path / "analysis.cif").write_text("data_different\n")
+    retained_path(database, sid).write_text("data_different\n")
     with pytest.raises(ValueError, match="digest"):
         authorize_database_structure(USER, {"molecule_id": molecule, "group_id": group,
                                               "structure_id": sid, "model_id": "1"},
