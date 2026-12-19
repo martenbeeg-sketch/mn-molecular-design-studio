@@ -9,6 +9,9 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio import protein_scope_ui
+from mn_molecular_design_studio.protein_scope import methods
+
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
 from mn_molecular_design_studio.data_browser import (
     PROTEIN_TYPES, ReadOnlyLibrary, admission_measurements, concise_result_label, expand_scope, listed_results, load_saved_record, matches_search,
@@ -19,7 +22,8 @@ from mn_molecular_design_studio.browser_home import VIEWS, view_inventory
 from mn_molecular_design_studio.browser_home_ui import home_filters, open_partner_scope, resolve_home
 from mn_molecular_design_studio.database_browser_cache import BrowserCache
 from mn_molecular_design_studio.browser_selection import (
-    MODEL_OUTCOMES, coordinate_role, exact_model, identity, model_options, model_reference, push_view, reconcile, restore_view, save_view, set_page_checks,
+    MODEL_OUTCOMES, binder_candidate, coordinate_role, exact_model, identity, model_options, model_reference, push_view,
+    reconcile, restore_view, save_view, set_page_checks,
 )
 from mn_molecular_design_studio.database_browser_labels import calculation_label, run_label, tool_label
 from mn_molecular_design_studio.database_design_evaluations import analysis_results, connected_evaluations, design_subject
@@ -52,6 +56,7 @@ def _reset_folder_refinements(scope_id, selected_id):
     _clear_result_search()
     st.session_state["data-browser-type"] = ""
     st.session_state["data-browser-coordinates"] = False
+    st.session_state["data-browser-protein-method"] = ""
     st.session_state["data-browser-activity-" + scope_id] = ""
     st.session_state["data-browser-construct-" + selected_id] = ""
 
@@ -59,38 +64,43 @@ def _reset_folder_refinements(scope_id, selected_id):
 def _change_workspace():
     layout = st.session_state.get("data-browser-layout") or "Split"
     st.session_state["data-browser-layout"] = layout
-    st.session_state["data-browser-pin-folders"] = layout == "Split"
+    st.session_state["data-browser-pin-folders"] = layout == "Split" and st.session_state.get("data-browser-scope") != "protein"
 
 
-def _workspace():
-    controls, pin_control, tools = st.columns([3, 1.5, 2.5], vertical_alignment="bottom")
+def _workspace(protein_toolbar=None):
+    settings = None
+    if protein_toolbar is not None:
+        controls = tools = protein_toolbar
+        pin_control = settings = protein_toolbar.popover("Layout", icon=":material/tune:")
+    else:
+        controls, pin_control, tools = st.columns([3, 1.5, 2.5], vertical_alignment="bottom")
     with controls:
-        layout = st.segmented_control("Workspace", ["Split", "Table", "Structure"], default="Split",
+        st.session_state.setdefault("data-browser-layout", "Split")
+        layout = st.segmented_control("Workspace", ["Split", "Table", "Structure"],
             key="data-browser-layout", label_visibility="collapsed", on_change=_change_workspace,
             help="Split shows the table and structure together. Table or Structure gives that pane more room.") or "Split"
     with pin_control:
         st.session_state.setdefault("data-browser-pin-folders", True)
         pinned = st.toggle("Pin folders", key="data-browser-pin-folders",
             help="Keep the folder tree beside the content, or unpin it to open it as an overlay.")
-    with tools:
-        toolbar = st.container(horizontal=True, horizontal_alignment="right", gap="small")
+    toolbar = protein_toolbar if protein_toolbar is not None else tools.container(horizontal=True, horizontal_alignment="right", gap="small")
     if not pinned:
         navigation = toolbar.popover("Folders", icon=":material/folder_open:",
             help="Browse or refine folders without leaving this focused workspace.")
 
     if layout == "Split" and pinned:
-        navigation, table, details = resizable_columns("data-browser-split", (27, 43, 30), toolbar=toolbar, adjustable={
+        navigation, table, details = resizable_columns("data-browser-split", (27, 43, 30), toolbar=toolbar, settings=settings, adjustable={
             0: ("folders", "Folders", (12, 34)),
             2: ("details", "Structure and details", (16, 50)),
         })
         return layout, navigation, table, details
     if layout == "Split":
-        table, details = resizable_columns("data-browser-split-unpinned", (59, 41), toolbar=toolbar, adjustable={
+        table, details = resizable_columns("data-browser-split-unpinned", (59, 41), toolbar=toolbar, settings=settings, adjustable={
             1: ("details", "Structure and details", (20, 75)),
         })
         return layout, navigation, table, details
     if pinned:
-        navigation, pane = resizable_columns(f"data-browser-{layout.lower()}-pinned", (27, 73), toolbar=toolbar, adjustable={
+        navigation, pane = resizable_columns(f"data-browser-{layout.lower()}-pinned", (27, 73), toolbar=toolbar, settings=settings, adjustable={
             0: ("folders", "Folders", (12, 55)),
         })
     else:
@@ -131,7 +141,7 @@ def _inspect_choice(key):
     state["inspected"] = st.session_state[key]
 
 
-def _listing_window(entries, signature, *, focus_molecule="", focus_entry=""):
+def _listing_window(entries, signature, *, focus_molecule="", focus_entry="", compact=False):
     options = ["50", "100", "250", "500", *(["All"] if len(entries) <= 1000 else [])]
     key = "data-browser-rows-shown"
     st.session_state.setdefault(key, "All" if len(entries) <= 1000 else "50")
@@ -139,8 +149,8 @@ def _listing_window(entries, signature, *, focus_molecule="", focus_entry=""):
     if limited:
         st.session_state[key] = "50"
     total = f"{len(entries):,} result" + ("s" if len(entries) != 1 else "")
-    with st.popover(total + " · " + ("all shown" if st.session_state[key] == "All" else "paged"),
-            icon=":material/table_rows:", width="stretch"):
+    label = total if compact else total + " · " + ("all shown" if st.session_state[key] == "All" else "paged")
+    with st.popover(label, icon=":material/table_rows:", width="content" if compact else "stretch"):
         amount = st.selectbox("Rows shown", options, key=key,
             format_func=lambda value: f"All {len(entries):,} · no paging" if value == "All" else value,
             help="Show the whole matching view for up to 1,000 entries. Larger folders retain paging to limit transfer and memory.")
@@ -382,17 +392,17 @@ def render_structure_preview(database, user, record, preferred, *, render_overla
     return chosen, True
 
 
-def _model_control(index, entry):
+def _model_control(index, entry, *, protein=False):
     """Choose one coordinate file and follow its own result into the inspector."""
     outcome = entry["outcome"]
-    if outcome["outcome_kind"] not in MODEL_OUTCOMES:
+    if outcome["outcome_kind"] not in MODEL_OUTCOMES and not protein:
         return entry
     options = model_options(entry)
     version = st.session_state.get("data-browser-page-selection", {}).get("versions", {}).get(entry["id"])
     current = entry["result"].get("structure_ids") or []
     chosen = entry.get("structure_id") or version or next(iter(current), "")
     evaluations = {row["evaluation_id"]: row for row in outcome["originals"] if row.get("evaluation_id")}
-    if not entry.get("structure_id") and (len(evaluations) > 1 or len(options) > 1):
+    if not protein and not entry.get("structure_id") and (len(evaluations) > 1 or len(options) > 1):
         counts = [f"{len(options)} saved model" + ("s" if len(options) != 1 else ""),
                   f"{len(evaluations)} evaluation" + ("s" if len(evaluations) != 1 else "")]
         missing = sum(not row.get("structure_ids") for row in evaluations.values())
@@ -411,17 +421,25 @@ def _model_control(index, entry):
             labels[sid] = " · ".join(filter(None, parts))
         key = "data-browser-model-" + hashlib.sha256(repr(identity(entry)).encode()).hexdigest()[:20]
         chosen = st.selectbox("Saved structure", list(labels), index=list(labels).index(chosen),
+            label_visibility="collapsed" if protein else "visible",
             format_func=labels.get, key=key, on_change=_remember_version, args=(key, entry["id"]),
             help="Each coordinate file appears once. Changing models also changes the displayed evaluation and its scores.")
-    scope = st.session_state.get("data-browser-scope")
-    if scope in {"protein", "small"} and matches_type(index, outcome, "protein_ligand"):
-        partner = "protein" if scope == "small" else "small"
-        st.button("Open in " + VIEWS[partner][0], icon=":material/swap_horiz:", key="data-browser-open-partner",
-            on_click=open_partner_scope, args=(partner, model_reference(entry, chosen),
-                "All saved structures" if entry.get("structure_id") else "Saved results"))
+    if not protein:
+        _partner_link(index, entry, chosen)
     if chosen:
         return {**entry, "result": options[chosen], "structure_id": chosen}
     return entry
+
+
+def _partner_link(index, entry, chosen):
+    outcome = entry["outcome"]
+    scope = st.session_state.get("data-browser-scope")
+    shared = matches_type(index, outcome, "protein_ligand")
+    if (shared and scope in {"protein", "small"}) or (scope not in VIEWS and matches_type(index, outcome, "protein")):
+        partner = "small" if scope == "protein" else "protein"
+        st.button("Open in " + VIEWS[partner][0], icon=":material/swap_horiz:", key="data-browser-open-partner",
+            type="tertiary", on_click=open_partner_scope, args=(partner, model_reference(entry, chosen),
+                "All saved structures" if entry.get("structure_id") else "Saved results", "protein_ligand" if shared else ""))
 
 
 def _render_details(database, user, cache, index, entry):
@@ -615,10 +633,14 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         launch(requested_run)
     st.session_state.setdefault("data-browser-view", start_page)
     in_screen = st.session_state["data-browser-view"] == "Results" and st.session_state.get("data-browser-screening")
+    in_protein = st.session_state["data-browser-view"] == "Results" and (
+        st.session_state.get("data-browser-home-request") or st.session_state.get("data-browser-entry-v2")) == "protein"
     with st.container(key="browser-heading"):
         title, actions = st.columns([2, 3], vertical_alignment="center")
         if in_screen:
             title.subheader("Small Molecule Scope")
+        elif in_protein:
+            title.subheader("ProteinScope")
         else:
             title.title("Data browser")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
@@ -630,9 +652,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.button("Back", icon=":material/arrow_back:", key="data-browser-back",
                       on_click=_back, help="Return to the previous folder or Home.")
         render_library_actions(database, user, projects, browser_only=True)
-    screen_toolbar = None
+    screen_toolbar = protein_toolbar = None
     if in_screen:
         navigation, screen_toolbar = st.container(key="scope-navigation").columns([3, 5], vertical_alignment="center")
+        project_control = None
+    elif in_protein:
+        navigation, workspace_control = st.columns([3, 5], vertical_alignment="center")
+        protein_toolbar = workspace_control.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center")
         project_control = None
     elif st.session_state["data-browser-view"] == "Home":
         navigation, project_control = st.columns([2, 1], vertical_alignment="center")
@@ -714,7 +740,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if not index["molecules"] and not index["groups"]:
         st.info("No saved molecules are accessible to this account.")
         return
-    layout, left, middle, right = _workspace()
+    layout, left, middle, right = _workspace(protein_toolbar)
     roots = {"projects": "Projects", "targets": "Targets", "ligands": "Compounds", "collections": "Libraries & datasets"}
     roots["campaigns"] = "Experiments"
     if key := st.session_state.get("data-browser-home-root"):
@@ -731,6 +757,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state["data-browser-folder"] = scope_id
     st.session_state["data-browser-scope"] = scope_id
     scope = scopes[scope_id]
+    protein = scope_id == "protein"
     expand_scope(scopes, index, scope_id)
     st.session_state["data-browser-scope-path"] = scope_path(scopes, scope_id)
     collection_view = any(scopes[ancestor].get("route") == "collection" for ancestor in scope_path(scopes, scope_id))
@@ -766,7 +793,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         with st.expander("Refine this level"):
             type_options = {"": "All molecule types", "protein": "Proteins", **PROTEIN_TYPES,
                             "small_molecule": "Small molecules", "dna": "DNA", "rna": "RNA"}
-            selected_type = st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type")
+            selected_type = "" if protein else st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type")
             activities = sorted({row["activity"] for row in inventory})
             activity = st.selectbox("Activity", ["", *activities], format_func=lambda value: value or "All activities", key="data-browser-activity-" + scope_id)
             construct_inventory = [row for row in inventory if not activity or row["activity"] == activity]
@@ -825,7 +852,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         breadcrumb = [scopes[key]["label"] for key in scope_path(scopes, scope_id)]
         if not (scope.get("home_view") and scope_id.startswith("result:") and selection.get("md_outcome_id")):
             breadcrumb += selection.get("path", [])
-        st.caption(" / ".join(breadcrumb))
+        if not protein or len(breadcrumb) > 1:
+            st.caption(" / ".join(breadcrumb))
         if scope.get("reference_family"):
             st.caption("Includes uniquely matching target crops. Exact construct identities and measurements remain separate for every result.")
         from mn_molecular_design_studio.entity_properties_ui import render_folder_properties
@@ -849,21 +877,37 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.session_state.pop("data-browser-focus-molecule", None)
         result_controls = st.container() if layout == "Split" else st.popover("Results, filters & analysis", icon=":material/table_view:")
         md_selected = bool(selection.get("md_outcome_id"))
+        method = ""
+        options_panel = result_controls
         with result_controls:
             if md_selected:
                 listing, query = "Saved results", ""
             else:
                 listing = "Saved results"
+                if protein:
+                    branch = [item["outcome"] for item in listed_results(inventory, selection=selection)]
+                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                        selected_type = protein_scope_ui.filters(index, branch)
+                        options_panel = st.popover("Options", icon=":material/tune:",
+                            help="Choose saved results or individual structures, explore scores, edit columns and export CSV.")
                 if not foldseek_structures:
                     st.session_state.setdefault("data-browser-listing", "Saved results")
-                    listing = st.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
+                    listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
                         help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
                         on_change=push_view, args=(st.session_state,)) or "Saved results"
-                search_column, clear_column = st.columns([5, 1], vertical_alignment="bottom")
+                if protein:
+                    search_column, clear_column, method_column = st.columns([4, 1, 3], vertical_alignment="bottom")
+                    with method_column:
+                        method = protein_scope_ui.method_filter(branch)
+                else:
+                    search_column, clear_column = st.columns([5, 1], vertical_alignment="bottom")
                 with search_column:
                     query = st.text_input("Search this folder", placeholder="Search this folder…", label_visibility="collapsed", key="data-browser-result-query")
-                clear_column.button("Clear", key="data-browser-clear-result-query", on_click=_clear_result_search,
+                clear_column.button("" if protein else "Clear", icon=":material/close:" if protein else None,
+                    key="data-browser-clear-result-query", on_click=_clear_result_search,
                     disabled=not bool(query), help="Clear this folder’s search. Choosing another folder also clears it.")
+                if protein and listing == "All saved structures":
+                    st.caption("Showing individual saved structures · change in Options")
         # Checks belong to the folder and listing. Filter the same authorized entries for display.
         all_entries = listed_results(inventory, selection=selection,
                                      structures=listing == "All saved structures" and not foldseek_structures)
@@ -878,6 +922,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     and (not construct or row.get("target_id") == construct)
                     and (not coordinates_only or row["structure_count"])
                     and matches_type(index, row, selected_type)
+                    and (not method or method in methods(row))
                     and matches_search(row, terms))
 
         entries = [entry for entry in all_entries if included(entry["outcome"])]
@@ -891,7 +936,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         if not md_selected and not foldseek_structures and entries:
             from mn_molecular_design_studio.result_explorer import explore_measurements
 
-            with result_controls:
+            with options_panel:
                 original = entries
                 measurement_key = "data-browser-explore-" + signature
                 previous = st.session_state.get("data-browser-page-selection") or {}
@@ -908,15 +953,22 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     entries = [by_id[match["id"]] for match in matches]
                     signature = hashlib.sha256(json.dumps([signature, measurement,
                         [(entry["id"], entry["structure_id"]) for entry in entries]]).encode()).hexdigest()[:20]
+            if protein and measurement:
+                st.caption("Measurement filter · " + column_label(measurement) + " · change in Options")
         if md_selected:
             visible, page, view_signature = entries[:50], 1, signature
             analysis_toolbar = None
         else:
-            window_control, analysis_toolbar = st.columns([1, 2], vertical_alignment="bottom")
+            if protein:
+                window_control = analysis_toolbar = st.container(horizontal=True, vertical_alignment="center", gap="small")
+            else:
+                window_control, analysis_toolbar = st.columns([1, 2], vertical_alignment="bottom")
             with window_control:
-                visible, page, view_signature = _listing_window(entries, signature,
+                visible, page, view_signature = _listing_window(entries, signature, compact=protein,
                     focus_molecule=st.session_state.get("data-browser-focus-molecule", ""), focus_entry=requested_entry)
         page_selection = _page_selection(context_key, page, visible, inventory=all_entries)
+        if protein:
+            protein_scope_ui.follow_move(page_selection, visible, view_signature)
         if model_link:
             match = next((row for row in visible if row["id"] == requested_entry), None)
             if match and model_reference(match, model_link[1]) == model_link:
@@ -939,14 +991,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 page_selection["inspected"] = page_selection["focused"] = match["id"]
             else:
                 st.info("The requested molecular record has no saved scientific outcome at this level. It may be a reusable input or unreviewed run output; no passing result has been inferred.")
+        resolved_entries = [exact_model(page_selection, entry) for entry in entries] if not md_selected else []
         if visible and md_selected:
             focused = visible[0]
         elif visible:
             displayed = [exact_model(page_selection, entry) for entry in visible]
             model_snapshot = (scopes_key, tuple(sorted(page_selection["versions"].items())))
-            with result_controls:
-                rows, columns = _table_controls(database, index, [exact_model(page_selection, entry) for entry in entries],
-                    displayed, model_snapshot, view_signature, page, cache=cache)
+            with options_panel:
+                rows, columns = _table_controls(database, index, resolved_entries, displayed, model_snapshot,
+                                               view_signature, page, cache=cache)
             if layout == "Structure":
                 lookup = {entry["id"]: entry for entry in visible}
                 focus_key = "data-browser-focused-result-" + view_signature + str(page)
@@ -978,7 +1031,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 displayed_columns.insert(0, "Inspect")
                 for row, item in zip(displayed_rows, visible):
                     row["Inspect"] = "Viewing" if layout == "Split" and item["id"] == page_selection["focused"] else "Open"
-                with result_controls, st.container(horizontal=True, vertical_alignment="center"):
+                with window_control if protein else result_controls:
                     if foldseek_structures:
                         select = st.button(f"Select all {len(visible):,} shown", key=f"data-browser-select-foldseek-{view_signature}")
                     else:
@@ -999,7 +1052,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                             pinned=True, help="Inspect this result without changing checked rows.",
                             key=inspect_key, on_click=_inspect_row,
                             args=(inspect_key, context_key, [entry["id"] for entry in visible])),
-                        "Name": st.column_config.TextColumn(width="small", pinned=has_viewers),
+                        "Name": st.column_config.TextColumn(width="medium" if protein else "small", pinned=has_viewers and not protein),
                         **({VIEWER_COLUMN: st.column_config.ButtonColumn("BinderScope", type="tertiary", width=155, pinned=True,
                             help="Open this row’s saved analysis, without selecting it or starting another calculation.",
                             key=click_key, on_click=request_saved_row, args=(click_key, context, requests))} if has_viewers else {}),
@@ -1015,10 +1068,10 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 set_page_checks(page_selection, visible, selected_ids)
             focused = next((entry for entry in visible if entry["id"] == page_selection["focused"]), None)
             from mn_molecular_design_studio.binderscope_ui import render_saved_browser_action, render_saved_row_request
-            if layout == "Structure" and focused:
+            if layout == "Structure" and focused and not protein:
                 position = next(position for position, entry in enumerate(visible) if entry["id"] == focused["id"])
                 render_saved_browser_action(database, user, index, displayed[position], rows[position], signature=signature)
-            else:
+            elif layout != "Structure":
                 render_saved_row_request(database, user, index, displayed, context=context)
         else:
             focused = None
@@ -1027,7 +1080,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             elif inventory:
                 st.info(f'No saved results match the search “{query}” in this folder. The search does not remove SQL data.' if query else
                     "No saved results match the current refinements. This does not mean the SQL data was removed.")
-                if query or activity or construct or coordinates_only or selected_type:
+                if query or activity or construct or coordinates_only or selected_type or method:
                     st.button("Show this folder’s saved data", key="data-browser-reset-result-refinements",
                         on_click=_reset_folder_refinements, args=(scope_id, selected_id),
                         help="Clear the search and result refinements without changing any saved records.")
@@ -1052,10 +1105,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
                     st.rerun()
         from mn_molecular_design_studio.binderscope_ui import render_browser_action
+        if protein and analysis_toolbar is not None:
+            eligible = any(binder_candidate(index, row) for row in resolved_entries) or any(
+                binder_candidate(index, row) for row in selected_entries)
+            analysis_toolbar = analysis_toolbar.popover("Analyze designs", icon=":material/analytics:") if eligible else None
         if analysis_toolbar is not None:
             with analysis_toolbar:
-                render_browser_action(database, user, index, [exact_model(page_selection, row) for row in entries],
-                                      selected_entries, signature=signature,
+                render_browser_action(database, user, index, resolved_entries, selected_entries, signature=signature,
                                       workflow_schema=workflow_schema, submit=submit)
         if not md_selected:
             project_id = (scope.get("entity") or {}).get("project_id", "")
@@ -1075,6 +1131,18 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             if focused and md_context is not None:
                 from mn_molecular_design_studio.md_browser_ui import render_md_structure
                 render_md_structure(database, user, focused, md_context)
+            elif focused and protein:
+                position = next(i for i, item in enumerate(visible) if item["id"] == focused["id"])
+                with st.container(key="protein-inspector", gap="xsmall"):
+                    protein_scope_ui.heading(index, entries, focused, view_signature, rows[position])
+                    chosen = _model_control(index, focused, protein=True)
+                    record = load_saved_record(database, user, chosen["result"])
+                    if record is None:
+                        st.warning("This model is no longer accessible. Refresh the browser to see the available models.")
+                    else:
+                        protein_scope_ui.inspect(database, user, cache, index, chosen, rows[position], record, signature,
+                                                 preview=_render_structure, read_only=read_only_workspace())
+                        _partner_link(index, focused, chosen.get("structure_id"))
             elif focused:
                 _render_details(database, user, cache, index, focused)
             else:

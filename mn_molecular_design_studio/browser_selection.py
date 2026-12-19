@@ -165,6 +165,7 @@ _VIEW_KEYS = {
     "data-browser-folder-query", "data-browser-listing", "data-browser-result-query",
     "data-browser-result-query-context", "data-browser-type", "data-browser-coordinates",
     "data-browser-page-selection", "md-browser-snapshot-choice", "data-browser-detail-tabs",
+    "data-browser-protein-method", "data-browser-protein-tab",
 }
 
 
@@ -192,4 +193,6 @@ def restore_view(session):
         session.pop("data-browser-current-view", None)
         session.pop("binderscope-browser-preflight", None)
         session.pop("data-browser-selection-dialog", None)
+        if "data-browser-home-root" not in view:
+            session.pop("data-browser-home-root", None)
         session.update(view)

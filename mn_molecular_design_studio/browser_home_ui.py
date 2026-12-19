@@ -32,7 +32,7 @@ def _reset_explorer():
             "data-browser-current-view", "data-browser-focus-molecule", "data-browser-model-choice",
             "data-browser-recent-pages", "data-browser-listing", "binderscope-browser-preflight",
             "data-browser-home-root", "data-browser-home-origin", "data-browser-home-request", "data-browser-screening",
-            "data-browser-model-link",
+            "data-browser-model-link", "data-browser-protein-method", "data-browser-protein-focus", "data-browser-protein-tab",
         }:
             state.pop(key, None)
     state.update({"data-browser-result-query": "", "data-browser-folder-query": "",
@@ -41,11 +41,14 @@ def _reset_explorer():
 
 def _launch(key):
     _reset_explorer()
+    if key == "protein":
+        st.session_state["data-browser-pin-folders"] = False
+        st.session_state["data-browser-layout"] = "Split"
     st.session_state.update({"data-browser-home-request": key, "data-browser-view": "Results",
                              "data-browser-home-origin": True})
 
 
-def open_partner_scope(key, reference=None, listing="Saved results"):
+def open_partner_scope(key, reference=None, listing="Saved results", molecule_type="protein_ligand"):
     from .browser_selection import push_view
 
     state = st.session_state
@@ -53,7 +56,7 @@ def open_partner_scope(key, reference=None, listing="Saved results"):
         push_view(state)
     history = state.get("data-browser-back-stack", []) if reference else []
     _launch(key)
-    state.update({"data-browser-type": "protein_ligand", "data-browser-back-stack": history,
+    state.update({"data-browser-type": molecule_type, "data-browser-back-stack": history,
                   "data-browser-listing": listing, "data-browser-model-link": reference})
 
 
