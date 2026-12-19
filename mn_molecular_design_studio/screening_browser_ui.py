@@ -354,7 +354,10 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
         if not selected:
             return
         identity, primary, section, reports, residue, kind, region = selected
-        chosen = ui.inspect_pose(compounds, identity, primary)
+        from .scope_interactions import matching_pose
+        focus_pose = (matching_pose(compounds[identity].get(primary, []), reports, residue, kind, region)
+                      if section == "Interactions" else None)
+        chosen = ui.inspect_pose(compounds, identity, primary, focus_pose=focus_pose)
         from .scope_interactions_ui import show_report
         report = reports.get((chosen["run"], chosen["candidate"]))
         if report and (section == "Interactions" or st.toggle("Open saved interaction map", key="scope-view-report")):

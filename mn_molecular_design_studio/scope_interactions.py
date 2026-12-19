@@ -51,20 +51,52 @@ def residue_key(info, residue, run):
     return "model", run, residue
 
 
+class ContactProfile:
+    """One run, one source. Resolve numbering before counting unique pose hits."""
+
+    def __init__(self, rows, saved, kind="", region=""):
+        self.hits = {}
+        self.counts = Counter()
+        self.by_type = defaultdict(Counter)
+        self.complete = Counter()
+        self.partial = Counter()
+        self.partial_by_type = defaultdict(Counter)
+        for row in rows:
+            key = row_id(row)
+            if key not in saved or key in self.hits:
+                continue
+            info = saved[key][1]
+            reference = info["reference"]
+            unmapped = False
+            sites = defaultdict(set)
+            for name, interaction, part in info["hits"]:
+                site = residue_key(info, name, row["run"])
+                unmapped |= site[0] == "model"
+                if (not region or region == part) and (not kind or interaction == kind):
+                    sites[site].add(interaction)
+            self.hits[key] = dict(sites)
+            self.complete["model", row["run"]] += 1
+            if reference and not unmapped:
+                self.complete["author", reference] += 1
+            for site, types in sites.items():
+                self.counts[site] += 1
+                self.by_type[site].update(types)
+                # With incomplete numbering we can establish a hit but not an absence.
+                if unmapped and site[0] == "author":
+                    self.partial[site] += 1
+                    self.partial_by_type[site].update(types)
+
+    def frequency(self, site, kind=""):
+        """Return the numerator and assessable denominator for this exact reference."""
+        hits = self.by_type[site][kind] if kind else self.counts[site]
+        extra = self.partial_by_type[site][kind] if kind else self.partial[site]
+        return hits, self.complete[site[:2]] + extra
+
+
 def fingerprints(rows, saved, kind="", region=""):
     """Deduplicate atom pairs per pose. Include assessed poses with zero hits."""
-    frequencies = Counter()
-    fingerprints = {}
-    for row in rows:
-        key = row_id(row)
-        if key not in saved:
-            continue
-        _, info = saved[key]
-        hits = {residue_key(info, residue, row["run"]) for residue, interaction, part in info["hits"]
-                if (not kind or interaction == kind) and (not region or region == part)}
-        fingerprints[key] = hits
-        frequencies.update(hits)
-    return fingerprints, frequencies
+    profile = ContactProfile(rows, saved, kind, region)
+    return {key: set(hits) for key, hits in profile.hits.items()}, profile.counts
 
 
 def states(rows, fingerprints, residue, saved):
@@ -88,6 +120,35 @@ def states(rows, fingerprints, residue, saved):
 
 def overlap(first, second):
     return {k: (first[k], second[k]) for k in first.keys() & second.keys()}
+
+
+def paired_groups(first, second):
+    """Partition only compounds with verified results on both sides."""
+    groups = defaultdict(set)
+    labels = {("Present", "Present"): "Both", ("Present", "Absent"): "Focus only",
+              ("Absent", "Present"): "Comparison only", ("Absent", "Absent"): "Neither"}
+    for identity, pair in overlap(first, second).items():
+        groups[labels.get(pair, " → ".join(pair))].add(identity)
+    return dict(groups)
+
+
+def consensus(states_by_run):
+    """Unanimous contacts only, restricted to fully paired compounds."""
+    if not states_by_run:
+        return set(), set()
+    common = set.intersection(*(set(states) for states in states_by_run.values()))
+    return common, {identity for identity in common
+                    if all(states[identity] == "Present" for states in states_by_run.values())}
+
+
+def matching_pose(rows, saved, site, kind, region):
+    """Prefer a measured, matching pose over a non-matching representative."""
+    measured = [r for r in rows if row_id(r) in saved]
+    profile = ContactProfile(measured, saved, kind, region)
+    matches = [r for r in measured if site in profile.hits[row_id(r)] or
+               (not site and profile.hits[row_id(r)])]
+    choices = matches or measured
+    return (scope.representative(choices) or choices[0]) if choices else None
 
 
 def merge_collections(compounds, other):

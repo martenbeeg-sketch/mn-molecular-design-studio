@@ -1,6 +1,7 @@
 """Shared inspector for a single saved protein–ligand interaction analysis."""
 
 import base64
+import json
 import re
 
 import streamlit as st
@@ -65,7 +66,7 @@ def _residue_selection(residue):
     return [f"{chain}:{match[1]}^{match[2] or '_'}"]
 
 
-def _interaction_focus(atoms, residue, distances, ligand_ids, revision):
+def _interaction_focus(atoms, residue, distances, ligand_ids, revision, *, frame_ligand=False):
     if not residue:
         return None
     if not distances:
@@ -77,6 +78,8 @@ def _interaction_focus(atoms, residue, distances, ligand_ids, revision):
     pair = distances[0]["atoms"]
     focus = {"atoms": list(dict.fromkeys(serial for item in distances for serial in item["atoms"])),
              "revision": revision}
+    if frame_ligand:
+        focus["atoms"] = list(dict.fromkeys([*focus["atoms"], *ligand_ids]))
     centers = distances[0].get("centers") or tuple(atoms[serial].position for serial in pair)
     protein, ligand = np.asarray(centers, dtype=float)
     axis = ligand - protein
@@ -100,14 +103,23 @@ def _interaction_focus(atoms, residue, distances, ligand_ids, revision):
     depth = offsets @ candidates.T
     clearance_squared = np.sum(offsets**2, axis=-1)[..., None] - depth**2
     blocked = np.where((depth > 0) & (depth < 9), np.maximum(0, 3.24 - clearance_squared), 0)
-    direction = -candidates[int(np.argmin(blocked.sum(axis=(0, 1))))]
+    penalty = blocked.sum(axis=(0, 1))
+    if frame_ligand:
+        # Among open views, favour a side that shows the ligand face-on.
+        heavy = [atoms[i].position for i in ligand_ids if atoms[i].pdb_line[76:78].strip() not in {"H", "D"}]
+        if len(heavy) >= 3:
+            centered = np.asarray(heavy) - np.mean(heavy, axis=0)
+            _, lengths, axes = np.linalg.svd(centered, full_matrices=False)
+            if lengths[1] > 1e-6:
+                penalty -= 12 * (1 - lengths[2] / lengths[1]) * np.abs(candidates @ axes[2])
+    direction = -candidates[int(np.argmin(penalty))]
     focus["direction"] = direction.tolist()
     focus["up"] = np.cross(axis, direction).tolist()
     return focus
 
 
 def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, selected_residue, selected_contact, key,
-               *, features=(), pick_residue=False, focus_revision=0):
+               *, features=(), pick_residue=False, focus_revision=0, frame_ligand=False, show_ribbon=True):
     if not atoms:
         st.caption("The saved atom coordinates for this analysis are unavailable.")
         return
@@ -138,14 +150,16 @@ def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, select
         distances.append({
             "atoms": serials, "color": INTERACTIONS[contact.kind][2],
             **({"centers": groups.centers} if groups else {}),
-            "label": " · ".join(part for part in (name, f"{contact.distance:.2f} Å", "distance only" if distance_only else "") if part),
+            "label": " " if frame_ligand else " · ".join(part for part in (name, f"{contact.distance:.2f} Å", "distance only" if distance_only else "") if part),
             "selected": bool(selected_contact or selected_residue),
             "dash_length": 0.34 if distance_only else 0.14,
         })
     structures = [StructureVisualization(
         pdb=pdb, color="uniform", color_params={"value": "0x98aba3"},
+        representation_type="cartoon" if show_ribbon else None,
         pocket_atoms=pocket_ids, focus_atoms=ligand_ids, interaction_distances=distances,
-        interaction_focus=_interaction_focus(atoms, selected_residue, distances, ligand_ids, focus_revision),
+        interaction_focus=_interaction_focus(atoms, selected_residue, distances, ligand_ids, focus_revision,
+                                             frame_ligand=frame_ligand),
         highlighted_selections=_residue_selection(selected_residue) if selected_residue else None,
     )]
     if features:
@@ -171,20 +185,39 @@ def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, select
     return picked
 
 
+def _viewer_pick(value):
+    try:
+        if isinstance(value, str):
+            value = json.loads(value)
+    except ValueError:
+        return None
+    event = value.get("residuePick") if isinstance(value, dict) else None
+    if isinstance(event, dict) and event.get("eventId"):
+        insertion = str(event.get("insertionCode") or "").strip().strip("\x00")
+        residue = f"{event.get('chainId') or '_'}:{event.get('residueNumber')}{insertion}:{event.get('residueName')}"
+        return event["eventId"], residue
+
+
 def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", numbering=None, key,
                              features=(), add_contact_rule=None, contact_filter_key=None, plip_archive_order=False,
-                             initial_kind="", initial_region=""):
+                             initial_kind="", initial_region="", link_viewer=False):
     atoms = pose_atoms(pdb)
     if not ligand_pdb:
         ligand_pdb = ligand_block(atoms)
     contacts = (pose_contacts(method, pair_csv, atoms, plip_archive_order=True) if plip_archive_order
                 else pose_contacts(method, pair_csv, atoms))
-    st.markdown("**" + POSE_METHODS[method] + "**")
+    if link_viewer:
+        heading, options = st.columns([2, 1], vertical_alignment="center")
+        options = options.popover("Map settings", icon=":material/tune:", width="stretch")
+        show_ribbon = options.toggle("Show protein ribbon", key=key+"-ribbon")
+    else:
+        heading, options, show_ribbon = st, st, True
+    heading.markdown("**" + POSE_METHODS[method] + "**")
     labels = numbering["residues"] if numbering else {}
     if labels:
-        st.caption(f"Author numbering · {numbering['reference_label']}. Unmapped residues use analyzed structure labels.")
+        options.caption(f"Author numbering · {numbering['reference_label']}. Unmapped residues use analyzed structure labels.")
     else:
-        st.caption("Analyzed structure numbering. An original author reference has not been verified.")
+        options.caption("Analyzed structure numbering. An original author reference has not been verified.")
     if not contacts:
         st.caption("No contacts were recorded for this pose.")
         if pdb:
@@ -199,15 +232,18 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         st.session_state[selection_key] = (mode, value)
         st.session_state[revision_key] = st.session_state.get(revision_key, 0) + 1
 
-    interaction_column, region_column = st.columns([3, 2])
+    interaction_column, region_column = (options, options) if link_viewer else st.columns([3, 2])
     with interaction_column:
         st.markdown("**Interaction types**")
         types = sorted({contact.label for contact in contacts}, key=str.casefold)
-        columns = st.columns(min(2, len(types)))
+        columns = [options] if link_viewer else st.columns(min(2, len(types)))
         preferences = st.session_state.setdefault(contact_filter_key, {}) if contact_filter_key else {}
         enabled_by_default = {c.label for c in contacts if c.kind == initial_kind}
+        require_kind = link_viewer and bool(initial_kind)
         checked = [
-            columns[index % len(columns)].checkbox(label, value=preferences.get(label, not enabled_by_default or label in enabled_by_default), key=f"{key}-type-{index}")
+            columns[index % len(columns)].checkbox(
+                label, value=preferences.get(label, label in enabled_by_default or (not require_kind and not enabled_by_default)),
+                key=f"{key}-type-{index}")
             for index, label in enumerate(types)
         ]
         preferences.update(zip(types, checked))
@@ -215,7 +251,7 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         filter_key = "".join("1" if visible else "0" for visible in checked)
     with region_column:
         regions = {"all": "All protein regions", **{region: label for region, label in PROTEIN_REGIONS.items()
-                    if any(contact.protein_region == region for contact in contacts)}}
+                    if (link_viewer and region == initial_region) or any(contact.protein_region == region for contact in contacts)}}
         region = st.selectbox("Protein region", list(regions), format_func=regions.get, key=key + "-region",
                               index=list(regions).index(initial_region) if initial_region in regions else 0,
                               on_change=clear_focus)
@@ -223,7 +259,15 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
     filtered = [contact for contact in contacts
                 if contact.label in enabled and (region == "all" or contact.protein_region == region)]
     if not filtered:
-        st.info("No recorded contacts match these filters.")
+        st.info("No recorded contacts match these filters." + (" Adjust Map settings to see other contacts." if link_viewer else ""))
+
+    # Read the pick before drawing either pane, including on a dialog-only rerun.
+    if link_viewer or add_contact_rule:
+        pick = _viewer_pick(st.session_state.get(key + "-viewer"))
+        if pick and st.session_state.get(key + "-pick") != pick[0]:
+            st.session_state[key + "-pick"], residue = pick
+            if (link_viewer or residue in labels) and any(contact.residue == residue for contact in filtered):
+                select_focus("residue", residue)
 
     selected_kind, value = st.session_state.get(selection_key, ("", None))
     selected_pair = value if selected_kind == "pair" and isinstance(value, PoseContact) else None
@@ -239,6 +283,23 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
     diagram = build_interaction_diagram(contact_diagram_data(filtered, selected_contact), ligand_smiles=smiles,
                                         ligand_pdb=ligand_pdb, minimum_occupancy=0, scope=POSE_METHODS[method],
                                         residue_labels=labels, focused_residue=selected_residue)
+    if link_viewer:
+        matches = [c for c in filtered if c.residue == selected_residue]
+        if matches:
+            contact = selected_contact or min(matches, key=lambda c: (c.kind == "contact", c.distance or float("inf")))
+            details = [labels.get(selected_residue, selected_residue), contact.label,
+                       PROTEIN_REGIONS[contact.protein_region]]
+            if contact.protein_atom and contact.ligand_atom:
+                details.append(contact.protein_atom + "–" + contact.ligand_atom)
+            if contact.distance is not None:
+                details.append(f"{contact.distance:.2f} Å")
+            if contact.evidence:
+                details.append(contact.evidence)
+            if not selected_contact and len(matches) > 1:
+                details.append(f"+{len(matches)-1} more in table")
+            st.text(" · ".join(details))
+        else:
+            st.caption("Select a contacting residue in either view or an atom pair below to focus both views.")
     left, right = st.columns(2)
     table_key, map_key = f"{key}-{filter_key}-{region}-pairs", key + "-map"
 
@@ -265,19 +326,14 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         visible = {node[0] for node in diagram.nodes}
         if selected_residue:
             visible.add(selected_residue)
-        pocket = {contact.residue for contact in contacts}
-        picked = _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer",
-                            features=features, pick_residue=bool(add_contact_rule),
-                            focus_revision=st.session_state.get(revision_key, 0))
-        event = picked.get("residuePick") if isinstance(picked, dict) else None
-        if isinstance(event, dict) and event.get("eventId") and st.session_state.get(key + "-pick") != event["eventId"]:
-            st.session_state[key + "-pick"] = event["eventId"]
-            insertion = str(event.get("insertionCode") or "").strip().strip("\x00")
-            residue = f"{event.get('chainId') or '_'}:{event.get('residueNumber')}{insertion}:{event.get('residueName')}"
-            if residue in labels and any(contact.residue == residue for contact in contacts):
-                selected_contact, selected_residue = None, residue
-                select_focus("residue", residue)
-        st.caption("Select a residue or a table row to center and turn the 3D view. Longer blue dashes mark distance-only hydrogen bonds.")
+        pocket = {contact.residue for contact in (filtered if link_viewer else contacts)}
+        _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer",
+                   features=features, pick_residue=link_viewer or bool(add_contact_rule), frame_ligand=link_viewer,
+                   focus_revision=st.session_state.get(revision_key, 0), show_ribbon=show_ribbon)
+        if link_viewer:
+            st.caption("Select a residue in either view to focus it. Longer blue dashes indicate distance-only evidence.")
+        else:
+            st.caption("Select a residue or a table row to center and turn the 3D view. Longer blue dashes mark distance-only hydrogen bonds.")
         if selected_residue:
             st.button("Clear interaction focus", on_click=clear_focus,
                       key=key + "-clear")
