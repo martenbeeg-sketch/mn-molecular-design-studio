@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from typing import NamedTuple
 
 import streamlit as st
 
@@ -12,14 +13,37 @@ from mn_molecular_design_studio.ligand_pose_contacts import (
 from mn_molecular_design_studio.md_atom_interactions import INTERACTIONS, build_interaction_diagram
 
 
+class PosePanels(NamedTuple):
+    """Optional destinations for the linked inspector inside Small Molecule Scope."""
+    settings: object
+    status: object
+    diagram: object | None
+    structure: object | None
+    pairs: object
+
+
 def _contact_map(**kwargs):
     # Register with the active Streamlit runtime, including isolated AppTest sessions.
     return st.components.v2.component(
-        "studio_ligand_contact_map",
-        html='<div class="map" role="group" aria-label="Select a contacting residue from the 2D diagram"></div>',
+        "studio_ligand_contact_map_v2",
+        html="""
+        <div class="drawing">
+          <div class="map" role="group" aria-label="Select a contacting residue from the 2D diagram"></div>
+          <button type="button" class="expand" aria-label="Enlarge interaction map" title="Enlarge interaction map" hidden>⤢</button>
+        </div>
+        <dialog aria-label="Interaction map">
+          <button type="button" class="close" aria-label="Close enlarged map">×</button>
+        </dialog>""",
         css="""
+            .drawing { position:relative }
+            .expand,.close { position:absolute; top:4px; right:4px; z-index:1; cursor:pointer;
+                width:30px; height:30px; color:#16695a; background:white;
+                border:1px solid #16695a55; border-radius:6px; font-size:19px }
+            dialog { width:min(90vw,95vh,900px); padding:0; border:none; border-radius:10px }
+            dialog::backdrop { background:#17322d88 }
             .map { position: relative; width: 100%; }
             .map img { display: block; width: 100%; }
+            .drawing .map.compact {max-width:374px;margin:auto}
             .map button {
                 position: absolute; transform: translate(-50%, -50%);
                 background: transparent; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
@@ -31,19 +55,33 @@ def _contact_map(**kwargs):
         js="""
             export default function({data, parentElement, setTriggerValue}) {
                 const map = parentElement.querySelector('.map');
+                const dialog = parentElement.querySelector('dialog');
+                const expand = parentElement.querySelector('.expand');
+                expand.hidden = !data.compact;
+                expand.onclick = () => {
+                    dialog.append(map);
+                    dialog.showModal();
+                };
+                dialog.onclose = () => expand.before(map);
+                dialog.querySelector('.close').onclick = () => dialog.close();
+                map.classList.toggle('compact', !!data.compact);
                 const image = document.createElement('img');
                 image.src = data.image;
                 image.alt = 'Ligand and its recorded contacting residues';
                 const buttons = data.nodes.map(([residue, x, y, radius]) => {
                     const button = document.createElement('button');
                     button.type = 'button';
-                    button.setAttribute('aria-label', 'Inspect residue ' + (data.labels[residue] || residue));
+                    button.title = data.labels[residue] || residue;
+                    button.setAttribute('aria-label', 'Inspect residue ' + button.title);
                     button.setAttribute('aria-pressed', String(data.active === residue));
                     button.style.left = (100 * x / 900) + '%';
                     button.style.top = (100 * y / 790) + '%';
                     button.style.width = (200 * radius / 900) + '%';
                     button.style.height = (200 * radius / 790) + '%';
-                    button.onclick = () => setTriggerValue('residue', residue);
+                    button.onclick = () => {
+                        if (dialog.open) dialog.close();
+                        setTriggerValue('residue', residue);
+                    };
                     return button;
                 });
                 map.replaceChildren(image, ...buttons);
@@ -119,7 +157,7 @@ def _interaction_focus(atoms, residue, distances, ligand_ids, revision, *, frame
 
 
 def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, selected_residue, selected_contact, key,
-               *, features=(), pick_residue=False, focus_revision=0, frame_ligand=False, show_ribbon=True):
+               *, features=(), pick_residue=False, focus_revision=0, frame_ligand=False, show_ribbon=True, height=440):
     if not atoms:
         st.caption("The saved atom coordinates for this analysis are unavailable.")
         return
@@ -179,7 +217,7 @@ def _pose_view(atoms, pdb, contacts, pocket_residues, displayed_residues, select
                                (("HydrogenDonor", "blue"), ("HydrogenAcceptor", "red"), ("Hydrophobic", "orange"),
                                 ("PositiveIon", "violet"), ("NegativeIon", "orange"), ("Aromatic", "green"))
                                if kind in by_kind) or "Saved feature positions")
-    picked = molstar_custom_component(structures, key=key, height=440, show_structure_tools=False, pick_residue=pick_residue)
+    picked = molstar_custom_component(structures, key=key, height=height, show_structure_tools=False, pick_residue=pick_residue)
     if selected_contact and not (selected_contact.endpoints or selected_contact.groups):
         st.caption("The selected entry records a residue or group interaction. Its individual atom-pair geometry is unavailable.")
     return picked
@@ -200,13 +238,16 @@ def _viewer_pick(value):
 
 def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="", numbering=None, key,
                              features=(), add_contact_rule=None, contact_filter_key=None, plip_archive_order=False,
-                             initial_kind="", initial_region="", link_viewer=False):
+                             initial_kind="", initial_region="", link_viewer=False, panels: PosePanels | None = None):
     atoms = pose_atoms(pdb)
     if not ligand_pdb:
         ligand_pdb = ligand_block(atoms)
     contacts = (pose_contacts(method, pair_csv, atoms, plip_archive_order=True) if plip_archive_order
                 else pose_contacts(method, pair_csv, atoms))
-    if link_viewer:
+    if panels:
+        heading = options = panels.settings
+        show_ribbon = options.toggle("Show protein ribbon", key=key+"-ribbon")
+    elif link_viewer:
         heading, options = st.columns([2, 1], vertical_alignment="center")
         options = options.popover("Map settings", icon=":material/tune:", width="stretch")
         show_ribbon = options.toggle("Show protein ribbon", key=key+"-ribbon")
@@ -219,9 +260,12 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
     else:
         options.caption("Analyzed structure numbering. An original author reference has not been verified.")
     if not contacts:
-        st.caption("No contacts were recorded for this pose.")
-        if pdb:
-            _pose_view(atoms, pdb, [], set(), set(), "", None, key + "-viewer")
+        (panels.status if panels else st).caption("No contacts were recorded for this pose.")
+        if pdb and (not panels or panels.structure is not None):
+            with panels.structure if panels else st.container():
+                _pose_view(atoms, pdb, [], set(), set(), "", None, key + "-viewer", height=328 if panels else 440)
+        if panels and panels.diagram is not None:
+            panels.diagram.info("No recorded contacts for this pose.")
         return
     selection_key = key + "-focus"
     revision_key = key + "-camera-revision"
@@ -259,7 +303,7 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
     filtered = [contact for contact in contacts
                 if contact.label in enabled and (region == "all" or contact.protein_region == region)]
     if not filtered:
-        st.info("No recorded contacts match these filters." + (" Adjust Map settings to see other contacts." if link_viewer else ""))
+        (panels.status if panels else st).info("No recorded contacts match. Adjust the interaction settings.")
 
     # Read the pick before drawing either pane, including on a dialog-only rerun.
     if link_viewer or add_contact_rule:
@@ -284,11 +328,14 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
                                         ligand_pdb=ligand_pdb, minimum_occupancy=0, scope=POSE_METHODS[method],
                                         residue_labels=labels, focused_residue=selected_residue)
     if link_viewer:
+        status = panels.status if panels else st
         matches = [c for c in filtered if c.residue == selected_residue]
         if matches:
             contact = selected_contact or min(matches, key=lambda c: (c.kind == "contact", c.distance or float("inf")))
-            details = [labels.get(selected_residue, selected_residue), contact.label,
-                       PROTEIN_REGIONS[contact.protein_region]]
+            region_label = PROTEIN_REGIONS[contact.protein_region]
+            if panels and contact.protein_region in {"SC", "BB"}:
+                region_label = region_label.split(" (")[0]
+            details = [labels.get(selected_residue, selected_residue), contact.label, region_label]
             if contact.protein_atom and contact.ligand_atom:
                 details.append(contact.protein_atom + "–" + contact.ligand_atom)
             if contact.distance is not None:
@@ -296,11 +343,16 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
             if contact.evidence:
                 details.append(contact.evidence)
             if not selected_contact and len(matches) > 1:
-                details.append(f"+{len(matches)-1} more in table")
-            st.text(" · ".join(details))
-        else:
-            st.caption("Select a contacting residue in either view or an atom pair below to focus both views.")
-    left, right = st.columns(2)
+                details.append(f"+{len(matches)-1} more in " + ("Atom pairs" if panels else "table"))
+            status.text(" · ".join(details))
+        elif filtered:
+            if panels:
+                status.caption("Select a residue to focus its contacts.")
+                panels.settings.caption("Long blue dashes indicate distance-only evidence.")
+            else:
+                status.caption("Select a residue to focus the contact. Long blue dashes indicate distance-only evidence.")
+    left, right = (panels.diagram, panels.structure) if panels else st.columns(2)
+    records = panels.pairs if panels else st
     table_key, map_key = f"{key}-{filter_key}-{region}-pairs", key + "-map"
 
     def pick_map():
@@ -313,31 +365,31 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
         if selection and 0 <= selection[0] < len(filtered):
             select_focus("pair", filtered[selection[0]])
 
-    with left:
-        _contact_map(data={
-            "image": "data:image/svg+xml;base64," + base64.b64encode(diagram.svg.encode()).decode(),
-            "nodes": diagram.nodes, "active": selected_residue, "labels": labels,
-        }, key=map_key, on_residue_change=pick_map)
+    if left is not None:
+        with left:
+            _contact_map(data={
+                "image": "data:image/svg+xml;base64," + base64.b64encode(diagram.svg.encode()).decode(),
+                "nodes": diagram.nodes, "active": selected_residue, "labels": labels, "compact": bool(panels),
+            }, key=map_key, on_residue_change=pick_map)
         if "Geometric contact" in enabled:
-            st.caption("The map shows one geometric pair per residue and region. The table lists every recorded pair.")
-        st.download_button("Download 2D interaction diagram", diagram.svg, file_name=method + "_interactions.svg",
+            (records if panels else left).caption("The map shows one geometric pair per residue and region. The table lists every recorded pair.")
+        (records if panels else left).download_button("Download 2D interaction diagram", diagram.svg, file_name=method + "_interactions.svg",
                            mime="image/svg+xml", key=key + "-svg")
-    with right:
+    if right is not None:
         visible = {node[0] for node in diagram.nodes}
         if selected_residue:
             visible.add(selected_residue)
         pocket = {contact.residue for contact in (filtered if link_viewer else contacts)}
-        _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer",
-                   features=features, pick_residue=link_viewer or bool(add_contact_rule), frame_ligand=link_viewer,
-                   focus_revision=st.session_state.get(revision_key, 0), show_ribbon=show_ribbon)
-        if link_viewer:
-            st.caption("Select a residue in either view to focus it. Longer blue dashes indicate distance-only evidence.")
-        else:
-            st.caption("Select a residue or a table row to center and turn the 3D view. Longer blue dashes mark distance-only hydrogen bonds.")
-        if selected_residue:
-            st.button("Clear interaction focus", on_click=clear_focus,
-                      key=key + "-clear")
-    st.dataframe([{
+        with right:
+            _pose_view(atoms, pdb, filtered, pocket, visible, selected_residue, selected_contact, key + "-viewer",
+                       features=features, pick_residue=link_viewer or bool(add_contact_rule), frame_ligand=link_viewer,
+                       focus_revision=st.session_state.get(revision_key, 0), show_ribbon=show_ribbon,
+                       height=328 if panels else 440)
+        if not panels and not link_viewer:
+            right.caption("Select a residue or a table row to center and turn the 3D view. Longer blue dashes mark distance-only hydrogen bonds.")
+    if selected_residue:
+        (options if panels else right).button("Clear interaction focus", on_click=clear_focus, key=key + "-clear")
+    records.dataframe([{
         "Interaction": contact.label,
         **({"Author residue": labels.get(contact.residue, "—")} if labels else {}),
         "Analyzed residue": contact.residue, "Protein region": PROTEIN_REGIONS[contact.protein_region],
@@ -358,9 +410,9 @@ def render_pose_interactions(method, pdb, pair_csv, *, smiles="", ligand_pdb="",
             add_contact_rule({"residue": labels[selected_residue], "region": rule_region,
                               "mode": "prefer", "atom": "", "interaction": ""})
     if labels:
-        st.download_button("Download contacts with author numbering",
+        records.download_button("Download contacts with author numbering",
                            author_contact_csv(method, pair_csv, labels, numbering["reference_label"],
                                               numbering.get("reference_sha256", "")),
                            file_name=method + "_author_contacts.csv", mime="text/csv", key=key + "-author-csv")
-    st.download_button("Download recorded contacts", pair_csv, file_name=method + "_contacts.csv",
+    records.download_button("Download recorded contacts", pair_csv, file_name=method + "_contacts.csv",
                        mime="text/csv", key=key + "-csv")

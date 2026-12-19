@@ -564,9 +564,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state.pop("home-project", None)
         launch(requested_run)
     st.session_state.setdefault("data-browser-view", start_page)
+    in_screen = st.session_state["data-browser-view"] == "Results" and st.session_state.get("data-browser-screening")
     with st.container(key="browser-heading"):
         title, actions = st.columns([2, 3], vertical_alignment="center")
-        title.title("Data browser")
+        if in_screen:
+            title.subheader("Small Molecule Scope")
+        else:
+            title.title("Data browser")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
     render_notice()
     render_library_notice()
@@ -576,7 +580,11 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.button("Back", icon=":material/arrow_back:", key="data-browser-back",
                       on_click=_back, help="Return to the previous folder or Home.")
         render_library_actions(database, user, projects, browser_only=True)
-    if st.session_state["data-browser-view"] == "Home":
+    screen_toolbar = None
+    if in_screen:
+        navigation, screen_toolbar = st.container(key="scope-navigation").columns([3, 5], vertical_alignment="center")
+        project_control = None
+    elif st.session_state["data-browser-view"] == "Home":
         navigation, project_control = st.columns([2, 1], vertical_alignment="center")
     else:
         navigation, project_control = st, None
@@ -599,7 +607,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         groups, evidence = available(database, user, filters)
         if mode == "Results":
             render_screening(groups, evidence, user, projects, database, filters,
-                             workflow_schema=workflow_schema, submit=submit)
+                             workflow_schema=workflow_schema, submit=submit, toolbar=screen_toolbar)
             return
     if not database.path.is_file():
         if mode == "Home" and groups:

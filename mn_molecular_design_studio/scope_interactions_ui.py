@@ -1,6 +1,7 @@
 """Shared run coverage, saved contact fingerprints and interaction inspection."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import re
 
@@ -11,6 +12,14 @@ from . import scope_interactions as interactions, small_molecule_scope as scope
 from .browser_home_ui import _plain
 from .residue_charts import ACCENT, pose_rate, profile_chart, type_columns
 from .md_atom_interactions import INTERACTIONS
+
+
+@dataclass
+class ContactView:
+    """Controls shared between the interaction filters and the visible pose panels."""
+    filter_key: str = ""
+    other_site: tuple | None = None
+    contact_group: str = ""
 
 
 def _fingerprint_grid(**kwargs):
@@ -208,7 +217,7 @@ def _profile(rows, lanes, names, primary, saved, profile, ordered, kind, region,
                   key=key+"-bars-"+scope.digest([view, kind, region, ordered, columns]))
 
 
-def filter_contacts(rows, lanes, names, primary, other, saved, new, key):
+def filter_contacts(rows, lanes, names, primary, other, saved, new, key, *, workspace=None):
     sources = {"import": "Imported assessment", "additional": "Latest additional analysis"}
     if saved and new:
         source = st.radio("Contact source", sources, horizontal=True, format_func=sources.get, key=key+"-source")
@@ -224,9 +233,11 @@ def filter_contacts(rows, lanes, names, primary, other, saved, new, key):
     if not available:
         n = sum(r["Interactions"] is not None for r in focus)
         st.info(f"{n:,} poses have imported contact counts. Detailed reports are unavailable for this selection. "
-                "Check the source run and sync status, or inspect a verified complex below.")
+                "Check Sources for missing files or use Analyze to inspect a verified complex.")
         return rows, reports_by_pose, None, "", ""
     key += "-" + source
+    if workspace is not None:
+        workspace.filter_key = key
     options = {k for r in available for _, k, _ in reports_by_pose[interactions.row_id(r)][1]["hits"]}
     a, b, c = st.columns([3, 2, 3])
     kind = a.selectbox("Interaction type", ["", *[k for k in INTERACTIONS if k in options]],
@@ -244,8 +255,11 @@ def filter_contacts(rows, lanes, names, primary, other, saved, new, key):
             return "All residues"
         n, total = profile.frequency(res)
         return f"{_label(res)} · {n:,}/{total:,} ({n/total:.1%})"
-    if st.session_state.get(key+"-residue") not in counts:
-        st.session_state.pop(key+"-residue", None)
+    # Keep an explicit reset until the selectbox has sent it to the browser.
+    # Popping the key here lets the previous residue return on the next rerun.
+    previous = st.session_state.get(key+"-residue")
+    if previous is not None and previous not in counts:
+        st.session_state[key+"-residue"] = None
     residue = c.selectbox("Residue · frequency", [None, *ordered], format_func=frequency, key=key+"-residue")
     if counts:
         _profile(rows, lanes, names, primary, reports_by_pose, profile, ordered, kind, region, residue, key)
@@ -257,15 +271,18 @@ def filter_contacts(rows, lanes, names, primary, other, saved, new, key):
     if not residue and (kind or region):
         selected = {k for k, hits in fingerprints.items() if hits}
     matches = {r["identity"] for r in available if interactions.row_id(r) in selected}
+    if workspace is not None and not (kind or region or residue):
+        # A missing contact map shouldn't prevent a reader from inspecting the original pose.
+        matches = set(rows)
     if residue:
         if unknown := len(available)-profile.frequency(residue)[1]:
             st.caption(f"{unknown:,} maps lack comparable numbering for this site.")
         if len(lanes) > 1:
             matches = _compare_site(rows, lanes, names, primary, other, reports_by_pose, profile, residue,
-                                    kind, region, matches, key + scope.digest(residue))
+                                    kind, region, matches, key + scope.digest(residue), workspace)
     matched = [r for r in available if r["identity"] in matches]
     if counts and matched:
-        with st.expander("Compound × residue heatmap", expanded=bool(residue)):
+        with st.expander("Compound × residue heatmap", expanded=bool(residue) and workspace is None):
             choice = _matrix(matched, profile, ([residue]+[r for r in ordered if r != residue] if residue else ordered),
                              key+"-fp-"+scope.digest([residue, sorted(matches)]), reports_by_pose)
             if choice:
@@ -282,17 +299,19 @@ def _inspect_cell(report, row, site, kind, region):
     show_report(report, row, site, kind, region, prefix="cell-")
 
 
-def show_report(report, row, focus=None, kind="", region="", prefix=""):
+def show_report(report, row, focus=None, kind="", region="", prefix="", panels=None):
     from .ligand_pose_interactions_ui import render_pose_interactions
 
     path, info = report
     pdb, pairs = reports.read_report(path, info)
     key = prefix + "scope-map-" + scope.digest([interactions.row_id(row), info["digest"], info["pairs"], focus, kind, region])
     numbering = {"residues": info["labels"], "reference_label": info["label"]} if info["labels"] else None
+    source = panels.settings if panels else st
+    status = panels.status if panels else st
     if "evaluation" in info:
-        st.caption("Saved additional analysis · " + _plain(info["evaluation"]))
+        source.caption("Saved additional analysis · " + _plain(info["evaluation"]))
     else:
-        st.caption("Imported after FastRelax · Showing the exact complex used to measure these contacts.")
+        source.caption("Imported after FastRelax · Showing the exact complex used to measure these contacts.")
     residue = next((r for r, k, part in info["hits"]
                     if focus and interactions.residue_key(info, r, row["run"]) == focus
                     and (not kind or kind == k) and (not region or region == part)), "")
@@ -300,10 +319,17 @@ def show_report(report, row, focus=None, kind="", region="", prefix=""):
         st.session_state[key+"-focus"] = ("residue", residue)
         st.session_state[key+"-initialized"] = True
     if focus and not residue:
-        st.caption("The selected contact is absent from this report or uses a different reference.")
+        evidence = {interactions.row_id(row): report}
+        hits = interactions.ContactProfile([row], evidence, kind, region).hits
+        assessed = interactions.states([row], hits, focus, evidence)
+        if row["identity"] in assessed:
+            status.caption(f"No matching contact at {_plain(_label(focus))} in this pose.")
+        else:
+            status.caption("Residue numbering could not be matched for this pose.")
     render_pose_interactions(reports.METHOD, pdb, pairs, smiles=info["smiles"], numbering=numbering,
-                             key=key, initial_kind=kind, initial_region=region, link_viewer=True)
-    st.download_button("Download analyzed complex", pdb, file_name="analyzed_complex.pdb", key=key+"-pdb")
+                             key=key, initial_kind=kind, initial_region=region, link_viewer=True, panels=panels)
+    (panels.pairs if panels else st).download_button("Download analyzed complex", pdb,
+                                                    file_name="analyzed_complex.pdb", key=key+"-pdb")
 
 
 def _run_label(lane, runs):
@@ -312,7 +338,7 @@ def _run_label(lane, runs):
     return engine if len(similar) == 1 else f"{engine} · {similar.index(lane) + 1}"
 
 
-def _compare_site(rows, lanes, names, primary, other, saved, profile, residue, kind, region, matches, key):
+def _compare_site(rows, lanes, names, primary, other, saved, profile, residue, kind, region, matches, key, workspace=None):
     """Compare only shared numbering, plus one explicit user-selected target mapping."""
     samples = {lane: [r for r in entries if r["identity"] in rows and interactions.row_id(r) in saved]
                for lane, entries in lanes.items()}
@@ -335,6 +361,8 @@ def _compare_site(rows, lanes, names, primary, other, saved, profile, residue, k
                               key=key+"-second")
         if mapped:
             sites[other] = mapped
+    if workspace is not None:
+        workspace.other_site = sites.get(other)
     if len(sites) == 1:
         return matches
     states, comparison = {}, []
@@ -348,12 +376,16 @@ def _compare_site(rows, lanes, names, primary, other, saved, profile, residue, k
                               for state in ("Present", "Absent", "Mixed")}})
     groups = {"Focus hits": matches}
     if other in states:
-        groups.update(interactions.paired_groups(states[primary], states[other]))
+        paired_groups = interactions.paired_groups(states[primary], states[other])
+        order = ("Both", "Focus only", "Comparison only", "Neither")
+        for name in (*order, *sorted(paired_groups.keys() - set(order))):
+            if name in paired_groups:
+                groups[name] = paired_groups[name]
         paired = len(states[primary].keys() & states[other].keys())
         st.caption(f"{paired:,} compounds assessed in both runs · {len(rows)-paired:,} without paired detail")
     common, unanimous = interactions.consensus(states)
     if len(states) > 2 and common:
-        groups[f"All {len(states)} runs"] = unanimous
+        groups[f"All {len(states)} mapped runs"] = unanimous
     def label(group):
         return f"{group} · {len(groups[group]):,}"
     if len(groups) > 1:
@@ -361,6 +393,8 @@ def _compare_site(rows, lanes, names, primary, other, saved, profile, residue, k
                                      label_visibility="collapsed", format_func=label,
                                      key=key+"-paired-"+scope.digest(list(sites.values())))
         matches = groups[group]
+        if workspace is not None:
+            workspace.contact_group = group
     with st.expander(f"Contact across runs · {len(unanimous):,} of {len(common):,} in all {len(states)}"):
         st.caption("Counts use compounds. Mixed means the measured replicates disagree. "
                    "Consensus requires a contact in every listed run.")
