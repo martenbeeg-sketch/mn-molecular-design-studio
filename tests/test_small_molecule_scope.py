@@ -147,6 +147,11 @@ def test_pose_submission_and_reuse(database, tmp_path, workflow, monkeypatch):
             assert not item.get("input_error"), item
             if tool == "pharmit_pose_match":
                 assert item["receptor_digest"] == prepared[3]
+            if tool == "native_ligand_interactions":
+                folder = output / item["id"]
+                folder.mkdir()
+                (folder / "ligand_atom_pairs.csv").write_text(
+                    "interaction,protein_residue,protein_atom,ligand_atom,minimum_distance_angstrom\n")
             if tool == "rosetta_fastrelax":
                 folder = output / item["id"]
                 folder.mkdir()
@@ -170,6 +175,16 @@ def test_pose_submission_and_reuse(database, tmp_path, workflow, monkeypatch):
     assert ingest_run(run, database=database, force=True) == 1
     results = analysis.followups(database, USER, "", analysis.source_ref(row(), DATA))
     assert len(results) == 1 and results[0]["metrics"][quality.TOOLS[tool]["metrics"][0]] == 0
+    if tool == "native_ligand_interactions":
+        from mn_molecular_design_studio import scope_interactions, scope_reports, analysis_files
+        from mn_molecular_design_studio.cluster.config import identity
+
+        assert results[0]["report"]
+        with_checksum = row(checksum=analysis_files.sha(DATA))
+        saved, obs = scope_interactions.additional([with_checksum], results, database.root, identity())
+        assert scope_interactions.recorded(with_checksum, workflow, obs)
+        pdb, csv = scope_reports.read_report(*saved["one", "pose-1"])
+        assert "ATOM" in pdb and "protein_residue" in csv
     if tool == "rosetta_fastrelax":
         from mn_molecular_design_studio.molecular_database_ingest import _database_relaxation
 

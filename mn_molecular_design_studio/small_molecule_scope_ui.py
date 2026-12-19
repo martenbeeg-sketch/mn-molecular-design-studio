@@ -102,7 +102,7 @@ def _table(rows, key, folder, saved, list_key):
     if not rows:
         st.info("No compounds match. Clear a filter or change the selected run.")
         return None
-    metrics = ["Score", "Compare", "Review", "PoseBusters", *scope.MEASURES]
+    metrics = ["Score", "Compare", "Focus contact", "Other contact", "Review", "PoseBusters", *scope.MEASURES]
     if any(r["Poses"] != 1 for r in rows.values()):
         metrics.append("Poses")
     columns = ["Compound"] + [m for m in metrics if any(r.get(m) is not None for r in rows.values())]
@@ -144,6 +144,7 @@ def _table(rows, key, folder, saved, list_key):
                 st.rerun()
             except OSError:
                 st.error("Could not save this list.")
+    st.session_state[list_key + "-picked"] = selected
     candidates = selected or keys
     if len(candidates) == 1:
         return candidates[0]
@@ -168,12 +169,16 @@ def _series(compounds):
     return series, labels
 
 
-def explore(database, user, compounds, cohort, flags):
+def explore(database, user, compounds, cohort, flags, *, group=None, workflow_schema=None, submit=None):
+    from . import scope_interactions_ui as maps, scope_batch_ui as batch
     lanes, names = _series(compounds)
     key = "screen-scope-" + scope.digest(cohort)
     folder = _directory(database, user) / key
     saved = _selections(folder)
     sort = sorted(lanes, key=lambda lane: (lane[0] not in ("unidock_pro", "rosetta_ligand"), names[lane]))
+    section = st.segmented_control("Workspace", ["Overview", "Compounds", "Interactions", "Compare", "Analyze"],
+                                   default="Overview", selection_mode="single", required=True, width="stretch",
+                                   label_visibility="collapsed", key=key+"-section")
     a, b, c = st.columns([4, 4, 2])
     primary = a.selectbox("Focus run", sort, format_func=names.get, key=key + "-primary")
     alternatives = sorted((s for s in sort if s != primary), key=lambda s: s[0] != primary[0])
@@ -206,7 +211,8 @@ def explore(database, user, compounds, cohort, flags):
     stats, plots, more = st.columns([5, 2, 2], vertical_alignment="center")
     noun = "compound" if len(rows) == 1 else "compounds"
     stats.markdown(f"**{len(rows):,} {noun}** · {count:,} in focus · {len(focus):,} poses in run")
-    show_plots = plots.toggle("Score plots", key=key + "-plots")
+    show_plots = section == "Compare" or (section in ("Compounds", "Overview") and
+                                          plots.toggle("Score plots", key=key + "-plots"))
     if other and other[0] != primary[0]:
         st.caption("The two engines use different scoring methods. Their numerical scales may differ.")
     if any(r["Poses"] > 1 for r in rows.values()):
@@ -224,14 +230,35 @@ def explore(database, user, compounds, cohort, flags):
         if errors := sum(bool(r.get("issue")) for r in focus):
             st.caption(f"{errors:,} assessment errors. Filter by Assessment error to review those poses.")
     chart_key = key + scope.digest([primary, other, query, filters, selection, list(rows)])
+    report_set, residue, kind, region = {}, None, "", ""
+    if rows:
+        saved_reports, new_reports, observations = maps.evidence(database, user, group, lanes)
+        report_set = {**new_reports, **saved_reports}
+        if section == "Overview":
+            maps.overview(lanes, names, rows, saved_reports, new_reports, observations)
+            if not query and not filters and not selection:
+                return
+        if section == "Interactions":
+            rows, report_set, residue, kind, region = maps.filter_contacts(
+                rows, lanes, names, primary, other, saved_reports, new_reports, chart_key)
+        if section == "Analyze":
+            batch.render(database, user, group, focus, rows, observations, report_set, workflow_schema, submit,
+                         st.session_state.get(key+"-picked", []), chart_key,
+                         st.session_state.get(key+"-interaction-selection", []))
+            return
+    if section == "Interactions":
+        st.session_state[key+"-interaction-selection"] = list(rows)
     if rows and show_plots:
+        if section == "Compare" and other:
+            paired = sum(v["Score"] is not None and v["Compare"] is not None for v in rows.values())
+            st.caption(f"{paired:,} compounds scored in both runs · {len(rows)-paired:,} without paired scores")
         mask = _plot(rows, names[primary], names.get(other), chart_key)
         if mask is not None:
             rows = {k: v for k, v in rows.items() if k in mask}
             st.markdown(f"**{len(rows):,} compounds in the plot selection**")
     identity = _table(rows, chart_key + scope.digest(list(rows)), folder, saved, key)
     if identity:
-        return identity, primary
+        return identity, primary, section, report_set, residue, kind, region
 
 
 def inspect_pose(compounds, identity, primary):
@@ -350,7 +377,7 @@ def analysis_panel(database, user, project, chosen, pose, workflow_schema, submi
     if not is_complex:
         st.caption("Only the ligand is available. To add analysis, choose a pose with a verified receptor.")
         return
-    if not st.toggle("Add analysis", key=key + "-open"):
+    if not st.toggle("Inspect or add analysis", key=key + "-open"):
         return
     if name.lower().endswith(".pdbqt") and data.count(b"ENDMDL") > 1:
         st.caption("Mol* and analysis use the first docking model in this replicate.")

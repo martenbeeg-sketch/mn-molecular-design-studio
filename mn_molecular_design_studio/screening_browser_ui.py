@@ -136,6 +136,21 @@ def _history(campaign, evidence, identity, user):
     if flags:
         st.text("Side-chain hydrogen bonds   ·   " + "     |     ".join(sorted(set(flags))))
     st.dataframe(table, hide_index=True, width="stretch", row_height=32)
+    from .scope_interactions_ui import _load, show_report
+    from .scope_interactions import saved_reports
+    from .cluster import config
+
+    if st.toggle("Inspect earlier contact maps", key="scope-previous-"+scope.digest(identity)):
+        registered = screening.earlier_sources(campaign, evidence)
+        saved = saved_reports(registered, screening.app_home() / "database", config.identity(), _load)
+        choices = [r for r in earlier if (r["run"], r["candidate"]) in saved]
+        if choices:
+            item = st.selectbox("Earlier assessment", range(len(choices)), key="scope-previous-choice",
+                                format_func=lambda i: choices[i]["target"] + " · " + choices[i]["run"])
+            prior = choices[item]
+            show_report(saved[prior["run"], prior["candidate"]], prior, prefix="prior-")
+        else:
+            st.caption("No detailed reports are available for the earlier poses on this workstation.")
     with st.expander("Original poses, measurements and sources"):
         st.caption("Matched by exact compound ID and SMILES. These measurements describe earlier poses.")
         for row in earlier:
@@ -288,6 +303,21 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
     key = collection.selectbox("Compound collection", list(labels), format_func=labels.get,
                        index=list(labels).index(requested) if requested is not True else 0, key="screen-set")
     group, cohort, compounds = sources[key]
+    # Compare overlapping collections only within the same ownership/project
+    # boundary. Earlier measurements stay in their own lanes.
+    extra = {k: v for k, v in sources.items() if k != key and v[1][:2] == cohort[:2] and bool(v[0]) == bool(group)}
+    if group:
+        for item, info in screening.earlier_sources(group[0][0], evidence):
+            token = "prior-" + item.run
+            labels[token] = "Earlier · " + (info["target"] or item.title) + " · " + item.run
+            extra[token] = ([(item, info)], (item.owner, item.project, item.run), None)
+    comparison = None
+    if extra:
+        with st.expander("Include another collection or earlier assessment"):
+            comparison = st.selectbox("Compare shared compounds", [None, *extra],
+                                      format_func=lambda k: labels.get(k, "Current collection only"),
+                                      key="scope-join-" + key)
+            st.caption("Only exact matches on compound ID and SMILES within this owner and project are included.")
     flags = {}
     try:
         if group:
@@ -298,15 +328,41 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
             with sources_panel.popover("Source runs", width="stretch"):
                 for lane, entries in ui._series(compounds)[0].items():
                     st.text(f"{_ENGINES.get(lane[0], lane[0])} · {len(entries):,} poses · {lane[1]}")
+        if comparison:
+            from .scope_interactions import merge_collections
+
+            other, other_cohort, more = extra[comparison]
+            if other:
+                more = scope.by_compound(scope.screen_rows(other))
+                if comparison.startswith("prior-"):
+                    for lanes in more.values():
+                        for entries in lanes.values():
+                            for r in entries:
+                                r["target"] = "Earlier · " + r["target"]
+                group = [*group, *other]
+            compounds = merge_collections(compounds, more)
+            cohort = (cohort, other_cohort)
+            if not compounds:
+                st.info("These collections have no exact compound matches. Choose another collection.")
+                return
+            st.caption(f"{len(compounds):,} shared compounds. Choose the two runs below.")
         if not compounds:
             st.info("No saved compounds.")
             return
-        selected = ui.explore(database, user, compounds, cohort, flags)
+        selected = ui.explore(database, user, compounds, cohort, flags, group=group,
+                              workflow_schema=workflow_schema, submit=submit)
         if not selected:
             return
-        identity, primary = selected
+        identity, primary, section, reports, residue, kind, region = selected
         chosen = ui.inspect_pose(compounds, identity, primary)
-        _inspect(database, user, group, chosen, workflow_schema, submit)
+        from .scope_interactions_ui import show_report
+        report = reports.get((chosen["run"], chosen["candidate"]))
+        if report and (section == "Interactions" or st.toggle("Open saved interaction map", key="scope-view-report")):
+            show_report(report, chosen, residue, kind, region)
+            if st.toggle("Show original pose and other analyses", key="scope-view-original"):
+                _inspect(database, user, group, chosen, workflow_schema, submit)
+        else:
+            _inspect(database, user, group, chosen, workflow_schema, submit)
     except (ValueError, StopIteration, sqlite3.Error, OSError):
         st.warning("The selected results or files could not be verified. Return to Home to refresh.")
         return

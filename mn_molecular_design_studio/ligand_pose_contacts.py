@@ -257,7 +257,7 @@ def pose_contacts(method, data, atoms, *, limit=20000, plip_archive_order=False)
                 i, j = int(row["protein_atom_index"]), int(row["ligand_atom_index"])
                 first, second = atom_order[i], atom_order[j]
                 element = second.pdb_line[76:78].strip().upper()
-                if (i >= 0 and j >= 0 and not first.ligand and second.ligand
+                if (0 <= i < j and not first.ligand and second.ligand
                         and (first.residue, first.name) == (residue, protein)
                         and element and ligand.upper().rstrip("0123456789") == element
                         and distance is not None and kind != "water_bridge"
