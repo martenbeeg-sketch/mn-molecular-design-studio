@@ -5,7 +5,7 @@ import streamlit as st
 
 from . import md_browser_ui, residue_charts
 from .browser_home_ui import _plain
-from .ensemble_comparison import ComparisonUnavailable, comparison_rows, saved_means, validate_comparison
+from .ensemble_comparison import ComparisonUnavailable, comparison_rows, saved_analysis, saved_means, validate_comparison
 from .ensemble_interactions import REGIONS
 from .ensemble_reports import report_labels
 from .md_atom_interactions import INTERACTIONS
@@ -21,7 +21,18 @@ def _inspect(state, study_id):
         prefix = "md-browser-" + study_id
         md_browser_ui._remember(prefix + "-overview-report", identifier)
         st.session_state[prefix + "-section"] = "Overview · all replicas"
-        st.session_state[prefix + "-report-view-" + identifier] = "Interactions"
+        dynamics = state.get("comparison_mode") == "Dynamics"
+        view = "Curves" if dynamics else "Interactions"
+        if dynamics:
+            replica = st.session_state.get("ensemble-trace-" + study_id)
+            metric = st.session_state.get("ensemble-dynamics-metric")
+            if replica:
+                md_browser_ui._remember(prefix + "-report-replica", replica)
+            if metric == "protein_rmsf_angstrom":
+                view = "Plot matrix"
+            elif metric:
+                md_browser_ui._remember(prefix + "-metric", metric)
+        st.session_state[prefix + "-report-view-" + identifier] = view
     state["focus"] = study_id
 
 
@@ -37,7 +48,7 @@ def _open_cell(state, study_id, report, site, region, kind):
     state["focus"] = study_id
 
 
-def _study_report(database, user, index, outcome, letter):
+def _study_report(database, user, index, outcome, letter, dynamics):
     observations = study_observations(database, user, outcome)
     choices = report_choices(observations, category="analysis")
     if not choices:
@@ -49,9 +60,18 @@ def _study_report(database, user, index, outcome, letter):
         key="ensemble-analysis-" + outcome["id"], label_visibility="collapsed",
         disabled=len(choices) == 1)
     choice = next(row for row in choices if row["id"] == chosen)
+    def read(row):
+        return md_browser_ui._reader(database, user, index, outcome, row)
+
     try:
-        report = saved_means(outcome, observations, choice,
-                             lambda row: md_browser_ui._reader(database, user, index, outcome, row))
+        if dynamics:
+            analysis = saved_analysis(observations, choice, read)
+            replica = md_browser_ui._study_choice(f"Replica for study {letter}", sorted(analysis.series),
+                                                   format_func=lambda i: f"Replica {i}",
+                                                   key="ensemble-trace-" + outcome["id"], label_visibility="collapsed")
+            st.caption(analysis.window)
+            return analysis, replica
+        report = saved_means(outcome, observations, choice, read)
     except ComparisonUnavailable as exc:
         st.warning(str(exc))
         return
@@ -123,23 +143,28 @@ def _chart(state, studies, reports):
 
 def render(database, user, index, state, studies, outcomes):
     reports = []
+    dynamics = state.get("comparison_mode") == "Dynamics"
     for letter, study, column in zip(_LETTERS, studies, st.columns(len(studies), gap="small")):
         with column.container(border=True, gap="xsmall"):
             st.button(letter + " · " + _plain(study.name), icon=":material/chevron_right:", type="tertiary",
                       key="ensemble-detail-" + study.id, on_click=_inspect, args=(state, study.id),
                       width="stretch", help="Open this study and inspect the selected report.")
-            report = _study_report(database, user, index, outcomes[study.id], letter)
+            report = _study_report(database, user, index, outcomes[study.id], letter, dynamics)
             if report:
                 reports.append(report)
     if len(reports) != len(studies):
         st.info("Choose another report or change the checked studies. Each column needs a verified source.")
         return
-    try:
-        validate_comparison(reports)
-    except ComparisonUnavailable as exc:
-        st.info(str(exc))
-        return
-    windows = {report.window for report in reports}
+    windows = {r[0].window if dynamics else r.window for r in reports}
     if len(windows) != 1 or "Window not recorded" in windows:
         st.warning("Analysis windows differ or are unknown. Each column uses its own saved time window.")
-    _chart(state, studies, reports)
+    try:
+        if dynamics:
+            from .ensemble_dynamics_ui import compare
+
+            compare(database, user, index, [outcomes[s.id] for s in studies], reports)
+        else:
+            validate_comparison(reports)
+            _chart(state, studies, reports)
+    except ComparisonUnavailable as exc:
+        st.info(str(exc))

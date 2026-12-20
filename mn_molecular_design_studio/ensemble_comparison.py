@@ -62,40 +62,63 @@ def _verified_links(reader, outcome, replica, axis, sites):
     return _target(study), links.residues, {_site(label): site for site, label in links.matches.items()}
 
 
-def saved_means(outcome, observations, choice, reader_for):
+@dataclass(frozen=True)
+class SavedAnalysis:
+    report: dict
+    choice: dict
+    linked: dict
+    series: dict
+
+    @property
+    def window(self):
+        return window_label(self.report)
+
+
+def saved_analysis(observations, choice, reader_for):
     """Recheck the chosen report and every linked production under current access rights."""
     report = reader_for(choice).report()
     if report is None:
         raise ComparisonUnavailable("The selected report is loading or unavailable.")
-    entries = report.get("contact_consensus")
-    if not isinstance(entries, list) or not entries:
-        raise ComparisonUnavailable("This report has no saved interaction means.")
-    if any(not isinstance(row, dict) or not isinstance(row.get("residue"), str) for row in entries):
-        raise ComparisonUnavailable("Some interaction rows lack a residue label.")
     linked = linked_productions(report, observations)
     series = replica_series(report, linked)
     if not linked or linked.keys() != series.keys():
         raise ComparisonUnavailable("A complete set of linked replica records is required.")
-    axis = series[min(series)].get("protein_rmsf_residues")
-    if not isinstance(axis, list) or not axis or any(r.get("protein_rmsf_residues") != axis for r in series.values()):
-        raise ComparisonUnavailable("A common ordered residue list is missing from the saved replicas.")
-    rows = {region: contact_rows(report, limit=len(entries), region=region) for region in REGIONS}
-    sites = [row["residue"] for row in rows[""]]
-    reference = None
-    for replica, production in sorted(linked.items()):
+    for production in linked.values():
         if production["context"].get("study_id") != choice["context"].get("study_id"):
             raise ComparisonUnavailable("A production belongs to a different study.")
         for field in ("target_id", "target_pdb_id", "target_provenance", "target_receptor"):
             recorded = choice["context"].get(field)
             if recorded and recorded != production["context"].get(field):
                 raise ComparisonUnavailable("The report and production target records disagree.")
-        current = _verified_links(reader_for(production), outcome, replica, axis, sites)
+    return SavedAnalysis(report, choice, linked, series)
+
+
+def verified_positions(outcome, analysis, reader_for, sites=None):
+    series = analysis.series
+    axis = series[min(series)].get("protein_rmsf_residues")
+    if not isinstance(axis, list) or not axis or any(r.get("protein_rmsf_residues") != axis for r in series.values()):
+        raise ComparisonUnavailable("A common ordered residue list is missing from the saved replicas.")
+    reference = None
+    for replica, production in sorted(analysis.linked.items()):
+        current = _verified_links(reader_for(production), outcome, replica, axis, axis if sites is None else sites)
         if reference is not None and current != reference:
             raise ComparisonUnavailable("Replicas disagree on the target or residue numbering.")
         reference = current
     target, residues, labels = reference
-    numbering = report.get("residue_numbering") or {}
-    target += (numbering.get("target_reference_sha256"),)
+    numbering = analysis.report.get("residue_numbering") or {}
+    return target + (numbering.get("target_reference_sha256"),), residues, labels
+
+
+def saved_means(outcome, observations, choice, reader_for):
+    analysis = saved_analysis(observations, choice, reader_for)
+    entries = analysis.report.get("contact_consensus")
+    if not isinstance(entries, list) or not entries:
+        raise ComparisonUnavailable("This report has no saved interaction means.")
+    if any(not isinstance(row, dict) or not isinstance(row.get("residue"), str) for row in entries):
+        raise ComparisonUnavailable("Some interaction rows lack a residue label.")
+    rows = {region: contact_rows(analysis.report, limit=len(entries), region=region) for region in REGIONS}
+    sites = [row["residue"] for row in rows[""]]
+    target, residues, labels = verified_positions(outcome, analysis, reader_for, sites)
     means = {}
     for region, group in rows.items():
         by_label = {row["residue"]: row["occupancies"] for row in group if row["occupancies"]}
@@ -104,7 +127,7 @@ def saved_means(outcome, observations, choice, reader_for):
             means[region] = measurements
     if not means:
         raise ComparisonUnavailable("No saved interaction means have a unique snapshot position.")
-    return SavedMeans(choice["id"], window_label(report), tuple(sorted(linked)), target, residues,
+    return SavedMeans(choice["id"], analysis.window, tuple(sorted(analysis.linked)), target, residues,
                       labels, means, len(entries) - len(labels))
 
 

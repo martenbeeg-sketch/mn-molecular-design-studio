@@ -170,7 +170,7 @@ def _compare(database, user, index, state, available, outcomes):
         state["comparison_ids"] = checked
         state["comparison_mode"] = "Duration"
         md_browser_ui._remember("ensemble-position", "")
-    mode = st.segmented_control("Compare studies", ["Duration", "Interactions", "Energy"], required=True,
+    mode = st.segmented_control("Compare studies", ["Duration", "Dynamics", "Interactions", "Energy"], required=True,
                                 default=state["comparison_mode"], key="ensemble-compare-mode",
                                 label_visibility="collapsed")
     state["comparison_mode"] = mode
@@ -179,7 +179,7 @@ def _compare(database, user, index, state, available, outcomes):
 
         ensemble_energy_ui.compare(database, user, state, [available[k] for k in checked], outcomes)
         return
-    if mode == "Interactions":
+    if mode in {"Interactions", "Dynamics"}:
         with st.container(key="ensemble-comparison"):
             ensemble_comparison_ui.render(database, user, index, state, [available[k] for k in checked], outcomes)
         return
