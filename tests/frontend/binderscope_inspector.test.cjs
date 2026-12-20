@@ -76,6 +76,62 @@ test('residue hover and keyboard selection link sequence, network and exact 3D s
   view.close();
 });
 
+test('ProteinScope links one exact pair or all neighbors of a residue across panels', () => {
+  const view = inspector({...fixture(),inline:true,contacts_recorded:true});
+  const doc = view.document;
+  assert.equal(doc.querySelectorAll('[role=tab]').length,4);
+  doc.getElementById('tab-pairs').click();
+  const filter = doc.getElementById('pair-filter');
+  filter.value = 'b:302';
+  filter.dispatchEvent(new view.window.Event('input'));
+  const visible = doc.querySelectorAll('[data-pair]:not([hidden])');
+  assert.equal(visible.length,1);
+  visible[0].click();
+  assert.deepEqual(JSON.parse(JSON.stringify(view.calls.zooms.at(-1))),{or:[{chain:'A',resi:1},{chain:'B',resi:2}]});
+  assert.match(doc.getElementById('selection').textContent,/B:302.*4\.00 Å/);
+  doc.getElementById('tab-map').click();
+  assert.equal(doc.querySelectorAll('.network-edge.picked').length,1);
+  assert.equal(doc.querySelector('.network-edge.picked').dataset.binder,'B:2');
+  doc.getElementById('tab-burial').click();
+  doc.querySelector('.bar-row[data-residue="A:1"]').click();
+  assert.equal(doc.querySelectorAll('.network-edge.picked').length,2);
+  doc.getElementById('tab-sequence').click();
+  assert.equal(doc.querySelector('.track-cell.picked').dataset.residue,'A:1');
+  doc.getElementById('reset-view').click();
+  assert.equal(doc.querySelectorAll('.picked').length,0);
+  view.close();
+});
+
+test('ProteinScope distinguishes absent contacts from an empty saved list', () => {
+  for (const recorded of [true,false]) {
+    const view = inspector({...fixture(),inline:true,contacts:[],contacts_recorded:recorded});
+    assert.match(view.document.getElementById('panel-map').textContent,recorded ? /No residue pairs/ : /No contact list/);
+    assert.equal(view.document.getElementById('tab-pairs').disabled,true);
+    assert.equal(view.document.getElementById('viewer').dataset.ready,'true');
+    view.close();
+  }
+});
+
+test('the inline pairs list includes contacts beyond the full report preview and preserves insertion codes', () => {
+  const payload = fixture();
+  for (let number = 3; number <= 18; number++) {
+    payload.residues.B.push({...payload.residues.B[0],id:'B:'+number,number,label:'A'+number+'A',author:'Y:'+number+'A'});
+    payload.contacts.push({target:'A:2',binder:'B:'+number,kind:'Contact',distance:3.4,pairs:1});
+  }
+  const view = inspector({...payload,inline:true,contacts_recorded:true});
+  const doc = view.document;
+  doc.getElementById('tab-pairs').click();
+  assert.equal(doc.querySelectorAll('[data-pair]').length,18);
+  const filter = doc.getElementById('pair-filter');
+  filter.value = 'Y:18A';
+  filter.dispatchEvent(new view.window.Event('input'));
+  const row = doc.querySelector('[data-pair]:not([hidden])');
+  assert.equal(row.dataset.binder,'B:18');
+  row.dispatchEvent(new view.window.KeyboardEvent('keydown',{key:'Enter'}));
+  assert.match(doc.getElementById('selection').textContent,/Y:18A/);
+  view.close();
+});
+
 test('overlays use supplied atom geometry and proteins stay cartoons', async () => {
   const view = inspector();
   assert.equal(view.calls.cylinders.length, 2);

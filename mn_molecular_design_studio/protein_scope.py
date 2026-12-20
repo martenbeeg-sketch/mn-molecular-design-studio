@@ -62,11 +62,16 @@ def binder_summary(row):
     choices = inspector_choices(row)
     if len(choices) != 1 or row.get(PREFIX + "Scored evaluation ID") != choices[0]["evaluation_id"]:
         return []
-    fields = (("Result · binderscope_buried_area_angstrom2", "Buried area (Å²)"),
-              ("Result · binderscope_hydrogen_bond_count", "H-bonds"),
-              ("Result · binderscope_salt_bridge_count", "Salt bridges"))
-    return [(key, label, row[PREFIX + key]) for key, label in fields
-            if type(row.get(PREFIX + key)) in (int, float) and math.isfinite(row[PREFIX + key])]
+    start = PREFIX + "Result · "
+    return binder_measurements({key.removeprefix(start): value for key, value in row.items() if key.startswith(start)})
+
+
+def binder_measurements(metrics):
+    fields = (("binderscope_buried_area_angstrom2", "Buried area (Å²)"),
+              ("binderscope_hydrogen_bond_count", "H-bonds"),
+              ("binderscope_salt_bridge_count", "Salt bridges"))
+    return [(key, label, metrics[key]) for key, label in fields
+            if type(metrics.get(key)) in (int, float) and math.isfinite(metrics[key])]
 
 
 def comparison_rows(rows, selected):

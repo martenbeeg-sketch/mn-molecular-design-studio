@@ -1,6 +1,7 @@
 """Browse saved ProteinScope results without changing scientific or checked identities."""
 from copy import deepcopy
 import json
+import re
 
 from mn_molecular_design_studio.binderscope_table import PREFIX
 from mn_molecular_design_studio.protein_scope import (
@@ -9,6 +10,7 @@ from mn_molecular_design_studio.protein_scope import (
 from test_data_browser import inventory
 from test_data_browser_home import _app
 from test_data_browser_proteins import _cofold
+from test_binderscope_table import add_saved, report
 import test_database_browser
 import test_database_design_evaluations
 from test_database_design_evaluations import _analysis
@@ -104,6 +106,85 @@ def test_verified_post_analysis_is_reachable_in_the_inspector(database, design, 
     assert any("ipSAE" in item.value for item in app.markdown)
     assert any("Source field" in frame.value.columns and "ipsae_min" in set(frame.value["Source field"])
                for frame in app.dataframe)
+
+
+def _interface(design, number=1):
+    saved = report(design)
+    saved["source"]["residue_map"] = {
+        chain: [{"canonical_number": i, "chain": chain, "number": i, "insertion_code": ""} for i in range(1, 4)]
+        for chain in ("A", "B")}
+    saved["analysis"].update(contacts=[{"t": number, "b": 2, "d": 3.2, "n": 4}], t_dsasa={"1": 24.0})
+    return saved
+
+
+def _inline_payload(app):
+    assert not app.exception
+    frame, = app.get("iframe")
+    data = re.search(r'id="assessment-data">(.*?)</script>', frame.proto.srcdoc, re.S)
+    return json.loads(data.group(1))
+
+
+def test_linked_interface_is_lazy_and_opens_the_same_saved_report(database, design, monkeypatch):
+    _pass_design(database, design)
+    observation = add_saved(database, design, saved=_interface(design))
+    opened = []
+    monkeypatch.setattr("mn_molecular_design_studio.binderscope_inspector.inspection_dialog",
+                        lambda result, *args: opened.append(result["_studio_sql_binding"]["observation_id"]))
+    app = _app(database, monkeypatch)
+    app.button(key="home-card-protein").click().run()
+    assert not app.exception and not app.get("iframe")
+    before = database.path.read_bytes()
+    app.button(key="protein-open-interface").click().run()
+    payload = _inline_payload(app)
+    assert payload["inline"] and payload["contacts_recorded"]
+    assert payload["source_sha256"] == design["digest"]
+    assert payload["contacts"][0]["target"] == "A:1"
+    assert payload["residues"]["A"][0]["burial"] == 24
+    assert not opened
+    next(b for b in app.button if b.label == "Full report").click().run()
+    assert not app.exception and opened == [observation]
+    assert database.path.read_bytes() == before
+
+
+def test_inline_reports_require_explicit_selection_and_update_the_pairs(database, design, monkeypatch):
+    _pass_design(database, design)
+    first = add_saved(database, design, run="first", saved=_interface(design))
+    second = add_saved(database, design, run="second", saved=_interface(design, 3))
+    app = _app(database, monkeypatch)
+    app.button(key="home-card-protein").click().run()
+    app.button(key="protein-open-interface").click().run()
+    assert not app.exception and not app.get("iframe")
+    assert not any(b.label == "Full report" for b in app.button)
+    key = next(s.key for s in app.selectbox if s.label == "Saved BinderScope assessment")
+    for identifier, target in ((second, "A:3"), (first, "A:1")):
+        # AppTest does not submit the browser's active tab on selectbox changes.
+        app.session_state["data-browser-protein-tab"] = "Analyses"
+        app.selectbox(key=key).set_value(identifier).run()
+        assert _inline_payload(app)["contacts"][0]["target"] == target
+
+
+def test_saved_measurements_survive_missing_map(database, design, monkeypatch):
+    _pass_design(database, design)
+    add_saved(database, design)
+    app = _app(database, monkeypatch)
+    app.button(key="home-card-protein").click().run()
+    app.button(key="protein-open-interface").click().run()
+    assert not app.exception and not app.get("iframe")
+    assert any("residue mappings" in c.value for c in app.caption)
+    assert any(e.label == "Saved measurements · BinderScope" for e in app.expander)
+    assert any(b.label == "Full report" for b in app.button)
+
+
+def test_inline_report_is_rechecked_before_exposing_coordinates(database, design, monkeypatch):
+    _pass_design(database, design)
+    add_saved(database, design, saved=_interface(design))
+    app = _app(database, monkeypatch)
+    app.button(key="home-card-protein").click().run()
+    monkeypatch.setattr("mn_molecular_design_studio.binderscope.saved_result", lambda *args: None)
+    app.button(key="protein-open-interface").click().run()
+    assert not app.exception and not app.get("iframe")
+    assert any("no longer accessible" in warning.value for warning in app.warning)
+    assert not any(b.label == "Full report" for b in app.button)
 
 
 def test_open_from_a_saved_result_and_return_to_the_same_source(database, design, monkeypatch):

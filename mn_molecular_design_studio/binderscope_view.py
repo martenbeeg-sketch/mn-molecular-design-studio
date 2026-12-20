@@ -185,20 +185,29 @@ def inspector_document(payload):
     return re.sub(r"__STUDIO_(TITLE|STYLE|VIEWER|DATA|SCRIPT)__", lambda match: replacements[match[1]], _asset("index.html"))
 
 
-def render_linked_inspector(result, database, user, *, key=""):
+def render_linked_inspector(result, database, user, *, key="", inline=False):
     if database is None or user is None:
         return False
     import streamlit as st
-    import streamlit.components.v1 as components
 
     try:
         coordinates = result_coordinates(database, user, result)
         payload = build_view_payload(result, coordinates)
+        if inline:
+            payload["inline"] = True
+            # A different assessment can have identical display data. Reset its local selection too.
+            payload["view_id"] = hashlib.sha256(key.encode()).hexdigest()[:24]
+            payload["contacts_recorded"] = isinstance((result.get("analysis") or {}).get("contacts"), list)
         document = inspector_document(payload)
     except (OSError, ValueError, PermissionError) as exc:
         st.caption("Linked inspector unavailable: " + str(exc))
         return False
-    components.html(document, height=985, scrolling=True)
+    except (KeyError, TypeError, AttributeError, IndexError):
+        st.caption("The saved report has incomplete residue or contact data. The linked view is unavailable.")
+        return False
+    st.iframe(document, height=560 if inline else 985, alt="BinderScope saved residue contacts and 3D structure")
+    if inline:
+        return True
     suffix = "cif" if "_atom_site." in coordinates else "pdb"
     st.download_button("Download assessed complex", coordinates, f"binderscope-assessed-complex.{suffix}",
         "chemical/x-mmcif" if suffix == "cif" else "chemical/x-pdb", key=key + "-linked-complex-download")

@@ -197,6 +197,18 @@ def request_saved_row(click_key, context, requests):
             st.session_state["binderscope-row-request"] = {**request, "context": context}
 
 
+def _choose_assessment(choices, key):
+    by_id = {choice["observation_id"]: choice for choice in choices}
+    labels = {identifier: " · ".join((str(choice.get("analysis_version") or "Version not recorded"),
+                                       str(choice.get("run_id") or "Run not recorded")))
+              for identifier, choice in by_id.items()}
+    if len(set(labels.values())) < len(labels):
+        labels = {identifier: f"{label} · {identifier}" for identifier, label in labels.items()}
+    identifier = st.selectbox("Saved BinderScope assessment", list(labels), index=None,
+                              placeholder="Choose a saved assessment", format_func=labels.get, key=key)
+    return by_id.get(identifier)
+
+
 @st.dialog("BinderScope · design inspector", width="large")
 def _saved_row_dialog(database, user, index, entry, assessments, key):
     from mn_molecular_design_studio.binderscope import saved_result
@@ -211,15 +223,7 @@ def _saved_row_dialog(database, user, index, entry, assessments, key):
         if not choices:
             st.warning("This saved assessment is no longer accessible for the selected model. Refresh the SQL view.")
             return
-        chosen = choices[0] if len(assessments) == 1 else None
-        if len(assessments) > 1:
-            labels = {choice["observation_id"]: choice for choice in choices}
-            identifier = st.selectbox("Saved BinderScope assessment", list(labels), index=None,
-                placeholder="Choose an assessment; none is selected automatically",
-                format_func=lambda value: " · ".join(str(part) for part in (
-                    labels[value].get("analysis_version") or "Version not recorded",
-                    labels[value].get("run_id") or "Run not recorded", value)), key=key + "-choice")
-            chosen = labels.get(identifier)
+        chosen = choices[0] if len(assessments) == 1 else _choose_assessment(choices, key + "-choice")
         if chosen is None:
             return
         result = saved_result(database, user, chosen)
@@ -243,9 +247,9 @@ def render_saved_row_request(database, user, index, entries, *, context):
     _saved_row_dialog(database, user, index, entry, request["assessments"], "binderscope-row-" + token)
 
 
-def render_saved_browser_action(database, user, index, entry, row, *, signature):
+def saved_browser_assessment(database, user, index, entry, row, *, signature, inline=False):
+    """Resolve the current choice again before displaying any saved report."""
     from mn_molecular_design_studio.binderscope import saved_result
-    from mn_molecular_design_studio.binderscope_inspector import inspection_dialog
     from mn_molecular_design_studio.binderscope_table import PREFIX, inspector_choices
     from mn_molecular_design_studio.data_browser import concise_result_label
     from mn_molecular_design_studio.data_browser_analyses import linked_analysis_columns
@@ -255,33 +259,48 @@ def render_saved_browser_action(database, user, index, entry, row, *, signature)
     choices = inspector_choices(row)
     if not choices and PREFIX + "Status" not in row:
         return
-    token = hashlib.sha256(json.dumps([signature, entry["id"], [choice["observation_id"] for choice in choices]]).encode()).hexdigest()[:24]
-    st.caption("Inspecting: " + concise_result_label(entry["outcome"]) + " · BinderScope: " + row.get(PREFIX + "Status", "Not assessed"))
+    refs = sorted((choice["observation_id"], choice["evaluation_id"]) for choice in choices)
+    token = hashlib.sha256(json.dumps([signature, entry["id"], entry.get("structure_id"), refs]).encode()).hexdigest()[:24]
+    if not inline:
+        st.caption("Inspecting: " + concise_result_label(entry["outcome"]) + " · BinderScope: " + row.get(PREFIX + "Status", "Not assessed"))
     chosen = choices[0] if len(choices) == 1 else None
     if len(choices) > 1:
-        labels = {choice["observation_id"]: choice for choice in choices}
-        identifier = st.selectbox("Saved BinderScope assessment", list(labels), index=None,
-            placeholder="Choose an assessment; none is selected automatically",
-            format_func=lambda value: " · ".join(str(part) for part in (
-                labels[value].get("analysis_version") or "Version not recorded",
-                labels[value].get("run_id") or "Run not recorded", value)), key="binderscope-saved-choice-" + token)
-        chosen = labels.get(identifier)
+        chosen = _choose_assessment(choices, "binderscope-saved-choice-" + token)
     if not choices and row.get(PREFIX + "Status") != "Not assessed":
         st.caption("No completed, verifiable saved report for this exact model. Other models and incomplete reports are not substituted.")
-    if st.button("Open saved BinderScope · 3D & interface", key="binderscope-saved-open-" + token, disabled=chosen is None,
+    if not inline and not st.button("Open saved BinderScope · 3D & interface", key="binderscope-saved-open-" + token, disabled=chosen is None,
             help="Opens the focused design’s saved assessment. Does not start analysis or change admission."):
-        try:
-            fresh = linked_analysis_columns(database, index, [entry])[0]
-            current = next((choice for choice in inspector_choices(fresh)
-                if choice["observation_id"] == chosen["observation_id"] and choice["evaluation_id"] == chosen["evaluation_id"]), None)
-            result = saved_result(database, user, current) if current else None
-            if not result:
-                st.warning("This saved assessment is no longer accessible for the selected model. Refresh the SQL view.")
-                return
-            result = {**result, "_studio_target_label": entry["outcome"].get("target_reference_label") or entry["outcome"].get("target_name")}
-            inspection_dialog(result, database, user, "binderscope-table-" + token)
-        except (OSError, ValueError, PermissionError) as exc:
-            st.warning("Could not open the saved assessment: " + str(exc))
+        return
+    if chosen is None:
+        return
+    try:
+        fresh = linked_analysis_columns(database, index, [entry])[0]
+        current = next((choice for choice in inspector_choices(fresh)
+            if choice["observation_id"] == chosen["observation_id"] and choice["evaluation_id"] == chosen["evaluation_id"]), None)
+        result = saved_result(database, user, current) if current else None
+        if not result:
+            st.warning("This saved assessment is no longer accessible for the selected model. Refresh the SQL view.")
+            return
+        result = {**result, "_studio_target_label": entry["outcome"].get("target_reference_label") or entry["outcome"].get("target_name")}
+        return result, current, token
+    except (OSError, ValueError, PermissionError) as exc:
+        st.warning("Could not open the saved assessment: " + str(exc))
+
+
+def open_saved_inspector(result, database, user, key):
+    from mn_molecular_design_studio.binderscope_inspector import inspection_dialog
+
+    try:
+        inspection_dialog(result, database, user, key)
+    except (OSError, ValueError) as exc:
+        st.warning("Could not open the saved assessment: " + str(exc))
+
+
+def render_saved_browser_action(database, user, index, entry, row, *, signature):
+    saved = saved_browser_assessment(database, user, index, entry, row, signature=signature)
+    if saved:
+        result, _, token = saved
+        open_saved_inspector(result, database, user, "binderscope-table-" + token)
 
 
 def render_browser_action(database, user, index, entries, selected, *, signature, workflow_schema=None, submit=None):

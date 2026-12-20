@@ -12,7 +12,8 @@ from .browser_selection import coordinate_role, identity, saved_models
 from .data_browser import PROTEIN_TYPES, admission_measurements, concise_result_label, molecule_type
 from .data_browser_table import evaluation_entries, result_table
 from .protein_scope import (
-    HIGHLIGHTS, analysis_summaries, binder_summary, comparison_rows, methods, model_caption, native_scores, split_refold_scores,
+    HIGHLIGHTS, analysis_summaries, binder_measurements, binder_summary, comparison_rows, methods, model_caption,
+    native_scores, split_refold_scores,
 )
 from .result_details_ui import render_result_details, result_field_label, result_value_text
 
@@ -165,6 +166,31 @@ def _scores(database, index, cache, entry, record, metrics, refold):
             st.dataframe(admission, hide_index=True, width="stretch")
 
 
+def _show_analyses():
+    st.session_state["data-browser-protein-tab"] = "Analyses"
+
+
+def _binder_interface(database, user, index, entry, row, signature):
+    from .binderscope_ui import open_saved_inspector, saved_browser_assessment
+    from .binderscope_view import render_linked_inspector
+
+    saved = saved_browser_assessment(database, user, index, entry, row, signature=signature, inline=True)
+    if not saved:
+        return
+    result, current, token = saved
+    key = "protein-interface-" + token + "-" + current["observation_id"]
+    with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        st.markdown("**BinderScope** · Saved interface")
+        if st.button("Full report", icon=":material/open_in_full:", key=key):
+            open_saved_inspector(result, database, user, key)
+    scores = current["metrics"]
+    _metrics(binder_measurements(scores))
+    render_linked_inspector(result, database, user, key=key, inline=True)
+    if scores:
+        with st.expander("Saved measurements · BinderScope"):
+            _measurements(scores)
+
+
 def _analyses(database, user, index, entry, row, signature, read_only, record):
     summaries = list(analysis_summaries(row))
     structure = next((item for item in record["structures"] if item["id"] == entry["structure_id"]), None)
@@ -176,16 +202,15 @@ def _analyses(database, user, index, entry, row, signature, read_only, record):
     if not summaries:
         st.caption("No post-analysis measurements are recorded for this selection.")
     for tool, status, scores in summaries:
+        if tool == "BinderScope" and inspector_choices(row):
+            if status != "Recorded":
+                st.caption(status)
+            _binder_interface(database, user, index, entry, row, signature)
+            continue
         st.markdown("**" + _plain(tool) + "**")
         st.caption(status)
-        if tool == "BinderScope":
-            if inspector_choices(row):
-                from .binderscope_ui import render_saved_browser_action
-
-                _metrics(binder_summary(row))
-                render_saved_browser_action(database, user, index, entry, row, signature=signature)
-            elif status == "Other model":
-                st.caption("Select the assessed model above to open its report.")
+        if tool == "BinderScope" and status == "Other model":
+            st.caption("Select the assessed model above to open its report.")
         if scores:
             with st.expander("Saved measurements · " + _plain(tool)):
                 _measurements(scores)
@@ -223,10 +248,13 @@ def inspect(database, user, cache, index, entry, row, record, signature, *, prev
     elif refold:
         st.caption("Refolding measurements are listed separately under Scores.")
     scores = native_scores(metrics)
-    if scores:
+    has_report = bool(inspector_choices(row))
+    if not has_report or st.session_state.get("data-browser-protein-tab") != "Analyses":
         _metrics(scores)
-    if inspector_choices(row):
-        st.badge("BinderScope report in Analyses", icon=":material/check_circle:", color="green")
+        if has_report:
+            summary = " · ".join(f"{label} {value:.4g}" for _, label, value in binder_summary(row))
+            st.button("Explore BinderScope contacts", key="protein-open-interface", icon=":material/hub:",
+                      help=summary or "Show saved assessments for this model", on_click=_show_analyses)
     tabs = st.tabs(["Structure", "Scores", "Analyses", "History"], key="data-browser-protein-tab", on_change="rerun")
     if tabs[0].open:
         with tabs[0]:

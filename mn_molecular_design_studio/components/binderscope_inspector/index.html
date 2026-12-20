@@ -10,11 +10,30 @@
 <div class="panel-heading"><h2>Structure</h2><button id="reset-view" type="button">Reset view</button><button id="save-image" type="button">Save image</button></div>
 <div class="color-controls" role="group" aria-label="Structure coloring"><button data-color="role" aria-pressed="true">Chain</button><button data-color="confidence">pLDDT · binder</button><button data-color="interface">Interface</button><button data-color="burial">Buried area</button></div>
 <div class="layer-controls" role="group" aria-label="Structure overlays"><label><input id="show-hbonds" type="checkbox" checked> H-bonds</label><label><input id="show-salt" type="checkbox" checked> Salt bridges</label><label><input id="show-hotspots" type="checkbox" checked> Hotspots</label><label><input id="show-polar" type="checkbox"> Unpaired polar atoms</label><label><input id="show-surface" type="checkbox"> Target surface</label></div>
-<div class="viewer-wrap"><div id="viewer" role="img" aria-label="Interactive saved target–binder complex"></div><div id="viewer-error" role="status"></div><div class="viewer-key"><i class="target"></i>Target <i class="binder"></i>Binder <span>Proteins shown as cartoons</span></div></div>
+<div class="viewer-wrap"><div id="viewer" role="img" aria-label="Interactive saved target–binder complex"></div><div id="viewer-error" role="status"></div><div class="viewer-key"><div id="chain-key"><i class="target"></i> Target <i class="binder"></i> Binder</div><span id="color-key">Proteins shown as cartoons</span></div></div>
 <div id="selection" class="selection" aria-live="polite">Hover a residue or contact; click to focus it in 3D.</div>
 <details class="tracks" open><summary>Sequence tracks <small>hover to highlight · click to focus</small></summary><div id="sequence-tracks"></div></details>
 </div>
 <section class="analysis-panel" aria-label="Analysis">
+<template id="inline-analysis">
+<div class="tabs" role="tablist" aria-label="Interface details">
+  <button role="tab" id="tab-map" aria-controls="panel-map" data-tab="map" aria-selected="true">Contacts</button>
+  <button role="tab" id="tab-pairs" aria-controls="panel-pairs" data-tab="pairs" aria-selected="false">Pairs</button>
+  <button role="tab" id="tab-burial" aria-controls="panel-burial" data-tab="burial" aria-selected="false">Burial</button>
+  <button role="tab" id="tab-sequence" aria-controls="panel-sequence" data-tab="sequence" aria-selected="false">Sequence</button>
+</div>
+<div class="tab-content" id="panel-map" role="tabpanel" aria-labelledby="tab-map"></div>
+<div class="tab-content" id="panel-pairs" role="tabpanel" aria-labelledby="tab-pairs" hidden>
+  <input id="pair-filter" type="search" aria-label="Filter pairs by residue or contact type" placeholder="Find residue, chain:number or contact type">
+  <p class="muted" id="pair-count" role="status"></p>
+</div>
+<div class="tab-content" id="panel-burial" role="tabpanel" aria-labelledby="tab-burial" hidden>
+  <p class="muted">Buried area in Å² for each residue with a positive saved value. Bars use the same scale for both chains.</p>
+</div>
+<div class="tab-content" id="panel-sequence" role="tabpanel" aria-labelledby="tab-sequence" hidden>
+  <p class="muted">Select a residue to focus in 3D. Green underlines mark the saved interface.</p>
+</div>
+</template>
 <div class="tabs" role="tablist" aria-label="Analysis views"><button role="tab" id="tab-interface" aria-controls="panel-interface" aria-selected="true" data-tab="interface">Interface</button><button role="tab" id="tab-findings" aria-controls="panel-findings" aria-selected="false" data-tab="findings">Findings</button><button role="tab" id="tab-confidence" aria-controls="panel-confidence" aria-selected="false" data-tab="confidence">Confidence</button><button role="tab" id="tab-footprint" aria-controls="panel-footprint" aria-selected="false" data-tab="footprint">Footprint</button></div>
 <div class="tab-content" id="panel-interface" role="tabpanel" aria-labelledby="tab-interface"><h3>Residue contact diagram</h3><p class="legend"><i class="hbond"></i>H-bond <i class="salt"></i>salt bridge <i style="background:#be7826"></i>both <i class="contact"></i>other contact</p><div class="graph-scroll"><svg id="contact-diagram" role="img" aria-label="Contacts between target residues and binder residues"></svg></div><p class="muted">Target left · binder right · orange nodes = intended hotspot. Lines identify residue contacts, not atom-level chemical bonds.</p><div class="panel-heading"><h3>Per-residue burial</h3><button id="save-diagram" type="button">Save diagram</button></div><div id="burial-bars"></div><p class="muted">Buried surface area, not an alanine scan or a residue's contribution to affinity.</p><h3>Contacts by size</h3><div id="contact-table"></div></div>
 <div class="tab-content" id="panel-findings" role="tabpanel" aria-labelledby="tab-findings" hidden><h3>Recorded observations</h3><p class="muted">Click a finding to highlight its residues. These are not new admission or experimental-binding verdicts.</p><div id="findings"></div></div>

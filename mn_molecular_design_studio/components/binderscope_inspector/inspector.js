@@ -5,6 +5,8 @@
   const palette = {target:'#477aa9',binder:'#318c70',hbond:'#148e91',salt:'#935bb5',contact:'#a7b9b4',hotspot:'#d89425'};
   const state = {color:'role', selected:[], title:'', viewer:null, model:null, hoverShapes:[], hoverLabels:[], surfaceEpoch:0};
   const byId = identifier => document.getElementById(identifier);
+  const defaultHint = data.inline ? 'Select a residue or pair to focus it in 3D. Labels use saved numbering.'
+                                  : 'Hover a residue or contact; click to focus it in 3D.';
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -48,6 +50,34 @@
     document.querySelector('[data-color="confidence"]').title = 'No confirmed per-residue binder pLDDT for this exact model.';
   }
 
+  function prepareInline() {
+    document.documentElement.classList.add('inline');
+    const panels = byId('inline-analysis').content;
+    const map = panels.querySelector('#panel-map');
+    map.append(document.querySelector('.legend'), document.querySelector('.graph-scroll'));
+    panels.querySelector('#panel-pairs').append(byId('contact-table'));
+    panels.querySelector('#panel-burial').append(byId('burial-bars'));
+    panels.querySelector('#panel-sequence').append(byId('sequence-tracks'));
+    document.querySelector('.analysis-panel').replaceChildren(panels);
+    const count = data.contacts.length;
+    document.querySelector('.structure-panel h2').textContent = data.contacts_recorded
+      ? count + (count === 1 ? ' residue pair' : ' residue pairs') : 'Contacts unavailable';
+    byId('selection').textContent = defaultHint;
+    byId('show-hotspots').checked = false;
+    if (data.hotspots.some(row=>row.id)) {
+      map.querySelector('.legend').append(element('i','hotspot-key'), 'Hotspot');
+    }
+    if (data.unmapped_interactions) {
+      byId('viewer-error').textContent = data.unmapped_interactions + ' atom overlays unavailable';
+    }
+    if (!count) {
+      const empty = data.contacts_recorded ? 'No residue pairs in this assessment.' : 'No contact list was saved.';
+      map.replaceChildren(element('p','muted',empty));
+      byId('tab-pairs').disabled = true;
+    }
+  }
+  if (data.inline) prepareInline();
+
   function clearHover() {
     if (!state.viewer) return;
     state.hoverShapes.forEach(shape => state.viewer.removeShape(shape));
@@ -60,10 +90,13 @@
     document.querySelectorAll('[data-residue]').forEach(node => {
       if (identifiers.includes(node.dataset.residue)) node.classList.add('picked');
     });
-    document.querySelectorAll('.network-edge').forEach(node => {
-      if (identifiers.includes(node.dataset.target) || identifiers.includes(node.dataset.binder)) node.classList.add('picked');
+    const pair = identifiers.length === 2 && identifiers[0].startsWith('A:') && identifiers[1].startsWith('B:');
+    document.querySelectorAll('.network-edge, [data-pair]').forEach(node => {
+      const target = identifiers.includes(node.dataset.target), binder = identifiers.includes(node.dataset.binder);
+      if (pair ? target && binder : target || binder) node.classList.add('picked');
     });
-    byId('selection').textContent = text || 'Hover a residue or contact; click to focus it in 3D.';
+    byId('selection').textContent = text || defaultHint;
+    if (data.inline) document.querySelector('.viewer-key').classList.toggle('has-pair',pair);
     if (!state.viewer) return;
     clearHover();
     identifiers.forEach(identifier => {
@@ -87,6 +120,7 @@
       state.selected = identifiers.filter(identifier => lookup.has(identifier)); state.title = text;
       highlight(state.selected,state.title,true);
     });
+    node.addEventListener('blur',() => highlight(state.selected,state.title));
     if (node.namespaceURI?.includes('svg')) {
       node.setAttribute('tabindex','0'); node.setAttribute('role','button'); node.setAttribute('aria-label',text);
       node.addEventListener('focus',() => highlight(identifiers,text));
@@ -94,6 +128,11 @@
     }
   }
   function contactText(contact) {
+    if (data.inline) {
+      const name = id => label(id) + ' (' + lookup.get(id).author + ')';
+      return name(contact.target) + ' ↔ ' + name(contact.binder) + ' · ' + contact.kind +
+        ' · min ' + rounded(contact.distance,2) + ' Å · ' + (contact.pairs ?? '—') + ' atom pairs';
+    }
     return `${descriptive(contact.target)} ↔ ${descriptive(contact.binder)} · ${contact.kind} · minimum heavy-atom distance ${rounded(contact.distance,2)} Å · ${contact.pairs} atom pairs. Orange connector is a selection guide, not a chemical bond.`;
   }
   function interactionColor(kind) {
@@ -117,10 +156,11 @@
         return score(first)-score(second) || first.localeCompare(second,undefined,{numeric:true});
       });
     }
-    const diagram = byId('contact-diagram'), height = Math.max(230,Math.max(target.length,binder.length)*18+34);
+    const diagram = byId('contact-diagram'), height = Math.max(data.inline ? 65 : 230,Math.max(target.length,binder.length)*18+34);
     diagram.setAttribute('viewBox',`0 0 320 ${height}`);
     const positions = new Map();
-    [target,binder].forEach(group => group.forEach((identifier,index) => positions.set(identifier,25+index*(height-45)/Math.max(1,group.length-1))));
+    [target,binder].forEach(group => group.forEach((identifier,index) =>
+      positions.set(identifier, group.length === 1 ? height / 2 + 5 : 25+index*(height-45)/(group.length-1))));
     diagram.append(svgElement('text',{x:74,y:11,'text-anchor':'end',fill:'#758d96','font-size':10},'TARGET'));
     diagram.append(svgElement('text',{x:246,y:11,fill:'#758d96','font-size':10},'BINDER'));
     data.contacts.forEach(contact => {
@@ -143,10 +183,10 @@
     });
     if (!data.contacts.length) diagram.append(svgElement('text',{x:20,y:50,fill:'#768a90'},'No recorded contacts'));
   }
-  function buildBars(container, side, maximumRows=8) {
+  function buildBars(container, side, maximumRows=8, scale=null) {
     const heading = element('div','bar-heading',side==='A'?'Target':'Binder'); container.append(heading);
     const rows = data.residues[side].filter(row=>finite(row.burial)&&row.burial>0).sort((first,second)=>second.burial-first.burial).slice(0,maximumRows);
-    const maximum = Math.max(1,...rows.map(row=>row.burial));
+    const maximum = scale ?? Math.max(1,...rows.map(row=>row.burial));
     rows.forEach(residue => {
       const button = element('button','bar-row'); button.type='button'; button.dataset.residue=residue.id;
       const background = element('span','bar-bg'), fill = element('span','bar-fill');
@@ -155,18 +195,40 @@
       bindResidues(button,[residue.id],`${descriptive(residue.id)} · ${rounded(residue.burial)} Å² buried surface area, not binding energy`);
       container.append(button);
     });
-    if (!rows.length) container.append(element('p','muted','No per-residue burial recorded.'));
+    if (!rows.length) container.append(element('p','muted',data.residues[side].some(row=>finite(row.burial))
+      ? 'No positive burial values.' : 'No per-residue burial recorded.'));
   }
   function buildContactTable() {
     const table = element('table','contact-table'), head = element('thead'), heading = element('tr');
-    ['Target','Binder','Type','Å','Pairs'].forEach(text=>heading.append(element('th','',text)));head.append(heading);table.append(head);
+    ['Target','Binder','Type','Min Å','Atom pairs'].forEach(text=>heading.append(element('th','',text)));head.append(heading);table.append(head);
     const body = element('tbody');
-    [...data.contacts].sort((first,second)=>second.pairs-first.pairs).slice(0,15).forEach(contact=>{
+    const contacts = [...data.contacts].sort((first,second)=>second.pairs-first.pairs);
+    (data.inline ? contacts : contacts.slice(0,15)).forEach(contact=>{
       const row = element('tr'); row.dataset.pair=`${contact.target}|${contact.binder}`; row.tabIndex=0;
-      [label(contact.target),label(contact.binder),contact.kind,rounded(contact.distance),String(contact.pairs)].forEach(text=>row.append(element('td','',text)));
+      row.dataset.target = contact.target;
+      row.dataset.binder = contact.binder;
+      row.dataset.search = [label(contact.target),lookup.get(contact.target).author,
+        label(contact.binder),lookup.get(contact.binder).author,contact.kind].join(' ').toLowerCase();
+      row.setAttribute('aria-label',contactText(contact));
+      [label(contact.target),label(contact.binder),contact.kind,rounded(contact.distance,2),contact.pairs ?? '—'].forEach(text=>row.append(element('td','',text)));
       bindResidues(row,[contact.target,contact.binder],contactText(contact));
       row.addEventListener('keydown',event=>{if(event.key==='Enter')row.click();});body.append(row);
     });table.append(body);byId('contact-table').append(table);
+    if (data.inline) {
+      const filter = byId('pair-filter');
+      function filterPairs() {
+        const query = filter.value.trim().toLowerCase();
+        let visible = 0;
+        for (const row of body.rows) {
+          row.hidden = !row.dataset.search.includes(query);
+          if (!row.hidden) visible++;
+        }
+        byId('pair-count').textContent = visible + ' of ' + contacts.length + ' pairs · Minimum heavy-atom distance in Å';
+      }
+      filter.addEventListener('input',filterPairs);
+      filterPairs();
+      return;
+    }
     byId('contact-table').append(element('p','muted',`${data.contacts.length} total residue pairs; largest 15 shown here. Complete measurements remain in the CSV table.`));
   }
 
@@ -235,6 +297,12 @@
 
   function drawStructure() {
     if(!state.viewer||!state.model)return;
+    if (data.inline) {
+      byId('chain-key').hidden = state.color !== 'role';
+      byId('color-key').textContent = {
+        role:'', confidence:'Binder pLDDT', interface:'Purple · Interface', burial:'Darker · More buried area'
+      }[state.color];
+    }
     clearHover();state.viewer.removeAllShapes();state.viewer.removeAllLabels();state.viewer.removeAllSurfaces();state.surfaceEpoch++;
     const maximum=Math.max(1,...Object.values(data.residues).flat().map(row=>row.burial||0));
     const colorAtom=atom=>{
@@ -266,19 +334,48 @@
       state.viewer.setClickable({},true,atom=>{const identifier=`${atom.chain}:${atom.resi}`;if(lookup.has(identifier)){state.selected=[identifier];state.title=descriptive(identifier);highlight(state.selected,state.title,true);}});
       new ResizeObserver(()=>{state.viewer.resize();state.viewer.render();}).observe(byId('viewer'));
       byId('viewer').dataset.ready='true';
-    } catch(error) {byId('viewer-error').textContent='3D rendering unavailable: '+error.message+'. The recorded 2D diagrams and measurements remain usable.';}
+    } catch(error) {
+      state.viewer=null;
+      byId('viewer-error').textContent='3D rendering unavailable: '+error.message+'. The recorded 2D diagrams and measurements remain usable.';
+    }
   }
   document.querySelectorAll('[data-color]').forEach(button=>button.addEventListener('click',()=>{state.color=button.dataset.color;document.querySelectorAll('[data-color]').forEach(other=>other.setAttribute('aria-pressed',String(other===button)));drawStructure();}));
   document.querySelectorAll('.layer-controls input').forEach(input=>input.addEventListener('change',drawStructure));
-  document.querySelectorAll('[data-tab]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('[data-tab]').forEach(other=>{const active=other===button;other.setAttribute('aria-selected',String(active));byId('panel-'+other.dataset.tab).hidden=!active;});}));
+  const tabs = document.querySelectorAll('[data-tab]');
+  tabs.forEach(button=>button.addEventListener('click',()=>{
+    tabs.forEach(other=>{
+      const active=other===button;
+      other.setAttribute('aria-selected',String(active));
+      byId('panel-'+other.dataset.tab).hidden=!active;
+    });
+    if (data.inline) {
+      const panel = byId('panel-'+button.dataset.tab);
+      panel.querySelector('.picked:not([hidden])')?.scrollIntoView?.({block:'nearest',inline:'center',container:'nearest'});
+    }
+  }));
   byId('reset-view').addEventListener('click',()=>{state.selected=[];state.title='';highlight([],state.title);if(state.viewer){state.viewer.zoomTo({chain:['A','B']},450);state.viewer.render();}});
   function download(name,href){const anchor=element('a');anchor.download=name;anchor.href=href;anchor.click();}
   byId('save-image').addEventListener('click',()=>{if(state.viewer)download('binderscope-complex.png',state.viewer.pngURI());});
-  byId('save-diagram').addEventListener('click',()=>{
+  byId('save-diagram')?.addEventListener('click',()=>{
     const copy=byId('contact-diagram').cloneNode(true);
     copy.setAttribute('xmlns','http://www.w3.org/2000/svg');copy.querySelectorAll('.edge-hit').forEach(node=>node.remove());
     copy.querySelectorAll('text').forEach(node=>{node.setAttribute('font-family','monospace');node.setAttribute('font-size','10');});
     const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)],{type:'image/svg+xml'}));download('binderscope-residue-contacts.svg',url);setTimeout(()=>URL.revokeObjectURL(url),1000);
   });
-  buildNetwork();buildBars(byId('burial-bars'),'B');buildBars(byId('burial-bars'),'A');buildContactTable();buildTracks();buildFindings();buildConfidence();buildFootprint();startViewer();
+  if (!data.inline || data.contacts.length) {
+    buildNetwork();
+    buildContactTable();
+  }
+  if (data.inline) {
+    const scale = Math.max(1,...[...lookup.values()].map(row=>row.burial||0));
+    for (const side of ['A','B']) buildBars(byId('burial-bars'),side,Infinity,scale);
+  } else {
+    buildBars(byId('burial-bars'),'B');
+    buildBars(byId('burial-bars'),'A');
+    buildFindings();
+    buildConfidence();
+    buildFootprint();
+  }
+  buildTracks();
+  startViewer();
 })();
