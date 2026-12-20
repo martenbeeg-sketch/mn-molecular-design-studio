@@ -57,6 +57,8 @@ def overview(report, series, linked, focus, prefix, key):
         return
     kind, site = selection
     if site:
+        from .ensemble_dynamics_ui import site_values
+
         values = {i: next((r["occupancies"].get(kind) for r in group if r["residue"] == site), None)
                   for i, group in matrix.items()}
         rates = "  ·  ".join(f"R{i} {v:.1%}" if v is not None else f"R{i} —" for i, v in values.items())
@@ -64,6 +66,9 @@ def overview(report, series, linked, focus, prefix, key):
             st.write(f"**{_plain(site)}**  ·  {rates}")
             if not st.session_state.get("ensemble-structure"):
                 st.button("Show in 3D", key=key + "-show", on_click=_show_structure)
+        fluctuations = site_values(series, site)
+        if fluctuations:
+            st.caption("Cα RMSF · " + " · ".join(f"R{i} {v:.2f} Å" for i, v in fluctuations.items()))
         points = curve_points(distance_traces(series, site))
         if points:
             st.markdown("**Recorded minimum distance to ligand**")

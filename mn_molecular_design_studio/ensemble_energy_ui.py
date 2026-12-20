@@ -150,6 +150,13 @@ def detail(database, user, index, outcome, observations, prefix):
         st.caption("No unique source segment is available for structure linking.")
     elif len(endpoint_segments(ctx)) > 1:
         st.caption("This calculation spans several segments. The structure follows its recorded source segment.")
+    if production:
+        origin = st.session_state.get("ensemble-energy-origin", {})
+        if origin.get("production") == production["id"] and origin.get("prefix") == prefix:
+            st.button("Return to report", key=prefix + "-energy-back", on_click=_return, args=(origin,))
+        else:
+            md_browser_ui._report_links(observations, [], ctx["replica_index"], ctx["source_production_run_id"],
+                                        prefix, contacts=False)
     if ctx.get("source_summary_relative_path"):
         try:
             reader = md_browser_ui._reader(database, user, index, outcome, endpoint)
@@ -166,6 +173,39 @@ def detail(database, user, index, outcome, observations, prefix):
         except (OSError, ValueError, csv.Error):
             st.warning("The report or its contribution table could not be verified. Saved measurements remain visible.")
     return production
+
+
+def _return(origin):
+    prefix, report = origin["prefix"], origin["report"]
+    md_browser_ui._open_report(prefix, report, origin["replica"])
+    st.session_state[prefix + "-report-view-" + report] = origin["view"]
+    st.session_state.update(origin["filters"])
+    if origin["site"]:
+        st.session_state[origin["pick"]] = origin["site"]
+
+
+def _to_energy(prefix, identifier, origin):
+    st.session_state["ensemble-energy-origin"] = origin
+    st.session_state[prefix + "-section"] = "Endpoint energy"
+    md_browser_ui._remember(prefix + "-energy-source", identifier)
+
+
+def report_link(observations, production, prefix, report, view, selection):
+    """Offer the newest current endpoint for this exact source, never a residue-level energy."""
+    linked = [row for row in observations if row["namespace"] in METHODS
+              and linked_segment(row, observations) is production]
+    current = [r for r in energy_rows(linked) if r["Status"] == "Current"]
+    if not current:
+        return
+    chart = prefix + "-matrix-" + report
+    origin = dict(prefix=prefix, report=report, view=view, production=production["id"],
+                  replica=production["context"]["replica_index"],
+                  site=selection.selected if selection else "", pick=selection.key + "-pick" if selection else "",
+                  filters={chart + suffix: st.session_state[chart + suffix]
+                           for suffix in ("-type", "-region", "-band", "-cutoff") if chart + suffix in st.session_state})
+    st.button(f"Energy for replica {origin['replica']}", key=prefix + "-linked-energy",
+              help="Open the latest current calculation linked to this segment. Energies apply to the whole system.",
+              icon=":material/arrow_forward:", on_click=_to_energy, args=(prefix, current[0]["id"], origin))
 
 
 def compare(database, user, state, studies, outcomes):

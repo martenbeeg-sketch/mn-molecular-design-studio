@@ -192,7 +192,12 @@ def _render_study_overview(database, user, index, outcome, observations, prefix,
             # Keep the ordinary Dynamics, Contacts and structure controls on this report's exact source.
             _remember(prefix + "-replica-None", str(focus))
             _remember(prefix + "-production-" + str(focus), production["id"])
+        from .ensemble_dynamics_ui import fluctuation_view, rmsf_values
+        from .ensemble_energy_ui import report_link
+
         views = (["Curves"] if options else []) + (["Interactions"] if report.get("contact_consensus") else [])
+        if any(any(v is not None for v in rmsf_values(row)) for row in series.values()):
+            views.append("Fluctuations")
         views += ["Plot matrix"]
         with st.container(horizontal=True, vertical_alignment="center"):
             view_key = prefix + "-report-view-" + chosen
@@ -206,11 +211,14 @@ def _render_study_overview(database, user, index, outcome, observations, prefix,
             render_report_curve(series, field, options[field][1], linked, focus)
         chart_key = prefix + "-matrix-" + chosen
         contacts_key = None
+        if view == "Fluctuations":
+            interaction = fluctuation_view(series, focus, chart_key, "Interactions" in views)
         if view == "Interactions":
             from .ensemble_interactions_ui import overview
 
             interaction = overview(report, series, linked, focus, prefix, chart_key)
             contacts_key = prefix + "-contacts-" + str(production["context"]["source_production_run_id"]) + "-" + str(focus)
+        report_link(observations, production, prefix, chosen, view, interaction)
         controls.button("Open contacts" if contacts_key else "Open segment",
                         icon=":material/arrow_forward:", key=prefix + "-open-segment",
                         on_click=_open_segment, args=(prefix, focus, production["id"], contacts_key, chart_key),

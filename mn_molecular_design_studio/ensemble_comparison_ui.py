@@ -29,7 +29,7 @@ def _inspect(state, study_id):
             if replica:
                 md_browser_ui._remember(prefix + "-report-replica", replica)
             if metric == "protein_rmsf_angstrom":
-                view = "Plot matrix"
+                view = "Fluctuations"
             elif metric:
                 md_browser_ui._remember(prefix + "-metric", metric)
         st.session_state[prefix + "-report-view-" + identifier] = view

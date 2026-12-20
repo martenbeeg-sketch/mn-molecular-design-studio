@@ -1,13 +1,14 @@
 """Plot individual saved replica traces on their original axes."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 
 import streamlit as st
 
-from . import md_browser_ui
+from . import ensemble_plots_ui, md_browser_ui
 from .ensemble_comparison import ComparisonUnavailable, validate_comparison, verified_positions
-from .ensemble_plots_ui import _chart, curve_points, report_curves
+from .ensemble_plots_ui import curve_points, report_curves
 from .md_results_ui import _finite
 
 RMSF = "protein_rmsf_angstrom"
@@ -25,6 +26,62 @@ def rmsf_values(row):
     if not isinstance(axis, list) or not isinstance(data, list) or len(axis) != len(data):
         return []
     return [v if (v := _finite(value)) is not None and v >= 0 else None for value in data]
+
+
+def site_values(series, site):
+    readings = {}
+    for replica, row in series.items():
+        labels = row.get("protein_rmsf_residues")
+        values = rmsf_values(row)
+        if values and labels.count(site) == 1:
+            value = values[labels.index(site)]
+            if value is not None:
+                readings[replica] = value
+    return readings
+
+
+def fluctuation_view(series, focus, chart, contacts):
+    from .ensemble_interactions import InteractionSelection
+    from .ensemble_interactions_ui import _show_structure
+
+    key = chart + "-rmsf"
+    axis = series.get(focus, {}).get("protein_rmsf_residues")
+    if not isinstance(axis, list) or not axis or not all(isinstance(s, str) and s for s in axis):
+        st.info("This replica has no usable residue list. Follow another replica.")
+        return
+    counts = Counter(axis)
+    data = {}
+    for i, row in series.items():
+        if row.get("protein_rmsf_residues") == axis:
+            values = [v if counts[s] == 1 else None for s, v in zip(axis, rmsf_values(row))]
+            if any(v is not None for v in values):
+                data[i] = values
+    if focus not in data:
+        st.info("No unique residue fluctuations for this replica. Follow another replica.")
+        return
+    sites = [s for s, v in zip(axis, data[focus]) if v is not None]
+    requested = st.session_state.pop(key + "-pick", None) or st.session_state.get(chart + "-residue")
+    if requested in sites:
+        st.session_state[key + "-site"] = requested
+    if st.session_state.get(key + "-site") not in sites:
+        st.session_state[key + "-site"] = None
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        site = st.selectbox("Residue", [None, *sites], key=key + "-site", format_func=lambda s: s or "All residues")
+        if site and not st.session_state.get("ensemble-structure"):
+            st.button("Show in 3D", key=key + "-show", on_click=_show_structure)
+    if site:
+        st.write("**Cα RMSF** · " + " · ".join(f"R{i} {v:.2f} Å" for i, v in
+                                                site_values({i: series[i] for i in data}, site).items()))
+    if len(data) < len(series) or len(counts) != len(axis):
+        st.caption("Only matching residue lists and unique labels are shown.")
+    if contacts:
+        st.session_state[chart + "-pick"] = site
+    points = curve_points({f"Replica {i}": (list(range(1, len(axis)+1)), vs) for i, vs in data.items()})
+    for point in points:
+        point["Site"] = axis[point["Order"]]
+    ensemble_plots_ui._chart(points, "RMSF (Å)", positions=True, focus=f"Replica {focus}",
+                             selected=site, axis_title="Position in report")
+    return InteractionSelection(key, tuple(sites), site or "", axis)
 
 
 def _profile(outcome, analysis, replica, read):
@@ -77,4 +134,4 @@ def compare(database, user, index, outcomes, reports):
     else:
         points = curve_points({name: (row["time_ns"], row[field]) for name, row in zip(names, rows)})
         st.caption("One trace per selected replica. Times and values come directly from each report.")
-    _chart(points, options[field][1], positions=field == RMSF)
+    ensemble_plots_ui._chart(points, options[field][1], positions=field == RMSF)

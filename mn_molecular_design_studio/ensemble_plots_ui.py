@@ -27,7 +27,7 @@ def curve_points(series, *, scale=1):
     return points
 
 
-def _chart(points, units, *, focus=None, positions=False):
+def _chart(points, units, *, focus=None, positions=False, selected=None, axis_title="Position in snapshot"):
     names = list(dict.fromkeys(point["Series"] for point in points))
     color = {"field": "Series", "type": "nominal", "sort": names,
              "scale": {"range": ["#147969", "#526cc5", "#c17023", "#974e92", "#4085a0", "#827331"]}}
@@ -47,11 +47,15 @@ def _chart(points, units, *, focus=None, positions=False):
         "mark": {"type": "line", "clip": True, "point": len(points) < 70},
     }
     if positions:
-        spec["encoding"]["x"].update(title="Position in snapshot", axis={"tickMinStep": 1})
+        spec["encoding"]["x"].update(title=axis_title, axis={"tickMinStep": 1})
         spec["encoding"]["tooltip"][1] = {"field": "Site", "type": "nominal", "title": "Residue"}
     if focus in names:
         spec["encoding"]["strokeWidth"] = {
             "condition": {"test": {"field": "Series", "equal": focus}, "value": 2.7}, "value": 1.35}
+    if selected and positions:
+        spec["layer"] = [{"mark": spec.pop("mark"), "params": spec.pop("params")},
+                         {"transform": [{"filter": {"field": "Site", "equal": selected}}],
+                          "mark": {"type": "point", "filled": True, "size": 115, "clip": True}}]
     st.vega_lite_chart(points, spec, width="stretch")
     st.caption("Hover for recorded values. Scroll over the plot to zoom, drag to pan and double-click to reset.")
 
