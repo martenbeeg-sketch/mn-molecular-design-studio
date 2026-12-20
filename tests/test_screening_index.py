@@ -229,6 +229,37 @@ def test_reconciliation_checks_integrity_without_writing_by_default(database, mo
     assert index.summary(item)["compounds"] == 2
 
 
+def test_connections_follow_only_the_selected_registered_compound(database, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    index.register_campaign(_campaign())
+    app = AppTest.from_string(
+        "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({USER!r}, [dict(id='one',name='Study')],start_page='Home')",
+        default_timeout=20).run()
+    app.text_input(key="home-search").set_value("Study CC").run()
+    app.button(key="home-redocking-r2").click().run()
+    assert app.text_input(key="screen-query").value == "CC"
+    focus = next(w for w in app.selectbox if w.label == "Focus run").value
+    app.button(key="scope-links-pose").click().run()
+    assert not app.exception
+    assert any("Same compound ID and SMILES" in c.value for c in app.caption)
+    alternatives = [b for b in app.button if (b.key or "").startswith("link-follow-screen:")]
+    assert len(alternatives) == 1
+    key = alternatives[0].key.removeprefix("link-follow-")
+    app.button(key="link-open-" + key).click().run()
+    assert not app.exception
+    assert next(w for w in app.selectbox if w.label == "Focus run").value != focus
+    assert any(m.value.startswith("**B**") for m in app.markdown)
+    app.button(key="data-browser-back").click().run()
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("UPDATE jobs SET hidden=1")
+    app.run()
+    assert not app.exception
+    assert not any((b.key or "").startswith("link-open-screen:") for b in app.button)
+
+
 def test_browser_search_and_access_change(database, monkeypatch):
     from streamlit.testing.v1 import AppTest
 

@@ -770,6 +770,8 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
                 "collection": index["groups"][group_id]["name"], "group_ids": {group_id}, "created_at": created_at,
                 "evaluation_id": "", "observation_id": "", "structure_ids": [],
                 "evaluation": {}, "metrics": {},
+                "compound_code": (context.get("row") or {}).get("compound_id")
+                    if isinstance(context.get("row"), dict) else None,
                 "receipt": receipt,
                 "md": _expanded_projection(MD_FIELDS, [context.get(field) if "." not in field else
                     context.get("settings", {}).get("md_engine") for field in MD_FIELDS]),

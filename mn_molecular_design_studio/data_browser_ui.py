@@ -450,13 +450,18 @@ def _partner_link(index, entry, chosen):
 
 
 def _render_details(database, user, cache, index, entry):
+    from .browser_connections_ui import result_button
+
     st.markdown("#### " + concise_result_label(entry["outcome"]))
-    entry = _model_control(index, entry)
+    original = entry
+    entry = _model_control(index, original)
     result = entry["result"]
     record = load_saved_record(database, user, result)
     if record is None:
         st.warning("This result is no longer accessible. Choose another folder or refresh.")
         return
+    if entry["outcome"]["outcome_kind"] != "Dynamics":
+        result_button(st, entry["outcome"]["id"], model_reference(original, entry.get("structure_id", "")))
     from mn_molecular_design_studio.entity_properties_ui import render_record_properties
     render_record_properties(database, user, record, index=index, outcome=entry["outcome"],
         read_only=read_only_workspace(), key_prefix="data-browser-result")
@@ -668,7 +673,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 st.session_state.get("data-browser-back-stack") or st.session_state.get("data-browser-home-origin")):
             label = "Back to connections" if (st.session_state.get("data-browser-home", {}).get("connections")
                 and not st.session_state.get("data-browser-back-stack")) else "Back"
-            if in_ensemble and (ensemble := st.session_state.get("data-browser-ensemble")):
+            if in_ensemble and (ensemble := st.session_state.get("data-browser-ensemble")) and not ensemble.get("from_connections"):
                 if ensemble.get("focus") and ensemble.get("compare"):
                     label = "Back to comparison"
                 elif any(ensemble.get(key) for key in ("focus", "compare", "folders")):
@@ -906,6 +911,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     open_datasets(st.session_state, group_id=scope["entity"]["group_id"])
                     st.rerun()
         model_link = st.session_state.pop("data-browser-model-link", None)
+        if requested := st.session_state.pop("data-browser-requested-model", None):
+            key, sid = requested
+            candidates = [e for e in listed_results(inventory, structures=True)
+                          if "result:" + e["outcome"]["id"] == key and e["structure_id"] == sid]
+            if len(candidates) != 1:
+                st.warning("The requested structure is no longer available. Return to search to select another.")
+                return
+            model_link = model_reference(candidates[0], sid)
+            st.session_state["data-browser-listing"] = "All saved structures"
         requested_entry = model_link[0] if model_link else ""
         if requested_structure:
             candidates = [e for e in listed_results(inventory, selection=selection, structures=True)
@@ -1230,7 +1244,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 st.caption("Execution batches are retained here; they are not separate scientific experiments.")
                 st.dataframe(jobs, hide_index=True, width="stretch")
         if focused and focused["outcome"]["outcome_kind"] == "Dynamics":
+            from .browser_connections_ui import result_button
             from mn_molecular_design_studio.md_browser_ui import render_md_study
+            result_button(st, focused["outcome"]["id"])
             context_panel = st.popover("MD analysis & snapshot selection", icon=":material/analytics:") if layout == "Structure" else st.container()
             with context_panel:
                 md_context = render_md_study(database, user, index, focused, selection, show_structure=right is not None)
@@ -1250,6 +1266,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     if record is None:
                         st.warning("This model is no longer accessible. Refresh the browser to see the available models.")
                     else:
+                        from .browser_connections_ui import result_button
+
+                        result_button(st, focused["outcome"]["id"], reference)
                         protein_scope_ui.inspect(database, user, cache, index, chosen, rows[position], record, signature,
                                                  preview=_render_structure, read_only=read_only_workspace())
                         _partner_link(index, focused, chosen.get("structure_id"))

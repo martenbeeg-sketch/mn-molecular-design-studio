@@ -23,6 +23,21 @@ class Evidence:
     kind: str = ""
     observations: tuple = ()
     reports: tuple = ()
+    docking: bool = False
+    compounds: frozenset = frozenset()
+    screen: tuple = ()
+
+
+def _compound_keys(index, originals):
+    for row in originals:
+        code = row.get("compound_code") or (row.get("md") or {}).get("compound_id")
+        if not isinstance(code, str) or not code:
+            continue
+        group = index["groups"][row["group_id"]]
+        molecule = index["molecules"][row["molecule_id"]]
+        ligands = [c.get("smiles") for c in molecule["components"] if c.get("type") == "small_molecule"]
+        if group.get("owner_id") and len(ligands) == 1 and ligands[0]:
+            yield group["owner_id"], group.get("project_id") or "", code, ligands[0]
 
 
 def result_evidence(index, row):
@@ -44,7 +59,29 @@ def result_evidence(index, row):
         pdb=row.get("target_pdb_id", ""), structures=frozenset(models), sources=sources,
         reference=ref, kind=row["outcome_kind"],
         observations=tuple(dict.fromkeys(r["observation_id"] for r in originals if r.get("observation_id"))),
-        reports=reports)
+        reports=reports, compounds=frozenset(_compound_keys(index, originals)),
+        docking=bool(row["outcome_kind"] == "Binding/docking" and row["primary"].get("observation_id")
+                     and str(row["primary"].get("run_id") or "").startswith("mnligand-")))
+
+
+def observation_key(items, observation):
+    matches = [item.key for item in items.values() if item.evidence and item.evidence.docking
+               and observation in item.evidence.observations]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def linked_pose(sources, reference):
+    """Only an accessible saved observation can select a pose and its exact run."""
+    matches = []
+    for key, (screen, _, compounds) in sources.items():
+        if screen or not compounds:
+            continue
+        for series in compounds.values():
+            for poses in series.values():
+                for row in poses:
+                    if (row["molecule_id"], row["group_id"], row["candidate"]) == reference:
+                        matches.append((key, row))
+    return matches[0] if len(matches) == 1 else None
 
 
 def folder_evidence(category, subject):
@@ -71,6 +108,8 @@ def relation(a, b):
     x, y = a.evidence, b.evidence
     if a.category == "results":
         if b.category == "results":
+            if (x.screen or y.screen) and x.compounds & y.compounds:
+                return "Same compound ID and SMILES"
             if x.sources & (y.structures - y.sources):
                 return "Recorded source structure"
             if y.sources & (x.structures - x.sources):

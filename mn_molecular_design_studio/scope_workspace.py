@@ -41,7 +41,7 @@ def _score(row):
     return f"{row['Score']:.2f} {row['unit']}".strip() if row["Score"] is not None else "No score"
 
 
-def _pose_picker(parent, candidates, reports, site, kind, region, key):
+def _pose_picker(parent, candidates, reports, site, kind, region, key, linked=None):
     """No implicit substitution of another engine or target, even on a missing result."""
     if not candidates:
         return None
@@ -51,6 +51,9 @@ def _pose_picker(parent, candidates, reports, site, kind, region, key):
     initial = preferred if not (site or kind or region) else None
     initial = initial or sx.matching_pose(candidates, reports, site, kind, region) or preferred or candidates[0]
     options = {sx.row_id(r): r for r in candidates}
+    widget = key+"-pose-"+scope.digest([list(options), sx.row_id(initial)])
+    if linked is not None:
+        st.session_state[widget] = sx.row_id(linked)
 
     def label(identifier):
         r = options[identifier]
@@ -58,7 +61,7 @@ def _pose_picker(parent, candidates, reports, site, kind, region, key):
         return rep + " · " + _score(r) + (" ★" if r is preferred else "")
 
     chosen = parent.selectbox("Pose", list(options), index=candidates.index(initial), format_func=label,
-                              key=key+"-pose-"+scope.digest([list(options), sx.row_id(initial)]))
+                              key=widget)
     return options[chosen]
 
 
@@ -206,13 +209,16 @@ def _score_selection(rows, focus, other, chart_key, key, panel, bar):
     return {i: r for i, r in rows.items() if i in mask}
 
 
-def render(database, user, compounds, cohort, flags, group, workflow_schema, submit, *, original, inspect, history):
+def render(database, user, compounds, cohort, flags, group, workflow_schema, submit, *, original, inspect, history, linked=None):
     _layout()
     key = "screen-scope-" + scope.digest(cohort)
     folder = _directory(database, user) / key
     saved = ui._selections(folder)
     lanes, names = ui._series(compounds)
     runs = sorted(lanes, key=lambda lane: (lane[0] not in ("unidock_pro", "rosetta_ligand"), names[lane]))
+    if linked is not None:
+        st.session_state[key+"-primary"] = (linked["engine"], linked["run"])
+        st.session_state[key+"-active"] = linked["identity"]
     toolbar = st.container(key="scope-controls")
     a, b, views, menu = toolbar.columns([3, 3, 3.2, 1.4], vertical_alignment="bottom")
     primary = a.selectbox("Focus run", runs, format_func=names.get, key=key+"-primary")
@@ -271,9 +277,13 @@ def render(database, user, compounds, cohort, flags, group, workflow_schema, sub
     for lane, panel in zip(targets, destinations):
         focus = site if lane == primary else workspace.other_site
         prefix = "screen-panel-" + scope.digest([cohort, lane, identity])
-        pose = _pose_picker(panel, series.get(lane, []), reports, focus, kind, region, prefix)
+        pose = _pose_picker(panel, series.get(lane, []), reports, focus, kind, region, prefix,
+                            linked=linked if lane == primary else None)
         if lane == primary:
             chosen = pose
+            from .browser_connections_ui import pose_button
+
+            pose_button(rail, pose)
         elif pose and site and not focus and sx.row_id(pose) in reports:
             panel.caption("No equivalent residue selected. Choose a site under Interactions to compare contacts.")
         _pose_panel(panel, pose, reports.get(sx.row_id(pose)) if pose else None, focus, kind, region,

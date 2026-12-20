@@ -124,3 +124,44 @@ def test_missing_anchor_never_falls_through_to_another_result(database, monkeypa
     app.run()
     assert not app.exception and any("no longer available" in i.value for i in app.info)
     assert not any((b.key or "").startswith("link-open-") for b in app.button)
+
+
+def test_linked_scopes_restore_selected_model_and_pose(database, monkeypatch):
+    from test_data_browser_home import _app
+
+    _demo(database)
+    app = _app(database, monkeypatch)
+    items = app.session_state["data-browser-home-catalogue"][1]
+    cofold, = [i for i in items.values() if i.evidence.kind == "Cofolding"]
+    dock, = [i for i in items.values() if i.evidence.kind == "Binding/docking"]
+    sid = next(iter(cofold.evidence.structures))
+    app.text_input(key="home-search").set_value(sid).run()
+    app.button(key="home-open-" + cofold.key).click().run()
+    assert not app.exception
+    assert app.session_state["data-browser-page-selection"]["preview_model"][1][1] == sid
+    app.button(key="scope-links-result").click().run()
+    app.button(key="link-open-" + cofold.key).click().run()
+    assert not app.exception
+    assert app.session_state["data-browser-page-selection"]["preview_model"][1][1] == sid
+    app.button(key="data-browser-back").click().run()
+    app.button(key="link-open-" + dock.key).click().run()
+    assert not app.exception
+    pose = next(w for w in app.selectbox if w.label == "Pose")
+    assert pose.value[1] == dock.evidence.reference[5]
+    other, = [o for o in dock.evidence.observations if o != pose.value[1]]
+    pose.set_value((pose.value[0], other)).run()
+    app.button(key="scope-links-pose").click().run()
+    app.button(key="link-open-" + dock.key).click().run()
+    assert not app.exception
+    assert next(w for w in app.selectbox if w.label == "Pose").value[1] == other
+
+
+def test_ambiguous_or_removed_pose_is_never_replaced_by_a_neighbour():
+    from mn_molecular_design_studio.browser_connections import linked_pose
+
+    row = dict(candidate="o", group_id="g", molecule_id="m")
+    source = None, None, {("example", "CO"): {"lane": [row]}}
+    assert linked_pose({"one": source}, ("m", "g", "o")) == ("one", row)
+    assert not linked_pose({"one": source, "two": source}, ("m", "g", "o"))
+    assert not linked_pose({"one": source}, ("m", "other", "o"))
+    assert not linked_pose({}, ("m", "g", "o"))

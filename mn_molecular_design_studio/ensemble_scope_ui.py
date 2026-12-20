@@ -251,6 +251,8 @@ def switch_layout():
 
 def back():
     state = st.session_state.get(_STATE, {})
+    if state.get("from_connections") and state.get("focus") == state["from_connections"]:
+        return False
     for field in ("focus", "compare", "folders"):
         if state.pop(field, None):
             return True
@@ -261,6 +263,10 @@ def render(database, user, index, inventory, toolbar):
     st.html(_STYLE)
     state = st.session_state.setdefault(_STATE, {})
     outcomes = {r["id"]: r for r in inventory}
+    if state.get("focus") in outcomes:
+        from .browser_connections_ui import result_button
+
+        result_button(toolbar, state["focus"])
     available = studies(inventory)
     bioemu = [r for r in inventory if r["outcome_kind"] == "BioEmu ensemble"]
     if bioemu and not state.get("compare"):

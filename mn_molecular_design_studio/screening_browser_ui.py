@@ -300,13 +300,30 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
             project = names.get(cohort[1], "Project") if cohort[1] else "Personal"
             key = "library-" + scope.digest(cohort)
             library = scope.by_compound(rows)
-            labels[key] = f"{project} · {rows[0]['target']} · {len(library):,} compounds"
+            unit = "compound" if len(library) == 1 else "compounds"
+            labels[key] = f"{project} · {rows[0]['target']} · {len(library):,} {unit}"
             sources[key] = (None, cohort, library)
     except (OSError, ValueError, sqlite3.Error):
         st.warning("The imported docking library could not be checked.")
     if not labels:
         st.info("No indexed redocking sets or imported docking runs are available for this account and project.")
         return
+    linked = None
+    registered = st.session_state.get("screen-registered-link")
+    if registered or st.session_state.get("screen-link"):
+        from .browser_connections import linked_pose
+        from .browser_screen_links import registered_pose
+
+        try:
+            match = registered_pose(sources, registered) if registered else linked_pose(sources, st.session_state["screen-link"])
+        except (OSError, sqlite3.Error, ValueError, KeyError):
+            match = None
+        if not match:
+            st.warning("The linked pose is no longer available here. Return to connections to choose another.")
+            return
+        requested, linked = match
+        st.session_state["data-browser-screening"] = requested
+        st.session_state.pop("screen-registered-link" if registered else "screen-link")
     if requested is not True and requested not in sources:
         st.warning("That set is no longer available. Return to Home to choose another.")
         return
@@ -376,6 +393,6 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
         render(database, user, compounds, cohort, flags, group, workflow_schema, submit,
                original=lambda chosen, prefix: _original(database, user, group, chosen, prefix),
                inspect=lambda chosen: _inspect(database, user, group, chosen, workflow_schema, submit),
-               history=history)
+               history=history, linked=linked)
     except (ValueError, StopIteration, sqlite3.Error, OSError):
         st.warning("The selected results or files could not be verified. Return to Home to refresh.")

@@ -8,7 +8,7 @@ import streamlit as st
 from mn_molecular_design_studio.browser_home import (
     FOLDERS, VIEWS, directory, favourite_keys, search_sections, set_favourite, snapshot, view_scope,
 )
-from mn_molecular_design_studio.browser_home_style import home_style
+from . import browser_home_style
 from mn_molecular_design_studio.data_browser import scope_path
 
 
@@ -25,8 +25,8 @@ def _plain(value):
 def _reset_explorer():
     state = st.session_state
     for key in list(state):
-        if str(key).startswith(("screen-", "ensemble-", "data-browser-activity-", "data-browser-construct-")) or key in {
-            "data-browser-ensemble",
+        if str(key).startswith(("screen-", "scope-join-", "ensemble-", "data-browser-activity-", "data-browser-construct-")) or key in {
+            "data-browser-ensemble", "data-browser-requested-model",
             "data-browser-folder", "data-browser-scope", "data-browser-entry-v2", "data-browser-scope-path",
             "data-browser-expanded", "data-browser-source-group", "data-browser-foldseek-selection",
             "data-browser-protein-filter", "data-browser-protein-charts",
@@ -97,13 +97,22 @@ def _change_page(page):
     st.session_state["data-browser-home"]["page"] = page
 
 
+def _open_match(key, sid, views):
+    _launch("protein" if sid and "protein" in views else key)
+    if sid:
+        st.session_state["data-browser-requested-model"] = (key, sid)
+        st.session_state["data-browser-layout"] = "Split"
+
+
 def render_home(database, user, home, items, counts, groups=None, *, has_docking=False, projects=None):
     from . import browser_connections_ui
     from .screening_browser_ui import launch, shortcuts
 
-    st.html(home_style())
+    st.html(browser_home_style.home_style())
+    if pose := home.pop("pose", None):
+        browser_connections_ui.resolve_pose(home, items, pose)
     if home.get("connections"):
-        browser_connections_ui.render(home, items)
+        browser_connections_ui.render(home, items, groups)
         return
     for col, (key, (name, description)) in zip(st.columns(3), VIEWS.items()):
         n = counts[key]
@@ -177,8 +186,9 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
             name, detail, related, star = st.columns([4.3, 4.2, 1.65, .55], vertical_alignment="center", gap="small")
             pinned = item.key in pins
             label = _plain(item.label)
+            sid = next((s for s in item.evidence.structures if s in query.split()), "") if item.evidence else ""
             name.button(label, type="tertiary", width="stretch", key="home-open-" + item.key,
-                        icon=f":material/{_ICONS[item.category]}:", on_click=_launch, args=(item.key,),
+                        icon=f":material/{_ICONS[item.category]}:", on_click=_open_match, args=(item.key, sid, item.views),
                         help=label + " · " + _plain(item.detail))
             kind = FOLDERS.get(item.category, "")
             count = len(item.evidence.structures) if item.evidence else 0

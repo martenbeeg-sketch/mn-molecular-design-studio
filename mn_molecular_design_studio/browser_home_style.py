@@ -64,9 +64,17 @@ def home_style():
     @media (max-width: 640px) {
         [class*="st-key-home-card-"] button {min-height:96px; padding: 12px}
         [class*="st-key-home-card-"] button em {margin-bottom: 4px}
-        .st-key-home-directory [data-testid="stHorizontalBlock"] {display:grid; grid-template-columns: 1fr 40px; gap:0}
-        .st-key-home-directory [data-testid="stColumn"] {min-width:0!important; width:100%}
-        .st-key-home-directory [data-testid="stColumn"]:last-child {grid-column:2; grid-row:1/3}
+    }
+    .st-key-home-directory {container-type:inline-size}
+    .st-key-home-directory [data-testid="stHorizontalBlock"] {
+        display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) 128px 32px;gap:.45rem}
+    .st-key-home-directory [data-testid="stColumn"] {min-width:0!important;width:100%}
+    @container (max-width:680px) {
+        .st-key-home-directory [data-testid="stHorizontalBlock"] {
+            grid-template-columns:minmax(0,1fr) 118px 30px;gap:0; padding-block:.24rem}
+        .st-key-home-directory [data-testid="stColumn"]:nth-child(2) {grid-column:1;grid-row:2}
+        .st-key-home-directory [data-testid="stColumn"]:nth-child(3) {grid-column:2;grid-row:1/3}
+        .st-key-home-directory [data-testid="stColumn"]:last-child {grid-column:3;grid-row:1/3}
     }
     .st-key-home-directory [data-testid="stVerticalBlock"] {gap: .26rem}
     .st-key-home-directory [data-testid="stHorizontalBlock"] {border-bottom:1px solid #87978b30}
