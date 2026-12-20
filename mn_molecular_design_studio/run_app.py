@@ -8349,7 +8349,7 @@ def _render_database() -> None:
                        "md_browser", "md_plot_matrix", "residue_charts", "ensemble_reports", "ensemble_plots_ui",
                        "ensemble_interactions", "ensemble_interactions_ui", "md_browser_ui", "ensemble_scope",
                        "ensemble_comparison", "ensemble_dynamics_ui", "ensemble_comparison_ui", "ensemble_energy_ui",
-                       "ensemble_scope_ui",
+                       "bioemu_ensemble_ui", "ensemble_scope_ui",
                        "screening_browser_ui", "data_browser_ui"):
             reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio.data_browser_ui import render_data_browser

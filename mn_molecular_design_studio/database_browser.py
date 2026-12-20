@@ -878,12 +878,18 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
                     or _is_input(index, row["molecule_id"], row["group_id"], row["context"], "molecule_structures"))
         if is_input and not include_inputs:
             continue
-        if row["id"] in used_structures or not included(row["molecule_id"], row["group_id"], run_key, row["context"]):
+        ensemble = None
+        if row["context"].get("bioemu_ensemble"):
+            from .bioemu_ensemble import saved_system
+            ensemble = saved_system(row["context"])
+        if (row["id"] in used_structures and not ensemble) or not included(
+                row["molecule_id"], row["group_id"], run_key, row["context"]):
             continue
         covered.add((row["molecule_id"], row["group_id"], run_key))
         result.append(make_result("Structure", row["id"], row["molecule_id"], row["group_id"], run_key,
                                  row["context"], row["created_at"], structure_ids=[row["id"]], kind_label="Input / reference" if is_input else "Structure",
-                                 model=str(row["context"].get("model_id", ""))))
+                                 model=str(row["context"].get("model_id", "")),
+                                 **({"bioemu_ensemble": ensemble} if ensemble else {})))
     for row in sources:
         context = json.loads(row["provenance"])
         is_input = (("molecule_sources", row["source_key"]) in index.get("evidence_inputs", set())

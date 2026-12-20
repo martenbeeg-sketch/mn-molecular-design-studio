@@ -229,6 +229,25 @@ def render(database, user, index, inventory, toolbar):
     state = st.session_state.setdefault(_STATE, {})
     outcomes = {r["id"]: r for r in inventory}
     available = studies(inventory)
+    bioemu = [r for r in inventory if r["outcome_kind"] == "BioEmu ensemble"]
+    if bioemu and not state.get("compare"):
+        from . import bioemu_ensemble_ui
+
+        selected = state.get("focus")
+        if not selected or selected not in outcomes:
+            if selected:
+                state.pop("focus")
+                st.info("The selected system is no longer available.")
+            if available:
+                state["ensemble_type"] = st.segmented_control(
+                    "Ensemble type", ["MD studies", "BioEmu"], default=state.get("ensemble_type", "MD studies"),
+                    key="ensemble-type", required=True, label_visibility="collapsed")
+            if not available or state.get("ensemble_type") == "BioEmu":
+                bioemu_ensemble_ui.list_systems(bioemu, _show)
+                return
+        elif outcomes[selected]["outcome_kind"] == "BioEmu ensemble":
+            bioemu_ensemble_ui.detail(database, user, index, outcomes[selected])
+            return
     if reconcile(state, available):
         st.info("A study is no longer available in this view. The selection has been updated.")
     if not available:

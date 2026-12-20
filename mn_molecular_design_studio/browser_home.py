@@ -24,7 +24,7 @@ FOLDERS = {"targets": "Targets", "ligands": "Compounds", "projects": "Projects",
 
 def views_for(index, row):
     """A cofold can be explored from either partner. Keep trajectory studies together."""
-    if row["outcome_kind"] == "Dynamics":
+    if row["outcome_kind"] in {"Dynamics", "BioEmu ensemble"}:
         return {"ensemble"}
     views = set()
     if matches_type(index, row, "protein") or row["activity"] == "Protein design":
