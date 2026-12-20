@@ -5,7 +5,7 @@
   const palette = {target:'#477aa9',binder:'#318c70',hbond:'#148e91',salt:'#935bb5',contact:'#a7b9b4',hotspot:'#d89425'};
   const state = {color:'role', selected:[], title:'', viewer:null, model:null, hoverShapes:[], hoverLabels:[], surfaceEpoch:0};
   const byId = identifier => document.getElementById(identifier);
-  const defaultHint = data.inline ? 'Select a residue or pair to focus it in 3D. Labels use saved numbering.'
+  const defaultHint = data.inline ? 'Select a residue, pair or finding to focus it in 3D. Labels use saved numbering.'
                                   : 'Hover a residue or contact; click to focus it in 3D.';
   const element = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -59,6 +59,11 @@
     panels.querySelector('#panel-burial').append(byId('burial-bars'));
     panels.querySelector('#panel-sequence').append(byId('sequence-tracks'));
     document.querySelector('.analysis-panel').replaceChildren(panels);
+    const layers = element('details','layer-menu');
+    layers.append(element('summary','','Layers'),document.querySelector('.layer-controls'));
+    byId('reset-view').before(layers);
+    document.addEventListener('pointerdown', event=>{if (!layers.contains(event.target)) layers.open = false;});
+    layers.addEventListener('keydown', event=>{if (event.key === 'Escape') layers.open = false;});
     const count = data.contacts.length;
     document.querySelector('.structure-panel h2').textContent = data.contacts_recorded
       ? count + (count === 1 ? ' residue pair' : ' residue pairs') : 'Contacts unavailable';
@@ -87,8 +92,10 @@
   function highlight(identifiers, text, focus=false) {
     identifiers = identifiers.filter(identifier => lookup.has(identifier));
     document.querySelectorAll('.picked').forEach(node => node.classList.remove('picked'));
-    document.querySelectorAll('[data-residue]').forEach(node => {
-      if (identifiers.includes(node.dataset.residue)) node.classList.add('picked');
+    document.querySelectorAll('[data-residue],[data-members]').forEach(node => {
+      if (identifiers.includes(node.dataset.residue) || node.dataset.members?.split(' ').some(id=>identifiers.includes(id))) {
+        node.classList.add('picked');
+      }
     });
     const pair = identifiers.length === 2 && identifiers[0].startsWith('A:') && identifiers[1].startsWith('B:');
     document.querySelectorAll('.network-edge, [data-pair]').forEach(node => {
@@ -104,7 +111,7 @@
       state.hoverShapes.push(state.viewer.addSphere({center,radius:1.05,color:'#e2a526',alpha:.75}));
       state.hoverLabels.push(state.viewer.addLabel(residue.label,{position:{x:center.x,y:center.y+2,z:center.z},fontSize:11,fontColor:'#263d42',backgroundColor:'#ffedb3',backgroundOpacity:.9,borderThickness:0,inFront:true}));
     });
-    if (identifiers.length === 2) {
+    if (pair) {
       state.hoverShapes.push(state.viewer.addCylinder({start:point(lookup.get(identifiers[0]).xyz),end:point(lookup.get(identifiers[1]).xyz),radius:.08,color:'#e2a526',dashed:true}));
     }
     if (focus && identifiers.length) {
@@ -279,14 +286,38 @@
     const mean=values.reduce((total,row)=>total+row.confidence,0)/values.length,minimum=Math.min(...values.map(row=>row.confidence));
     const stats=element('div','confidence-stats');
     [[mean,'Mean pLDDT'],[minimum,'Lowest pLDDT']].forEach(([value,text])=>{const stat=element('div','confidence-stat');stat.append(element('strong','',rounded(value)),element('span','',text));stats.append(stat);});container.append(stats);
-    const control=element('label','threshold','Highlight binder residues below '),input=element('input');input.type='number';input.min=0;input.max=100;input.value=75;input.setAttribute('aria-label','Exploratory confidence threshold');control.append(input);container.append(control);
+    const control=element('label','threshold','List residues below pLDDT '),input=element('input');
+    input.type='number';input.min=0;input.max=100;input.step='any';input.value=75;
+    input.setAttribute('aria-label','Exploratory confidence threshold');control.append(input);container.append(control);
     const plot=svgElement('svg',{viewBox:'0 0 330 145',class:'mini-plot',role:'img','aria-label':'Per-residue binder pLDDT'});
     [50,70,90].forEach(value=>{const vertical=130-value*1.15;plot.append(svgElement('line',{x1:25,x2:325,y1:vertical,y2:vertical,stroke:'#e8efec'}),svgElement('text',{x:0,y:vertical+3,fill:'#809298','font-size':9},String(value)));});
     const points=values.map((row,index)=>`${25+index*300/Math.max(1,values.length-1)},${130-row.confidence*1.15}`).join(' ');
     plot.append(svgElement('polyline',{points,fill:'none',stroke:palette.target,'stroke-width':1.7}));
-    values.forEach((row,index)=>{const dot=svgElement('circle',{cx:25+index*300/Math.max(1,values.length-1),cy:130-row.confidence*1.15,r:3,fill:confidenceColor(row.confidence)});bindResidues(dot,[row.id],descriptive(row.id)+` · pLDDT ${rounded(row.confidence)}`);plot.append(dot);});container.append(plot);
+    values.forEach((row,index)=>{
+      const dot=svgElement('circle',{cx:25+index*300/Math.max(1,values.length-1),cy:130-row.confidence*1.15,
+        r:3,fill:confidenceColor(row.confidence),'data-residue':row.id});
+      bindResidues(dot,[row.id],descriptive(row.id)+` · pLDDT ${rounded(row.confidence)}`);
+      plot.append(dot);
+    });
+    container.append(plot);
     const list=element('div','footprint-residues'),note=element('p','muted');container.append(list,note);
-    function update(){const threshold=Number(input.value);list.replaceChildren();values.filter(row=>row.confidence<threshold).forEach(row=>{const button=element('button','',row.label);bindResidues(button,[row.id],descriptive(row.id)+` · pLDDT ${rounded(row.confidence)}`);list.append(button);});note.textContent=`${values.filter(row=>row.confidence<threshold).length} binder residues below ${threshold}. Exploratory display threshold, not the campaign's admission filter. Target B-factors remain uninterpreted.`;}
+    function update(){
+      const threshold = input.valueAsNumber;
+      list.replaceChildren();
+      if (!finite(threshold) || !input.validity.valid) {
+        note.textContent='Enter a value between 0 and 100.';
+        return;
+      }
+      const below = values.filter(row=>row.confidence<threshold);
+      below.forEach(row=>{
+        const button=element('button','',row.label);
+        button.dataset.residue=row.id;
+        if (state.selected.includes(row.id)) button.classList.add('picked');
+        bindResidues(button,[row.id],descriptive(row.id)+` · pLDDT ${rounded(row.confidence)}`);
+        list.append(button);
+      });
+      note.textContent=`${below.length} binder residues below ${threshold}. This only changes the display. Target B-factors remain uninterpreted.`;
+    }
     input.addEventListener('input',update);update();
   }
   function buildFootprint() {
@@ -320,7 +351,12 @@
       state.viewer.addCylinder({start:point(interaction.start),end:point(interaction.end),radius:.085,dashed:true,color:interaction.kind==='H-bond'?palette.hbond:palette.salt,fromCap:1,toCap:1});
     });
     if(byId('show-hotspots').checked)data.hotspots.filter(row=>row.id&&lookup.has(row.id)).forEach(row=>{const residue=lookup.get(row.id),center=point(residue.xyz);state.viewer.addSphere({center,radius:.8,color:palette.hotspot,alpha:.75});state.viewer.addLabel(residue.label,{position:{x:center.x,y:center.y+2,z:center.z},fontSize:10,fontColor:'#965a22',backgroundOpacity:.8,backgroundColor:'#fff8e9',borderThickness:0,inFront:true});});
-    if(byId('show-polar').checked)data.polar.forEach(row=>{const atom=state.viewer.selectedAtoms({chain:row.id.split(':')[0],resi:Number(row.id.split(':')[1]),atom:row.atom})[0];if(atom)state.viewer.addSphere({center:atom,radius:.5,color:'#c67368',alpha:.85});});
+    if(byId('show-polar').checked)data.polar.forEach(row=>{
+      const residue=lookup.get(row.id);
+      if (!residue || !row.atom) return;
+      const atom=state.viewer.selectedAtoms({chain:residue.side,resi:residue.number,atom:row.atom})[0];
+      if(atom)state.viewer.addSphere({center:atom,radius:.5,color:'#c67368',alpha:.85});
+    });
     if(byId('show-surface').checked){const epoch=state.surfaceEpoch;Promise.resolve(state.viewer.addSurface($3Dmol.SurfaceType.VDW,{opacity:.52,colorfunc:colorAtom},{chain:'A'})).then(()=>{if(epoch===state.surfaceEpoch)state.viewer.render();}).catch(()=>{byId('viewer-error').textContent='Target surface unavailable; cartoon and interface diagram remain available.';});}
     highlight(state.selected,state.title);state.viewer.render();
   }
@@ -369,6 +405,8 @@
   if (data.inline) {
     const scale = Math.max(1,...[...lookup.values()].map(row=>row.burial||0));
     for (const side of ['A','B']) buildBars(byId('burial-bars'),side,Infinity,scale);
+    buildConfidence();
+    renderProteinSections({data, byId, element, lookup, bindResidues, label, rounded, finite, confidenceColor});
   } else {
     buildBars(byId('burial-bars'),'B');
     buildBars(byId('burial-bars'),'A');

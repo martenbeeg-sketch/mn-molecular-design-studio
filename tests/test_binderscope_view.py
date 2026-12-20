@@ -2,12 +2,11 @@ import copy
 import hashlib
 import json
 import re
-from pathlib import Path
 
 import gemmi
 import pytest
 
-from mn_molecular_design_studio.binderscope_view import build_view_payload, inspector_document
+from mn_molecular_design_studio.binderscope_view import _inline_details, build_view_payload, inspector_document
 
 
 @pytest.fixture
@@ -102,6 +101,38 @@ def test_native_cif_without_occupancy_is_read_on_a_copy(subject):
     payload = build_view_payload(result, cif)
     assert len(payload['residues']['A']) == len(result['source']['residue_map']['A'])
     assert '_atom_site.occupancy' not in cif
+
+
+def test_inline_sections_keep_missing_and_empty_data_distinct_and_exclude_unrelated_metadata(subject):
+    result, _ = subject
+    result["termini"] = {"applies": True, "n": {"d": 0, "aim": 80, "g": {"his6": {"s": "free", "l": 0}}}}
+    result["binding_modes"] = {"assignment": {"emb": [1, 2], "mode": "first"}}
+    result["source"]["assessment"]["unrelated_path"] = "/private"
+    result["analysis"]["global_flags"] = [{"kind": "Example"}]
+    original = copy.deepcopy(result)
+    details = _inline_details(result)
+    assert "salt" in details["recorded"] and details["chemistry"]["salt"] == []
+    assert "patches" not in details["recorded"]
+    assert details["flags"] == [{"kind": "Example"}]
+    assert details["assignment"] == {"mode": "first"}
+    assert details["termini"]["n"] == {"d": 0, "tags": {"his6": {"s": "free", "l": 0}}}
+    assert "unrelated_path" not in details["assessment"]
+    assert result == original
+
+
+def test_extended_profile_only_links_complete_tracks_and_known_atom_sides(subject):
+    result, text = subject
+    size = len(result["source"]["residue_map"]["B"])
+    result["analysis"].update(rsa_res=[0.] * size, tracks={"n_target_res": [1] * (size - 1)},
+                              buns=[{"side": "unknown", "resi": 1, "atom": "O"}])
+    result["hotspot_compliance"]["residues"][0]["status"] = "unmapped"
+    view = build_view_payload(result, text)
+    assert view["polar"][0]["id"] is None
+    assert view["hotspots"][0]["id"] is None
+    assert view["residues"]["B"][0]["rsa"] == 0
+    assert "rsa" not in view["residues"]["A"][0]
+    assert "targetContacts" not in view["residues"]["B"][0]
+    assert "function renderProteinSections(" not in inspector_document(view)
 
 
 def test_missing_atom_overlay_is_marked_unavailable_not_drawn_between_other_atoms(subject):

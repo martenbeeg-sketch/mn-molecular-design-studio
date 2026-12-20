@@ -180,7 +180,7 @@ def _binder_interface(database, user, index, entry, row, signature):
     result, current, token = saved
     key = "protein-interface-" + token + "-" + current["observation_id"]
     with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
-        st.markdown("**BinderScope** · Saved interface")
+        st.markdown("**BinderScope** · Saved assessment")
         if st.button("Full report", icon=":material/open_in_full:", key=key):
             open_saved_inspector(result, database, user, key)
     scores = current["metrics"]
@@ -253,7 +253,7 @@ def inspect(database, user, cache, index, entry, row, record, signature, *, prev
         _metrics(scores)
         if has_report:
             summary = " · ".join(f"{label} {value:.4g}" for _, label, value in binder_summary(row))
-            st.button("Explore BinderScope contacts", key="protein-open-interface", icon=":material/hub:",
+            st.button("Explore BinderScope", key="protein-open-interface", icon=":material/hub:",
                       help=summary or "Show saved assessments for this model", on_click=_show_analyses)
     tabs = st.tabs(["Structure", "Scores", "Analyses", "History"], key="data-browser-protein-tab", on_change="rerun")
     if tabs[0].open:

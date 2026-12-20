@@ -16,6 +16,15 @@
 </div>
 <section class="analysis-panel" aria-label="Analysis">
 <template id="inline-analysis">
+<div class="section-nav" role="tablist" aria-label="Saved assessment">
+  <button role="tab" id="nav-overview" aria-controls="section-overview" data-section="overview" aria-selected="true">Overview</button>
+  <button role="tab" id="nav-interface" aria-controls="section-interface" data-section="interface" aria-selected="false">Interface</button>
+  <button role="tab" id="nav-confidence" aria-controls="section-confidence" data-section="confidence" aria-selected="false">Confidence</button>
+  <button role="tab" id="nav-properties" aria-controls="section-properties" data-section="properties" aria-selected="false">Properties</button>
+  <button role="tab" id="nav-context" aria-controls="section-context" data-section="context" aria-selected="false">Context</button>
+</div>
+<div class="section-view" id="section-overview" role="tabpanel" aria-labelledby="nav-overview"></div>
+<div class="section-view" id="section-interface" role="tabpanel" aria-labelledby="nav-interface" hidden>
 <div class="tabs" role="tablist" aria-label="Interface details">
   <button role="tab" id="tab-map" aria-controls="panel-map" data-tab="map" aria-selected="true">Contacts</button>
   <button role="tab" id="tab-pairs" aria-controls="panel-pairs" data-tab="pairs" aria-selected="false">Pairs</button>
@@ -33,6 +42,13 @@
 <div class="tab-content" id="panel-sequence" role="tabpanel" aria-labelledby="tab-sequence" hidden>
   <p class="muted">Select a residue to focus in 3D. Green underlines mark the saved interface.</p>
 </div>
+</div>
+<div class="section-view" id="section-confidence" role="tabpanel" aria-labelledby="nav-confidence" hidden>
+  <h2>Binder confidence</h2>
+  <div id="confidence-panel"></div>
+</div>
+<div class="section-view" id="section-properties" role="tabpanel" aria-labelledby="nav-properties" hidden></div>
+<div class="section-view" id="section-context" role="tabpanel" aria-labelledby="nav-context" hidden></div>
 </template>
 <div class="tabs" role="tablist" aria-label="Analysis views"><button role="tab" id="tab-interface" aria-controls="panel-interface" aria-selected="true" data-tab="interface">Interface</button><button role="tab" id="tab-findings" aria-controls="panel-findings" aria-selected="false" data-tab="findings">Findings</button><button role="tab" id="tab-confidence" aria-controls="panel-confidence" aria-selected="false" data-tab="confidence">Confidence</button><button role="tab" id="tab-footprint" aria-controls="panel-footprint" aria-selected="false" data-tab="footprint">Footprint</button></div>
 <div class="tab-content" id="panel-interface" role="tabpanel" aria-labelledby="tab-interface"><h3>Residue contact diagram</h3><p class="legend"><i class="hbond"></i>H-bond <i class="salt"></i>salt bridge <i style="background:#be7826"></i>both <i class="contact"></i>other contact</p><div class="graph-scroll"><svg id="contact-diagram" role="img" aria-label="Contacts between target residues and binder residues"></svg></div><p class="muted">Target left · binder right · orange nodes = intended hotspot. Lines identify residue contacts, not atom-level chemical bonds.</p><div class="panel-heading"><h3>Per-residue burial</h3><button id="save-diagram" type="button">Save diagram</button></div><div id="burial-bars"></div><p class="muted">Buried surface area, not an alanine scan or a residue's contribution to affinity.</p><h3>Contacts by size</h3><div id="contact-table"></div></div>

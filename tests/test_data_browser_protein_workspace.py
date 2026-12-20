@@ -137,6 +137,11 @@ def test_linked_interface_is_lazy_and_opens_the_same_saved_report(database, desi
     app.button(key="protein-open-interface").click().run()
     payload = _inline_payload(app)
     assert payload["inline"] and payload["contacts_recorded"]
+    assert payload["details"]["termini"]["n"]["tags"]["his6"]["s"] == "free"
+    assert payload["details"]["hotspot_summary"]["contacted_count"] == 0
+    assert all(f'id="nav-{section}"' in app.get("iframe")[0].proto.srcdoc
+               for section in ("overview", "interface", "confidence", "properties", "context"))
+    assert "function renderProteinSections(" in app.get("iframe")[0].proto.srcdoc
     assert payload["source_sha256"] == design["digest"]
     assert payload["contacts"][0]["target"] == "A:1"
     assert payload["residues"]["A"][0]["burial"] == 24
