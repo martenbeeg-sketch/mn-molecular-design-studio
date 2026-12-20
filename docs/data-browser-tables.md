@@ -60,6 +60,28 @@ available. Browsing these records starts no new search. Switching between
 result rows and individual models resets checks. Within a listing, checked
 rows can remain selected when a filter hides them.
 
+## Select models from a ProteinScope chart
+
+Turn on **Charts** in ProteinScope. The chart follows the folder, search,
+list and Foldseek filters across every page. Choose a method and version.
+Use **Options → All saved structures** for one row per model. The default
+**Saved results** listing can group multiple models into a single row.
+
+- Use **Scatter** to compare two saved measurements or **Distribution** to
+  see counts for one. The final interval includes the maximum. A row missing
+  either required measurement stays in the table until you select points or
+  apply a filter. **Filter values** includes missing values, inclusive limits
+  on each axis and sorting by the first measurement.
+- Click a point or bar to narrow the table. Shift-click to add more, or
+  choose the box or lasso tool and drag. Return to the pan tool for single
+  clicks. **Clear plot selection** restores all matches for the current
+  filters. The table and **Current listing** CSV use the same matches.
+- **Check rows** adds the matches to existing checks. Use **Compare models**
+  to inspect two to four structures. **Save selection** saves only the current
+  matches to a personal selection, independently of other checks. Review the
+  molecule and structure counts before saving. Several selected models of a
+  molecule stay together in the selection.
+
 ## Explore measurements across pages
 
 Select a folder and turn on **Explore measurements across pages**. Choose a

@@ -1,6 +1,7 @@
 """The Database workspace: scientific folders, saved results and linked details."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import math
@@ -55,6 +56,7 @@ def _clear_result_search():
 def _reset_folder_refinements(scope_id, selected_id):
     _clear_result_search()
     st.session_state.pop("data-browser-protein-filter", None)
+    st.session_state.pop("data-browser-protein-charts", None)
     st.session_state["data-browser-type"] = ""
     st.session_state["data-browser-coordinates"] = False
     st.session_state["data-browser-protein-method"] = ""
@@ -888,6 +890,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         active = st.session_state.get(protein_filters_ui.STATE, {}) if protein and not md_selected else {}
         exact = protein_filters_ui.exact_structures(active)
         selected_runs = []
+        chart = None
+        show_charts = False
         method = ""
         options_panel = result_controls
         with result_controls:
@@ -897,10 +901,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 listing = "Saved results"
                 if protein:
                     branch = [item["outcome"] for item in listed_results(inventory, selection=selection)]
-                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap=None):
                         selected_type = protein_scope_ui.filters(index, branch)
+                        if not foldseek_structures:
+                            show_charts = st.toggle("Charts", key="data-browser-protein-charts",
+                                help="Plot saved measurements across all matching pages. Select points to narrow the table.")
                         options_panel = st.popover("Options", icon=":material/tune:",
-                            help="Choose saved results or individual structures, explore scores, edit columns and export CSV.")
+                            help="Choose saved results or individual structures, edit columns and export CSV.")
                 if not foldseek_structures:
                     st.session_state.setdefault("data-browser-listing", "Saved results")
                     if exact:
@@ -956,10 +963,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             [identity(entry) for entry in entries]]).encode()).hexdigest()[:20]
         measurement_key = ""
         measurement = ""
+        if protein and st.session_state.pop("protein-chart-saved", False):
+            st.success("Saved in Saved selections. Your current filters are still active.")
         if not md_selected and not foldseek_structures and entries:
             from mn_molecular_design_studio.result_explorer import explore_measurements
 
-            with options_panel:
+            if protein:
+                from .protein_charts import ProteinChart
+                chart = ProteinChart(show_charts, selected_runs)
+            with nullcontext() if protein else options_panel:
                 original = entries
                 measurement_key = "data-browser-explore-" + signature
                 previous = st.session_state.get("data-browser-page-selection") or {}
@@ -970,14 +982,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     snapshot = (scopes_key, tuple(sorted(versions.items())))
                 else:
                     measured, snapshot = entries, scopes_key
-                matches, measurement = explore_measurements(database, index, measured, snapshot, signature, cache=cache)
+                matches, measurement = explore_measurements(database, index, measured, snapshot, signature, cache=cache, chart=chart)
                 if matches is not measured:
                     by_id = {entry["id"]: entry for entry in original}
                     entries = [by_id[match["id"]] for match in matches]
                     signature = hashlib.sha256(json.dumps([signature, measurement,
                         [(entry["id"], entry["structure_id"]) for entry in entries]]).encode()).hexdigest()[:20]
-            if protein and measurement:
-                st.caption("Measurement filter · " + column_label(measurement) + " · change in Options")
         if md_selected:
             visible, page, view_signature = entries[:50], 1, signature
             analysis_toolbar = None
@@ -990,6 +1000,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 visible, page, view_signature = _listing_window(entries, signature, compact=protein,
                     focus_molecule=st.session_state.get("data-browser-focus-molecule", ""), focus_entry=requested_entry)
         page_selection = _page_selection(context_key, page, visible, inventory=all_entries)
+        if chart and chart.check:
+            set_page_checks(page_selection, entries, [entry["id"] for entry in entries])
+            page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
         if protein:
             protein_scope_ui.follow_move(page_selection, visible, view_signature)
         if model_link:
@@ -1015,6 +1028,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             else:
                 st.info("The requested molecular record has no saved scientific outcome at this level. It may be a reusable input or unreviewed run output; no passing result has been inferred.")
         resolved_entries = [exact_model(page_selection, entry) for entry in entries] if not md_selected else []
+        if chart and chart.save and resolved_entries:
+            from .protein_charts import save_chart_selection
+            save_chart_selection(database, user, projects, resolved_entries, cache, index, index_filters)
         if visible and md_selected:
             focused = visible[0]
         elif visible:
@@ -1050,16 +1066,23 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 displayed_rows = [{**row, VIEWER_COLUMN: request["label"] if request["assessments"] else None}
                     for row, request in zip(rows, requests)] if has_viewers else rows
                 displayed_columns = list(columns)
-                if measurement and measurement not in displayed_columns:
+                axes = [field for field in (measurement, chart.second) if field] if chart else []
+                if axes:
+                    displayed_columns = [field for field in displayed_columns if field not in axes]
+                elif measurement and measurement not in displayed_columns:
                     displayed_columns.insert(1 if "Name" in displayed_columns else 0, measurement)
-                if not displayed_columns:
+                if not displayed_columns and not axes:
                     displayed_columns = ["Name"]
                 if has_viewers:
                     displayed_columns.insert(displayed_columns.index("Name") + 1 if "Name" in displayed_columns else 0, VIEWER_COLUMN)
-                displayed_rows = [{field: _result_table_cell(field, row.get(field)) for field in displayed_columns}
+                displayed_rows = [{field: _result_table_cell(field, row.get(field)) for field in displayed_columns + axes}
                                   for row in displayed_rows]
                 run_columns = protein_filters_ui.decorate_table(
                     displayed_rows, displayed_columns, visible, selected_runs) if exact or foldseek_structures else {}
+                if axes:
+                    # Keep both axes next to the name, even with multiple Foldseek columns.
+                    position = displayed_columns.index("Name") + 1 if "Name" in displayed_columns else 0
+                    displayed_columns[position:position] = axes
                 table_key = "data-browser-table-" + view_signature + str(page)
                 inspect_key = "data-browser-inspect-" + context
                 displayed_columns.insert(0, "Inspect")
@@ -1111,7 +1134,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         else:
             focused = None
             if measurement:
-                st.info("No rows match the measurement filter. Change the range or switch off measurement exploration.")
+                st.info("No rows match. Adjust Filter values or switch off Charts." if protein else
+                        "No rows match the measurement filter. Change the range or switch off measurement exploration.")
             elif inventory:
                 st.info(f'No saved results match the search “{query}” in this folder. The search does not remove SQL data.' if query else
                     "No saved results match the current refinements. This does not mean the SQL data was removed.")

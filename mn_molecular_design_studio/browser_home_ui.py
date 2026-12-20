@@ -28,7 +28,7 @@ def _reset_explorer():
         if str(key).startswith(("screen-", "data-browser-activity-", "data-browser-construct-")) or key in {
             "data-browser-folder", "data-browser-scope", "data-browser-entry-v2", "data-browser-scope-path",
             "data-browser-expanded", "data-browser-source-group", "data-browser-foldseek-selection",
-            "data-browser-protein-filter",
+            "data-browser-protein-filter", "data-browser-protein-charts",
             "data-browser-dataset-context", "data-browser-page-selection", "data-browser-back-stack",
             "data-browser-current-view", "data-browser-focus-molecule", "data-browser-model-choice",
             "data-browser-recent-pages", "data-browser-listing", "binderscope-browser-preflight",
