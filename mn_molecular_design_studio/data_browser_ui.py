@@ -11,6 +11,7 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio import protein_scope_ui
+from . import browser_shortlist_ui as shortlist
 from mn_molecular_design_studio.protein_scope import distinguish_rows, methods, row_title
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
@@ -598,6 +599,8 @@ def _back():
             return
     if st.session_state.get("data-browser-back-stack"):
         restore_view(st.session_state)
+    elif st.session_state.get("browser-shortlist-return"):
+        shortlist.show()
     else:
         st.session_state["data-browser-view"] = "Home"
 
@@ -612,7 +615,10 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     destination = database_destination(st.session_state)
     viewer = (str(database.path.resolve()), user["id"], user.get("role"), tuple(sorted(p["id"] for p in projects)),
               bool(st.session_state.get("data-browser-indexed-history")))
+    if st.session_state.get("data-browser-viewer") != viewer:
+        shortlist.reset()
     if destination is not None or st.session_state.get("data-browser-viewer") != viewer:
+        st.session_state.pop("browser-shortlist-return", None)
         st.session_state["data-browser-viewer"] = viewer
         for key in list(st.session_state):
             if str(key).startswith(("screen-", "ensemble-")) or key in {"data-browser-screening", "data-browser-ensemble"}:
@@ -642,6 +648,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if destination:
         st.session_state["data-browser-view"] = "Results"
     if st.session_state.pop("data-browser-show-saved-selections", False):
+        st.session_state["browser-shortlist-tab"] = "Saved datasets"
         st.session_state["data-browser-view"] = "Saved selections"
     if requested_run := st.session_state.pop("open-screening-run", None):
         from .screening_browser_ui import launch
@@ -673,12 +680,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 st.session_state.get("data-browser-back-stack") or st.session_state.get("data-browser-home-origin")):
             label = "Back to connections" if (st.session_state.get("data-browser-home", {}).get("connections")
                 and not st.session_state.get("data-browser-back-stack")) else "Back"
+            if st.session_state.get("browser-shortlist-return") and not st.session_state.get("data-browser-back-stack"):
+                label = "Back to shortlist"
             if in_ensemble and (ensemble := st.session_state.get("data-browser-ensemble")) and not ensemble.get("from_connections"):
                 if ensemble.get("focus") and ensemble.get("compare"):
                     label = "Back to comparison"
                 elif any(ensemble.get(key) for key in ("focus", "compare", "folders")):
                     label = "Back to studies"
             st.button(label, icon=":material/arrow_back:", key="data-browser-back", on_click=_back)
+        shortlist.heading()
         render_library_actions(database, user, projects, browser_only=True)
     screen_toolbar = scope_toolbar = None
     if in_screen:
@@ -700,12 +710,17 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if mode == "Saved selections":
         from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
 
-        render_saved_selections(database, user, projects)
-        return
+        if st.session_state.get("saved-selection-open"):
+            st.session_state["browser-shortlist-tab"] = "Saved datasets"
+        selected_tab = st.segmented_control("Saved selection type", ["Saved datasets", "Shortlists"],
+            default="Saved datasets", key="browser-shortlist-tab", label_visibility="collapsed", required=True)
+        if selected_tab == "Saved datasets":
+            render_saved_selections(database, user, projects)
+            return
     home = st.session_state.setdefault("data-browser-home", {})
     filters = home_filters(projects, home, project_control)
     groups = {}
-    if mode == "Home" or st.session_state.get("data-browser-screening"):
+    if mode != "Results" or st.session_state.get("data-browser-screening"):
         from .screening_browser_ui import available, render_screening
 
         groups, evidence = available(database, user, filters)
@@ -714,7 +729,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                              workflow_schema=workflow_schema, submit=submit, toolbar=screen_toolbar)
             return
     if not database.path.is_file():
-        if mode == "Home" and groups:
+        if mode == "Saved selections":
+            shortlist.render(database, user, filters, {}, groups)
+        elif mode == "Home" and groups:
             from .screening_browser_ui import shortcuts
             shortcuts(groups, "", latest_only=False)
         else:
@@ -742,6 +759,10 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state.pop("data-browser-inventory", None)
         st.session_state.pop("data-browser-inventory-key", None)
     scopes = st.session_state["data-browser-scopes"]
+    if mode == "Saved selections":
+        items = resolve_home(database, user, home, False, cache, index, scopes, scopes_key, groups, shortlist=True)
+        shortlist.render(database, user, filters, items, groups)
+        return
     resolve_home(database, user, home, mode == "Home", cache, index, scopes, scopes_key, groups)
     if mode == "Home":
         return
@@ -1222,6 +1243,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     st.caption("Checked results include other pages and filtered rows.")
                     st.dataframe([{"Result": row_title(row) if protein else row["label"], "Structure": row["structure_id"] or "Saved result"}
                                   for row in selected_entries], hide_index=True)
+                shortlist.add_entries(selected_entries)
                 if st.button("Clear selection", key="data-browser-clear-page"):
                     page_selection["selected"] = []
                     page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1

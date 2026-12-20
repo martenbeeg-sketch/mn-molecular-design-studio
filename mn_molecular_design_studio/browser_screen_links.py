@@ -1,6 +1,8 @@
 """Resolve a registered screen one compound at a time in the current access scope."""
 from __future__ import annotations
 
+import json
+
 from . import screening_index as screening
 from .browser_connections import Evidence
 from .browser_home import Shortcut
@@ -14,6 +16,23 @@ def reference(row):
 
 def key_for(ref):
     return "screen:" + digest(ref)
+
+
+def candidates(groups, requested):
+    """Look up a shortlist in one bounded query per authorized run."""
+    for group in groups.values():
+        for item, info in group:
+            if item.run not in requested:
+                continue
+            with screening._open(item) as db:
+                screening._check(db, item)
+                sql = """SELECT compound, smiles, candidate, engine, json_extract(pose,'$.sha256') AS checksum
+                         FROM candidates WHERE candidate IN (SELECT value FROM json_each(?))"""
+                for row in db.execute(sql, (json.dumps(sorted(requested[item.run])),)):
+                    if row["checksum"]:
+                        yield dict(owner=item.owner, project=item.project, identity=(row["compound"], row["smiles"]),
+                                   run=item.run, candidate=row["candidate"], checksum=row["checksum"],
+                                   target=info["target"], engine=row["engine"])
 
 
 def poses(groups, compound):

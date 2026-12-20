@@ -163,6 +163,9 @@ def _list(state, available):
         if any(filters.values()):
             st.button("Reset filters", key="ensemble-reset", on_click=_reset_filters)
         if checked:
+            from . import browser_shortlist, browser_shortlist_ui
+
+            browser_shortlist_ui.add_checked(st, [browser_shortlist.result(key) for key in checked])
             st.button("Uncheck all", key="ensemble-clear", on_click=_clear, help="Clear checked studies")
         st.button(f"Compare ({len(checked)})", key="ensemble-compare", icon=":material/compare_arrows:",
                   type="primary", on_click=_mode, args=("compare",), disabled=len(checked) < 2)

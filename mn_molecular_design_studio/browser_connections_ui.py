@@ -8,6 +8,7 @@ import sqlite3
 import streamlit as st
 
 from . import browser_connections as links
+from . import browser_shortlist as lists, browser_shortlist_ui as shortlist
 from .browser_home import FOLDERS
 from .browser_home_ui import _launch, _plain
 
@@ -80,6 +81,9 @@ def resolve_pose(home, items, pose):
 
 
 def pose_button(parent, row):
+    if row and ((row.get("molecule_id") and row.get("group_id")) or (row.get("owner") and row.get("checksum"))):
+        parent = parent.container(horizontal=True, gap="xsmall")
+        shortlist.toggle(parent, lists.pose(row))
     if row and row.get("molecule_id") and row.get("group_id"):
         parent.button("Connections", key="scope-links-pose", type="tertiary", icon=":material/hub:",
                       on_click=_show_pose, args=((row["molecule_id"], row["group_id"], row["candidate"]),))
@@ -92,6 +96,9 @@ def pose_button(parent, row):
 
 
 def result_button(parent, identifier, reference=None):
+    if parent is st:
+        parent = parent.container(horizontal=True, gap="xsmall")
+    shortlist.toggle(parent, lists.result(identifier, reference))
     parent.button("Connections", key="scope-links-result", type="tertiary", icon=":material/hub:",
                   on_click=show, args=("result:" + identifier, reference))
 
@@ -115,6 +122,10 @@ def _open(key, view, model, pose, selected):
     else:
         _launch(key)
         state["data-browser-layout"] = "Split"
+        if model and model[1]:
+            state["data-browser-model-link"] = model
+            if model[0] != key.removeprefix("result:"):
+                state["data-browser-listing"] = "All saved structures"
     if selected:
         state["data-browser-requested-model"] = (key, selected)
 

@@ -26,7 +26,7 @@ def _reset_explorer():
     state = st.session_state
     for key in list(state):
         if str(key).startswith(("screen-", "scope-join-", "ensemble-", "data-browser-activity-", "data-browser-construct-")) or key in {
-            "data-browser-ensemble", "data-browser-requested-model",
+            "data-browser-ensemble", "data-browser-requested-model", "browser-shortlist-return",
             "data-browser-folder", "data-browser-scope", "data-browser-entry-v2", "data-browser-scope-path",
             "data-browser-expanded", "data-browser-source-group", "data-browser-foldseek-selection",
             "data-browser-protein-filter", "data-browser-protein-charts",
@@ -203,11 +203,11 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
                         on_click=_pin, args=(database, user, item.key, not pinned))
 
 
-def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, groups=None):
+def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, groups=None, *, shortlist=False):
     state = st.session_state
     request = state.pop("data-browser-home-request", "")
     root = request or state.get("data-browser-home-root", "")
-    if not show and not root:
+    if not show and not root and not shortlist:
         return
     cached = state.get("data-browser-home-catalogue")
     subject = scopes["projects"]["subject"]
@@ -217,6 +217,8 @@ def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, g
             state["data-browser-home-catalogue"] = (scopes_key, items, counts)
     else:
         _, items, counts = cached
+    if shortlist:
+        return items
     if show:
         has_docking = any(row.get("task_group") == "docking" and str(row.get("run_id")).startswith("mnligand-")
                           for row in index["runs"].values())

@@ -260,6 +260,30 @@ def test_connections_follow_only_the_selected_registered_compound(database, monk
     assert not any((b.key or "").startswith("link-open-screen:") for b in app.button)
 
 
+def test_shortlist_reopens_exact_registered_candidate_and_hides_with_run(database, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    index.register_campaign(_campaign())
+    app = AppTest.from_string(
+        "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({USER!r}, [dict(id='one',name='Study')],start_page='Home')",
+        default_timeout=20).run()
+    app.text_input(key="home-search").set_value("Study CC").run()
+    app.button(key="home-redocking-r2").click().run()
+    app.button(key="scope-shortlist").click().run()
+    app.button(key="browser-shortlist-open").click().run()
+    app.button(key="shortlist-view-0").click().run()
+    assert app.button(key="scope-shortlist").label == "Shortlisted"
+    assert any(m.value.startswith("**B**") for m in app.markdown)
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("UPDATE jobs SET hidden=1")
+    app.button(key="data-browser-back").click().run()
+    assert not app.exception
+    assert not any((b.key or "").startswith("shortlist-view-") for b in app.button)
+    assert any("unavailable" in c.value for c in app.caption)
+
+
 def test_browser_search_and_access_change(database, monkeypatch):
     from streamlit.testing.v1 import AppTest
 
