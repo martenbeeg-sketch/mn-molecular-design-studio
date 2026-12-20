@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import streamlit as st
 
-from mn_molecular_design_studio.protein_charts import histogram_groups, point_rows
+from mn_molecular_design_studio.protein_charts import histogram_groups, measurement_groups, point_rows
+from test_protein_comparison import _payload
 from mn_molecular_design_studio import result_explorer
 from test_data_browser_home import _app
 import test_database_browser
@@ -23,6 +24,16 @@ def test_distribution_membership_keeps_ties_zero_and_inclusive_maximum():
     assert point_rows([1, 1, -1, True, 2, "0"], groups) == {0, 4, 3}
     _, labels, groups = histogram_groups({0: 0, 1: 0}, [1, 0])
     assert labels == ["0"] and groups == [[1, 0]]
+
+
+def test_source_shortcuts_keep_all_fields_separate():
+    fields = ["Result · iptm", "Result · ptm", "Admission evidence · score", "Analysis · BinderScope · Result · score",
+              "Analysis · other · Result · score", *(f"Result · value_{i}" for i in range(60))]
+    sources = measurement_groups(fields)
+    assert sources.pop("Key measurements") == fields[:2]
+    assert sources["BinderScope"] == fields[3:4]
+    assert sources["other"] == fields[4:5]
+    assert sorted(field for group in sources.values() for field in group) == sorted(fields)
 
 
 def _chart(database, monkeypatch):
@@ -142,3 +153,32 @@ def test_missing_axis_and_inclusive_ranges_cover_the_same_rows_as_the_table(data
     assert not any(b.label == "Save selection" for b in app.button)
     app.toggle(key="data-browser-protein-charts").set_value(False).run()
     assert [r["Structure ID"] for r in _export(app)] == ids
+
+
+def test_compare_plot_directly_with_independent_sources_and_check_state(database, monkeypatch):
+    fields = {"Result · iptm": {0: 0.6, 1: 0.7}, "Result · confidence": {0: 0.1, 1: 0.2},
+              "Analysis · BinderScope · Result · score": {0: 0.5},
+              **{f"Result · field_{i}": {1: i} for i in range(18)}}
+    monkeypatch.setattr(result_explorer, "measurement_columns", lambda *args, **kwargs: fields)
+    app, plots, ids = _chart(database, monkeypatch)
+
+    def control(label):
+        return next(v for v in app.selectbox if v.label == label)
+
+    assert control("X axis source").value == "Key measurements"
+    control("Y axis source").set_value("BinderScope").run()
+    assert not app.exception and "1/2" in control("Y axis").options[0]
+    assert list(plots["figure"].data[0].y) == [0.5]
+    control("Y axis source").set_value("Native results").run()
+    plots[plots["key"]] = [0]
+    app.run()
+    _button(app, "Check 1 row").click().run()
+    checked = list(app.session_state["data-browser-page-selection"]["selected"])
+    assert len(checked) == 1
+    plots[plots["key"]] = [0, 1]
+    app.run()
+    _button(app, "Compare 2").click().run()
+    assert not app.exception
+    frame, = app.get("iframe")
+    assert [row["id"] for row in _payload(frame.proto.srcdoc)["models"]] == ids
+    assert app.session_state["data-browser-page-selection"]["selected"] == checked

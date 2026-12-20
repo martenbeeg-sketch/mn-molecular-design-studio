@@ -9,6 +9,7 @@ from html import escape
 import streamlit as st
 
 from .browser_home_ui import _plain
+from .binderscope_table import DEFAULT_FIELDS, PREFIX
 from .data_browser_table import column_label
 from .database_actions_ui import ERRORS, _chosen_files, read_only_workspace, selection_summary
 from .protein_filters import assignment_label
@@ -19,6 +20,7 @@ HISTOGRAM = "Distribution"
 SCATTER = "Scatter"
 PRIORITY = {"Result · " + key: i for i, (key, _) in enumerate(HIGHLIGHTS)}
 LABELS = {"Result · " + key: label for key, label in HIGHLIGHTS}
+KEY_FIELDS = set(LABELS) | {PREFIX + field for field in DEFAULT_FIELDS}
 
 
 def _token(value):
@@ -39,6 +41,55 @@ def histogram_groups(values, positions):
 
 def point_rows(indices, groups):
     return {i for n in indices if type(n) is int and 0 <= n < len(groups) for i in groups[n]}
+
+
+def measurement_groups(fields):
+    """Keep long menus searchable by source. Every saved field stays available."""
+    groups = {}
+    highlights = [field for field in fields if field in KEY_FIELDS]
+    if len(fields) > 12 and 1 < len(highlights) < len(fields):
+        groups["Key measurements"] = highlights
+    for field in fields:
+        source, _, detail = field.partition(" · ")
+        if source == "Analysis":
+            source = detail.partition(" · ")[0]
+        elif source == "Result":
+            source = "Native results"
+        groups.setdefault(source, []).append(field)
+    return groups
+
+
+def _axis(side, title, groups, labels, columns, total, key, *, exclude=""):
+    options = {name: [f for f in fields if f != exclude] for name, fields in groups.items()}
+    options = {name: fields for name, fields in options.items() if fields}
+    if len(groups) > 1:
+        source = side.selectbox(title + " source", list(options), key=key + "-source",
+            format_func=lambda name: f"{name} · {len(options[name])}",
+            help="Choose the source of the measurement. Key measurements are shortcuts to the most common fields.")
+    else:
+        source = next(iter(options))
+
+    def label(field):
+        count = len(columns[field])
+        return labels[field] if count == total else f"{labels[field]} · {count:,}/{total:,}"
+
+    return side.selectbox(title, options[source], format_func=label, key=key + "-" + _token(source),
+                          label_visibility="collapsed" if len(groups) > 1 else "visible",
+                          help="Partial coverage shows the number of rows with a recorded value.")
+
+
+def _comparable(entries):
+    from .protein_comparison import LIMIT
+
+    if not 2 <= len(entries) <= LIMIT:
+        return False
+    structures = set()
+    for entry in entries:
+        ids = [entry["structure_id"]] if entry["structure_id"] else entry["result"]["structure_ids"]
+        if len(ids) != 1:
+            return False
+        structures.add(ids[0])
+    return len(structures) == len(entries)
 
 
 def _hover(entry, runs):
@@ -117,6 +168,7 @@ class ProteinChart:
     focus: str = ""
     check: bool = False
     save: bool = False
+    compare: bool = False
     second: str = ""
 
     def render(self, entries, columns, fields, key):
@@ -134,9 +186,10 @@ class ProteinChart:
         if any(not entry["structure_id"] and entry["outcome"]["structure_count"] > 1 for entry in entries):
             st.caption("Some results group multiple models. Choose Per model to plot individual structures.")
         left, right = st.columns(2) if mode == SCATTER else (st, None)
-        first = left.selectbox("X axis" if right else "Measurement", fields, format_func=labels.get, key=key + "-field")
-        second = right.selectbox("Y axis", [field for field in fields if field != first], format_func=labels.get,
-                                 key=key + "-y-" + _token(first)) if right else ""
+        groups = measurement_groups(fields) if len(fields) > 12 else {"All": fields}
+        first = _axis(left, "X axis" if right else "Measurement", groups, labels, columns, len(entries), key + "-field")
+        second = _axis(right, "Y axis", groups, labels, columns, len(entries), key + "-y",
+                       exclude=first) if right else ""
         self.second = second
         key += "-" + _token((first, second))
         x = columns[first]
@@ -174,13 +227,18 @@ class ProteinChart:
                        "Click to filter the table. Shift-click to add, or use box or lasso above.")
         elif matched:
             st.info(f"{len(matched):,} matching rows. No values to plot with these axes and filters.")
-        if matched and (selected is not None or show != "All rows"):
-            self._actions(key, len(matched), selected is not None)
-        return [entries[i] for i in matched], first
+        rows = [entries[i] for i in matched]
+        if rows and (selected is not None or show != "All rows"):
+            self._actions(key, rows, selected is not None)
+        return rows, first
 
-    def _actions(self, key, count, marked):
+    def _actions(self, key, rows, marked):
         # Back navigation restores measurement controls. Keep action keys separate.
-        with st.container(horizontal=True, vertical_alignment="center"):
+        count = len(rows)
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            if _comparable(rows):
+                self.compare = st.button(f"Compare {count}", icon=":material/compare:", key="protein-compare-" + key,
+                                         help="Open just these models in 3D without changing your table checks.")
             self.check = st.button(f"Check {count:,} row{'s' if count != 1 else ''}", key="protein-check-" + key,
                                    help="Add these matches to existing table checks across all pages.")
             self.save = st.button("Save selection", type="primary", key="protein-save-" + key,

@@ -82,7 +82,11 @@ Use **Per model** for one row per structure. **Per result** can group
 multiple models into a single row.
 
 - Use **Scatter** to compare two saved measurements or **Distribution** to
-  see counts for one. The final interval includes the maximum. A row missing
+  see counts for one. For long menus, choose a source for each axis. **Key
+  measurements** offers shortcuts. The full sets remain under **Native
+  results**, the named analysis or **Admission evidence**. A fraction next
+  to a measurement shows how many rows have that value.
+- The final distribution interval includes the maximum. A row missing
   either required measurement stays in the table until you select points or
   apply a filter. **Filter values** includes missing values, inclusive limits
   on each axis and sorting by the first measurement.
@@ -90,8 +94,10 @@ multiple models into a single row.
   choose the box or lasso tool and drag. Return to the pan tool for single
   clicks. **Clear plot selection** restores all matches for the current
   filters. The table and **Current listing** CSV use the same matches.
-- **Check rows** adds the matches to existing checks. Use **Compare models**
-  to inspect two to four structures. **Save selection** saves only the current
+- When the chart matches two to four distinct models, its **Compare** button
+  opens those models directly. **Check rows** adds the matches to existing
+  checks. **Compare checked** uses the table checks across all pages.
+  **Save selection** saves only the current
   matches to a personal selection, independently of other checks. Review the
   molecule and structure counts before saving. Several selected models of a
   molecule stay together in the selection.

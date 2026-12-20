@@ -1035,6 +1035,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             else:
                 st.info("The requested molecular record has no saved scientific outcome at this level. It may be a reusable input or unreviewed run output; no passing result has been inferred.")
         resolved_entries = [exact_model(page_selection, entry) for entry in entries] if not md_selected else []
+        if chart and chart.compare:
+            selection_for_plot = {**page_selection, "selected": [entry["id"] for entry in resolved_entries]}
+            protein_scope_ui.compare(database, user, cache, index, index_filters, resolved_entries, selection_for_plot)
         if chart and chart.save and resolved_entries:
             from .protein_charts import save_chart_selection
             save_chart_selection(database, user, projects, resolved_entries, cache, index, index_filters)
@@ -1161,7 +1164,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         checked = set(page_selection["selected"])
         selected_entries = [exact_model(page_selection, entry) for entry in all_entries if entry["id"] in checked]
         if protein and not md_selected and (entries or checked):
-            if window_control.button("Compare models", key="protein-compare", icon=":material/compare:",
+            compare_label = "Compare checked" if checked else "Compare models"
+            if window_control.button(compare_label, key="protein-compare", icon=":material/compare:",
                                      help="Compare two to four saved structures. Start with checked rows or the open result."):
                 candidates = [*entries, *(entry for entry in all_entries if entry["id"] in checked)]
                 protein_scope_ui.compare(database, user, cache, index, index_filters, candidates, page_selection)
