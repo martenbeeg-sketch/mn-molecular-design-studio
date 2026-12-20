@@ -96,6 +96,38 @@ def test_verified_sources_and_duplicate_coordinate_files_keep_their_own_evaluati
         assert model_ids(refold) == ["refold"]
 
 
+def test_legacy_replica_source_requires_exact_owner_group_molecule_and_checksum():
+    groups = {"g": {"origin": {"_replica_node": "owner"}}}
+    refold = {"group_id": "g", "molecule_id": "m", "structure_ids": ["local-refold"],
+              "source_structure_id": "original", "source_structure_digest": "a" * 64,
+              "receipt": {"representation_role": "refolded_validation"}, "evaluation_id": "score"}
+    local = {"id": "local-refold", "group_id": "g", "molecule_id": "m",
+             "context": {"portable_sha256": "b" * 64}}
+    context = {"_replica_node": "owner", "_replica_structure": "original", "portable_sha256": "a" * 64}
+    source = {"id": "local-original", "group_id": "g", "molecule_id": "m", "context": context}
+    result = dict(refold)
+    _attach_model_metadata([result], [local, source], groups)
+    assert model_ids(result) == ["local-refold", "local-original"]
+    assert result["model_digests"]["local-original"] == "a" * 64
+    models = saved_models({"primary": result, "originals": [result]})
+    assert not models["local-original"]["evaluation_id"]
+    assert models["local-refold"]["evaluation_id"] == "score"
+    assert context["_replica_structure"] == "original"
+
+    for alternatives in ([], [{**source, "group_id": "unrelated"}], [{**source, "molecule_id": "other"}],
+                         [{**source, "context": {**context, "_replica_node": "other"}}],
+                         [{**source, "context": {**context, "_replica_structure": "another"}}],
+                         [{**source, "context": {**context, "portable_sha256": "c" * 64}}],
+                         [source, {**source, "id": "duplicate"}]):
+        result = dict(refold)
+        _attach_model_metadata([result], [local, *alternatives], groups)
+        assert model_ids(result) == ["local-refold"]
+    for change in ({"source_structure_digest": ""}, {"receipt": {}}):
+        result = {**refold, **change}
+        _attach_model_metadata([result], [local, source], groups)
+        assert model_ids(result) == ["local-refold"]
+
+
 def test_switch_scope_keeps_exact_coordinates_scores_and_history(database, monkeypatch):
     _cofold(database)
     index, _, outcomes = inventory(database)
