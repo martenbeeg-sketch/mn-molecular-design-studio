@@ -666,7 +666,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     with actions.container(horizontal=True, horizontal_alignment="right"):
         if st.session_state["data-browser-view"] == "Results" and (
                 st.session_state.get("data-browser-back-stack") or st.session_state.get("data-browser-home-origin")):
-            label = "Back"
+            label = "Back to connections" if (st.session_state.get("data-browser-home", {}).get("connections")
+                and not st.session_state.get("data-browser-back-stack")) else "Back"
             if in_ensemble and (ensemble := st.session_state.get("data-browser-ensemble")):
                 if ensemble.get("focus") and ensemble.get("compare"):
                     label = "Back to comparison"

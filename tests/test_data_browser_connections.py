@@ -93,3 +93,34 @@ def test_search_refines_by_scope_and_resets_stale_filter(database, monkeypatch):
     assert not app.exception
     assert app.pills(key="home-category").value == "all"
     assert any((b.key or "").startswith("home-open-result:") for b in app.button)
+
+
+def test_connections_follow_one_hop_then_restore_search_and_filter(database, monkeypatch):
+    from test_data_browser_home import _app
+
+    _demo(database)
+    app = _app(database, monkeypatch)
+    app.text_input(key="home-search").set_value("Example").run()
+    app.pills(key="home-category").set_value("ligands").run()
+    next(b for b in app.button if (b.key or "").startswith("home-links-ligands:")).click().run()
+    assert not app.exception
+    app.pills[0].set_value("small").run()
+    result, = [b for b in app.button if (b.key or "").startswith("link-follow-result:")]
+    result.click().run()
+    assert any("Same molecule" in c.value for c in app.caption)
+    app.button(key="link-previous").click().run()
+    assert app.pills[0].value == "small"
+    app.button(key="link-close").click().run()
+    assert app.pills(key="home-category").value == "ligands"
+    assert app.text_input(key="home-search").value == "Example"
+
+
+def test_missing_anchor_never_falls_through_to_another_result(database, monkeypatch):
+    from test_data_browser_home import _app
+
+    _demo(database)
+    app = _app(database, monkeypatch)
+    app.session_state["data-browser-home"]["connections"] = [{"key": "result:gone"}]
+    app.run()
+    assert not app.exception and any("no longer available" in i.value for i in app.info)
+    assert not any((b.key or "").startswith("link-open-") for b in app.button)

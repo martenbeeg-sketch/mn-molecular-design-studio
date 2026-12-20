@@ -68,6 +68,7 @@ def home_filters(projects, home, project_control):
     options.update({"project:" + p["id"]: p["name"] for p in projects})
     if home.get("project", "") not in options:
         home["project"] = ""
+        home.pop("connections", None)
         _reset_explorer()
     if project_control is not None:
         state.setdefault("home-project", home.get("project", ""))
@@ -75,6 +76,7 @@ def home_filters(projects, home, project_control):
                                             label_visibility="collapsed", key="home-project")
         if selected != home.get("project", ""):
             _reset_explorer()
+            home.pop("connections", None)
             home["page"] = 0
         home["project"] = selected
     project = home.get("project", "")
@@ -96,9 +98,13 @@ def _change_page(page):
 
 
 def render_home(database, user, home, items, counts, groups=None, *, has_docking=False, projects=None):
+    from . import browser_connections_ui
     from .screening_browser_ui import launch, shortcuts
 
     st.html(home_style())
+    if home.get("connections"):
+        browser_connections_ui.render(home, items)
+        return
     for col, (key, (name, description)) in zip(st.columns(3), VIEWS.items()):
         n = counts[key]
         total = f"{n:,} result" + ("s" if n != 1 else "")
@@ -168,7 +174,7 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
             st.button("Next", key="home-next", disabled=start+_PAGE >= len(rows), on_click=_change_page, args=(page+1,))
     with st.container(key="home-directory"):
         for item in rows[start:start+_PAGE]:
-            name, detail, star = st.columns([5, 5, .65], vertical_alignment="center", gap="small")
+            name, detail, related, star = st.columns([4.3, 4.2, 1.65, .55], vertical_alignment="center", gap="small")
             pinned = item.key in pins
             label = _plain(item.label)
             name.button(label, type="tertiary", width="stretch", key="home-open-" + item.key,
@@ -179,6 +185,9 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
             models = f"{count:,} structure" + ("s" if count != 1 else "") if count else ""
             detail.caption(" · ".join(filter(None, [kind if category != item.category else "",
                                                     _plain(item.detail), models])))
+            related.button("Connections", type="tertiary", key="home-links-" + item.key,
+                           icon=":material/hub:", on_click=browser_connections_ui.show, args=(item.key,),
+                           help="See the related datasets, results and runs")
             star.button("★" if pinned else "☆", type="tertiary", key="home-star-" + item.key,
                         help="Remove from favourites" if pinned else "Add to favourites on this workstation",
                         on_click=_pin, args=(database, user, item.key, not pinned))
