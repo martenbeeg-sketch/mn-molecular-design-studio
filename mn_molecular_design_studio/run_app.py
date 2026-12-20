@@ -8348,7 +8348,7 @@ def _render_database() -> None:
                        "protein_filters", "protein_filters_ui", "protein_scope_ui", "protein_charts",
                        "md_browser", "md_plot_matrix", "residue_charts", "ensemble_reports", "ensemble_plots_ui",
                        "ensemble_interactions", "ensemble_interactions_ui", "md_browser_ui", "ensemble_scope",
-                       "ensemble_comparison", "ensemble_comparison_ui", "ensemble_scope_ui",
+                       "ensemble_comparison", "ensemble_comparison_ui", "ensemble_energy_ui", "ensemble_scope_ui",
                        "screening_browser_ui", "data_browser_ui"):
             reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio.data_browser_ui import render_data_browser

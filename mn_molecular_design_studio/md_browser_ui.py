@@ -330,15 +330,16 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         with st.container(horizontal=True, vertical_alignment="center", gap="xsmall", key="ensemble-navigation"):
             category = st.pills("Explore study", sections, required=True, wrap=True, width="stretch",
                                 format_func=lambda key: names.get(key, key), key=section_key, label_visibility="collapsed")
-            whole_study = category in {"Experiment", "Overview · all replicas", "SQL summary", "Provenance"}
+            whole_study = category in {"Experiment", "Overview · all replicas", "Endpoint energy", "SQL summary", "Provenance"}
             refresh = False
             if show_structure or category not in {"Experiment", "SQL summary", "Provenance"}:
                 refresh = st.button("", icon=":material/refresh:", key=prefix + "-refresh",
                                     help="Refresh reports and retry failed transfers.")
-        if show_structure and whole_study and has_production and category != "Overview · all replicas":
+        if show_structure and whole_study and has_production and category not in {"Overview · all replicas", "Endpoint energy"}:
             st.caption("Replica and segment control the structure. This section covers the whole study.")
     linked_view = bool(ensemble_name) and category == "Overview · all replicas"
-    show_controls = not linked_view and (show_structure or not whole_study)
+    energy_view = bool(ensemble_name) and category == "Endpoint energy"
+    show_controls = not (linked_view or energy_view) and (show_structure or not whole_study)
     replicas = sorted({str(row["context"]["replica_index"]) for row in observations
         if row["context"].get("replica_index") is not None}, key=lambda value: (len(value), value))
     if not show_controls:
@@ -402,6 +403,10 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         except (ValueError, ClusterUnavailable) as exc:
             st.caption("The owning workstation could not be checked: " + str(exc))
     interaction = None
+    if energy_view:
+        from .ensemble_energy_ui import detail
+
+        production = detail(database, user, index, outcome, observations, prefix)
     if linked_view:
         try:
             selected_report = _render_study_overview(database, user, index, outcome, observations, prefix, ensemble=True)
@@ -423,7 +428,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     structure_context["study"] = matching_study(reader, outcome)
                 except (OSError, ValueError, PermissionError, UnicodeError) as exc:
                     st.caption("Structure-link manifest unavailable: " + str(exc))
-        if linked_view:
+        if linked_view or energy_view:
             return structure_context
         if category in {"Dynamics", "Contacts"}:
             analyses = report_choices(observations, replica=replica, category="analysis", production_id=production_id)
