@@ -694,9 +694,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         return
     cache = _cache(database)
     with st.spinner("Opening saved data…"):
-        index = cache.get_index(database, user, **filters,
-            collection="all" if st.session_state.get("data-browser-indexed-history") else "library",
-            hide_smoke_test=False, include_related=True, hide_pipeline_batches=True)
+        index_filters = dict(filters, collection="all" if st.session_state.get("data-browser-indexed-history") else "library",
+                             hide_smoke_test=False, include_related=True, hide_pipeline_batches=True)
+        index = cache.get_index(database, user, **index_filters)
     if st.session_state.get("data-browser-indexed-history"):
         st.info("Historical indexed data is included. Stored does not mean reviewed or passed. Library actions can restore the curated-only view.")
     index["project_names"] = {project["id"]: project["name"] for project in projects}
@@ -1092,6 +1092,11 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 st.info("No saved results in this folder. Check Datasets for inputs or My results for runs awaiting selection.")
         checked = set(page_selection["selected"])
         selected_entries = [exact_model(page_selection, entry) for entry in all_entries if entry["id"] in checked]
+        if protein and not md_selected and (entries or checked):
+            if window_control.button("Compare models", key="protein-compare", icon=":material/compare:",
+                                     help="Compare two to four saved structures. Start with checked rows or the open result."):
+                candidates = [*entries, *(entry for entry in all_entries if entry["id"] in checked)]
+                protein_scope_ui.compare(database, user, cache, index, index_filters, candidates, page_selection)
         if checked:
             hidden_count = len(checked.difference(entry["id"] for entry in visible))
             label = f"{len(checked):,} selected" + (f" · {hidden_count:,} off page or filtered" if hidden_count else "")

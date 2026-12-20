@@ -166,6 +166,41 @@ def _scores(database, index, cache, entry, record, metrics, refold):
             st.dataframe(admission, hide_index=True, width="stretch")
 
 
+@st.dialog("Compare saved models", width="large")
+def compare(database, user, cache, index, index_filters, entries, selection):
+    """Dialog reruns must still use the same accessible snapshot and exact evaluations."""
+    from .protein_comparison import LIMIT, choice_labels, choices, comparison_data, comparison_document
+
+    if cache.get_index(database, user, **index_filters) is not index:
+        st.warning("The available results changed. Close this comparison and reopen it to refresh the models.")
+        return
+    models, defaults, skipped = choices(entries, selection)
+    if len(models) < 2:
+        st.info("Comparison needs two saved structures. Broaden the filters or choose a result with several models.")
+        return
+    if skipped:
+        st.caption("Results without coordinates are excluded from model comparison.")
+    if len(defaults) > LIMIT:
+        st.caption(f"{len(defaults)} checked results have structures. Choose up to {LIMIT} to compare.")
+        defaults = []
+    labels = choice_labels(models)
+    chosen = st.multiselect("Models to compare", list(models), default=defaults, format_func=labels.get,
+                            max_selections=LIMIT, placeholder="Find a result, method or model",
+                            help="Includes filtered results and checked rows from other pages. Browser checks stay unchanged.")
+    if len(chosen) < 2:
+        st.caption("Choose two to four saved models. Each view will follow the same camera movements.")
+        return
+    try:
+        data = comparison_data(database, user, index, [models[key] for key in chosen])
+    except PermissionError:
+        st.warning("Access or saved coordinates changed. Close this comparison and reopen it to refresh the models.")
+        return
+    except (OSError, ValueError):
+        st.warning("Could not compare these models. Choose different saved structures or reopen the results.")
+        return
+    st.iframe(comparison_document(data), height=640, alt="Linked structure viewers and saved measurements")
+
+
 def _show_analyses():
     st.session_state["data-browser-protein-tab"] = "Analyses"
 
