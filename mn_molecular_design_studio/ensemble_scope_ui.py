@@ -40,6 +40,9 @@ _STYLE = """
 .st-key-ensemble-list [class*="st-key-ensemble-line-"] {
     border-top: 1px solid color-mix(in srgb,currentColor 13%,transparent); padding-block:.24rem
 }
+.st-key-ensemble-list [class*="st-key-ensemble-shortcut-"] button {
+    font-size:.82rem; padding:.15rem .5rem; min-height:1.9rem; height:auto
+}
 .es-stats {font-size:.9rem; display:flex; flex-wrap:wrap; gap:.3rem 1.4rem; margin:.1rem 0 .45rem}
 .es-stats b {font-size:1.04rem; color:var(--text-color)}
 .es-coverage {display:flex;flex-wrap:wrap;gap:.25rem}
@@ -71,6 +74,13 @@ def _clear():
     st.session_state[_STATE]["checked"] = []
 
 
+def _reset_filters():
+    for field in ("query", "target", "engine", "coverage"):
+        st.session_state[_STATE][field] = ""
+        st.session_state["ensemble-" + ("search" if field == "query" else field)] = ""
+    _change_page(0)
+
+
 def _change_page(page):
     st.session_state[_STATE]["page"] = page
 
@@ -94,6 +104,26 @@ def _reports(study):
         st.html(f'<div class="es-coverage">{badges}</div>')
     else:
         st.caption("No linked analyses")
+
+
+def _shortcut(identifier, section):
+    st.session_state["md-browser-" + identifier + "-section"] = section
+    _show(identifier)
+
+
+def _shortcuts(study):
+    with st.container(horizontal=True, vertical_alignment="center", gap="xsmall"):
+        if study.segments and "Analysis" in study.reports:
+            st.button("Reports", key="ensemble-shortcut-report-" + study.id, icon=":material/show_chart:",
+                      help="Explore curves, interactions and residue fluctuations across replicas.",
+                      on_click=_shortcut, args=(study.id, "Overview · all replicas"))
+        elif not study.segments or not study.reports:
+            st.button("Measurements", key="ensemble-shortcut-values-" + study.id,
+                      on_click=_shortcut, args=(study.id, "SQL summary"))
+        methods = [title for title in study.reports if title != "Analysis"]
+        if methods:
+            st.button("Energy", key="ensemble-shortcut-energy-" + study.id, icon=":material/scatter_plot:",
+                      help=" · ".join(methods), on_click=_shortcut, args=(study.id, "Endpoint energy"))
 
 
 def _list(state, available):
@@ -130,8 +160,10 @@ def _list(state, available):
             st.button("Previous", key="ensemble-prev", on_click=_change_page, args=(page-1,), disabled=page == 0)
             st.button("Next", key="ensemble-next", on_click=_change_page, args=(page+1,),
                       disabled=start + _PAGE >= len(matches))
+        if any(filters.values()):
+            st.button("Reset filters", key="ensemble-reset", on_click=_reset_filters)
         if checked:
-            st.button("Clear", key="ensemble-clear", on_click=_clear, help="Clear checked studies")
+            st.button("Uncheck all", key="ensemble-clear", on_click=_clear, help="Clear checked studies")
         st.button(f"Compare ({len(checked)})", key="ensemble-compare", icon=":material/compare_arrows:",
                   type="primary", on_click=_mode, args=("compare",), disabled=len(checked) < 2)
     if set(checked) - {s.id for s in matches[start:start+_PAGE]}:
@@ -158,8 +190,9 @@ def _list(state, available):
                     else:
                         st.html(f'<span class="es-chip partial">{study.coverage}</span>')
                 with analyses:
-                    _reports(study)
-    st.caption("Badges indicate saved records. Raw trajectories stay on the workstation that ran the study.")
+                    _shortcuts(study)
+    st.caption("Reports show saved replica plots and interactions. Energy opens recorded endpoint calculations. "
+               "Raw trajectories stay on their workstation.")
 
 
 def _compare(database, user, index, state, available, outcomes):
@@ -180,7 +213,7 @@ def _compare(database, user, index, state, available, outcomes):
         ensemble_energy_ui.compare(database, user, state, [available[k] for k in checked], outcomes)
         return
     if mode in {"Interactions", "Dynamics"}:
-        with st.container(key="ensemble-comparison"):
+        with st.container(key="ensemble-comparison"), st.spinner("Checking saved reports and sources…"):
             ensemble_comparison_ui.render(database, user, index, state, [available[k] for k in checked], outcomes)
         return
     st.markdown("#### Recorded duration by replica")

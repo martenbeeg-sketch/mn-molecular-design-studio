@@ -31,6 +31,10 @@ def _frequency_filter(key, ordered, replicas, kind):
 
 
 def overview(report, series, linked, focus, prefix, key):
+    recent = st.session_state.get("ensemble-interaction-filters", {})
+    if recent.get("chart") == key:
+        for suffix, value in recent["values"].items():
+            st.session_state.setdefault(key + suffix, value)
     entries = report["contact_consensus"]
     limit = len(entries) if isinstance(entries, list) else 0
     controls = st.columns([1.2, 1, 1.35], gap="small")
@@ -55,6 +59,9 @@ def overview(report, series, linked, focus, prefix, key):
         filter_sites=lambda *args: _frequency_filter(key, *args))
     if not selection:
         return
+    st.session_state["ensemble-interaction-filters"] = {
+        "chart": key, "values": {suffix: st.session_state[key + suffix]
+                                 for suffix in ("-type", "-region", "-band", "-cutoff") if key + suffix in st.session_state}}
     kind, site = selection
     if site:
         from .ensemble_dynamics_ui import site_values

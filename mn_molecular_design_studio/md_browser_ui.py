@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from html import escape
 from pathlib import Path
 
@@ -251,11 +252,16 @@ def duration_bars(chains, maximum):
         st.caption("No recorded production chains to plot.")
         return
     lines = []
+    counts = Counter(row["replica"] for row in chains)
+    seen = Counter()
     for row in chains:
         value = row["duration_ns"]
         text = f"{value:g} ns" if value is not None else "Unknown"
         width = 100 * value / maximum if value is not None and maximum else 0
-        lines.append(f'<div class="es-track"><span>Replica {escape(row["replica"])}</span>'
+        replica = row["replica"]
+        seen[replica] += 1
+        suffix = f" · chain {seen[replica]}" if counts[replica] > 1 else ""
+        lines.append(f'<div class="es-track"><span>Replica {escape(replica)}{suffix}</span>'
                      f'<div class="es-rail"><i style="width:{width:.3f}%"></i></div>'
                      f'<span>{text}</span></div>')
     st.html("".join(lines))
@@ -331,7 +337,8 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
     whole_study = False
     if ensemble_name:
         sections = _sections(observations, report_choices(observations), allow_overview=has_production)
-        names = {"Experiment": "Summary", "Overview · all replicas": "All replicas", "SQL summary": measurements}
+        names = {"Experiment": "Summary", "Overview · all replicas": "All replicas", "SQL summary": measurements,
+                 "Dynamics": "Segment plots", "Contacts": "Segment contacts"}
         section_key = prefix + "-section"
         if st.session_state.get(section_key) not in sections:
             st.session_state[section_key] = "Experiment"
@@ -444,14 +451,21 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                 analyses = _report_links(observations, analyses, replica, production_id, prefix,
                                          contacts=category == "Contacts")
         if category == "Experiment" and ensemble_name:
+            from .ensemble_energy_ui import energy_rows
+
             overview = experiment_overview(observations)
             chains = overview["production"]
             if chains:
                 st.markdown("**Recorded duration by replica**")
                 duration_bars(chains, max(row["duration_ns"] or 0 for row in chains))
                 st.caption("Independent production chains are shown separately.")
-            st.caption(f"Trajectory reports · {len(overview['analyses'])}   |   "
-                       f"Endpoint measurements · {len(overview['endpoint_energies'])}")
+            energies = energy_rows(observations)
+            current_count = sum(r["Status"] == "Current" for r in energies)
+            st.caption(f"{len(overview['analyses'])} saved trajectory reports · {current_count} current endpoint "
+                       f"measurements · {len(energies)-current_count} historical or flagged")
+            if "Overview · all replicas" in sections:
+                st.caption("Open All replicas for curves, interactions and fluctuations. "
+                           "Segment plots and contacts cover one production segment at a time.")
             with st.expander("Production, analyses and source jobs"):
                 _render_experiment(overview)
         elif category == "Experiment":

@@ -105,6 +105,21 @@ def test_analysis_only_study_keeps_measurements_and_cannot_offer_unlinked_plots(
     assert app.button(key="home-card-ensemble")
 
 
+def test_reset_filters_retains_checked_studies_and_shortcut_opens_exact_energy(database, monkeypatch):
+    _add_md(database, study="energy-only", namespace="md.mmgbsa.gb", run="measurements")
+    _add_md(database, study="production", run="other")
+    app = _launch(database, monkeypatch)
+    app.selectbox(key="ensemble-coverage").select("Analysis only").run()
+    checked, = _checks(app)
+    checked.check().run()
+    app.button(key="ensemble-reset").click().run()
+    assert len(_checks(app)) == 2 and app.checkbox(key=checked.key).value
+    _buttons(app, "shortcut-energy")[0].click().run()
+    assert not app.exception
+    assert app.pills[-1].value == "Endpoint energy"
+    assert app.session_state["data-browser-ensemble"]["focus"] == checked.key.removeprefix("ensemble-check-")
+
+
 def test_study_details_keep_replica_controls_with_their_reports(database, monkeypatch):
     reader, _, _ = _reader(database)
     _cached(reader, reader.observation["context"]["source_summary_relative_path"], {"success": True, "md_result": {
