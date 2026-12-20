@@ -11,6 +11,7 @@ from mn_molecular_design_studio.data_browser import matches_type, result_label, 
 from mn_molecular_design_studio.database_browser import subject_results
 from mn_molecular_design_studio.database_browser_labels import tool_label
 from mn_molecular_design_studio.database_design_evaluations import _design_identity
+from . import browser_connections as connections
 
 
 VIEWS = {
@@ -45,6 +46,7 @@ class Shortcut:
     views: tuple[str, ...] = ()
     cohort: set[str] | None = None
     linked: int = 0
+    evidence: connections.Evidence | None = None
 
     def rank(self, terms):
         title = self.label.casefold()
@@ -155,7 +157,7 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
         search = " ".join([result_search_text(row), detail, row.get("target_reference_label") or "", *identifiers]).casefold()
         cohort = cohorts[row["molecule_id"]] if cohorts else None
         items[key] = Shortcut(key, "results", result_label(row), detail, search, primary.get("created_at") or "",
-                              views, cohort)
+                              views, cohort, evidence=connections.result_evidence(index, row))
     links = {"projects": (by_group, "group_ids"), "campaigns": (by_run, "run_keys"),
              "collections": (by_molecule, "molecule_ids")}
     for key, scope in scopes.items():
@@ -177,7 +179,8 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
             for identifier in subject[field]:
                 linked.update(lookup.get(identifier, ()))
             detail += f" · {len(linked):,} linked result" + ("s" if len(linked) != 1 else "")
-        items[key] = Shortcut(key, category, title, detail, search, linked=len(linked))
+        items[key] = Shortcut(key, category, title, detail, search, linked=len(linked),
+                              evidence=connections.folder_evidence(category, subject))
     return items, counts
 
 
