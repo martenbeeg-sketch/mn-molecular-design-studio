@@ -11,7 +11,7 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio import protein_scope_ui
-from . import browser_shortlist_ui as shortlist
+from . import browser_home_style, browser_shortlist_ui as shortlist
 from mn_molecular_design_studio.protein_scope import distinguish_rows, methods, row_title
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
@@ -35,7 +35,7 @@ from mn_molecular_design_studio.data_browser_table import (
     COLUMN_PRESETS, column_label, default_columns, evaluation_entries, result_table, table_columns, table_csv, table_profile,
 )
 from mn_molecular_design_studio.binderscope_table import NUMBER_FORMATS, PREFIX, VIEWER_COLUMN, inspector_choices, inspector_label
-from mn_molecular_design_studio.database_actions_ui import read_only_workspace, render_library_actions, render_library_notice, render_selection_actions
+from mn_molecular_design_studio.database_actions_ui import read_only_workspace, render_library_notice, render_selection_actions
 from mn_molecular_design_studio.navigation import database_destination
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 
@@ -589,6 +589,9 @@ def _render_details(database, user, cache, index, entry):
 def _resume_explorer():
     if st.session_state.get("data-browser-view") == "Results":
         st.session_state.update(st.session_state.get("data-browser-current-view", {}))
+    elif st.session_state.get("data-browser-view") == "Home":
+        st.session_state.get("data-browser-home", {}).pop("connections", None)
+        st.session_state.pop("browser-shortlist-return", None)
 
 
 def _back():
@@ -609,9 +612,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if database is None:
         configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
         database = ReadOnlyLibrary(Path(configured) if configured else None)
-    st.html("""<style>.stMarkdown h4{overflow-wrap:anywhere}
-        .st-key-browser-heading h1 {font-size:clamp(1.7rem, 3vw, 2.45rem); padding-bottom:.4rem}
-        </style>""")
+    st.html(browser_home_style.workspace_style())
     destination = database_destination(st.session_state)
     viewer = (str(database.path.resolve()), user["id"], user.get("role"), tuple(sorted(p["id"] for p in projects)),
               bool(st.session_state.get("data-browser-indexed-history")))
@@ -658,24 +659,21 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         launch(requested_run)
     st.session_state.setdefault("data-browser-view", start_page)
     in_screen = st.session_state["data-browser-view"] == "Results" and st.session_state.get("data-browser-screening")
-    in_protein = st.session_state["data-browser-view"] == "Results" and (
-        st.session_state.get("data-browser-home-request") or st.session_state.get("data-browser-entry-v2")) == "protein"
-    in_ensemble = st.session_state["data-browser-view"] == "Results" and (
-        st.session_state.get("data-browser-home-request") or st.session_state.get("data-browser-entry-v2")) == "ensemble"
+    scope_key = ""
+    if st.session_state["data-browser-view"] == "Results":
+        scope_key = "small" if in_screen else (st.session_state.get("data-browser-home-request")
+                                               or st.session_state.get("data-browser-entry-v2"))
+    in_protein, in_ensemble = scope_key == "protein", scope_key == "ensemble"
     with st.container(key="browser-heading"):
         title, actions = st.columns([2, 3], vertical_alignment="center")
-        if in_screen:
-            title.subheader("Small Molecule Scope")
-        elif in_protein:
-            title.subheader("ProteinScope")
-        elif in_ensemble:
-            title.subheader("EnsembleScope")
+        if scope_key in VIEWS:
+            title.container(key="browser-title-" + scope_key).subheader(VIEWS[scope_key][0])
         else:
             title.title("Data browser")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
     render_notice()
     render_library_notice()
-    with actions.container(horizontal=True, horizontal_alignment="right"):
+    with actions.container(horizontal=True, horizontal_alignment="right", gap="small"):
         if st.session_state["data-browser-view"] == "Results" and (
                 st.session_state.get("data-browser-back-stack") or st.session_state.get("data-browser-home-origin")):
             label = "Back to connections" if (st.session_state.get("data-browser-home", {}).get("connections")
@@ -689,13 +687,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     label = "Back to studies"
             st.button(label, icon=":material/arrow_back:", key="data-browser-back", on_click=_back)
         shortlist.heading()
+        from .database_actions_ui import render_library_actions
+
         render_library_actions(database, user, projects, browser_only=True)
     screen_toolbar = scope_toolbar = None
     if in_screen:
         navigation, screen_toolbar = st.container(key="scope-navigation").columns([3, 5], vertical_alignment="center")
         project_control = None
     elif in_protein or in_ensemble:
-        navigation, workspace_control = st.columns([5, 4] if in_ensemble else [3, 5], vertical_alignment="center")
+        navigation, workspace_control = st.container(key="browser-navigation").columns([3, 5], vertical_alignment="center")
         scope_toolbar = workspace_control.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center")
         project_control = None
     elif st.session_state["data-browser-view"] == "Home":

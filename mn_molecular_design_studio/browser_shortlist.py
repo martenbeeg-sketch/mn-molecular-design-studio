@@ -46,7 +46,9 @@ def _docking_row(row, pick):
     ref = browser_screen_links.reference(row) if screen else (*pick.ref[:2], pick.key)
     engine = scope.ENGINES.get(row["engine"], row["engine"])
     label = row["identity"][0] + " · " + engine
-    detail = " · ".join(filter(None, (row["target"], row["run"], str(row["candidate"]))))
+    replica = row.get("replicate")
+    version = f"Replicate {replica:g}" if replica is not None else "Pose " + str(row["candidate"])[-8:]
+    detail = " · ".join(filter(None, (row["target"], version, row["run"])))
     return Row(label, detail, view, ("", view, None, ref, ""))
 
 
@@ -73,7 +75,7 @@ def resolve(picks, items, groups, database, user, filters):
                     (ref[1] and ref[1] not in evidence.structures)):
                 continue
             if ref[1]:
-                detail += " · Model " + ref[1]
+                detail += f" · Structure {evidence.versions.index(ref[1])+1} of {len(evidence.versions)}"
         view = "ensemble" if "ensemble" in item.views else "protein" if "protein" in item.views else ""
         found[pick] = Row(item.label, detail, view, (item.key, view, ref or evidence.reference, None, ""))
     wanted = set(picks)

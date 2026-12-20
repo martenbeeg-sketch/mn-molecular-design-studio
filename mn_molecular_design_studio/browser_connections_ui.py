@@ -64,11 +64,13 @@ def _visit(home, key, **values):
 
 
 def show(key, reference=None, screen=None):
+    st.session_state.pop("browser-shortlist-return", None)
     _visit(st.session_state["data-browser-home"], key, reference=reference, screen=screen)
     st.session_state["data-browser-view"] = "Home"
 
 
 def _show_pose(pose):
+    st.session_state.pop("browser-shortlist-return", None)
     st.session_state["data-browser-home"]["pose"] = pose
     st.session_state["data-browser-view"] = "Home"
 

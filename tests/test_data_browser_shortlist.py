@@ -77,3 +77,17 @@ def test_shortlist_restores_specific_model_and_nonprimary_pose(database, monkeyp
     assert len(app.session_state["browser-shortlist"]) == 1
     assert len(lists.load(database, USER)[0]["Review"]) == 2
     assert not app.exception
+
+
+def test_home_exits_connections_without_losing_the_shortlist(database, monkeypatch):
+    _demo(database)
+    app = _app(database, monkeypatch)
+    app.button(key="home-card-protein").click().run()
+    app.button(key="scope-shortlist").click().run()
+    app.button(key="scope-links-result").click().run()
+    key = app.session_state["data-browser-home"]["connections"][-1]["key"]
+    app.button(key="link-open-" + key).click().run()
+    app.segmented_control(key="data-browser-view").set_value("Home").run()
+    assert app.button(key="home-card-protein")
+    assert len(app.session_state["browser-shortlist"]) == 1
+    assert not app.exception

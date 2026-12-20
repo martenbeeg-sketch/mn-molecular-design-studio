@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+from . import browser_charts
+
 from .md_plot_matrix import TIME_PLOTS
 from .md_results_ui import _finite
 
@@ -30,9 +32,9 @@ def curve_points(series, *, scale=1):
 def _chart(points, units, *, focus=None, positions=False, selected=None, axis_title="Position in snapshot"):
     names = list(dict.fromkeys(point["Series"] for point in points))
     color = {"field": "Series", "type": "nominal", "sort": names,
-             "scale": {"range": ["#147969", "#526cc5", "#c17023", "#974e92", "#4085a0", "#827331"]}}
+             "scale": {"range": list(browser_charts.SERIES)}}
     spec = {
-        "height": 286,
+        **browser_charts.line_style(),
         "params": [{"name": "zoom", "select": {"type": "interval", "encodings": ["x"]}, "bind": "scales"}],
         "encoding": {
             "x": {"field": "Time", "type": "quantitative", "title": "Time (ns)", "scale": {"zero": False}},

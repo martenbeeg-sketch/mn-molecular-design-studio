@@ -112,13 +112,13 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
     from mn_molecular_design_studio.database_ui import render_column_dialog, render_group_dialog, render_import_dialog
 
     read_only = read_only_workspace()
-    if browser_only and st.button("Datasets / import data", icon=":material/library_books:", key="data-browser-open-datasets"):
-        from mn_molecular_design_studio.navigation import open_datasets
-        open_datasets(st.session_state)
-        st.rerun()
     layout = None
     with st.popover("Manage" if dataset_mode else "Library actions", icon=":material/settings:",
                     key="datasets-manage" if dataset_mode else None, on_change="rerun" if dataset_mode else "ignore"):
+        if browser_only and st.button("Datasets / import data", icon=":material/library_books:", key="data-browser-open-datasets"):
+            from mn_molecular_design_studio.navigation import open_datasets
+            open_datasets(st.session_state)
+            st.rerun()
         if read_only:
             st.caption("Read-only preview: importing and collection changes are disabled.")
         if not browser_only and not dataset_mode and st.button("Import molecules", key="data-browser-import", disabled=read_only):

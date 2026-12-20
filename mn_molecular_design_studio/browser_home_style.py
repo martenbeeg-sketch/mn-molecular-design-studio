@@ -37,6 +37,13 @@ def _compound():
     return body
 
 
+_ART = {
+    "protein": (_protein, "#dcf4ea", "#b8dfd1", "#15584d"),
+    "ensemble": (_ensemble, "#e4edff", "#cbd7f5", "#384f8d"),
+    "small": (_compound, "#ffedd6", "#f0d7b6", "#89491c"),
+}
+
+
 @lru_cache(maxsize=1)
 def home_style():
     style = """
@@ -86,12 +93,21 @@ def home_style():
     .st-key-home-directory [data-testid="stCaptionContainer"] p {
         overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
     """
-    for key, drawing, tint, border, ink in [
-        ("protein", _protein(), "#dcf4ea", "#b8dfd1", "#15584d"),
-        ("ensemble", _ensemble(), "#e4edff", "#cbd7f5", "#384f8d"),
-        ("small", _compound(), "#ffedd6", "#f0d7b6", "#89491c")
-    ]:
-        svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -3 120 96">
+    for key, (_, tint, border, ink) in _ART.items():
+        style += f"""
+        .st-key-home-card-{key} button {{
+            background-image: url(data:image/svg+xml;base64,{_image(key)}), linear-gradient(40deg,#fff,{tint});
+            border-color: {border}; color:{ink};
+        }}
+        .st-key-home-card-{key} button:hover {{border-color:{ink}; color:{ink}}}
+        """
+    return "<style>" + style + "</style>"
+
+
+@lru_cache(maxsize=3)
+def _image(key):
+    drawing = _ART[key][0]()
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -3 120 96">
         <defs>
         <linearGradient id="fold"><stop stop-color="#1b8c76"/><stop offset=".5" stop-color="#74d2b2"/>
         <stop offset="1" stop-color="#248970"/></linearGradient>
@@ -99,12 +115,40 @@ def home_style():
         <stop offset="1" stop-color="#ce681c"/></radialGradient>
         <radialGradient id="accent" cx=".35" cy=".28" r=".75"><stop stop-color="#f8a88a"/>
         <stop offset="1" stop-color="#b3371b"/></radialGradient></defs>{drawing}</svg>"""
-        image = b64encode(svg.encode()).decode()
-        style += f"""
-        .st-key-home-card-{key} button {{
-            background-image: url(data:image/svg+xml;base64,{image}), linear-gradient(40deg,#fff,{tint});
-            border-color: {border}; color:{ink};
-        }}
-        .st-key-home-card-{key} button:hover {{border-color:{ink}; color:{ink}}}
-        """
+    return b64encode(svg.encode()).decode()
+
+
+@lru_cache(maxsize=1)
+def workspace_style():
+    style = """
+    .stMarkdown h4 {overflow-wrap:anywhere}
+    .st-key-browser-heading,.st-key-shortlist-rows,.st-key-browser-navigation {container-type:inline-size}
+    .st-key-browser-heading h1 {font-size:clamp(1.7rem, 3vw, 2.2rem);padding-block:.25rem}
+    .st-key-browser-heading h3 {font-size:1.55rem;padding-block:.3rem;display:flex;align-items:center;gap:.65rem}
+    .st-key-browser-heading h3::before, .shortlist-info::before {
+        content:"";width:48px;height:44px;background:var(--art) center / 85% auto no-repeat,var(--tint);
+        border-radius:11px;border:1px solid var(--edge);flex:none}
+    .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {
+        display:grid;grid-template-columns:minmax(0,1fr) 196px 36px;
+        padding:.75rem .45rem;border-bottom:1px solid #87978b38}
+    .st-key-shortlist-rows [data-testid="stColumn"] {min-width:0!important;width:100%}
+    .shortlist-info {display:flex;gap:.85rem;align-items:center;overflow-wrap:anywhere;line-height:1.4}
+    .shortlist-info strong {font-weight:600}
+    .shortlist-info .detail {opacity:.78;font-size:.88rem;margin-top:.18rem}
+    .shortlist-info.other::before {display:none}
+    @container (max-width:855px) {
+        :is(.st-key-browser-heading,.st-key-browser-navigation) > div > .stHorizontalBlock > .stColumn {
+            flex:1 1 100%;min-width:0}
+        .st-key-browser-heading > div > .stHorizontalBlock {gap:.4rem}
+        .st-key-browser-heading .stHorizontalBlock .stColumn .stHorizontalBlock {justify-content:flex-start}
+    }
+    @container (max-width:540px) {
+        .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {grid-template-columns:minmax(0,1fr) 36px;gap:.4rem}
+        .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(2) {grid-column:1;grid-row:2}
+        .st-key-shortlist-rows [data-testid="stColumn"]:last-child {grid-column:2;grid-row:1}
+    }
+    """
+    for key, (_, tint, border, _) in _ART.items():
+        style += f""".st-key-browser-title-{key},.shortlist-info.{key} {{
+            --art:url(data:image/svg+xml;base64,{_image(key)});--tint:{tint};--edge:{border}}}"""
     return "<style>" + style + "</style>"

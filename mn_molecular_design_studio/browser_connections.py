@@ -18,6 +18,7 @@ class Evidence:
     targets: frozenset = frozenset()
     pdb: str = ""
     structures: frozenset = frozenset()
+    versions: tuple = ()
     sources: frozenset = frozenset()
     reference: tuple = ()
     kind: str = ""
@@ -57,7 +58,7 @@ def result_evidence(index, row):
         runs=frozenset(r["run_key"] for r in originals if r.get("run_key")),
         targets=frozenset([target]) if target and target in index["molecules"] else frozenset(),
         pdb=row.get("target_pdb_id", ""), structures=frozenset(models), sources=sources,
-        reference=ref, kind=row["outcome_kind"],
+        reference=ref, kind=row["outcome_kind"], versions=tuple(models),
         observations=tuple(dict.fromkeys(r["observation_id"] for r in originals if r.get("observation_id"))),
         reports=reports, compounds=frozenset(_compound_keys(index, originals)),
         docking=bool(row["outcome_kind"] == "Binding/docking" and row["primary"].get("observation_id")

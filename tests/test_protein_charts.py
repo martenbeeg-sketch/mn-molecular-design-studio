@@ -17,6 +17,19 @@ from test_protein_filters import _reports
 database = test_database_browser.database
 
 
+def test_scope_charts_share_selection_controls_and_keep_recorded_values():
+    import plotly.graph_objects as go
+    from mn_molecular_design_studio import browser_charts
+
+    for chart in (go.Bar, go.Scattergl):
+        fig = browser_charts.selection_plot(chart(x=[0, 1], y=[-1, 0]), "Test <A>", "Unit")
+        assert fig.layout.dragmode == "pan" and fig.layout.clickmode == "event+select"
+        assert fig.layout.xaxis.title.text == "Test &lt;A&gt;"
+        assert fig.layout.height == browser_charts.line_style()["height"]
+        assert fig.data[0].marker.color != fig.data[0].selected.marker.color
+        assert tuple(fig.data[0].y) == (-1, 0)
+
+
 def test_distribution_membership_keeps_ties_zero_and_inclusive_maximum():
     summary, labels, groups = histogram_groups({0: 1, 2: 0, 3: 2, 4: 1}, [0, 2, 3, 4])
     assert summary == ("0", "1", "2") and len(labels) == 2

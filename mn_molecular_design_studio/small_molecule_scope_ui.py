@@ -4,12 +4,13 @@ from __future__ import annotations
 import base64
 from collections import defaultdict
 import io
+from html import escape
 import json
 import sqlite3
 
 import streamlit as st
 
-from . import small_molecule_scope as scope
+from . import browser_charts, small_molecule_scope as scope
 from .browser_home_ui import _plain
 from .database_actions_ui import read_only_workspace
 
@@ -79,22 +80,18 @@ def _plot(rows, primary_name, compare_name, key):
         active = sorted(buckets)
         groups = [buckets[i] for i in active]
         trace = go.Bar(x=[low + step*(i + 0.5) for i in active], y=list(map(len, groups)),
-                       width=step * .94, marker_color="#28745d",
+                       width=step * .94,
                        hovertemplate="%{y} compounds<extra></extra>")
         yaxis = "Compounds"
     else:
         groups = [[k] for k in points]
         trace = go.Scattergl(x=xs, y=[rows[k][choice] for k in points], mode="markers",
-                             text=[k[0] for k in points], marker=dict(size=7, color="#24775c", opacity=.65),
+                             text=[escape(k[0]) for k in points], marker=dict(size=7, opacity=.76),
                              hovertemplate="%{text}<br>%{x:.3f} · %{y:.3f}<extra></extra>")
         yaxis = label(choice)
-    fig = go.Figure(trace)
-    fig.update_layout(height=282, margin=dict(t=10, l=0, b=0, r=8), dragmode="select",
-                      xaxis_title=primary_name, yaxis_title=yaxis, clickmode="event+select")
-    event = st.plotly_chart(fig, width="stretch", on_select="rerun",
-                            key=key + "-plot-" + choice, config={"displaylogo": False})
-    indices = event.selection.point_indices
-    st.caption(f"{len(points):,} plotted · Click or drag to filter compounds across tabs. Double-click to clear.")
+    fig = browser_charts.selection_plot(trace, primary_name, yaxis)
+    indices = browser_charts.selected_points(fig, key + "-plot-" + choice)
+    st.caption(f"{len(points):,} plotted · Click a point or use box or lasso selection to filter across tabs. Double-click to clear.")
     if indices:
         return {k for i in indices if 0 <= i < len(groups) for k in groups[i]}
 

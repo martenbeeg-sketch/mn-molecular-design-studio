@@ -1,4 +1,5 @@
 """One private working list across the three Data Browser scopes."""
+from html import escape
 import sqlite3
 
 import streamlit as st
@@ -41,7 +42,7 @@ def _remove(pick):
 def toggle(parent, pick):
     current = st.session_state.get(_KEY, [])
     active = pick in current
-    parent.button("Shortlisted" if active else "Shortlist", type="tertiary",
+    parent.button("Shortlisted" if active else "Add to shortlist", type="tertiary",
                   icon=":material/bookmark_added:" if active else ":material/bookmark_add:",
                   key="scope-shortlist", on_click=_remove if active else _set,
                   args=(pick,) if active else ([*current, pick],),
@@ -98,7 +99,7 @@ def render(database, user, filters, items, groups):
     if message := st.session_state.pop("browser-shortlist-notice", ""):
         st.success(message)
     if not picks:
-        st.info("Open a pose, model or study and choose Shortlist. You can combine picks from different Scopes here.")
+        st.info("Open a pose, model or study and choose Add to shortlist. You can combine picks from different Scopes here.")
         return
     try:
         rows = lists.resolve(picks, items, groups, database, user, filters)
@@ -129,11 +130,13 @@ def render(database, user, filters, items, groups):
     with st.container(key="shortlist-rows", gap="xsmall"):
         for i, (pick, row) in enumerate(list(rows.items())[page*_PAGE:page*_PAGE+_PAGE], page*_PAGE):
             info, action, remove = st.columns([6, 2.5, .5], vertical_alignment="center")
-            info.markdown("**" + _plain(row.label) + "**")
-            info.caption(_plain(row.detail))
             view = "small" if row.view in {"screen", "docking"} else row.view
+            info.html(f'<div class="shortlist-info {view or "other"}"><div>'
+                      f'<strong>{escape(row.label)}</strong><div class="detail">{escape(row.detail)}</div>'
+                      '</div></div>')
             action.button(VIEWS[view][0] if view else "Open result", key=f"shortlist-view-{i}",
-                          icon=":material/arrow_outward:", on_click=_open, args=(row.route,), width="stretch")
+                          icon=":material/arrow_outward:", on_click=_open, args=(row.route,), width="stretch",
+                          help=_plain(pick.ref[1] if pick.kind in {"model", "screen"} and pick.ref[1] else pick.key))
             remove.button("", icon=":material/close:", key=f"shortlist-remove-{i}", type="tertiary",
                           on_click=_remove, args=(pick,), help="Remove " + _plain(row.label))
     if len(rows) > _PAGE:
