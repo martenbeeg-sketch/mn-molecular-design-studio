@@ -13,6 +13,12 @@ _LIMIT = 4
 _STATE = "data-browser-ensemble"
 _STYLE = """
 <style>
+.st-key-ensemble-navigation [data-testid="stButtonGroup"] > div:has(> button) {
+    flex-wrap:wrap; overflow:visible; mask-image:none
+}
+.st-key-ensemble-report-picker [data-testid="stElementContainer"]:first-child {
+    min-width:min(100%, 14rem)
+}
 .st-key-ensemble-list [class*="st-key-ensemble-open-"] button {
     justify-content: flex-start; text-align:left; height:auto; padding:.3rem .1rem;
 }
@@ -206,7 +212,7 @@ def render(database, user, index, inventory, toolbar):
         state["structure"] = toolbar.toggle("Show structure", key="ensemble-structure",
                                            value=state.get("structure", False))
         detail, viewer = st.columns([1.45, 1]) if state["structure"] else (st.container(), None)
-        with detail:
+        with detail.container(gap="xsmall"):
             context = render_md_study(database, user, index, entry, {}, show_structure=viewer is not None,
                                       ensemble_name=available[key].name)
         if viewer is not None and context is not None:
