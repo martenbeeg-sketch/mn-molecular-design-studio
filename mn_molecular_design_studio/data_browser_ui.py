@@ -11,7 +11,7 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio import protein_scope_ui
-from mn_molecular_design_studio.protein_scope import methods
+from mn_molecular_design_studio.protein_scope import distinguish_rows, methods, row_title
 
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label, result_value_text
 from mn_molecular_design_studio.data_browser import (
@@ -144,14 +144,14 @@ def _inspect_choice(key):
     state["inspected"] = st.session_state[key]
 
 
-def _listing_window(entries, signature, *, focus_molecule="", focus_entry="", compact=False):
+def _listing_window(entries, signature, *, focus_molecule="", focus_entry="", compact=False, unit="result"):
     options = ["50", "100", "250", "500", *(["All"] if len(entries) <= 1000 else [])]
     key = "data-browser-rows-shown"
     st.session_state.setdefault(key, "All" if len(entries) <= 1000 else "50")
     limited = st.session_state[key] not in options
     if limited:
         st.session_state[key] = "50"
-    total = f"{len(entries):,} result" + ("s" if len(entries) != 1 else "")
+    total = f"{len(entries):,} {unit}" + ("s" if len(entries) != 1 else "")
     label = total if compact else total + " · " + ("all shown" if st.session_state[key] == "All" else "paged")
     with st.popover(label, icon=":material/table_rows:", width="content" if compact else "stretch"):
         amount = st.selectbox("Rows shown", options, key=key,
@@ -884,7 +884,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 requested_entry = candidates[0]["id"]
                 st.session_state["data-browser-listing"] = "All saved structures"
             st.session_state.pop("data-browser-focus-molecule", None)
-        result_controls = st.container() if layout == "Split" else st.popover("Results, filters & analysis", icon=":material/table_view:")
+        inline_controls = layout == "Split" or (protein and layout == "Table")
+        result_controls = st.container() if inline_controls else st.popover("Results, filters & analysis", icon=":material/table_view:")
         md_selected = bool(selection.get("md_outcome_id"))
         from . import protein_filters_ui
         active = st.session_state.get(protein_filters_ui.STATE, {}) if protein and not md_selected else {}
@@ -893,52 +894,46 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         chart = None
         show_charts = False
         method = ""
+        all_entries = None
         options_panel = result_controls
         with result_controls:
             if md_selected:
                 listing, query = "Saved results", ""
             else:
-                listing = "Saved results"
+                listing = st.session_state.setdefault("data-browser-listing", "Saved results")
                 if protein:
-                    branch = [item["outcome"] for item in listed_results(inventory, selection=selection)]
-                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap=None):
+                    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
+                        listing = protein_scope_ui.listing_control(exact)
+                        all_entries = listed_results(inventory, selection=selection, structures=listing == "All saved structures")
+                        distinguish_rows(all_entries)
+                        branch = [item["outcome"] for item in all_entries]
                         selected_type = protein_scope_ui.filters(index, branch)
-                        if not foldseek_structures:
-                            show_charts = st.toggle("Charts", key="data-browser-protein-charts",
-                                help="Plot saved measurements across all matching pages. Select points to narrow the table.")
+                        show_charts = st.toggle("Charts", key="data-browser-protein-charts",
+                            help="Plot saved measurements across all matching pages. Select points to narrow the table.")
                         options_panel = st.popover("Options", icon=":material/tune:",
-                            help="Choose saved results or individual structures, edit columns and export CSV.")
-                if not foldseek_structures:
-                    st.session_state.setdefault("data-browser-listing", "Saved results")
-                    if exact:
-                        listing = st.session_state["data-browser-listing"]
-                        st.session_state["data-browser-listing"] = listing
-                        options_panel.caption("Lists & Foldseek is showing individual models. Clear the filter to change the listing.")
-                    else:
-                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
-                            help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
-                            on_change=push_view, args=(st.session_state,)) or "Saved results"
-                if protein:
+                            help="Edit table columns and export CSV.")
                     search_column, clear_column, method_column, filter_column = st.columns(
                         [3, 0.8, 2.4, 2.6], vertical_alignment="center", gap="small")
                     if filter_column.button("Lists & Foldseek", key="protein-filter", icon=":material/filter_alt:"):
-                        protein_filters_ui.edit(database, user, index, cache, index_filters, inventory, selection, listing, active)
-                    if exact:
-                        listing = "All saved structures"
+                        protein_filters_ui.edit(database, user, index, cache, index_filters, inventory, selection,
+                                                st.session_state["data-browser-listing"], active)
                     with method_column:
                         method = protein_scope_ui.method_filter(branch)
                 else:
+                    if not foldseek_structures:
+                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
+                            help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
+                            on_change=push_view, args=(st.session_state,)) or "Saved results"
                     search_column, clear_column = st.columns([5, 1], vertical_alignment="bottom")
                 with search_column:
                     query = st.text_input("Search this folder", placeholder="Search this folder…", label_visibility="collapsed", key="data-browser-result-query")
                 clear_column.button("" if protein else "Clear", icon=":material/close:" if protein else None,
                     key="data-browser-clear-result-query", on_click=_clear_result_search,
                     disabled=not bool(query), help="Clear this folder’s search. Choosing another folder also clears it.")
-                if protein and listing == "All saved structures" and not exact:
-                    st.caption("Showing individual saved structures · change in Options")
         # Checks belong to the folder and listing. Filter the same authorized entries for display.
-        all_entries = listed_results(inventory, selection=selection,
-                                     structures=listing == "All saved structures" or bool(foldseek_structures))
+        if all_entries is None:
+            all_entries = listed_results(inventory, selection=selection,
+                                         structures=listing == "All saved structures" or bool(foldseek_structures))
         if foldseek_structures:
             all_entries = [entry for entry in all_entries if entry["structure_id"] in foldseek_structures]
         filtered_entries = all_entries
@@ -946,15 +941,17 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             filtered_entries, selected_runs = protein_filters_ui.filtered(database, index, all_entries, active)
         terms = query.casefold().split()
 
-        def included(row):
+        def included(entry):
+            row = entry["outcome"]
             return ((not activity or row["activity"] == activity)
                     and (not construct or row.get("target_id") == construct)
                     and (not coordinates_only or row["structure_count"])
                     and matches_type(index, row, selected_type)
                     and (not method or method in methods(row))
-                    and matches_search(row, terms))
+                    and (matches_search(row, terms) or (protein and all(
+                        term in (row_title(entry) + " " + entry["structure_id"]).casefold() for term in terms))))
 
-        entries = [entry for entry in filtered_entries if included(entry["outcome"])]
+        entries = [entry for entry in filtered_entries if included(entry)]
         entries.sort(key=lambda entry: not bool(entry["result"]["structure_ids"]))
         filter_key = hashlib.sha256(json.dumps(active).encode()).hexdigest()[:20] if active else ""
         context_key = (*search_context, user.get("role"), listing, bool(st.session_state.get("data-browser-indexed-history")),
@@ -965,16 +962,20 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         measurement = ""
         if protein and st.session_state.pop("protein-chart-saved", False):
             st.success("Saved in Saved selections. Your current filters are still active.")
+        if protein and not model_link:
+            model_link = protein_scope_ui.switched_model(entries)
+            if model_link:
+                requested_entry = model_link[0]
         if not md_selected and not foldseek_structures and entries:
             from mn_molecular_design_studio.result_explorer import explore_measurements
 
+            previous = st.session_state.get("data-browser-page-selection") or {}
             if protein:
                 from .protein_charts import ProteinChart
-                chart = ProteinChart(show_charts, selected_runs)
+                chart = ProteinChart(show_charts, selected_runs, focus=requested_entry or previous.get("focused", ""))
             with nullcontext() if protein else options_panel:
                 original = entries
                 measurement_key = "data-browser-explore-" + signature
-                previous = st.session_state.get("data-browser-page-selection") or {}
                 if previous.get("context") == context_key and previous.get("versions"):
                     versions = previous["versions"]
                     measured = [exact_model(previous, row) if row["id"] in versions and
@@ -982,6 +983,11 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     snapshot = (scopes_key, tuple(sorted(versions.items())))
                 else:
                     measured, snapshot = entries, scopes_key
+                if show_charts and model_link and model_link[1] and listing == "Saved results":
+                    version = {"versions": {requested_entry: model_link[1]}}
+                    measured = [exact_model(version, row) if row["id"] == requested_entry and
+                                model_reference(row, model_link[1]) == model_link else row for row in measured]
+                    snapshot = (snapshot, model_link)
                 matches, measurement = explore_measurements(database, index, measured, snapshot, signature, cache=cache, chart=chart)
                 if matches is not measured:
                     by_id = {entry["id"]: entry for entry in original}
@@ -998,6 +1004,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 window_control, analysis_toolbar = st.columns([1, 2], vertical_alignment="bottom")
             with window_control:
                 visible, page, view_signature = _listing_window(entries, signature, compact=protein,
+                    unit="model" if protein and listing == "All saved structures" else "result",
                     focus_molecule=st.session_state.get("data-browser-focus-molecule", ""), focus_entry=requested_entry)
         page_selection = _page_selection(context_key, page, visible, inventory=all_entries)
         if chart and chart.check:
@@ -1046,8 +1053,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
 
                 def focus_label(value):
                     entry = lookup[value]
-                    name = concise_result_label(entry["outcome"])
-                    return protein_filters_ui.model_name(name, entry) if exact or foldseek_structures else name
+                    return row_title(entry) if protein or foldseek_structures else concise_result_label(entry["outcome"])
 
                 focus_id = st.selectbox("Result on this page", list(lookup), index=list(lookup).index(page_selection["focused"]) if page_selection["focused"] else None,
                     format_func=focus_label,
@@ -1077,6 +1083,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     displayed_columns.insert(displayed_columns.index("Name") + 1 if "Name" in displayed_columns else 0, VIEWER_COLUMN)
                 displayed_rows = [{field: _result_table_cell(field, row.get(field)) for field in displayed_columns + axes}
                                   for row in displayed_rows]
+                if (protein or foldseek_structures) and "Name" in displayed_columns:
+                    for row, entry in zip(displayed_rows, visible):
+                        row["Name"] = row_title(entry)
                 run_columns = protein_filters_ui.decorate_table(
                     displayed_rows, displayed_columns, visible, selected_runs) if exact or foldseek_structures else {}
                 if axes:
@@ -1162,7 +1171,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             with st.container(horizontal=True, vertical_alignment="center"):
                 with st.popover(label, icon=":material/checklist:"):
                     st.caption("Checked results include other pages and filtered rows.")
-                    st.dataframe([{"Result": row["label"], "Structure": row["structure_id"] or "Saved result"}
+                    st.dataframe([{"Result": row_title(row) if protein else row["label"], "Structure": row["structure_id"] or "Saved result"}
                                   for row in selected_entries], hide_index=True)
                 if st.button("Clear selection", key="data-browser-clear-page"):
                     page_selection["selected"] = []
@@ -1200,6 +1209,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 with st.container(key="protein-inspector", gap="xsmall"):
                     protein_scope_ui.heading(index, entries, focused, view_signature, rows[position])
                     chosen = _model_control(index, focused, protein=True)
+                    reference = model_reference(focused, chosen["structure_id"])
+                    page_selection["preview_model"] = (focused["outcome"]["id"], reference) if reference and reference[1] else None
                     record = load_saved_record(database, user, chosen["result"])
                     if record is None:
                         st.warning("This model is no longer accessible. Refresh the browser to see the available models.")

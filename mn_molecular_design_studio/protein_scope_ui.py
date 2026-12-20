@@ -8,20 +8,53 @@ import streamlit as st
 
 from .binderscope_table import inspector_choices
 from .browser_home_ui import _plain
-from .browser_selection import coordinate_role, identity, saved_models
-from .data_browser import PROTEIN_TYPES, admission_measurements, concise_result_label, molecule_type
+from .browser_selection import coordinate_role, identity, model_reference, push_view, saved_models
+from .data_browser import PROTEIN_TYPES, admission_measurements, molecule_type
 from .data_browser_table import evaluation_entries, result_table
 from .protein_scope import (
     HIGHLIGHTS, analysis_summaries, binder_measurements, binder_summary, comparison_rows, methods, model_caption,
-    native_scores, split_refold_scores,
+    native_scores, row_title, split_refold_scores,
 )
 from .result_details_ui import render_result_details, result_field_label, result_value_text
+
+
+def _switch_listing():
+    state = st.session_state
+    push_view(state)
+    if state.get("data-browser-layout") != "Table":
+        state["protein-switch-model"] = (state.get("data-browser-page-selection") or {}).get("preview_model")
+
+
+def listing_control(exact):
+    key = "data-browser-listing"
+    if exact:
+        # Preserve the previous widget value while an exact list takes precedence.
+        st.session_state[key] = st.session_state[key]
+        st.caption("Per model · Lists & Foldseek")
+        return "All saved structures"
+    modes = {"Saved results": "Per result", "All saved structures": "Per model"}
+    return st.segmented_control("Rows", list(modes), format_func=modes.get, required=True,
+        key=key, label_visibility="collapsed", on_change=_switch_listing,
+        help="Group saved results or show one row per saved structure. Switching clears row checks. Back restores them.")
+
+
+def switched_model(entries):
+    previous = st.session_state.pop("protein-switch-model", None)
+    if previous:
+        outcome, reference = previous
+        for entry in entries:
+            if entry["outcome"]["id"] == outcome:
+                match = model_reference(entry, reference[1])
+                if match and match[1:] == reference[1:]:
+                    return match
+        st.caption("The previous model is unavailable in this listing.")
+    return None
 
 
 def filters(index, outcomes):
     """Counts describe the active branch, before the free-text and method filters."""
     counts = Counter(molecule_type(index, outcome) for outcome in outcomes)
-    options = {"": f"All · {len(outcomes):,}"}
+    options = {"": f"All types · {len(outcomes):,}"}
     for key, label in (("single_protein", "Single"), ("protein_complex", "Complex"), ("protein_ligand", "With ligand")):
         total = counts[PROTEIN_TYPES[key]]
         if total or st.session_state.get("data-browser-type") == key:
@@ -29,9 +62,9 @@ def filters(index, outcomes):
     if st.session_state.get("data-browser-type") not in options:
         st.session_state["data-browser-type"] = ""
     if len(options) > 1:
-        selected = st.segmented_control("Protein type", list(options), key="data-browser-type", format_func=options.get,
-            required=True, label_visibility="collapsed",
-            help="Single proteins, protein complexes and protein–ligand complexes in this folder.")
+        selected = st.selectbox("Protein type", list(options), key="data-browser-type", format_func=options.get,
+            width=158, label_visibility="collapsed",
+            help="Counts in this folder before search, method and list filters.")
     else:
         selected = ""
     return selected or ""
@@ -73,7 +106,7 @@ def heading(index, entries, entry, signature, row):
     outcome = entry["outcome"]
     with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute", gap="small"):
         kind = escape(molecule_type(index, outcome) or outcome["activity"])
-        name = escape(concise_result_label(outcome))
+        name = escape(row_title(entry))
         st.html(f'<div style="font-size:.8rem;opacity:.72">{position + 1:,} of {len(entries):,} · {kind}</div>'
                 f'<div style="font-size:1.16rem;font-weight:650;overflow-wrap:anywhere;line-height:1.3">{name}</div>',
                 width="content")

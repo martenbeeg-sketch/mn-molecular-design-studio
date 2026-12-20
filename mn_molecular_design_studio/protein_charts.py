@@ -12,8 +12,7 @@ from .browser_home_ui import _plain
 from .data_browser_table import column_label
 from .database_actions_ui import ERRORS, _chosen_files, read_only_workspace, selection_summary
 from .protein_filters import assignment_label
-from .protein_filters_ui import model_name
-from .protein_scope import HIGHLIGHTS
+from .protein_scope import HIGHLIGHTS, row_title
 from .result_explorer import _histogram, matching_entries
 
 HISTOGRAM = "Distribution"
@@ -43,7 +42,7 @@ def point_rows(indices, groups):
 
 
 def _hover(entry, runs):
-    label = model_name(entry["label"], entry)
+    label = row_title(entry)
     lines = [escape(str(label))]
     if runs:
         lines.extend(f"Foldseek {letter} · {escape(assignment_label(run, entry['structure_id']))}"
@@ -115,6 +114,7 @@ def _selection(entries, x, y, labels, positions, runs, key):
 class ProteinChart:
     enabled: bool
     runs: list
+    focus: str = ""
     check: bool = False
     save: bool = False
     second: str = ""
@@ -132,7 +132,7 @@ class ProteinChart:
                                         label_visibility="collapsed", key=key + "-plot-type")
             options = st.popover("Filter values", icon=":material/tune:")
         if any(not entry["structure_id"] and entry["outcome"]["structure_count"] > 1 for entry in entries):
-            st.caption("One row per saved result. For a point per model, choose All saved structures in Options.")
+            st.caption("Some results group multiple models. Choose Per model to plot individual structures.")
         left, right = st.columns(2) if mode == SCATTER else (st, None)
         first = left.selectbox("X axis" if right else "Measurement", fields, format_func=labels.get, key=key + "-field")
         second = right.selectbox("Y axis", [field for field in fields if field != first], format_func=labels.get,

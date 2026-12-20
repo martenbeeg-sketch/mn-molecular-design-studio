@@ -129,6 +129,12 @@ def explore_measurements(database, index, entries, snapshot, signature, *, cache
         methods = sorted(groups, key=_method_label)
         if chart is not None:
             methods.sort(key=lambda method: -len(groups[method]))
+            if len(methods) > 1 and chart.focus and key + "-method" not in st.session_state:
+                # Changing the row grouping must not silently open a different method.
+                for method, group in groups.items():
+                    if any(row["id"] == chart.focus for row in group):
+                        st.session_state[key + "-method"] = method
+                        break
         if len(methods) > 1:
             selected = st.selectbox("Method and version", methods, key=key + "-method",
                 format_func=lambda method: f"{_method_label(method)} ({method[0] or 'unknown'}) · {len(groups[method]):,}")

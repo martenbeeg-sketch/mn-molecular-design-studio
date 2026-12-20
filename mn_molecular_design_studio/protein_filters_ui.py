@@ -6,7 +6,6 @@ import csv
 import streamlit as st
 
 from .browser_home_ui import _plain
-from .browser_selection import coordinate_role
 from .data_browser import listed_results
 from .protein_filters import (
     ANY, EVERY, FIRST, NAMES, SEQUENCES, STRUCTURES, assignment_label, filter_runs, list_matches,
@@ -168,13 +167,6 @@ def filtered(database, index, entries, active):
     return matches, selected
 
 
-def model_name(name, entry):
-    row = entry["result"]
-    role = coordinate_role(row)
-    model = role.split()[0] if role else (f"Model {row['model']}" if row.get("model") else "")
-    return f"{model} · {name}" if model else name
-
-
 def assignment_caption(entry, selected):
     st.caption("   /   ".join(f"**{letter}** · " + _plain(assignment_label(run, entry["structure_id"]))
                              for letter, run in zip("ABCD", selected)))
@@ -189,8 +181,6 @@ def decorate_table(rows, columns, entries, selected):
     position = columns.index("Name") + 1 if "Name" in columns else 0
     columns[position:position] = list(config)
     for row, entry in zip(rows, entries):
-        if "Name" in row:
-            row["Name"] = model_name(row["Name"], entry)
         for label, run in zip(config, selected):
             row[label] = assignment_label(run, entry["structure_id"])
     return config

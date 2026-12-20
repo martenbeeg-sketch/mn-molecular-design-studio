@@ -136,6 +136,11 @@ def set_page_checks(state, visible, checked):
         selected.pop(key, None)
     selected.update(dict.fromkeys(checked))
     state["selected"] = list(selected)
+    # A chart can check rows that have never been paged into the table.
+    if "identities" in state:
+        for entry in visible:
+            if entry["id"] in selected and entry["id"] not in state["identities"]:
+                state["identities"][entry["id"]] = identity(entry)
 
 
 def exact_model(state, entry):

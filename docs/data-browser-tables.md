@@ -32,10 +32,24 @@ residues. A dash indicates a gap in that alignment. Only observed residues are
 shown. Equally scoring alignments are flagged. The display fit uses paired
 Cα positions and leaves saved structures and scores unchanged.
 
+## Browse results and individual models
+
+In ProteinScope, **Per result** groups related evaluations. Use the saved
+structure menu in the inspector to see a different model and its own scores.
+**Per model** gives each saved structure its own row. Switching between them
+keeps the open model when its exact structure and evaluation are available.
+Changing the grouping clears checks. Use **Back** to return to the previous
+grouping and checks.
+
+Repeated names get a method, a candidate identifier or a shortened row ID
+where needed. Individual rows include recorded model, replicate or coordinate
+role information. These labels help distinguish rows in the table, plots and
+comparison. Names and identifiers in the database and CSV stay unchanged.
+
 ## Compare saved Foldseek runs in ProteinScope
 
-Open **Lists & Foldseek** next to the method filter. In Table or Structure
-layout, open **Results, filters & analysis** first. The dialog counts matches
+Open **Lists & Foldseek** next to the method filter. In Structure layout,
+open **Results, filters & analysis** first. The dialog counts matches
 in the current folder before the other search and measurement filters.
 
 - **Match a list** accepts pasted lines or a UTF-8 file. Use exact structure
@@ -64,8 +78,8 @@ rows can remain selected when a filter hides them.
 
 Turn on **Charts** in ProteinScope. The chart follows the folder, search,
 list and Foldseek filters across every page. Choose a method and version.
-Use **Options → All saved structures** for one row per model. The default
-**Saved results** listing can group multiple models into a single row.
+Use **Per model** for one row per structure. **Per result** can group
+multiple models into a single row.
 
 - Use **Scatter** to compare two saved measurements or **Distribution** to
   see counts for one. The final interval includes the maximum. A row missing

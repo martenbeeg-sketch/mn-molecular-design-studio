@@ -62,7 +62,7 @@ def choices(entries, selection):
 
 
 def choice_labels(models):
-    labels = {key: entry["label"] + " · " + model_label(entry["result"]) for key, entry in models.items()}
+    labels = {key: entry.get("display_name", entry["label"]) + " · " + model_label(entry["result"]) for key, entry in models.items()}
     duplicates = Counter(labels.values())
     for key, text in labels.items():
         if duplicates[text] > 1:
@@ -126,7 +126,7 @@ def _model_data(database, user, entry):
     record = load_saved_record(database, user, result)
     if not record or sid not in result["structure_ids"] or not any(s["id"] == sid for s in record["structures"]):
         raise PermissionError("A model changed or is no longer accessible. Reopen the comparison.")
-    model = {"name": entry["label"], "description": model_label(result), "run": result.get("run_id") or "",
+    model = {"name": entry.get("display_name", entry["label"]), "description": model_label(result), "run": result.get("run_id") or "",
              "id": sid, "pdb": ""}
     try:
         path = database.structure_file(user, sid)

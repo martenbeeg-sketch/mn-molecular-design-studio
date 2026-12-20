@@ -1,9 +1,11 @@
 """Presentation of existing, evaluation-scoped evidence in ProteinScope."""
 from __future__ import annotations
 
+from collections import defaultdict
 import math
 
 from .binderscope_table import PREFIX, inspector_choices
+from .browser_selection import coordinate_role
 from .database_browser_labels import tool_label
 
 
@@ -39,6 +41,52 @@ def native_scores(metrics):
 def methods(outcome):
     return {tool_label(tool) for tool in outcome.get("origin_tools", ()) if tool} or {
         tool_label(outcome["primary"].get("tool")) or "Unspecified"}
+
+
+def row_title(entry):
+    """Keep the saved name intact and identify the specific model in individual rows."""
+    row = entry["result"]
+    parts = []
+    if entry.get("structure_id") and not entry.get("model_selected"):
+        role = coordinate_role(row)
+        if role:
+            parts.append(role.split()[0])
+        for field, label in (("model", "Model"), ("replicate", "Rep")):
+            value = row.get(field)
+            if value not in (None, ""):
+                parts.append(f"{label} {value:g}" if isinstance(value, float) else f"{label} {value}")
+    parts.append(entry.get("display_name", entry["label"]))
+    return " · ".join(parts)
+
+
+def distinguish_rows(entries):
+    """Disambiguate the complete listing before filters, on display copies only."""
+    groups = defaultdict(list)
+    for entry in entries:
+        groups[row_title(entry)].append(entry)
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
+        by_method = defaultdict(list)
+        for entry in rows:
+            by_method[tool_label(entry["result"].get("tool"))].append(entry)
+        for method, matching in by_method.items():
+            hints = []
+            if len(matching) > 1:
+                for entry in matching:
+                    candidate = str(entry["result"].get("candidate") or "")
+                    hints.append(candidate if len(candidate) <= 14 else "…" + candidate[-10:])
+                if not all(hints) or len(set(hints)) < len(matching):
+                    ids = [row.get("structure_id") or row["id"] for row in matching]
+                    if len(set(ids)) < len(matching):
+                        ids = [row["id"] for row in matching]
+                    width = 8
+                    while len({key[-width:] for key in ids}) < len(matching) and width < max(map(len, ids)):
+                        width += 4
+                    hints = ["…" + key[-width:] for key in ids]
+            for i, entry in enumerate(matching):
+                entry["display_name"] = " · ".join(filter(None, (
+                    method if len(by_method) > 1 else "", hints[i] if hints else "", entry["label"])))
 
 
 def analysis_summaries(row):
