@@ -16,6 +16,34 @@ available in the table and CSV. The existing Database page is unchanged.
 Construct labels use the calculation's recorded receptor/PDB context, so a shared
 sequence named under another PDB does not relabel the selected experiment.
 
+## Compare saved Foldseek runs in ProteinScope
+
+Open **Lists & Foldseek** next to the method filter. In Table or Structure
+layout, open **Results, filters & analysis** first. The dialog counts matches
+in the current folder before the other search and measurement filters.
+
+- **Match a list** accepts pasted lines or a UTF-8 file. Use exact structure
+  IDs for individual models, full names or molecule and candidate IDs for
+  records, or complete protein chain sequences. FASTA records may wrap across
+  lines. The Structure ID column of an exported CSV can reopen the same models.
+- Choose up to four saved Foldseek runs. Each run has its own clusters and
+  **Representatives only** switch. Cluster numbers have meaning within a run.
+  Run assignments are joined by saved structure identity, never by cluster
+  number or a similar name.
+- **Any run** keeps the union of matching models. **Every run** keeps the
+  intersection. **First run only** subtracts matches in the other runs from
+  the first. A model missing from a run has no recorded match in that run.
+  Missing, failed and conflicting records do not establish non-membership.
+- After **Apply filters**, each run gets a column showing the cluster, role
+  and saved cluster size in parentheses. **Rep** means representative and a
+  dash means no linked report. CSV exports keep separate fields per run.
+  Use **Compare models** to inspect checked structures side by side.
+
+Only registered, accessible assignments linked to models in this folder are
+available. Browsing these records starts no new search. Switching between
+result rows and individual models resets checks. Within a listing, checked
+rows can remain selected when a filter hides them.
+
 ## Explore measurements across pages
 
 Select a folder and turn on **Explore measurements across pages**. Choose a

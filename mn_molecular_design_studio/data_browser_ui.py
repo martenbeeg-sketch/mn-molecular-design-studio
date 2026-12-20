@@ -54,6 +54,7 @@ def _clear_result_search():
 
 def _reset_folder_refinements(scope_id, selected_id):
     _clear_result_search()
+    st.session_state.pop("data-browser-protein-filter", None)
     st.session_state["data-browser-type"] = ""
     st.session_state["data-browser-coordinates"] = False
     st.session_state["data-browser-protein-method"] = ""
@@ -183,7 +184,8 @@ def _listing_window(entries, signature, *, focus_molecule="", focus_entry="", co
     return visible, page, view_signature
 
 
-def _table_controls(database, index, entries, visible, snapshot, signature, page, *, cache=None):
+def _table_controls(database, index, entries, visible, snapshot, signature, page, *, cache=None, runs=(), exact=False):
+    from .protein_filters import export_assignments
     table_key = ("binderscope-summary-v5", snapshot, signature, page)
     cached = st.session_state.get("data-browser-page-table")
     if not cached or cached[0] != table_key:
@@ -210,7 +212,8 @@ def _table_controls(database, index, entries, visible, snapshot, signature, page
         if PREFIX + "Status" in available:
             st.caption("BinderScope is post-analysis, not an admission decision. Hotspots show contacted / requested. "
                 "Tag accessibility is geometry-based; terminal confidence describes its reliability, not experimental validation.")
-        export_mode = st.selectbox("CSV rows", ["Current listing", "All original evaluations"], key="data-browser-csv-mode")
+        export_mode = "Current listing" if exact else st.selectbox(
+            "CSV rows", ["Current listing", "All original evaluations"], key="data-browser-csv-mode")
         st.caption(f"Exports all {len(entries):,} matching entries across every page, with all columns, "
             "including recorded input parameters, native results and source identifiers. "
             "Linked analysis includes its stored evidence. The evaluation option expands "
@@ -224,6 +227,8 @@ def _table_controls(database, index, entries, visible, snapshot, signature, page
             with st.spinner("Preparing all matching SQL rows…"):
                 selected = evaluation_entries(entries) if export_mode == "All original evaluations" else entries
                 exported = result_table(database, index, selected, cache=cache)
+                if runs:
+                    exported = export_assignments(exported, selected, runs)
                 prepared = (export_key, table_csv(exported), len(exported))
                 st.session_state["data-browser-prepared-csv"] = prepared
         if prepared:
@@ -605,6 +610,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     "home-search", "home-category", "home-project"):
             st.session_state.pop(key, None)
         for key in ("data-browser-back-stack", "data-browser-current-view", "data-browser-page-selection",
+                    "data-browser-protein-filter", "data-browser-foldseek-selection",
                     "data-browser-model-choice", "data-browser-recent-pages", "md-browser-controls", "binderscope-browser-preflight"):
             st.session_state.pop(key, None)
     if destination and destination.get("foldseek_members"):
@@ -786,6 +792,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     search_context = (str(database.path.resolve()), str(user["id"]), scope_id, selected_id)
     if st.session_state.get("data-browser-result-query-context") != search_context:
         _clear_result_search()
+        st.session_state.pop("data-browser-protein-filter", None)
         st.session_state["data-browser-result-query-context"] = search_context
         st.session_state.pop("binderscope-browser-preflight", None)
     with left:
@@ -838,7 +845,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     with middle:
         selection = selections.get(selected_id, {})
         foldseek = st.session_state.get("data-browser-foldseek-selection") or {}
-        foldseek_structures = {}
+        foldseek_structures = set()
         if scope_id == "project:" + str(foldseek.get("project_id") or "") and selected_id == scope_id:
             from mn_molecular_design_studio.data_browser import foldseek_membership
 
@@ -877,6 +884,10 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.session_state.pop("data-browser-focus-molecule", None)
         result_controls = st.container() if layout == "Split" else st.popover("Results, filters & analysis", icon=":material/table_view:")
         md_selected = bool(selection.get("md_outcome_id"))
+        from . import protein_filters_ui
+        active = st.session_state.get(protein_filters_ui.STATE, {}) if protein and not md_selected else {}
+        exact = protein_filters_ui.exact_structures(active)
+        selected_runs = []
         method = ""
         options_panel = result_controls
         with result_controls:
@@ -892,11 +903,21 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                             help="Choose saved results or individual structures, explore scores, edit columns and export CSV.")
                 if not foldseek_structures:
                     st.session_state.setdefault("data-browser-listing", "Saved results")
-                    listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
-                        help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
-                        on_change=push_view, args=(st.session_state,)) or "Saved results"
+                    if exact:
+                        listing = st.session_state["data-browser-listing"]
+                        st.session_state["data-browser-listing"] = listing
+                        options_panel.caption("Lists & Foldseek is showing individual models. Clear the filter to change the listing.")
+                    else:
+                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
+                            help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
+                            on_change=push_view, args=(st.session_state,)) or "Saved results"
                 if protein:
-                    search_column, clear_column, method_column = st.columns([4, 1, 3], vertical_alignment="bottom")
+                    search_column, clear_column, method_column, filter_column = st.columns(
+                        [3, 0.8, 2.4, 2.6], vertical_alignment="center", gap="small")
+                    if filter_column.button("Lists & Foldseek", key="protein-filter", icon=":material/filter_alt:"):
+                        protein_filters_ui.edit(database, user, index, cache, index_filters, inventory, selection, listing, active)
+                    if exact:
+                        listing = "All saved structures"
                     with method_column:
                         method = protein_scope_ui.method_filter(branch)
                 else:
@@ -906,15 +927,16 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 clear_column.button("" if protein else "Clear", icon=":material/close:" if protein else None,
                     key="data-browser-clear-result-query", on_click=_clear_result_search,
                     disabled=not bool(query), help="Clear this folder’s search. Choosing another folder also clears it.")
-                if protein and listing == "All saved structures":
+                if protein and listing == "All saved structures" and not exact:
                     st.caption("Showing individual saved structures · change in Options")
         # Checks belong to the folder and listing. Filter the same authorized entries for display.
         all_entries = listed_results(inventory, selection=selection,
-                                     structures=listing == "All saved structures" and not foldseek_structures)
+                                     structures=listing == "All saved structures" or bool(foldseek_structures))
         if foldseek_structures:
-            for entry in all_entries:
-                if structure_id := foldseek_structures.get(entry["result"]["molecule_id"]):
-                    entry["structure_id"] = structure_id
+            all_entries = [entry for entry in all_entries if entry["structure_id"] in foldseek_structures]
+        filtered_entries = all_entries
+        if active:
+            filtered_entries, selected_runs = protein_filters_ui.filtered(database, index, all_entries, active)
         terms = query.casefold().split()
 
         def included(row):
@@ -925,11 +947,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     and (not method or method in methods(row))
                     and matches_search(row, terms))
 
-        entries = [entry for entry in all_entries if included(entry["outcome"])]
+        entries = [entry for entry in filtered_entries if included(entry["outcome"])]
         entries.sort(key=lambda entry: not bool(entry["result"]["structure_ids"]))
+        filter_key = hashlib.sha256(json.dumps(active).encode()).hexdigest()[:20] if active else ""
         context_key = (*search_context, user.get("role"), listing, bool(st.session_state.get("data-browser-indexed-history")),
-                       tuple(sorted(foldseek_structures.items())))
-        signature = hashlib.sha256(json.dumps([viewer, scope_id, selected_id, query, listing,
+                       tuple(sorted(foldseek_structures)))
+        signature = hashlib.sha256(json.dumps([viewer, scope_id, selected_id, query, listing, filter_key,
             [identity(entry) for entry in entries]]).encode()).hexdigest()[:20]
         measurement_key = ""
         measurement = ""
@@ -999,13 +1022,22 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             model_snapshot = (scopes_key, tuple(sorted(page_selection["versions"].items())))
             with options_panel:
                 rows, columns = _table_controls(database, index, resolved_entries, displayed, model_snapshot,
-                                               view_signature, page, cache=cache)
+                                               view_signature, page, cache=cache, runs=selected_runs,
+                                               exact=exact or bool(foldseek_structures))
             if layout == "Structure":
                 lookup = {entry["id"]: entry for entry in visible}
                 focus_key = "data-browser-focused-result-" + view_signature + str(page)
-                st.selectbox("Result on this page", list(lookup), index=list(lookup).index(page_selection["focused"]) if page_selection["focused"] else None,
-                    format_func=lambda value: concise_result_label(lookup[value]["outcome"]),
+
+                def focus_label(value):
+                    entry = lookup[value]
+                    name = concise_result_label(entry["outcome"])
+                    return protein_filters_ui.model_name(name, entry) if exact or foldseek_structures else name
+
+                focus_id = st.selectbox("Result on this page", list(lookup), index=list(lookup).index(page_selection["focused"]) if page_selection["focused"] else None,
+                    format_func=focus_label,
                     key=focus_key, on_change=_inspect_choice, args=(focus_key,))
+                if focus_id and selected_runs:
+                    protein_filters_ui.assignment_caption(lookup[focus_id], selected_runs)
             else:
                 from mn_molecular_design_studio.binderscope_ui import request_saved_row
 
@@ -1026,6 +1058,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     displayed_columns.insert(displayed_columns.index("Name") + 1 if "Name" in displayed_columns else 0, VIEWER_COLUMN)
                 displayed_rows = [{field: _result_table_cell(field, row.get(field)) for field in displayed_columns}
                                   for row in displayed_rows]
+                run_columns = protein_filters_ui.decorate_table(
+                    displayed_rows, displayed_columns, visible, selected_runs) if exact or foldseek_structures else {}
                 table_key = "data-browser-table-" + view_signature + str(page)
                 inspect_key = "data-browser-inspect-" + context
                 displayed_columns.insert(0, "Inspect")
@@ -1046,6 +1080,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     height=min(720 if layout == "Table" else 565, 40 + 36 * len(displayed_rows)),
                     column_order=displayed_columns,
                     column_config={**{field: column_label(field) for field in table_columns(rows)},
+                        **run_columns,
                         **{field: st.column_config.NumberColumn(column_label(field), format=number_format)
                             for field, number_format in NUMBER_FORMATS.items() if field in table_columns(rows)},
                         "Inspect": st.column_config.ButtonColumn("Preview", type="tertiary", width=76,
@@ -1080,7 +1115,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             elif inventory:
                 st.info(f'No saved results match the search “{query}” in this folder. The search does not remove SQL data.' if query else
                     "No saved results match the current refinements. This does not mean the SQL data was removed.")
-                if query or activity or construct or coordinates_only or selected_type or method:
+                if query or activity or construct or coordinates_only or selected_type or method or active:
                     st.button("Show this folder’s saved data", key="data-browser-reset-result-refinements",
                         on_click=_reset_folder_refinements, args=(scope_id, selected_id),
                         help="Clear the search and result refinements without changing any saved records.")
