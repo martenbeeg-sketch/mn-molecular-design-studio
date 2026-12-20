@@ -19,7 +19,8 @@ def pose_rate(count, total):
     return [count / total, f"{count:,}/{total:,}"] if total else [None, ""]
 
 
-def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kinds=()):
+def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kinds=(),
+                  replica_ids=(), followed=None):
     """Rows hold a label, a bar and heat cells. Each measure is [fraction or None, count text]."""
     def select():
         event = st.session_state[key].get("pick")
@@ -30,7 +31,7 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
             return
         if j >= 0 and (rows[i][2][j][0] is None or (kinds and not rows[i][2][j][0])):
             return
-        kind = kinds[j] if j >= 0 and kinds else ""
+        kind = (kinds or replica_ids)[j] if j >= 0 and (kinds or replica_ids) else ""
         pick(i, kind)
 
     st.components.v2.component(
@@ -60,6 +61,8 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
         .head:first-child {justify-content:space-between; padding:5px 8px}
         .chip {flex:none; width:8px; height:8px; border-radius:50%}
         .tile {padding:2px 4px; font-size:12px; font-weight:550}
+        .tile[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--st-primary-color,#28745d)}
+        .head.current {color:var(--st-primary-color,#28745d); background:color-mix(in srgb,currentColor 8%,transparent); border-radius:4px}
         .zero {opacity:.55}
         .none {background:repeating-linear-gradient(135deg,transparent 0 4px,#87989125 4px 6px)}
         .pager {display:flex; gap:8px; align-items:center; padding:3px 8px; justify-content:flex-end; font-size:12px}
@@ -107,8 +110,8 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
                 const head=add(grid,'div','head')
                 add(head,'span','','Residue')
                 add(head,'span','',data.metric)
-                for(const [name,title,color] of data.cols){
-                    const h=add(grid,'div','head')
+                for(const [j,[name,title,color]] of data.cols.entries()){
+                    const h=add(grid,'div',j===data.followed?'head current':'head')
                     h.title=title
                     add(h,'span','chip').style.background=color
                     add(h,'span','',name)
@@ -136,6 +139,7 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
                         const [,title,color]=data.cols[j]
                         const tile=control('tile',j,title+' · '+(rate==null?'Unavailable':percent(rate)+' '+detail))
                         tile.disabled=rate==null || (data.typed && rate===0)
+                        if(data.followed>=0) tile.setAttribute('aria-pressed',String(i===data.active && j===data.followed))
                         tile.textContent=percent(rate)
                         if(rate===0) tile.classList.add('zero')
                         if(rate==null) tile.classList.add('none')
@@ -156,22 +160,28 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
             draw(Math.floor(Math.max(0,data.active)/size)*size)
         }
         """,
-    )(data=dict(rows=rows, cols=columns, color=color, metric=metric, active=active, typed=bool(kinds)),
+    )(data=dict(rows=rows, cols=columns, color=color, metric=metric, active=active, typed=bool(kinds),
+                followed=replica_ids.index(followed) if followed in replica_ids else -1),
       key=key, on_pick_change=select)
 
 
-def trajectory_chart(rows, key, replicas=None):
+def trajectory_chart(rows, key, replicas=None, *, follow_key=None, controls=None, filter_sites=None,
+                     visible_sites=None, report_kinds=None):
     """Use only the saved frame occupancies or recorded means for this report."""
     values = {row["residue"]: row["occupancies"] for row in rows}
     by_replica = {i: {row["residue"]: row["occupancies"] for row in data}
                   for i, data in (replicas or {}).items()}
-    options = [k for k in INTERACTIONS if any(k in v for v in values.values())]
+    options = report_kinds or [k for k in INTERACTIONS if any(k in v for v in values.values())
+                               or any(k in v for data in by_replica.values() for v in data.values())]
     if not options:
         return
     if not replicas:
         st.markdown("#### Interaction explorer")
-    a, b = st.columns(2)
+    a, b = controls or st.columns(2)
     kinds = options if replicas else ["all", *options]
+    if key+"-type" in st.session_state and st.session_state[key+"-type"] not in kinds:
+        st.session_state[key+"-type"] = kinds[0]
+        st.caption("The previous interaction type is unavailable here. Showing the available measurements.")
     kind = a.selectbox("Interaction type", kinds, key=key+"-type",
                        format_func=lambda k: "All recorded types" if k == "all" else INTERACTIONS[k][0])
     def value(site):
@@ -179,16 +189,33 @@ def trajectory_chart(rows, key, replicas=None):
         return max(recorded.values(), default=None) if kind == "all" else recorded.get(kind)
     ordered = sorted((s for s in values if value(s) is not None or any(
         kind in data.get(s, {}) for data in by_replica.values())), key=lambda s: (value(s) is None, -(value(s) or 0), s))
-    if st.session_state.get(key+"-residue") not in ordered:
-        st.session_state.pop(key+"-residue", None)
-    focus = b.selectbox("Residue", [None, *ordered], format_func=lambda s: s or "All residues", key=key+"-residue")
+    measured_count = len(ordered)
+    if filter_sites and ordered:
+        ordered = filter_sites(ordered, by_replica, kind)
+    if visible_sites is not None:
+        visible_sites.extend(ordered)
+    picked = st.session_state.pop(key + "-pick", None)
+    if picked:
+        if picked in ordered:
+            st.session_state[key + "-residue"] = picked
+        else:
+            st.caption("The requested residue has no measurement in this view.")
+    if st.session_state.get(key+"-residue") is not None and st.session_state[key+"-residue"] not in ordered:
+        st.session_state[key+"-residue"] = None
+    focus = b.selectbox("Residue", [None, *ordered], format_func=lambda s: s or "All residues",
+                        placeholder="All residues", key=key+"-residue")
     color = ACCENT if kind == "all" else INTERACTIONS[kind][2]
     if replicas:
         columns = [(f"R{i}", f"Replica {i}", color) for i in by_replica]
         chart = [(s, [value(s), ""], [[data.get(s, {}).get(kind), ""] for data in by_replica.values()])
                  for s in ordered]
-        st.caption("Bars show the saved mean occupancy. Columns show the fraction of frames in each replica. "
-                   "Dashes mark unavailable measurements.")
+        if follow_key:
+            if chart:
+                st.caption(f"{len(chart)} of {measured_count} residues · Bars show the saved mean. "
+                           "Pick a cell to follow a replica. A dash means no recorded value.")
+        else:
+            st.caption("Bars show the saved mean occupancy. Columns show the fraction of frames in each replica. "
+                       "Dashes mark unavailable measurements.")
     else:
         columns = type_columns(options)
         chart = [(s, [value(s), ""], [[values[s].get(k), ""] for k in options]) for s in ordered]
@@ -197,13 +224,20 @@ def trajectory_chart(rows, key, replicas=None):
                    "Each percentage is a fraction of frames. Dashes mark unavailable measurements.")
 
     def pick(i, new_kind):
-        if new_kind:
+        if new_kind and follow_key:
+            st.session_state[follow_key] = new_kind
+        elif new_kind:
             st.session_state[key+"-type"] = new_kind
         st.session_state[key+"-residue"] = None if ordered[i] == focus and not new_kind else ordered[i]
+    if not chart:
+        st.info("No residues match this filter. Change the frequency filter or cutoff." if measured_count else
+                "This interaction type has no saved values for the selected protein region.")
+        return kind, ""
     profile_chart(chart, columns, metric="Mean occupancy" if replicas else "Frame occupancy", color=color,
                   active=ordered.index(focus) if focus else -1, key=key+"-profile-"+kind, pick=pick,
-                  kinds=() if replicas else options)
-    if focus and replicas:
+                  kinds=() if replicas else options, replica_ids=list(by_replica) if follow_key else (),
+                  followed=st.session_state.get(follow_key) if follow_key else None)
+    if focus and replicas and not follow_key:
         st.text(focus + " · " + " · ".join(f"R{i} {v:.1%}" if (v := data.get(focus, {}).get(kind)) is not None
                                           else f"R{i} —" for i, data in by_replica.items()))
     return kind, focus or ""

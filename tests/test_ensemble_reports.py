@@ -110,7 +110,7 @@ def _saved_reports(database):
 
 
 def test_report_to_earlier_segment_and_back_preserves_replica_and_viewer(database, monkeypatch):
-    from mn_molecular_design_studio import ensemble_scope_ui
+    from mn_molecular_design_studio import md_browser_ui
 
     rows = _saved_reports(database)
     latest, earlier = report_choices(rows, category="analysis")
@@ -120,7 +120,7 @@ def test_report_to_earlier_segment_and_back_preserves_replica_and_viewer(databas
     just_one = [r for r in rows if r["context"]["replica_index"] == 2]
     assert not segment_reports(just_one, 2, "replica-2-part-1")
     segments = []
-    monkeypatch.setattr(ensemble_scope_ui, "render_md_structure",
+    monkeypatch.setattr(md_browser_ui, "render_md_structure",
                         lambda db, user, entry, ctx: segments.append(ctx["observation"]["context"]["source_production_run_id"]))
     app = _launch(database, monkeypatch)
 

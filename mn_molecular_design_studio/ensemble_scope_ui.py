@@ -6,7 +6,7 @@ import streamlit as st
 from .browser_home_ui import _plain
 from .ensemble_scope import filtered, reconcile, studies
 from .md_browser import experiment_production, study_observations
-from .md_browser_ui import duration_bars, render_md_structure, render_md_study
+from . import md_browser_ui
 
 _PAGE = 8
 _LIMIT = 4
@@ -177,7 +177,7 @@ def _compare(database, user, state, available, outcomes):
                 st.caption(" · ".join(_plain(s) for s in [*extra, status]))
                 _reports(study)
             with plot:
-                duration_bars(chains, maximum)
+                md_browser_ui.duration_bars(chains, maximum)
 
 
 def switch_layout():
@@ -213,11 +213,11 @@ def render(database, user, index, inventory, toolbar):
                                            value=state.get("structure", False))
         detail, viewer = st.columns([1.45, 1]) if state["structure"] else (st.container(), None)
         with detail.container(gap="xsmall"):
-            context = render_md_study(database, user, index, entry, {}, show_structure=viewer is not None,
-                                      ensemble_name=available[key].name)
+            context = md_browser_ui.render_md_study(database, user, index, entry, {}, show_structure=viewer is not None,
+                                                    ensemble_name=available[key].name)
         if viewer is not None and context is not None:
             with viewer:
-                render_md_structure(database, user, entry, context)
+                md_browser_ui.render_md_structure(database, user, entry, context)
     elif state.get("compare"):
         _compare(database, user, state, available, outcomes)
     else:
