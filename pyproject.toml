@@ -100,6 +100,7 @@ include = ["mn_molecular_design_studio*"]
   "components/results_calendar/*",
   "components/complex_analysis/*",
   "components/binderscope_inspector/*",
+  "components/protein_comparison/*",
   "components/resizable_panes/*.js",
 ]
 

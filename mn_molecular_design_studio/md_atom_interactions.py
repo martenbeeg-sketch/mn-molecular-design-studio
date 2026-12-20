@@ -346,6 +346,8 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
         measure = "" if pose else f"{max(values.values()):.1%}"
         sublabel = row["protein_regions"] if pose and row["protein_regions"] else chain[:18] if separator else "Residue"
         region_labels = _pose_region_labels(row["mapped_links"]) if pose else []
+        if focused_residue == row["residue"]:
+            parts.append(f'<circle cx="{node_x:.2f}" cy="{node_y:.2f}" r="{radius+5}" fill="none" stroke="#28745d" stroke-width="3"/>')
         parts.extend([f'<g><title>{title}</title><circle cx="{node_x:.2f}" cy="{node_y:.2f}" r="{radius}" fill="white" stroke="{INTERACTIONS[dominant][2]}" stroke-width="2"/>',
             f'<text x="{node_x:.2f}" y="{node_y - 18:.2f}" text-anchor="middle" font-size="14" font-weight="bold">{escape(residue[:17])}</text>'])
         if region_labels:
@@ -381,20 +383,28 @@ def build_interaction_diagram(structural, *, ligand_smiles="", ligand_pdb="", li
     return InteractionDiagram("".join(parts), len(selected), eligible, drawing is not None, mapped, note, atom_rows, nodes)
 
 
-def render_interaction_diagram(st, structural, *, ligand_smiles="", ligand_pdb="", atom_source_note="", ligand_label="Ligand", key_prefix="md", scope="Selected production segment"):
+def render_interaction_diagram(st, structural, *, ligand_smiles="", ligand_pdb="", atom_source_note="", ligand_label="Ligand",
+                               key_prefix="md", scope="Selected production segment", selection=None):
     rows = interaction_residues(structural)
     st.markdown("**Ligand atom–residue interactions**")
     if not rows or not any(value > 0 for row in rows for value in row["occupancies"].values()):
         st.info("No valid residue interaction occupancies are recorded for this segment. A contact map is not inferred from another structure or replica.")
         return
     with st.expander("Interaction diagram options"):
-        interaction = st.selectbox("Interaction type", ["all", *INTERACTIONS],
-            format_func=lambda value: "All recorded types" if value == "all" else INTERACTIONS[value][0], key=key_prefix + "-interaction-kind")
+        if selection:
+            interaction, focus = selection
+        else:
+            focus = ""
+            interaction = st.selectbox("Interaction type", ["all", *INTERACTIONS],
+                format_func=lambda value: "All recorded types" if value == "all" else INTERACTIONS[value][0], key=key_prefix + "-interaction-kind")
         threshold = 0 if structural.get("input_type") == "pose" else st.slider(
-            "Minimum occupancy (%)", 0, 100, 10, key=key_prefix + "-interaction-threshold")
+            "Minimum occupancy (%)", 0, 100, 0 if selection else 10, key=key_prefix + "-interaction-threshold")
         limit = st.slider("Maximum residues shown", 4, 16, 12, key=key_prefix + "-interaction-limit")
     diagram = build_interaction_diagram(structural, ligand_smiles=ligand_smiles, ligand_pdb=ligand_pdb,
-        ligand_label=ligand_label, interaction=interaction, minimum_occupancy=threshold / 100, residue_limit=limit, scope=scope)
+        ligand_label=ligand_label, interaction=interaction, minimum_occupancy=threshold / 100, residue_limit=limit, scope=scope,
+        focused_residue=focus)
+    if focus and not any(node[0] == focus for node in diagram.nodes):
+        st.caption("The selected residue has no positive occupancy at the current diagram threshold.")
     if not diagram.shown:
         st.info("No recorded interactions match these display settings. Lower the occupancy threshold or select another interaction type.")
         return

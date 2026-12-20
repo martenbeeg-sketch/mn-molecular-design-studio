@@ -162,13 +162,13 @@ def _history(campaign, evidence, identity, user):
                     expanded=False)
 
 
-def _pose(row, user, *, show=False):
+def _pose(row, user, *, show=False, prefix="", height=440):
     locator = row["pose"]
     if not locator or not locator.get("sha256"):
         st.caption("No original pose reference was saved.")
         return
     digest = locator.get("sha256", "")
-    key = row["run"] + "-" + row["candidate"]
+    key = prefix + row["run"] + "-" + row["candidate"]
     if not show and not st.toggle("Show original pose in Mol*", key="screen-pose-" + key):
         return
 
@@ -187,10 +187,10 @@ def _pose(row, user, *, show=False):
             st.caption("Local copy pending. Checking the original workstation.")
             data = screening.pose_bytes(user, locator, remote)
         if data is None:
-            st.button("Check pose transfer")
+            st.button("Check pose transfer", key="screen-retry-" + key)
             return
         name = Path(locator["artifact"]).name
-        return ui.viewer(data, name, key)
+        return ui.viewer(data, name, key, height=height)
     except (OSError, ValueError, sqlite3.Error):
         st.warning("The original pose is unavailable or could not be verified. No substitute is shown.")
 
@@ -206,7 +206,7 @@ def _sources(group, evidence):
             or any(n < i["compounds"] for n in i["coverage"].values())]
     if gaps:
         st.warning("Some inputs are missing from the recorded outputs. Check Source runs.")
-    with st.popover("Source runs", width="stretch"):
+    with st.expander("Source runs"):
         for campaign, facts in group:
             st.text(campaign.title + "  ·  " + campaign.run)
             st.caption(f"{facts['poses']:,} pose references · {facts['expected']:,} recorded rows · "
@@ -244,25 +244,32 @@ def _library_data(database, user, filters):
     return result
 
 
-def _inspect(database, user, group, chosen, workflow_schema, submit):
+def _original(database, user, group, chosen, prefix=""):
+    """Resolve the exact original for either the workspace or single-pose analysis."""
     pose = None
+    height = 328 if prefix else 440
+    if group:
+        rows = screening.comparison(group, chosen["identity"])
+        row = next(r for r in rows if (r["candidate"], r["run"]) == (chosen["candidate"], chosen["run"]))
+        pose = _pose(row, user, show=True, prefix=prefix, height=height)
+        details, reference = row["details"], row["pose"]
+        project = group[0][0].project
+    else:
+        details, path, receptor = scope.library_pose(database, user, chosen)
+        reference = chosen["structure_id"]
+        project = chosen["cohort"][1]
+        if path:
+            pose = ui.viewer(path.read_bytes(), path.name, prefix + chosen["candidate"], receptor, height=height)
+        else:
+            st.caption("No exact pose is linked to this replicate.")
+    return pose, details, reference, project
+
+
+def _inspect(database, user, group, chosen, workflow_schema, submit):
     viewer, controls = st.columns([3, 2], gap="medium")
     contacts = st.container()
     with viewer:
-        if group:
-            rows = screening.comparison(group, chosen["identity"])
-            row = next(r for r in rows if (r["candidate"], r["run"]) == (chosen["candidate"], chosen["run"]))
-            pose = _pose(row, user, show=True)
-            details, reference = row["details"], row["pose"]
-            project = group[0][0].project
-        else:
-            details, path, receptor = scope.library_pose(database, user, chosen)
-            reference = chosen["structure_id"]
-            project = chosen["cohort"][1]
-            if path:
-                pose = ui.viewer(path.read_bytes(), path.name, chosen["candidate"], receptor)
-            else:
-                st.caption("No exact pose is linked to this replicate.")
+        pose, details, reference, project = _original(database, user, group, chosen)
     with controls:
         ui.analysis_panel(database, user, project, chosen, pose, workflow_schema, submit, contacts, details)
         with st.expander("Recorded metrics and provenance"):
@@ -270,10 +277,7 @@ def _inspect(database, user, group, chosen, workflow_schema, submit):
             st.json({"pose": reference, "measurements": details})
 
 
-def render_screening(groups, evidence, user, projects, database, filters, workflow_schema, submit):
-    title, switch = st.columns([3, 1], vertical_alignment="center")
-    title.subheader("Small Molecule Scope")
-    switch.button("Library results", on_click=_launch, args=("small",), width="stretch")
+def render_screening(groups, evidence, user, projects, database, filters, workflow_schema, submit, toolbar=None):
     names = {p["id"]: p["name"] for p in projects}
     requested = st.session_state["data-browser-screening"]
     labels, sources = {}, {}
@@ -299,9 +303,13 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
     if requested is not True and requested not in sources:
         st.warning("That set is no longer available. Return to Home to choose another.")
         return
-    collection, sources_panel = st.columns([4, 1], vertical_alignment="bottom")
+    bar = toolbar if toolbar is not None else st
+    collection, actions = bar.columns([4, 1.6], vertical_alignment="center")
+    sources_panel = actions.popover("Sources", width="stretch")
+    sources_panel.button("Library results", on_click=_launch, args=("small",), width="stretch")
     key = collection.selectbox("Compound collection", list(labels), format_func=labels.get,
-                       index=list(labels).index(requested) if requested is not True else 0, key="screen-set")
+                       index=list(labels).index(requested) if requested is not True else 0, key="screen-set",
+                       label_visibility="collapsed")
     group, cohort, compounds = sources[key]
     # Compare overlapping collections only within the same ownership/project
     # boundary. Earlier measurements stay in their own lanes.
@@ -313,7 +321,7 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
             extra[token] = ([(item, info)], (item.owner, item.project, item.run), None)
     comparison = None
     if extra:
-        with st.expander("Include another collection or earlier assessment"):
+        with sources_panel:
             comparison = st.selectbox("Compare shared compounds", [None, *extra],
                                       format_func=lambda k: labels.get(k, "Current collection only"),
                                       key="scope-join-" + key)
@@ -325,7 +333,7 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
                 _sources(group, evidence)
             compounds, flags = _screen_data(group, evidence)
         else:
-            with sources_panel.popover("Source runs", width="stretch"):
+            with sources_panel.expander("Source runs"):
                 for lane, entries in ui._series(compounds)[0].items():
                     st.text(f"{_ENGINES.get(lane[0], lane[0])} · {len(entries):,} poses · {lane[1]}")
         if comparison:
@@ -349,25 +357,18 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
         if not compounds:
             st.info("No saved compounds.")
             return
-        selected = ui.explore(database, user, compounds, cohort, flags, group=group,
-                              workflow_schema=workflow_schema, submit=submit)
-        if not selected:
-            return
-        identity, primary, section, reports, residue, kind, region = selected
-        chosen = ui.inspect_pose(compounds, identity, primary)
-        from .scope_interactions_ui import show_report
-        report = reports.get((chosen["run"], chosen["candidate"]))
-        if report and (section == "Interactions" or st.toggle("Open saved interaction map", key="scope-view-report")):
-            show_report(report, chosen, residue, kind, region)
-            if st.toggle("Show original pose and other analyses", key="scope-view-original"):
-                _inspect(database, user, group, chosen, workflow_schema, submit)
-        else:
-            _inspect(database, user, group, chosen, workflow_schema, submit)
+        from .scope_workspace import render
+
+        def history(identity):
+            if group:
+                try:
+                    _history(group[0][0], evidence, identity, user)
+                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                    st.warning("Earlier interactions could not be verified.")
+
+        render(database, user, compounds, cohort, flags, group, workflow_schema, submit,
+               original=lambda chosen, prefix: _original(database, user, group, chosen, prefix),
+               inspect=lambda chosen: _inspect(database, user, group, chosen, workflow_schema, submit),
+               history=history)
     except (ValueError, StopIteration, sqlite3.Error, OSError):
         st.warning("The selected results or files could not be verified. Return to Home to refresh.")
-        return
-    if group:
-        try:
-            _history(group[0][0], evidence, identity, user)
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            st.warning("Earlier interactions could not be verified.")

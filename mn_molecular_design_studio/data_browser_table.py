@@ -5,14 +5,15 @@ import csv
 import io
 import json
 
-from mn_molecular_design_studio.data_browser import admission_measurements, concise_result_label
+from mn_molecular_design_studio.browser_selection import MODEL_OUTCOMES, coordinate_role
+from mn_molecular_design_studio.data_browser import PROTEIN_TYPES, admission_measurements, concise_result_label, molecule_type
 from mn_molecular_design_studio.database_browser_labels import run_label, target_construct_label, tool_label
 from mn_molecular_design_studio.binderscope_table import DEFAULT_FIELDS, OPTIONAL_FIELDS, PREFIX
 
 
 BASE_COLUMNS = ["Name", "Project", "Target", "Target construct", "Target sequence", "Method", "Activity", "Replicate", "Attempt", "Model / pose",
                 "MD engine", "Starting pose method", "Production", "Replicas", "Production segments", "Saved analyses",
-                "Structures", "Evaluations", "Admission", "Admission basis", "Post-analysis", "Status", "Production status", "Molecule type", "Sequence", "SMILES", "Target PDB",
+                "Structures", "Coordinate role", "Evaluations", "Admission", "Admission basis", "Post-analysis", "Status", "Production status", "Molecule type", "Sequence", "SMILES", "Target PDB",
                 "Created", "Workstation", "Collection", "Run", "Candidate",
                 "Engine version", "Result ID", "Molecule ID", "Evaluation ID", "Observation ID", "Structure ID", "Tool ID"]
 RESULT_PRIORITY = ("best_score_kcal_mol", "cnn_score", "cnn_affinity", "ranking_score", "confidence_score",
@@ -146,13 +147,15 @@ def result_table(database, index, entries, *, cache=None):
             "Method": tool_label(result["tool"]) if result.get("tool") else ", ".join(sorted({tool_label(tool) for tool in outcome["origin_tools"]})),
             "Activity": outcome["activity"], "Replicate": _first(source.get("replicate"), metrics.get("replicate"), (result.get("md") or {}).get("replica_index")),
             "Attempt": _first(source.get("attempt_index"), metrics.get("attempt_index")),
-            "Model / pose": result.get("model") or None, "Structures": len(structure_ids),
+            "Model / pose": result.get("model") or None, "Coordinate role": coordinate_role(result) or None,
+            "Structures": (len(structure_ids) if outcome["outcome_kind"] not in MODEL_OUTCOMES or entry.get("evaluation_row") or (
+                entry.get("structure_id") and not entry.get("model_selected")) else outcome.get("structure_count", len(structure_ids))),
             "Evaluations": len({original["evaluation_id"] for original in outcome["originals"] if original.get("evaluation_id")}),
             "Admission": outcome["eligibility"],
             "Admission basis": result.get("acceptance_level") or (result.get("receipt") or {}).get("acceptance_level") or None,
             "Status": result.get("status") or None,
             "Production status": (result.get("md") or {}).get("production_status") or (result.get("md") or {}).get("source_production_status") or None,
-            "Molecule type": molecule.get("type"),
+            "Molecule type": molecule_type(index, outcome),
             "Sequence": "; ".join(str(component.get("chain") or "?") + ": " + component["sequence"]
                 for component in components if component.get("sequence")) or None,
             "SMILES": "; ".join(component["smiles"] for component in components if component.get("smiles")) or None,
@@ -222,7 +225,12 @@ def default_columns(rows, preset="Automatic", *, binderscope_details=False):
                 isinstance(row.get(field), (int, float)) and not isinstance(row.get(field), bool) for row in rows))
         analysis_fields.extend([status, *metrics[:1]])
     md_columns = [field for field in ("Production", "Replicas", "Production segments", "Saved analyses", "Starting pose method") if field in available]
-    return ["Name", "Method", *(md_columns if name == "Molecular dynamics" else []),
+    models = []
+    if name != "Molecular dynamics" and any(row.get("Molecule type") in PROTEIN_TYPES.values() for row in rows):
+        models = [field for field in ("Molecule type", "Structures", "Coordinate role") if field in available]
+        if any(row.get("Evaluations", 0) > row.get("Structures", 0) for row in rows):
+            models.append("Evaluations")
+    return ["Name", "Method", *models, *(md_columns if name == "Molecular dynamics" else []),
             *(["Admission", "Admission basis"] if name == "Design" else []), *results[:4],
             *analysis_fields, *(["Post-analysis"] if not analysis_fields and "Post-analysis" in available and
                 any(row.get("Post-analysis") != "Not applicable" for row in rows) else []),

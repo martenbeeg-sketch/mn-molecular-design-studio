@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob:; connect-src 'none'">
+  <title>Compare saved protein models</title>
+  <style>__STUDIO_STYLE__</style>
+</head>
+<body>
+  <header>
+    <label class="toggle"><input type="checkbox" id="link" checked>Link cameras</label>
+    <span class="hint">Drag to rotate · Ctrl-drag to pan · Scroll to zoom. Models are centered separately, without alignment.</span>
+    <label><input id="chains" type="checkbox">Color by chain</label>
+    <button id="reset">Reset views</button>
+  </header>
+  <main id="views" aria-label="Saved structures"></main>
+  <section aria-label="Comparison of saved measurements">
+    <div class="toolbar">
+      <h2>Measurements</h2><span id="count" role="status"></span>
+      <label><input id="common" type="checkbox">Shared only</label>
+      <input id="search" type="search" aria-label="Find a measurement" placeholder="Find a measurement">
+    </div>
+    <div class="table-wrap">
+      <table><thead><tr id="columns"><th scope="col">Measurement</th></tr></thead><tbody id="metrics"></tbody></table>
+      <p id="empty" hidden></p>
+    </div>
+    <footer>Values use each method’s original scale. A dash means no unique saved value for this model.</footer>
+  </section>
+  <script>__STUDIO_LIBRARY__</script>
+  <script id="comparison-data" type="application/json">__STUDIO_DATA__</script>
+  <script>__STUDIO_SCRIPT__</script>
+</body>
+</html>

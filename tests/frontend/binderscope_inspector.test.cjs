@@ -6,6 +6,7 @@ const {JSDOM} = require('jsdom');
 
 const assets = resolve(__dirname, '../../mn_molecular_design_studio/components/binderscope_inspector');
 const source = readFileSync(resolve(assets, 'inspector.js'), 'utf8');
+const sections = readFileSync(resolve(assets, 'sections.js'), 'utf8');
 const template = readFileSync(resolve(assets, 'index.html'), 'utf8');
 
 function fixture(confirmed = true) {
@@ -41,7 +42,7 @@ function inspector(payload = fixture()) {
   };
   window.$3Dmol = {SurfaceType:{VDW:1},createViewer:()=>viewer};
   window.ResizeObserver = class {observe() {}};
-  window.eval(source);
+  window.eval(payload.inline ? sections + '\n' + source : source);
   const document = window.document;
   return {window,document,calls,close:()=>window.close()};
 }
@@ -73,6 +74,144 @@ test('residue hover and keyboard selection link sequence, network and exact 3D s
   assert.match(view.document.getElementById('selection').textContent, /H-bond \+ salt bridge/);
   assert.deepEqual(JSON.parse(JSON.stringify(view.calls.zooms.at(-1))), {or:[{chain:'A',resi:1},{chain:'B',resi:1}]});
   assert.match(view.document.getElementById('selection').textContent, /not a chemical bond/);
+  view.close();
+});
+
+test('ProteinScope links one exact pair or all neighbors of a residue across panels', () => {
+  const view = inspector({...fixture(),inline:true,contacts_recorded:true});
+  const doc = view.document;
+  doc.getElementById('nav-interface').click();
+  assert.equal(doc.querySelectorAll('#section-interface [role=tab]').length,4);
+  doc.getElementById('tab-pairs').click();
+  const filter = doc.getElementById('pair-filter');
+  filter.value = 'b:302';
+  filter.dispatchEvent(new view.window.Event('input'));
+  const visible = doc.querySelectorAll('[data-pair]:not([hidden])');
+  assert.equal(visible.length,1);
+  visible[0].click();
+  assert.deepEqual(JSON.parse(JSON.stringify(view.calls.zooms.at(-1))),{or:[{chain:'A',resi:1},{chain:'B',resi:2}]});
+  assert.match(doc.getElementById('selection').textContent,/B:302.*4\.00 Å/);
+  doc.getElementById('tab-map').click();
+  assert.equal(doc.querySelectorAll('.network-edge.picked').length,1);
+  assert.equal(doc.querySelector('.network-edge.picked').dataset.binder,'B:2');
+  doc.getElementById('tab-burial').click();
+  doc.querySelector('.bar-row[data-residue="A:1"]').click();
+  assert.equal(doc.querySelectorAll('.network-edge.picked').length,2);
+  doc.getElementById('tab-sequence').click();
+  assert.equal(doc.querySelector('.track-cell.picked').dataset.residue,'A:1');
+  doc.getElementById('reset-view').click();
+  assert.equal(doc.querySelectorAll('.picked').length,0);
+  view.close();
+});
+
+test('one pinned selection links overview, confidence, properties, context and contact map', () => {
+  const payload = {...fixture(),inline:true,contacts_recorded:true,details:{
+    recorded:['patches','liab','buns','hbonds'],flags:[],chemistry:{hbonds:[{t:1,b:2,ta:'O',ba:'N',d:3}]},
+    termini:{applies:true,n:{d:0,conf:'ok',tags:{his6:{s:'free'}}},c:{d:1,tags:{}}},
+    hotspot_summary:{contacted_count:0,requested_count:1}
+  }};
+  payload.reference={status:'assessed',target_ca_rmsd_angstrom:0,mapped_residues:2};
+  const view = inspector(payload);
+  const doc = view.document;
+  const find = selector => doc.querySelector(selector);
+  const canvas = find('#viewer');
+  const navigate = name => {
+    find('#nav-'+name).click();
+    assert.equal(find('.section-view:not([hidden])').id,'section-'+name);
+    assert.equal(doc.querySelectorAll('.section-view:not([hidden])').length,1);
+    assert.equal(find('#viewer'),canvas);
+  };
+  assert.equal(doc.querySelectorAll('[data-section]').length,5);
+  assert.equal(find('.section-view:not([hidden])').id,'section-overview');
+  assert.match(find('#section-overview').textContent,/0 of 1 hotspot contacted/);
+  find('.profile-cell[data-residue="B:2"]').click();
+  doc.querySelectorAll('.summary-link')[1].click();
+  assert.equal(find('.section-view:not([hidden])').id,'section-confidence');
+  assert.equal(find('.mini-plot .picked').dataset.residue,'B:2');
+  find('.mini-plot circle').dispatchEvent(new view.window.KeyboardEvent('keydown',{key:'Enter'}));
+  assert.equal(find('.profile-cell.picked').dataset.residue,'B:1');
+  navigate('properties');
+  assert.match(find('#section-properties .reading.picked').textContent,/Patch 1/);
+  find('#section-properties .reading[data-members="A:1 B:2"]').click();
+  assert.equal(find('.network-edge.picked').dataset.binder,'B:2');
+  navigate('context');
+  assert.match(find('#section-context').textContent,/0\.000 Å/);
+  assert.match(find('#section-context').textContent,/His6free/);
+  find('#section-context button[data-residue="B:2"]').click();
+  assert.deepEqual(JSON.parse(JSON.stringify(view.calls.zooms.at(-1))),{or:[{chain:'B',resi:2}]});
+  find('#section-context button[data-residue="A:2"]').click();
+  navigate('interface');
+  assert.equal(find('#sequence-tracks .picked').dataset.residue,'A:2');
+  assert.match(find('#selection').textContent,/missed/);
+  assert.equal(find('#viewer'),canvas);
+  view.close();
+});
+
+test('ProteinScope keeps unverified findings readable without linking guessed residues', () => {
+  const payload = {...fixture(false),inline:true,contacts_recorded:true,details:{
+    recorded:['buns','patches','liab','salt'],termini:{applies:false},chemistry:{salt:[]}
+  }};
+  payload.polar=[{id:null,atom:'N'}];
+  payload.patches=[{area:10,res:[1,80]}];
+  payload.hotspots=[{id:'A:2',requested:'Unknown',status:'unmapped'}];
+  payload.liabilities=[{kind:'<script>unsafe()</script>',pos:99,reason:'Missing position'}];
+  const view = inspector(payload);
+  const doc = view.document;
+  assert.equal(doc.querySelectorAll('#section-properties button.reading, #section-context button.reading').length,0);
+  assert.equal(doc.querySelectorAll('#section-properties script').length,0);
+  assert.match(doc.getElementById('section-context').textContent,/Not applicable/);
+  assert.match(doc.getElementById('section-properties').textContent,/3D mapping unavailable/);
+  assert.match(doc.getElementById('section-properties').textContent,/Hydrogen bondsUnavailable/);
+  assert.match(doc.getElementById('section-properties').textContent,/Salt bridges0/);
+  assert.equal(doc.querySelector('.profile-shade'),null);
+  assert.equal(doc.querySelector('.mini-plot'),null);
+  assert.match(doc.getElementById('section-confidence').textContent,/No confirmed/);
+  doc.getElementById('show-polar').click();
+  assert.equal(doc.getElementById('viewer').dataset.ready,'true');
+  view.close();
+});
+
+test('a zero burial profile is distinct from absent measurements and still selects residues', () => {
+  const payload = {...fixture(false),inline:true,contacts_recorded:true};
+  for (const row of payload.residues.B) row.burial = 0;
+  const view = inspector(payload);
+  assert.match(view.document.querySelector('.profile-key').textContent,/0 Å²/);
+  view.document.querySelector('.profile-cell').click();
+  assert.match(view.document.getElementById('selection').textContent,/0\.0 Å² buried/);
+  view.close();
+  for (const row of payload.residues.B) row.burial = null;
+  const missing = inspector(payload);
+  assert.equal(missing.document.querySelector('.profile-cell'),null);
+  missing.close();
+});
+
+test('ProteinScope distinguishes absent contacts from an empty saved list', () => {
+  for (const recorded of [true,false]) {
+    const view = inspector({...fixture(),inline:true,contacts:[],contacts_recorded:recorded});
+    assert.match(view.document.getElementById('panel-map').textContent,recorded ? /No residue pairs/ : /No contact list/);
+    assert.equal(view.document.getElementById('tab-pairs').disabled,true);
+    assert.equal(view.document.getElementById('viewer').dataset.ready,'true');
+    view.close();
+  }
+});
+
+test('the inline pairs list includes contacts beyond the full report preview and preserves insertion codes', () => {
+  const payload = fixture();
+  for (let number = 3; number <= 18; number++) {
+    payload.residues.B.push({...payload.residues.B[0],id:'B:'+number,number,label:'A'+number+'A',author:'Y:'+number+'A'});
+    payload.contacts.push({target:'A:2',binder:'B:'+number,kind:'Contact',distance:3.4,pairs:1});
+  }
+  const view = inspector({...payload,inline:true,contacts_recorded:true});
+  const doc = view.document;
+  doc.getElementById('tab-pairs').click();
+  assert.equal(doc.querySelectorAll('[data-pair]').length,18);
+  const filter = doc.getElementById('pair-filter');
+  filter.value = 'Y:18A';
+  filter.dispatchEvent(new view.window.Event('input'));
+  const row = doc.querySelector('[data-pair]:not([hidden])');
+  assert.equal(row.dataset.binder,'B:18');
+  row.dispatchEvent(new view.window.KeyboardEvent('keydown',{key:'Enter'}));
+  assert.match(doc.getElementById('selection').textContent,/Y:18A/);
   view.close();
 });
 

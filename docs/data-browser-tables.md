@@ -16,6 +16,92 @@ available in the table and CSV. The existing Database page is unchanged.
 Construct labels use the calculation's recorded receptor/PDB context, so a shared
 sequence named under another PDB does not relabel the selected experiment.
 
+## Compare saved protein models
+
+Open **Compare models** in ProteinScope. Select two to four models. **Side by
+side** links cameras and displays saved measurements on their original scales.
+**Sequence comparison** shows observed chains in the original coordinate
+frames. **Superposition** overlays the models and reports the number of paired
+Cα positions and RMSD in Å. Pick the reference and one chain per model. Turn
+off **Selected chains only** to show the rest of each structure in the same fit.
+
+Select a letter or pick a residue on a selected chain to highlight its column.
+The labels use original chain names and residue numbers. Each sequence is
+aligned separately to the reference. Insertions share space between reference
+residues. A dash indicates a gap in that alignment. Only observed residues are
+shown. Equally scoring alignments are flagged. The display fit uses paired
+Cα positions and leaves saved structures and scores unchanged.
+
+## Browse results and individual models
+
+In ProteinScope, **Per result** groups related evaluations. Use the saved
+structure menu in the inspector to see a different model and its own scores.
+**Per model** gives each saved structure its own row. Switching between them
+keeps the open model when its exact structure and evaluation are available.
+Changing the grouping clears checks. Use **Back** to return to the previous
+grouping and checks.
+
+Repeated names get a method, a candidate identifier or a shortened row ID
+where needed. Individual rows include recorded model, replicate or coordinate
+role information. These labels help distinguish rows in the table, plots and
+comparison. Names and identifiers in the database and CSV stay unchanged.
+
+## Compare saved Foldseek runs in ProteinScope
+
+Open **Lists & Foldseek** next to the method filter. In Structure layout,
+open **Results, filters & analysis** first. The dialog counts matches
+in the current folder before the other search and measurement filters.
+
+- **Match a list** accepts pasted lines or a UTF-8 file. Use exact structure
+  IDs for individual models, full names or molecule and candidate IDs for
+  records, or complete protein chain sequences. FASTA records may wrap across
+  lines. The Structure ID column of an exported CSV can reopen the same models.
+- Choose up to four saved Foldseek runs. Each run has its own clusters and
+  **Representatives only** switch. Cluster numbers have meaning within a run.
+  Run assignments are joined by saved structure identity, never by cluster
+  number or a similar name.
+- **Any run** keeps the union of matching models. **Every run** keeps the
+  intersection. **First run only** subtracts matches in the other runs from
+  the first. A model missing from a run has no recorded match in that run.
+  Missing, failed and conflicting records do not establish non-membership.
+- After **Apply filters**, each run gets a column showing the cluster, role
+  and saved cluster size in parentheses. **Rep** means representative and a
+  dash means no linked report. CSV exports keep separate fields per run.
+  Use **Compare models** to inspect checked structures side by side.
+
+Only registered, accessible assignments linked to models in this folder are
+available. Browsing these records starts no new search. Switching between
+result rows and individual models resets checks. Within a listing, checked
+rows can remain selected when a filter hides them.
+
+## Select models from a ProteinScope chart
+
+Turn on **Charts** in ProteinScope. The chart follows the folder, search,
+list and Foldseek filters across every page. Choose a method and version.
+Use **Per model** for one row per structure. **Per result** can group
+multiple models into a single row.
+
+- Use **Scatter** to compare two saved measurements or **Distribution** to
+  see counts for one. For long menus, choose a source for each axis. **Key
+  measurements** offers shortcuts. The full sets remain under **Native
+  results**, the named analysis or **Admission evidence**. A fraction next
+  to a measurement shows how many rows have that value.
+- The final distribution interval includes the maximum. A row missing
+  either required measurement stays in the table until you select points or
+  apply a filter. **Filter values** includes missing values, inclusive limits
+  on each axis and sorting by the first measurement.
+- Click a point or bar to narrow the table. Shift-click to add more, or
+  choose the box or lasso tool and drag. Return to the pan tool for single
+  clicks. **Clear plot selection** restores all matches for the current
+  filters. The table and **Current listing** CSV use the same matches.
+- When the chart matches two to four distinct models, its **Compare** button
+  opens those models directly. **Check rows** adds the matches to existing
+  checks. **Compare checked** uses the table checks across all pages.
+  **Save selection** saves only the current
+  matches to a personal selection, independently of other checks. Review the
+  molecule and structure counts before saving. Several selected models of a
+  molecule stay together in the selection.
+
 ## Explore measurements across pages
 
 Select a folder and turn on **Explore measurements across pages**. Choose a
@@ -36,6 +122,11 @@ folder or search if it exceeds this limit. Only recorded values are used.
 The controls leave stored results, scores and admission decisions unchanged.
 
 ## Navigation performance
+
+For large libraries, Home reads the saved results in batches. ProteinScope can
+reuse the protein rows from that pass within the same session, access scope
+and database revision. If the rows exceed the cache limit or the data changes,
+ProteinScope reads the current folder again.
 
 Project/root outlines are precreated from the current accessible metadata, without
 reading result inventories. Their arrows expand/collapse in the browser without a

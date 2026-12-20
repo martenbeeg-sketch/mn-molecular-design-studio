@@ -53,5 +53,8 @@ def test_foldseek_membership_checks_original_structure_and_collection():
         {"id": "generated", "molecule_id": "mol-1", "group_id": "saved-group", "structure_ids": ["generated-1"]},
         {"id": "other-group", "molecule_id": "mol-1", "group_id": "other", "structure_ids": ["refolded-1"]},
     ]}
-    assert foldseek_membership([outcome], [locator]) == ({"source"}, {"mol-1": "refolded-1"})
-    assert foldseek_membership([outcome], [{**locator, "structure_id": "missing"}]) == (set(), {})
+    assert foldseek_membership([outcome], [locator]) == ({"source"}, {"refolded-1"})
+    assert foldseek_membership([outcome], [{**locator, "structure_id": "missing"}]) == (set(), set())
+    generated = {**locator, "structure_id": "generated-1"}
+    assert foldseek_membership([outcome], [locator, generated, locator]) == (
+        {"source", "generated"}, {"refolded-1", "generated-1"})

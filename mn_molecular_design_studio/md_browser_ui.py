@@ -84,11 +84,20 @@ def _thermodynamics(analytics):
 
 
 def _contact_plot(structural, prefix):
+    from .md_atom_interactions import INTERACTIONS, interaction_residues
+    from .residue_charts import trajectory_chart
+
+    measured = [row for row in interaction_residues(structural) if row["occupancies"]]
+    picked = trajectory_chart(measured, prefix) if measured else None
+    # Keep access to legacy fields outside the classified interaction vocabulary.
     rows = _section(structural, "contacts").get("residues") or []
     if not isinstance(rows, list):
         raise ValueError("Stored contact residues must be a list.")
     fields = sorted({field for row in rows if isinstance(row, dict) for field, value in row.items()
         if "occupancy" in field and _finite(value) is not None})
+    if measured:
+        classified = {field for _, field, _ in INTERACTIONS.values()}
+        fields = [field for field in fields if field not in classified]
     if fields:
         field = st.selectbox("Contact occupancy plot", fields,
             index=fields.index("contact_occupancy") if "contact_occupancy" in fields else 0,
@@ -97,6 +106,7 @@ def _contact_plot(structural, prefix):
             for row in rows if isinstance(row, dict) and row.get("residue") and _finite(row.get(field)) is not None]
         if points:
             st.bar_chart(points, x="Residue", y="Occupancy")
+    return picked
 
 
 def _render_study_overview(database, user, index, outcome, observations, prefix):
@@ -119,6 +129,16 @@ def _render_study_overview(database, user, index, outcome, observations, prefix)
     productions = {str(row["context"]["source_production_run_id"]): str(row["context"].get("replica_index"))
         for row in observations if row["namespace"] == "md.production" and row["context"].get("source_production_run_id")}
     validate_report_sources(report, productions)
+    from .md_plot_matrix import contact_rows, replica_ids
+    from .residue_charts import trajectory_chart
+
+    entries = report.get("contact_consensus")
+    limit = len(entries) if isinstance(entries, list) else 0
+    consensus = contact_rows(report, limit=limit)
+    if any(row["occupancies"] for row in consensus):
+        with st.expander("Interaction explorer · compare replicas"):
+            replicas = {i: contact_rows(report, i, limit=limit) for i in replica_ids(report)}
+            trajectory_chart(consensus, prefix + "-matrix-" + observation["id"], replicas)
     st.caption("All replicas below belong to this one saved analysis report. Earlier sampling windows remain separately selectable; replicas and continuation segments are not silently stitched together.")
     st.caption("The replica / production selectors above control the structure viewer. This overview compares all selected report replicas; Expand overview gives the plots more space.")
     _render_analysis_report(st, report, text_loader=reader.text, key_prefix=prefix + "-overview-" + observation["id"])
@@ -313,6 +333,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     elif structural or rmsd:
                         contacts = {"contacts", "water_bridges", "salt_bridges", "interaction_network", "interface_rin", "pocket"}
                         selected = {key: value for key, value in structural.items() if key in ({"time_ps", *contacts} if category == "Contacts" else set(structural) - contacts)}
+                        contact_selection = None
                         if category == "Contacts":
                             from mn_molecular_design_studio.md_atom_interactions import render_interaction_diagram
 
@@ -321,14 +342,16 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                                 atom_block, atom_note = ligand_atom_block(reader, structure_context.get("study"), report, production_id)
                             except (OSError, ValueError, PermissionError, UnicodeError) as exc:
                                 atom_block, atom_note = "", "Ligand atom source could not be verified: " + str(exc)
-                            render_interaction_diagram(st, structural,
+                            contacts_key = prefix + "-contacts-" + str(production_id) + "-" + str(replica)
+                            contact_selection = _contact_plot(structural, contacts_key)
+                            render_interaction_diagram(st, structural, selection=contact_selection,
                                 ligand_smiles=context.get("ligand_smiles") or context.get("identity_smiles") or "",
                                 ligand_pdb=atom_block, atom_source_note=atom_note,
                                 ligand_label=context.get("compound_id") or "Ligand", key_prefix=prefix,
                                 scope="Replica " + str(replica or "not recorded") + " · production " + str(production_id or "not recorded"))
-                            _contact_plot(structural, prefix)
                         _render_structural_dynamics(st, selected, {} if category == "Contacts" else rmsd,
-                            label="replica " + str(replica or "not recorded"), key_prefix=prefix)
+                            label="replica " + str(replica or "not recorded"), key_prefix=prefix,
+                            focus_residue=contact_selection[1] if contact_selection else "")
                     else:
                         st.info("No rich production curves are recorded in this report. Check the attached trajectory analysis or SQL summary.")
                     with st.expander("Recorded analysis window and reference metadata"):

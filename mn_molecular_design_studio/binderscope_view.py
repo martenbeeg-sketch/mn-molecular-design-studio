@@ -122,6 +122,12 @@ def build_view_payload(result, coordinates, *, title=""):
         copied = chain.clone()
         copied.name = chr(ord("B") + extra_count)
         display[0].add_chain(copied)
+    tracks = analysis.get("tracks")
+    for key, track in (("rsa", analysis.get("rsa_res")),
+                       ("targetContacts", tracks.get("n_target_res") if isinstance(tracks, dict) else None)):
+        if isinstance(track, list) and len(track) == len(residues["B"]):
+            for row, value in zip(residues["B"], track):
+                row[key] = _finite(value)
     lookup = {row["id"]: row for rows in residues.values() for row in rows}
     contacts = []
     for row in contact_rows(result):
@@ -151,9 +157,12 @@ def build_view_payload(result, coordinates, *, title=""):
         interactions.append({"kind": "Salt bridge", "target": f"A:{row['t']}", "binder": f"B:{row['b']}",
             "start": endpoints[0], "end": endpoints[1], "distance": row.get("d"),
             "basis": "Opposite-charge side-chain group centroids, not minimum atom distance"})
-    hotspots = [{**row, "id": f"A:{row['canonical_number']}" if row.get("canonical_number") is not None else None}
+    hotspots = [{**row, "id": f"A:{row['canonical_number']}" if row.get("canonical_number") is not None
+                 and row.get("status") != "unmapped" else None}
                 for row in result.get("hotspot_compliance", {}).get("residues") or []]
-    polar = [{**row, "id": f"{'A' if row['side'] == 't' else 'B'}:{row['resi']}"} for row in analysis.get("buns") or []]
+    sides = {"t": "A", "b": "B"}
+    polar = [{**row, "id": f"{sides[row['side']]}:{row['resi']}" if row.get("side") in sides else None}
+             for row in analysis.get("buns") or []]
     source = result.get("source") or {}
     return {"schema": "studio.binderscope-inspector.v1", "title": title or source.get("source", {}).get("record_name") or source.get("label") or "Saved design",
         "pdb": display.make_pdb_string(), "source_sha256": source.get("input_structure_digest"),
@@ -168,6 +177,39 @@ def build_view_payload(result, coordinates, *, title=""):
         "limitation": "Post-analysis of one saved conformation. Original admission remains unchanged. No specificity, full-protein context or PAE is inferred from missing inputs."}
 
 
+def _inline_details(result):
+    """Only include saved display fields. Absent collections differ from empty ones."""
+    analysis = result.get("analysis") or {}
+    source = result.get("source") or {}
+
+    def fields(record, *names):
+        return {key: record[key] for key in names if isinstance(record, dict) and key in record}
+
+    termini = result.get("termini") or {}
+    ends = fields(termini, "status", "reason", "applies", "why", "format")
+    for side in ("n", "c"):
+        terminal = termini.get(side) or {}
+        if terminal:
+            ends[side] = fields(terminal, "d", "conf", "plddt", "via_tail")
+            ends[side]["tags"] = {name: fields(tag, "s", "l") for name, tag in (terminal.get("g") or {}).items()}
+    return {
+        "recorded": [name for name in ("buns", "patches", "liab", "global_flags", "hbonds", "salt")
+                     if isinstance(analysis.get(name), list)],
+        "flags": analysis.get("global_flags") or [],
+        "properties": fields(analysis.get("seq_props"), "length", "charge", "pI", "gravy", "n_cys", "n_lys", "n_met", "n_trp"),
+        "chemistry": {name: [fields(row, "t", "b", "ta", "ba", "d", "k") for row in analysis.get(name) or []]
+                      for name in ("hbonds", "salt")},
+        "termini": ends,
+        "hotspot_summary": fields(result.get("hotspot_compliance"), "requested_count", "contacted_count",
+                                  "unmapped_count", "missed_count", "interpretation"),
+        "assessment": fields(source.get("assessment"), "component_format", "b_factor_interpretation",
+                             "confidence_basis", "topology_basis"),
+        "assignment": fields((result.get("binding_modes") or {}).get("assignment"), "mode", "site", "status"),
+        "evidence": {name: fields(result.get(name), "status")
+                     for name in ("binding_modes", "specificity", "paratope")},
+    }
+
+
 @lru_cache(maxsize=4)
 def _asset(name):
     return (ASSETS / name).read_text()
@@ -180,25 +222,36 @@ def _viewer_library():
 
 def inspector_document(payload):
     data = json.dumps(payload, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    sections = _asset("sections.js") if payload.get("inline") else ""
     replacements = {"TITLE": html.escape(payload["title"]), "STYLE": _asset("inspector.css"),
-        "VIEWER": _viewer_library().replace("</script", "<\\/script"), "DATA": data, "SCRIPT": _asset("inspector.js")}
+        "VIEWER": _viewer_library().replace("</script", "<\\/script"), "DATA": data, "SCRIPT": sections + "\n" + _asset("inspector.js")}
     return re.sub(r"__STUDIO_(TITLE|STYLE|VIEWER|DATA|SCRIPT)__", lambda match: replacements[match[1]], _asset("index.html"))
 
 
-def render_linked_inspector(result, database, user, *, key=""):
+def render_linked_inspector(result, database, user, *, key="", inline=False):
     if database is None or user is None:
         return False
     import streamlit as st
-    import streamlit.components.v1 as components
 
     try:
         coordinates = result_coordinates(database, user, result)
         payload = build_view_payload(result, coordinates)
+        if inline:
+            payload["inline"] = True
+            payload["details"] = _inline_details(result)
+            # A different assessment can have identical display data. Reset its local selection too.
+            payload["view_id"] = hashlib.sha256(key.encode()).hexdigest()[:24]
+            payload["contacts_recorded"] = isinstance((result.get("analysis") or {}).get("contacts"), list)
         document = inspector_document(payload)
     except (OSError, ValueError, PermissionError) as exc:
         st.caption("Linked inspector unavailable: " + str(exc))
         return False
-    components.html(document, height=985, scrolling=True)
+    except (KeyError, TypeError, AttributeError, IndexError):
+        st.caption("The saved report has incomplete residue or contact data. The linked view is unavailable.")
+        return False
+    st.iframe(document, height=625 if inline else 985, alt="BinderScope saved report and linked 3D structure")
+    if inline:
+        return True
     suffix = "cif" if "_atom_site." in coordinates else "pdb"
     st.download_button("Download assessed complex", coordinates, f"binderscope-assessed-complex.{suffix}",
         "chemical/x-mmcif" if suffix == "cif" else "chemical/x-pdb", key=key + "-linked-complex-download")

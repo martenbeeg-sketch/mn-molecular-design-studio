@@ -112,11 +112,12 @@ def _distribution(values):
     st.caption("Counts cover all matching pages before applying a range. The last interval includes its upper limit.")
 
 
-def explore_measurements(database, index, entries, snapshot, signature, *, cache):
+def explore_measurements(database, index, entries, snapshot, signature, *, cache, chart=None):
     """Return original entry objects, so the viewer, selection and CSV all agree."""
     key = "data-browser-explore-" + signature
-    if not st.toggle("Explore measurements across pages", key=key,
-                     help="Load numeric results for one method. Filter, sort or inspect missing values."):
+    enabled = chart.enabled if chart is not None else st.toggle("Explore measurements across pages", key=key,
+        help="Load numeric results for one method. Filter, sort or inspect missing values.")
+    if not enabled:
         st.session_state.pop("data-browser-measurements", None)
         return entries, ""
     with st.container(border=True):
@@ -126,6 +127,14 @@ def explore_measurements(database, index, entries, snapshot, signature, *, cache
         if not groups:
             return [], ""
         methods = sorted(groups, key=_method_label)
+        if chart is not None:
+            methods.sort(key=lambda method: -len(groups[method]))
+            if len(methods) > 1 and chart.focus and key + "-method" not in st.session_state:
+                # Changing the row grouping must not silently open a different method.
+                for method, group in groups.items():
+                    if any(row["id"] == chart.focus for row in group):
+                        st.session_state[key + "-method"] = method
+                        break
         if len(methods) > 1:
             selected = st.selectbox("Method and version", methods, key=key + "-method",
                 format_func=lambda method: f"{_method_label(method)} ({method[0] or 'unknown'}) · {len(groups[method]):,}")
@@ -150,6 +159,8 @@ def explore_measurements(database, index, entries, snapshot, signature, *, cache
             return scoped, ""
         key += "-" + hashlib.sha256(repr(selected).encode()).hexdigest()[:12]
         options = sorted(columns, key=lambda field: (not field.startswith("Result · "), column_label(field), field))
+        if chart is not None:
+            return chart.render(scoped, columns, options, key)
         field = st.selectbox("Measurement", options, key=key + "-field", format_func=column_label)
         values = columns[field]
         st.caption(f"{field} · {len(values):,} measured · {len(scoped) - len(values):,} missing or nonnumeric")

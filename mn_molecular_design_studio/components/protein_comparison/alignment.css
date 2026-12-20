@@ -1,0 +1,43 @@
+:root{--accent:#176854}
+body{display:flex;flex-direction:column;gap:12px}
+main{position:relative;display:flex;gap:12px;min-height:210px;flex:1}
+#models{display:flex;gap:8px;flex:1;min-width:0;overflow:auto}
+article{flex:1;position:relative;display:flex;min-width:145px;background:#fbfcfd}
+.viewer{position:relative;flex:1;min-height:0}
+.view-actions{position:absolute;top:8px;left:8px;font-size:12px;z-index:3;display:flex;align-items:center;
+  gap:9px;padding-right:6px;border-radius:6px;background:#ffffffec}
+body.separate .view-actions{top:auto;bottom:8px}
+aside{flex:0 0 34%;overflow:auto}
+.legend-row{padding:9px 10px;border-left:3px solid var(--accent);border-radius:6px;background:#f5f8f7;margin-bottom:6px}
+.legend-row label{white-space:normal;font-weight:650;overflow-wrap:anywhere}
+.legend-row .detail{font-size:12px;margin:4px 0 0 20px;color:#49635c}
+.bad{color:#925318}
+.toolbar{gap:7px}
+.toolbar button{padding:4px 8px;font-size:12px}
+.toolbar button:disabled{opacity:.55;cursor:default}
+section{flex-shrink:0;gap:6px}
+#sequence{overflow:auto;max-height:160px;border-radius:8px;border:1px solid var(--border);padding:4px 0;background:#f8faf9}
+.track{display:flex;width:max-content;align-items:center;font:600 13px ui-monospace,monospace}
+.track strong{font:600 12px system-ui,sans-serif;position:sticky;left:0;z-index:1;width:90px;padding:4px 8px;
+  color:var(--accent);background:#f8faf9;border-right:1px solid var(--border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track button,.tick{width:21px;padding:0;line-height:26px;border:0;border-radius:3px;text-align:center;background:transparent}
+.track button{color:var(--accent)}
+.track button.changed{background:#ffefd6;color:#815003}
+.track button.gap{color:#889b97}
+.track button.active{background:#125945;color:white}
+.track button:hover{box-shadow:inset 0 0 0 2px #4c9687}
+.tick{font:11px system-ui;color:var(--muted)}
+#selection{min-height:22px;display:flex;align-items:center;gap:6px 15px;flex-wrap:wrap;font-size:12px}
+#selection b{color:var(--accent)}
+footer{font-size:12px}
+@media(max-width:650px){
+  body{height:auto}
+  main{min-height:0;flex-direction:column}
+  #models{flex:none;height:216px}
+  body.separate .view-actions{top:180px;bottom:auto}
+  aside{flex:auto;max-height:125px}
+  .legend-row{padding:4px 6px}
+  .hint{display:none}
+  .track strong{width:62px}
+  .toolbar h2{flex-basis:100%}
+}

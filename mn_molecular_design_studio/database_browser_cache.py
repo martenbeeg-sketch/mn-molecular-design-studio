@@ -7,7 +7,7 @@ import json
 import sqlite3
 import threading
 
-from mn_molecular_design_studio.database_browser import build_browser_index, component_subjects, molecular_subjects, run_subjects, subject_results
+from mn_molecular_design_studio.database_browser import build_browser_index, component_subjects, molecular_subjects, run_subjects
 from mn_molecular_design_studio.database_outcomes import scientific_outcomes
 
 
@@ -101,6 +101,8 @@ class BrowserCache:
             return self.subjects[key]
 
     def get_results(self, database, index, subject, *, run_view=False, include_inputs=False, include_metrics=False):
+        from mn_molecular_design_studio.database_browser import subject_results
+
         with self.lock:
             if index is not self.index or not subject["group_ids"] <= index["groups"].keys():
                 raise ValueError("This molecular snapshot is no longer current. Refresh the browser.")
@@ -132,6 +134,30 @@ class BrowserCache:
             self.outcomes.move_to_end(key)
             return self.outcomes[key]
 
+    def _keep_saved(self, key, inventory, weight):
+        if weight > MAX_SAVED_ROWS:
+            return
+        self.saved[key] = (inventory, weight)
+        while len(self.saved) > MAX_SAVED_SCOPES or sum(entry[1] for entry in self.saved.values()) > MAX_SAVED_ROWS:
+            self.saved.popitem(last=False)
+
+    def remember_proteins(self, index, subject, rows, weight):
+        """Only reuse Home's projection for its exact ProteinScope subject and revision."""
+        with self.lock:
+            if (index is self.index and self.index_key and self.index_key[0] == self._token()
+                    and subject["group_ids"] <= index["groups"].keys()):
+                self._keep_saved(("home-protein", self.index_key, _subject_key(subject)), rows, weight)
+
+    def home_proteins(self, index, subject):
+        with self.lock:
+            if index is not self.index or not self.index_key or self.index_key[0] != self._token():
+                return None
+            key = ("home-protein", self.index_key, _subject_key(subject))
+            if key in self.saved:
+                self.saved.move_to_end(key)
+                return self.saved[key][0]
+            return None
+
     def get_saved_results(self, database, index, subject, *, run_view=False, include_references=False, fallback_references=False):
         from mn_molecular_design_studio.data_browser import saved_results
 
@@ -149,8 +175,6 @@ class BrowserCache:
                 raw = self.get_results(database, index, subject, run_view=run_view, include_inputs=True)
                 inventory = saved_results(index, raw, include_references=True)
             weight = max(1, len(raw))
-            if self.index_key is not None and token == self.index_key[0] and token == self._token() and weight <= MAX_SAVED_ROWS:
-                self.saved[key] = (inventory, weight)
-                while len(self.saved) > MAX_SAVED_SCOPES or sum(entry[1] for entry in self.saved.values()) > MAX_SAVED_ROWS:
-                    self.saved.popitem(last=False)
+            if self.index_key is not None and token == self.index_key[0] and token == self._token():
+                self._keep_saved(key, inventory, weight)
             return inventory

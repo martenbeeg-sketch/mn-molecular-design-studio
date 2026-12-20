@@ -632,6 +632,35 @@ def includes_record(index, subject, molecule_id, group_id, run_key, context, *, 
     return bool(links & targets) if len(links) == 1 else False
 
 
+def _attach_model_metadata(results, structures):
+    """Resolve coordinate identities only within this authorized snapshot."""
+    by_id = {row["id"]: row for row in structures}
+    for result in results:
+        models = result["model_digests"] = {}
+        source = result.get("source_structure_id")
+        identifiers = list(result["structure_ids"])
+        if source and result["receipt"].get("representation_role") == "refolded_validation":
+            identifiers.append(source)
+        for identifier in identifiers:
+            row = by_id.get(identifier)
+            if not row or row["molecule_id"] != result["molecule_id"]:
+                continue
+            context = row["context"]
+            digest = str(context.get("portable_sha256") or context.get("sha256") or context.get("content_sha256") or "").lower()
+            if len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest):
+                digest = ""
+            if identifier not in result["structure_ids"] and result.get("source_structure_digest") and (
+                    digest != str(result["source_structure_digest"]).lower()):
+                continue
+            models[identifier] = digest
+            # MN-Ligand kept the ligand as the sole component of older cofolds.
+            # Require the saved prediction to match the evaluated coordinates.
+            if (digest and digest == str(result.get("structure_digest")).lower()
+                    and identifier in result["structure_ids"] and context.get("task_group") == "refolding"
+                    and context.get("database_structure_policy") == "best_prediction"):
+                result["has_saved_prediction"] = True
+
+
 def subject_results(database, index, subject, *, run_view=False, include_inputs=False, include_metrics=False):
     """Read individual evidence rows; never combine scores from different evaluations."""
     from mn_molecular_design_studio.evaluations import PROJECTION_VERSION, evaluation_descriptor, model_identity
@@ -648,7 +677,7 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
             "CASE WHEN e.projection_version=? THEN NULL ELSE o.context END AS context,e.descriptor," +
             "CASE WHEN e.projection_version=? THEN " + _projection("o.context", _OBSERVATION_FIELDS) + " ELSE NULL END AS context_fields," +
             ("o.metrics" if include_metrics else "NULL AS metrics") +
-            ",json_extract(o.metrics,'$.native_pass_filters','$.pass_filters') AS native_flags "
+            ",json_extract(o.metrics,'$.native_pass_filters','$.pass_filters','$.replicate') AS metric_fields "
             "FROM molecule_observations o LEFT JOIN molecule_evaluations e ON e.observation_id=o.id "
             "WHERE o.molecule_id IN (SELECT value FROM json_each(?)) "
             "AND o.group_id IN (SELECT value FROM json_each(?))" + pdb_clause + " ORDER BY o.created_at DESC,o.id",
@@ -804,13 +833,17 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
         structure_ids = [structure["id"] for structure in matches]
         used_structures.update(structure_ids)
         covered.add((row["molecule_id"], row["group_id"], run_key))
+        native, passed, replicate = json.loads(row["metric_fields"])
+        if isinstance(context.get("row"), dict) and context["row"].get("replicate") is not None:
+            replicate = context["row"]["replicate"]
         result.append(make_result("Evaluation", row["id"], row["molecule_id"], row["group_id"], run_key,
             observation["context"], row["created_at"], evaluation_id=evaluation["id"], observation_id=row["id"],
             structure_link_status="Recovered by checksum and source context" if recovered and matches else "",
             structure_ids=structure_ids, tool=evaluation["evaluator"],
             evaluation=evaluation, metrics=json.loads(row["metrics"]) if include_metrics else {},
-            native_flags=dict(zip(("native_pass_filters", "pass_filters"), json.loads(row["native_flags"]))),
+            native_flags={"native_pass_filters": native, "pass_filters": passed},
             model=evaluation["model_id"] or evaluation["pose_id"], candidate=evaluation["candidate_id"], status=evaluation["status"],
+            replicate=replicate,
             kind_label=evaluation["stage"] or "Evaluation"))
     for row in prepared_structures:
         run_key = evidence_runs.get(("molecule_structures", row["id"]))
@@ -869,6 +902,7 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
         existing["group_ids"].update(row["group_ids"])
         existing["collection"] = ", ".join(sorted(index["groups"][group_id]["name"] for group_id in existing["group_ids"]))
     result = list(combined.values())
+    _attach_model_metadata(result, prepared_structures)
     result.sort(key=lambda row: (row["name"].casefold(), row["id"]))
     result.sort(key=lambda row: row["created_at"], reverse=True)
     result.sort(key=lambda row: (bool(row["structure_ids"]), bool(row["evaluation_id"])), reverse=True)

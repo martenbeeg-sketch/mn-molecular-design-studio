@@ -7,7 +7,7 @@ import hashlib
 import json
 
 from mn_molecular_design_studio.cluster import config
-from mn_molecular_design_studio.data_browser import result_label, result_search_text, saved_results, scientific_inventory
+from mn_molecular_design_studio.data_browser import matches_type, result_label, result_search_text, saved_results, scientific_inventory
 from mn_molecular_design_studio.database_browser import subject_results
 from mn_molecular_design_studio.database_browser_labels import tool_label
 from mn_molecular_design_studio.database_design_evaluations import _design_identity
@@ -26,11 +26,10 @@ def views_for(index, row):
     """A cofold can be explored from either partner. Keep trajectory studies together."""
     if row["outcome_kind"] == "Dynamics":
         return {"ensemble"}
-    types = {c["type"] for c in index["molecules"][row["molecule_id"]]["components"]}
     views = set()
-    if "protein" in types or row["activity"] == "Protein design":
+    if matches_type(index, row, "protein") or row["activity"] == "Protein design":
         views.add("protein")
-    if "small_molecule" in types or row["activity"] in {"Docking", "Binding affinity", "Small-molecule design"}:
+    if matches_type(index, row, "small_molecule") or row["activity"] in {"Docking", "Binding affinity", "Small-molecule design"}:
         views.add("small")
     return views
 
@@ -97,18 +96,37 @@ def _subset(subject, ids):
 
 def snapshot(database, cache, index, scopes, batch_size=2000):
     """Project large libraries in batches without filling the explorer cache with raw evidence."""
+    from .database_browser_cache import MAX_SAVED_ROWS
+
     subject = scopes["projects"]["subject"]
     if len(subject["molecule_ids"]) <= batch_size:
         inventory = cache.get_saved_results(database, index, subject)
         return catalogue(index, scopes, scientific_inventory(inventory))
     cohorts = _cohorts(index, subject["molecule_ids"])
+    proteins = []
+    weight = 0
 
     def outcomes():
+        nonlocal weight
         for ids in _batches(cohorts, batch_size):
             raw = subject_results(database, index, _subset(subject, ids))
-            yield from scientific_inventory(saved_results(index, raw))
+            for row in scientific_inventory(saved_results(index, raw)):
+                if weight <= MAX_SAVED_ROWS and "protein" in views_for(index, row):
+                    weight += max(1, len(row["originals"]))
+                    if weight <= MAX_SAVED_ROWS:
+                        proteins.append(row)
+                    else:
+                        proteins.clear()
+                yield row
 
-    return catalogue(index, scopes, outcomes(), cohorts=cohorts)
+    items, counts = catalogue(index, scopes, outcomes(), cohorts=cohorts)
+    if proteins:
+        # Match the saved-results sort after joining batches. The list belongs to
+        # this session's bounded cache, never to the shared index or shortcuts.
+        proteins.sort(key=lambda row: (row["activity"], row["name"].casefold(), row["id"]))
+        scope = view_scope("protein", items, subject)
+        cache.remember_proteins(index, scope["subject"], proteins, weight)
+    return items, counts
 
 
 def catalogue(index, scopes, inventory, *, cohorts=None):

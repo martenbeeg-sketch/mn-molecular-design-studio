@@ -10,7 +10,7 @@ import sqlite3
 
 from mn_molecular_design_studio.database_browser import component_subjects, molecular_subjects, run_subjects
 from mn_molecular_design_studio.database_browser_labels import run_label, tool_label, target_label
-from mn_molecular_design_studio.browser_selection import model_ids, model_result
+from mn_molecular_design_studio.browser_selection import MODEL_OUTCOMES, model_ids, saved_models
 from mn_molecular_design_studio.database_outcomes import filter_outcomes, has_saved_refold, scientific_outcomes
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from mn_molecular_design_studio.output_vocabulary import sql_common_metrics
@@ -367,6 +367,53 @@ def activity(index, result):
             "Reference molecule": "Reference molecules"}.get(kind, kind or "Saved structures")
 
 
+PROTEIN_TYPES = {
+    "single_protein": "Single protein",
+    "protein_complex": "Protein complex",
+    "protein_ligand": "Protein–ligand complex",
+}
+
+
+def molecule_type(index, outcome):
+    """Classify saved results from recorded components and exact complex evidence."""
+    components = index["molecules"][outcome["molecule_id"]].get("components", ())
+    types = {c.get("type") for c in components}
+    proteins = [c for c in components if c.get("type") == "protein"]
+    if "small_molecule" in types:
+        if proteins or (outcome.get("outcome_kind") == "Cofolding" and any(
+                row.get("legacy_import") and row.get("has_saved_prediction")
+                and row.get("evaluation", {}).get("stage") == "complex_refolding"
+                for row in outcome.get("originals", ()))):
+            return PROTEIN_TYPES["protein_ligand"]
+    if proteins:
+        if len(proteins) > 1 or len(types) > 1:
+            return PROTEIN_TYPES["protein_complex"]
+        # Some design imports store only the binder component. A target link
+        # alone does not establish that the saved model contains a complex.
+        target = outcome.get("target_id")
+        if target and target != outcome["molecule_id"] and any(
+                c.get("type") == "protein" for c in index["molecules"].get(target, {}).get("components", ())):
+            for row in outcome.get("originals", ()):
+                evaluation = row.get("evaluation", {})
+                binder = evaluation.get("binder_chains")
+                receptor = evaluation.get("target_chains")
+                if binder and receptor and set(binder).isdisjoint(receptor):
+                    return PROTEIN_TYPES["protein_complex"]
+        return PROTEIN_TYPES["single_protein"]
+    return {"small_molecule": "Small molecule", "dna": "DNA", "rna": "RNA"}.get(
+        next(iter(types)) if len(types) == 1 else None)
+
+
+def matches_type(index, outcome, requested):
+    if not requested:
+        return True
+    if requested == "protein":
+        return molecule_type(index, outcome) in PROTEIN_TYPES.values()
+    if requested in PROTEIN_TYPES:
+        return molecule_type(index, outcome) == PROTEIN_TYPES[requested]
+    return any(c["type"] == requested for c in index["molecules"][outcome["molecule_id"]]["components"])
+
+
 def saved_results(index, results, *, include_references=False):
     prepared = []
     references = []
@@ -445,6 +492,8 @@ def saved_results(index, results, *, include_references=False):
             "structure_count": len({value for row in originals for value in row["structure_ids"]})})
     for result in outcomes:
         result["activity"] = activity(index, result)
+        if result["outcome_kind"] in MODEL_OUTCOMES:
+            result["structure_count"] = len(saved_models(result))
         pdb = result.get("target_pdb_id")
         if pdb:
             target = index["molecules"].get(result.get("target_id"), {})
@@ -636,15 +685,14 @@ def navigation_tree(scopes, *, active_scope, children, query="", limit=100, root
 
 def foldseek_membership(inventory, members):
     """Match the requested model to an accessible original result in its exact collection."""
-    selected = {(row["molecule_id"], row["group_id"]): row["structure_id"] for row in members}
-    original_ids, structures = set(), {}
+    selected = {(row["molecule_id"], row["group_id"], row["structure_id"]) for row in members}
+    original_ids, structures = set(), set()
     for outcome in inventory:
         for result in outcome["originals"]:
-            molecule_id = result["molecule_id"]
-            structure_id = selected.get((molecule_id, result["group_id"]))
-            if structure_id and structure_id in result["structure_ids"]:
-                original_ids.add(result["id"])
-                structures[molecule_id] = structure_id
+            for sid in result["structure_ids"]:
+                if (result["molecule_id"], result["group_id"], sid) in selected:
+                    original_ids.add(result["id"])
+                    structures.add(sid)
     return original_ids, structures
 
 
@@ -697,18 +745,13 @@ def listed_results(results, *, selection=None, query="", structures=False):
                                  row["id"]))
             result = {**result, "primary": primary, "originals": originals,
                 "origin_tools": ([selection["tool"]] if selection.get("tool") else
-                    result["origin_tools"] if result["outcome_kind"] == "Design" else sorted({row["tool"] for row in originals})),
-                "structure_count": len({value for row in originals for value in row["structure_ids"]})}
+                    result["origin_tools"] if result["outcome_kind"] == "Design" else sorted({row["tool"] for row in originals}))}
+            result["structure_count"] = (len(saved_models(result)) if result["outcome_kind"] in MODEL_OUTCOMES
+                else len({value for row in originals for value in row["structure_ids"]}))
         if not structures:
             matched.append({"id": result["id"], "label": result_label(result), "outcome": result, "result": result["primary"], "structure_id": ""})
             continue
-        seen = set()
-        for original in originals:
-            for identifier in model_ids(original):
-                if identifier in seen:
-                    continue
-                seen.add(identifier)
-                displayed = model_result(original, identifier)
-                matched.append({"id": _identifier(result["id"], identifier), "label": result_label(result), "outcome": result,
-                    "result": displayed, "structure_id": identifier})
+        for identifier, displayed in saved_models(result, distinct=False).items():
+            matched.append({"id": _identifier(result["id"], identifier), "label": result_label(result), "outcome": result,
+                "result": displayed, "structure_id": identifier})
     return matched

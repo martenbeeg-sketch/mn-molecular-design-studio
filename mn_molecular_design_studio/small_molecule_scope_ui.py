@@ -10,7 +10,6 @@ import sqlite3
 import streamlit as st
 
 from . import small_molecule_scope as scope
-from .browser_home import _directory
 from .browser_home_ui import _plain
 from .database_actions_ui import read_only_workspace
 
@@ -60,7 +59,9 @@ def _plot(rows, primary_name, compare_name, key):
     numeric = ["Compare", "Interface (REU)", "Pharmit (%)", "Interactions", "H-bonds"]
     choices = [m for m in numeric if any(r.get(m) is not None and r["Score"] is not None for r in rows.values())]
     choices.append("Distribution")
-    label = lambda m: compare_name if m == "Compare" else m
+    def label(m):
+        return compare_name if m == "Compare" else m
+
     choice = st.radio("Plot against", choices, horizontal=True, key=key + "-metric", format_func=label,
                       label_visibility="collapsed")
     points = [k for k, r in rows.items() if r["Score"] is not None and
@@ -93,12 +94,12 @@ def _plot(rows, primary_name, compare_name, key):
     event = st.plotly_chart(fig, width="stretch", on_select="rerun",
                             key=key + "-plot-" + choice, config={"displaylogo": False})
     indices = event.selection.point_indices
-    st.caption(f"{len(points):,} plotted · Click or drag to filter the table. Double-click to clear.")
+    st.caption(f"{len(points):,} plotted · Click or drag to filter compounds across tabs. Double-click to clear.")
     if indices:
         return {k for i in indices if 0 <= i < len(groups) for k in groups[i]}
 
 
-def _table(rows, key, folder, saved, list_key):
+def _table(rows, key, folder, saved, list_key, *, drawings=True):
     if not rows:
         st.info("No compounds match. Clear a filter or change the selected run.")
         return None
@@ -115,14 +116,22 @@ def _table(rows, key, folder, saved, list_key):
                               format_func=lambda i: f"{i*size+1}–{min((i+1)*size,len(ordered))} of {len(ordered):,}",
                               key=key + "-page-" + metric + str(descending))
     keys = ordered[size*page_idx:size*(page_idx+1)]
-    records = [{"2D": _thumbnail(k[1]), "Compound": k[0], **{col: rows[k][col] for col in columns[1:]}} for k in keys]
+    records = [{**({"2D": _thumbnail(k[1])} if drawings else {}),
+                "Compound": k[0], **{col: rows[k][col] for col in columns[1:]}} for k in keys]
     st.caption("Score and Compare follow the two runs above. Select a row for Mol* or multiple rows to save. "
                "Header sorting applies to this page.")
+    grid_key = key + "-grid-" + scope.digest(keys)
+
+    def choose():
+        positions = st.session_state[grid_key]["selection"]["rows"]
+        if positions and 0 <= positions[-1] < len(keys):
+            st.session_state[list_key + "-active"] = keys[positions[-1]]
+
     event = st.dataframe(records, hide_index=True, width="stretch", height=min(408, 39+72*len(records)),
-        row_height=72, on_select="rerun", selection_mode="multi-row", placeholder="—",
+        row_height=72, on_select=choose, selection_mode="multi-row", placeholder="—",
         column_config={"2D": st.column_config.ImageColumn(width=125),
                        "Compound": st.column_config.TextColumn(width="medium")},
-        key=key + "-grid-" + scope.digest(keys))
+        key=grid_key)
     selected = [keys[i] for i in event.selection.rows if 0 <= i < len(keys)]
     with st.expander("Save selection"):
         choices = {"all": f"All {len(rows):,} filtered compounds"}
@@ -145,11 +154,6 @@ def _table(rows, key, folder, saved, list_key):
             except OSError:
                 st.error("Could not save this list.")
     st.session_state[list_key + "-picked"] = selected
-    candidates = selected or keys
-    if len(candidates) == 1:
-        return candidates[0]
-    return st.selectbox("Inspect compound", candidates, format_func=lambda k: k[0] + " · " + k[1],
-                        key=key + "-inspect-" + scope.digest(candidates))
 
 
 def _series(compounds):
@@ -169,21 +173,7 @@ def _series(compounds):
     return series, labels
 
 
-def explore(database, user, compounds, cohort, flags, *, group=None, workflow_schema=None, submit=None):
-    from . import scope_interactions_ui as maps, scope_batch_ui as batch
-    lanes, names = _series(compounds)
-    key = "screen-scope-" + scope.digest(cohort)
-    folder = _directory(database, user) / key
-    saved = _selections(folder)
-    sort = sorted(lanes, key=lambda lane: (lane[0] not in ("unidock_pro", "rosetta_ligand"), names[lane]))
-    section = st.segmented_control("Workspace", ["Overview", "Compounds", "Interactions", "Compare", "Analyze"],
-                                   default="Overview", selection_mode="single", required=True, width="stretch",
-                                   label_visibility="collapsed", key=key+"-section")
-    a, b, c = st.columns([4, 4, 2])
-    primary = a.selectbox("Focus run", sort, format_func=names.get, key=key + "-primary")
-    alternatives = sorted((s for s in sort if s != primary), key=lambda s: s[0] != primary[0])
-    other = b.selectbox("Compare with", [*alternatives, None],
-                        format_func=lambda s: names.get(s, "No comparison"), key=key + "-other-" + scope.digest(primary))
+def filter_compounds(compounds, lanes, primary, other, flags, saved, key, search, c):
     loaded = st.session_state.pop(key + "-open-list", None)
     if loaded in saved:
         st.session_state[key + "-saved"] = loaded
@@ -192,14 +182,13 @@ def explore(database, user, compounds, cohort, flags, *, group=None, workflow_sc
                             key=key + "-saved")
     subset = scope.selection_keys(compounds, saved[selection]) if selection else None
     focus = lanes[primary]
-    search, filter_col = st.columns([2, 3])
-    query = search.text_input("Find a compound", placeholder="ID, name or SMILES fragment",
-                              key="screen-query", icon=":material/search:").strip()
+    query = search.text_input("Find a compound", placeholder="ID, name or SMILES",
+                              label_visibility="collapsed", key="screen-query", icon=":material/search:").strip()
     options = ["Has contacts", "Has H-bonds", "PoseBusters Pass", "PoseBusters Fail",
                *("Missing " + name for name in scope.CHECKS), *flags]
     if any(r.get("issue") for r in focus):
         options.insert(0, "Assessment error")
-    filters = filter_col.multiselect("Filter compounds", options, key=key + "-filters-" + scope.digest(primary),
+    filters = c.multiselect("Filter compounds", options, key=key + "-filters-" + scope.digest(primary),
                                       placeholder="Contacts, quality or missing analyses")
     for flag in filters:
         if flag in flags:
@@ -207,61 +196,17 @@ def explore(database, user, compounds, cohort, flags, *, group=None, workflow_sc
             subset = matches if subset is None else subset & matches
     rows = scope.project_rows(compounds, primary, other, query=query, filters=[f for f in filters if f not in flags],
                               subset=subset)
-    count = sum(r["Poses"] > 0 for r in rows.values())
-    stats, plots, more = st.columns([5, 2, 2], vertical_alignment="center")
-    noun = "compound" if len(rows) == 1 else "compounds"
-    stats.markdown(f"**{len(rows):,} {noun}** · {count:,} in focus · {len(focus):,} poses in run")
-    show_plots = section == "Compare" or (section in ("Compounds", "Overview") and
-                                          plots.toggle("Score plots", key=key + "-plots"))
-    if other and other[0] != primary[0]:
-        st.caption("The two engines use different scoring methods. Their numerical scales may differ.")
-    if any(r["Poses"] > 1 for r in rows.values()):
-        st.caption("Scores use the unique representative when recorded, otherwise the median. Filters match one pose.")
+    active = [v for v in [selection, *filters] if v]
+    if active:
+        st.caption("Compound filters · " + _plain(" · ".join(active)))
     if flags:
-        st.caption("Earlier filters refer to side-chain H-bonds on original poses. Other filters apply to the focus run.")
-    with more.popover("Coverage", width="stretch"):
-        st.markdown("**Imported analyses · focus run**")
-        coverage = []
-        for field in scope.CHECKS:
-            n = sum(row[field] is not None for row in focus)
-            coverage.append({"Analysis": field, "Recorded": n, "Not reported": len(focus) - n})
-        st.dataframe(coverage, hide_index=True, width="stretch")
-        st.caption("Zero contacts and failed checks count as recorded. A dash means no value was reported.")
-        if errors := sum(bool(r.get("issue")) for r in focus):
-            st.caption(f"{errors:,} assessment errors. Filter by Assessment error to review those poses.")
-    chart_key = key + scope.digest([primary, other, query, filters, selection, list(rows)])
-    report_set, residue, kind, region = {}, None, "", ""
-    if rows:
-        saved_reports, new_reports, observations = maps.evidence(database, user, group, lanes)
-        report_set = {**new_reports, **saved_reports}
-        if section == "Overview":
-            maps.overview(lanes, names, rows, saved_reports, new_reports, observations)
-            if not query and not filters and not selection:
-                return
-        if section == "Interactions":
-            rows, report_set, residue, kind, region = maps.filter_contacts(
-                rows, lanes, names, primary, other, saved_reports, new_reports, chart_key)
-        if section == "Analyze":
-            batch.render(database, user, group, focus, rows, observations, report_set, workflow_schema, submit,
-                         st.session_state.get(key+"-picked", []), chart_key,
-                         st.session_state.get(key+"-interaction-selection", []))
-            return
-    if section == "Interactions":
-        st.session_state[key+"-interaction-selection"] = list(rows)
-    if rows and show_plots:
-        if section == "Compare" and other:
-            paired = sum(v["Score"] is not None and v["Compare"] is not None for v in rows.values())
-            st.caption(f"{paired:,} compounds scored in both runs · {len(rows)-paired:,} without paired scores")
-        mask = _plot(rows, names[primary], names.get(other), chart_key)
-        if mask is not None:
-            rows = {k: v for k, v in rows.items() if k in mask}
-            st.markdown(f"**{len(rows):,} compounds in the plot selection**")
-    identity = _table(rows, chart_key + scope.digest(list(rows)), folder, saved, key)
-    if identity:
-        return identity, primary, section, report_set, residue, kind, region
+        c.caption("Earlier filters refer to the original poses. All other checks apply to the focus run.")
+    if any(r["Poses"] > 1 for r in rows.values()):
+        c.caption("Scores use a saved representative or the median. Filters match a single pose.")
+    return rows, (query, selection, filters)
 
 
-def inspect_pose(compounds, identity, primary):
+def pose_scores(compounds, identity, primary):
     series = compounds[identity]
     rows = []
     for lane in sorted(series, key=lambda lane: (lane != primary, lane[0] != primary[0], lane)):
@@ -269,23 +214,14 @@ def inspect_pose(compounds, identity, primary):
         preferred = scope.representative(group)
         for r in sorted(group, key=lambda r: (r != preferred, r["replicate"] or 0, r["candidate"])):
             rows.append((r, len(group) > 1 and r == preferred))
-    st.divider()
-    st.subheader(_plain(identity[0]))
-    st.caption(identity[1])
-    labels, records = [], []
+    records = []
     for row, preferred in rows:
         target = " · ".join(row["target"].split(" · ")[:2])
         engine = scope.ENGINES.get(row["engine"], row["engine"])
         rep = f"{row['replicate']:g}" if row["replicate"] is not None else ""
-        label = f"{target} · {engine}" + (f" · replicate {rep}" if rep else "")
-        if preferred:
-            label += " · representative"
-        labels.append(label)
         records.append({"Target": target, "Engine": engine, "Replicate": rep + (" ★" if preferred else ""),
                         "Score": row["Score"], "Units": row["unit"], **{m: row[m] for m in (*scope.MEASURES, "PoseBusters")},
                         "Status": "Error" if row.get("issue") else row["status"], "Shortlist": row.get("shortlist")})
-    if len(set(labels)) != len(labels):
-        labels = [label + " · " + r["candidate"] for label, (r, _) in zip(labels, rows)]
     if primary not in series:
         st.info("No result in the focus run. The available poses are listed below.")
     for col in ("Replicate", "Shortlist", "Interactions", "H-bonds", "Pharmit (%)", "Interface (REU)", "PoseBusters"):
@@ -305,19 +241,16 @@ def inspect_pose(compounds, identity, primary):
                     fig.update_layout(height=108, xaxis_title=scope.ENGINES.get(lane[0], lane[0]) + " · " + group[0]["unit"],
                                       margin=dict(t=5, b=5, l=5, r=5), showlegend=False, yaxis_visible=False)
                     st.plotly_chart(fig, width="stretch", key="screen-reps-" + scope.digest([lane, identity]))
-    choice = st.selectbox("Inspect a pose", range(len(rows)), format_func=labels.__getitem__,
-                          key="screen-choice-" + scope.digest([identity, primary, labels]))
-    return rows[choice][0]
 
 
-def viewer(data, name, key, receptor=None):
+def viewer(data, name, key, receptor=None, *, height=440):
     from .docking_results import pose_visualizations
     from .engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
 
     structures = pose_visualizations(data.decode("utf-8"), name,
                                     receptor_text=receptor.read_text() if receptor else None,
                                     receptor_name=receptor.name if receptor else "")
-    molstar_custom_component(structures, key="screen-structure-" + key, height=440,
+    molstar_custom_component(structures, key="screen-structure-" + key, height=height,
                              show_controls=False, show_structure_tools=False)
     is_complex = any(s.representation_type == "cartoon" for s in structures)
     title = name if len(name) <= 52 else name[:13] + "…" + name[-24:]

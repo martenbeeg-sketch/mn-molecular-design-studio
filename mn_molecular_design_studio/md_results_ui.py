@@ -114,7 +114,8 @@ def _render_recorded_occupancies(st, structural: dict[str, Any]) -> None:
             column_config={column: column_config.NumberColumn(format="%.2f%%") for column in rows[0] if column.endswith(" (%)")})
 
 
-def _render_structural_dynamics(st, structural: dict[str, Any], rmsd: dict[str, Any], *, label: str, key_prefix: str | None = None) -> None:
+def _render_structural_dynamics(st, structural: dict[str, Any], rmsd: dict[str, Any], *, label: str,
+                                key_prefix: str | None = None, focus_residue: str = "") -> None:
     """Show only stored OpenMM structural-dynamics outputs; perform no analysis."""
     time_ps = _finite_series(structural.get("time_ps"))
     time_ns = [value / 1000.0 if value is not None else None for value in time_ps]
@@ -228,8 +229,15 @@ def _render_structural_dynamics(st, structural: dict[str, Any], rmsd: dict[str, 
     distance_series = contacts.get("distance_series")
     if isinstance(distance_series, dict) and distance_series:
         labels = list(distance_series)
-        residue = st.selectbox(f"Recorded contact distance series · {label}", labels,
-                               key=f"md-contact-distance-{key_prefix or label}")
+        if focus_residue:
+            residue = focus_residue
+            if residue in labels:
+                st.text(f"Recorded contact distance · {residue}")
+            else:
+                st.caption("No distance series was recorded for the selected residue.")
+        else:
+            residue = st.selectbox(f"Recorded contact distance series · {label}", labels,
+                                   key=f"md-contact-distance-{key_prefix or label}")
         distances = _finite_series(distance_series.get(residue))
         points = [{"time_ns": time_ns[index], "minimum distance (Å)": distances[index]}
                   for index in range(min(len(time_ns), len(distances)))
@@ -1027,7 +1035,6 @@ def render_md_results(
 
     if manifest is None:
         if run_dir is not None and json_loader is None:
-            summary_path = root / "artifacts" / "md_analysis" / "summary.json"
             try:
                 safe_artifact_path(root, "artifacts/md_analysis/summary.json")
                 summary = read_json_artifact(root, "artifacts/md_analysis/summary.json")
