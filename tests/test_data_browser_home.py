@@ -136,11 +136,48 @@ def test_batched_home_keeps_saved_identity_and_all_replicas(database, design):
             scope = view_scope(view, items, scopes["projects"]["subject"])
             saved = scientific_inventory(cache.get_saved_results(database, index, scope["subject"]))
             outcome, = view_inventory(view, index, saved)
+            if view == "protein":
+                assert cache.home_proteins(index, scope["subject"]) == [outcome]
             if view == "ensemble":
                 assert len(outcome["originals"]) == 2
             key = "result:" + outcome["id"]
             assert key in items
             assert view_scope(key, items, scopes["projects"]["subject"])["subject"] == scope["subject"]
+    finally:
+        cache.close()
+
+
+def test_batched_proteins_are_bounded_and_specific_to_subject_owner_and_revision(database, design, monkeypatch):
+    from mn_molecular_design_studio import database_browser_cache
+    from mn_molecular_design_studio.browser_home import snapshot, view_scope
+    from test_data_browser_proteins import _cofold
+
+    _pass_design(database, design)
+    _cofold(database)
+    cache = database_browser_cache.BrowserCache(database.path)
+    try:
+        index = cache.get_index(database, USER, collection="library", include_related=True)
+        index["project_names"] = {}
+        scopes = scientific_scopes(index, [], expand_projects=False)
+        with monkeypatch.context() as limited:
+            limited.setattr(database_browser_cache, "MAX_SAVED_ROWS", 1)
+            items, counts = snapshot(database, cache, index, scopes, batch_size=1)
+            subject = view_scope("protein", items, scopes["projects"]["subject"])["subject"]
+            assert counts["protein"] == 2 and cache.home_proteins(index, subject) is None
+        snapshot(database, cache, index, scopes, batch_size=1)
+        assert not cache.results
+        assert len(cache.home_proteins(index, subject)) == 2
+        assert cache.home_proteins(index, {**subject, "group_ids": set()}) is None
+        with database.connection() as conn:
+            conn.execute("UPDATE molecule_members SET name='Revised' WHERE group_id=?", (design["source_group_id"],))
+        assert cache.home_proteins(index, subject) is None
+        fresh = cache.get_index(database, USER, collection="library", include_related=True)
+        fresh["project_names"] = {}
+        snapshot(database, cache, fresh, scientific_scopes(fresh, [], expand_projects=False), batch_size=1)
+        assert cache.home_proteins(fresh, subject)
+        other = cache.get_index(database, OTHER, collection="library", include_related=True)
+        assert cache.home_proteins(fresh, subject) is None
+        assert cache.home_proteins(other, subject) is None
     finally:
         cache.close()
 

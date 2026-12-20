@@ -96,18 +96,37 @@ def _subset(subject, ids):
 
 def snapshot(database, cache, index, scopes, batch_size=2000):
     """Project large libraries in batches without filling the explorer cache with raw evidence."""
+    from .database_browser_cache import MAX_SAVED_ROWS
+
     subject = scopes["projects"]["subject"]
     if len(subject["molecule_ids"]) <= batch_size:
         inventory = cache.get_saved_results(database, index, subject)
         return catalogue(index, scopes, scientific_inventory(inventory))
     cohorts = _cohorts(index, subject["molecule_ids"])
+    proteins = []
+    weight = 0
 
     def outcomes():
+        nonlocal weight
         for ids in _batches(cohorts, batch_size):
             raw = subject_results(database, index, _subset(subject, ids))
-            yield from scientific_inventory(saved_results(index, raw))
+            for row in scientific_inventory(saved_results(index, raw)):
+                if weight <= MAX_SAVED_ROWS and "protein" in views_for(index, row):
+                    weight += max(1, len(row["originals"]))
+                    if weight <= MAX_SAVED_ROWS:
+                        proteins.append(row)
+                    else:
+                        proteins.clear()
+                yield row
 
-    return catalogue(index, scopes, outcomes(), cohorts=cohorts)
+    items, counts = catalogue(index, scopes, outcomes(), cohorts=cohorts)
+    if proteins:
+        # Match the saved-results sort after joining batches. The list belongs to
+        # this session's bounded cache, never to the shared index or shortcuts.
+        proteins.sort(key=lambda row: (row["activity"], row["name"].casefold(), row["id"]))
+        scope = view_scope("protein", items, subject)
+        cache.remember_proteins(index, scope["subject"], proteins, weight)
+    return items, counts
 
 
 def catalogue(index, scopes, inventory, *, cohorts=None):

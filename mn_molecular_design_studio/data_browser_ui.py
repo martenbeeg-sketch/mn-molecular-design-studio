@@ -769,13 +769,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     expand_scope(scopes, index, scope_id)
     st.session_state["data-browser-scope-path"] = scope_path(scopes, scope_id)
     collection_view = any(scopes[ancestor].get("route") == "collection" for ancestor in scope_path(scopes, scope_id))
-    with st.spinner("Reading this folder’s saved results…"):
-        inventory = cache.get_saved_results(database, index, scope["subject"], run_view=scope["run_view"],
-            include_references=collection_view, fallback_references=(scope.get("entity") or {}).get("kind") == "target" or
-                scope.get("route") == "scientific-project")
-        inventory = scientific_inventory(inventory)
-    if scope.get("home_view"):
-        inventory = view_inventory(scope_id, index, inventory)
+    inventory = cache.home_proteins(index, scope["subject"]) if protein and scope.get("home_view") else None
+    if inventory is None:
+        with st.spinner("Reading this folder’s saved results…"):
+            inventory = cache.get_saved_results(database, index, scope["subject"], run_view=scope["run_view"],
+                include_references=collection_view, fallback_references=(scope.get("entity") or {}).get("kind") == "target" or
+                    scope.get("route") == "scientific-project")
+            inventory = scientific_inventory(inventory)
+        if scope.get("home_view"):
+            inventory = view_inventory(scope_id, index, inventory)
     if scope.get("prepared_snapshot") != scopes_key:
         scope_counts(scopes, index, scope, inventory)
         children, selections = scientific_branches(index, scope, inventory)

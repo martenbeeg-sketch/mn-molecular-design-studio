@@ -123,6 +123,11 @@ The controls leave stored results, scores and admission decisions unchanged.
 
 ## Navigation performance
 
+For large libraries, Home reads the saved results in batches. ProteinScope can
+reuse the protein rows from that pass within the same session, access scope
+and database revision. If the rows exceed the cache limit or the data changes,
+ProteinScope reads the current folder again.
+
 Project/root outlines are precreated from the current accessible metadata, without
 reading result inventories. Their arrows expand/collapse in the browser without a
 server rerun. Result inventories are prepared on first selection and reused when
