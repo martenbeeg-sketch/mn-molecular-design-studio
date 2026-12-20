@@ -29,6 +29,7 @@ class BrowserCache:
         self.generation = 0
         self.lock = threading.RLock()
         self.index_key = None
+        self.shared_key = None
         self.index = None
         self.results = OrderedDict()
         self.outcomes = OrderedDict()
@@ -73,12 +74,12 @@ class BrowserCache:
                 shared_key = (str(self.path), *token[:2], token[-1], *key[1:]) if token[-1][0] == "browser" else None
                 with _SHARED_INDEX_LOCK:
                     if shared_key is not None and shared_key in _SHARED_INDEXES:
-                        index = dict(_SHARED_INDEXES[shared_key])
+                        index = dict(_SHARED_INDEXES[shared_key][0])
                         _SHARED_INDEXES.move_to_end(shared_key)
                     else:
                         index = build_browser_index(database, user, **filters)
                         if shared_key is not None and token == self._token():
-                            _SHARED_INDEXES[shared_key] = dict(index)
+                            _SHARED_INDEXES[shared_key] = (dict(index), None)
                             while len(_SHARED_INDEXES) > 2:
                                 _SHARED_INDEXES.popitem(last=False)
                 self.results.clear()
@@ -87,7 +88,32 @@ class BrowserCache:
                 self.subjects.clear()
                 self.index = index
                 self.index_key = key if token == self._token() else None
+                self.shared_key = shared_key if self.index_key else None
             return self.index
+
+    def home_catalogue(self, database, index, scopes):
+        """Reuse only immutable shortcuts on a fresh match of the full access-scoped index."""
+        from .browser_home import snapshot
+
+        with self.lock:
+            if index is not self.index or database.path.resolve() != self.path:
+                raise ValueError("This library has changed. Refresh the browser.")
+            if self.shared_key is None or self.index_key[0] != self._token():
+                return snapshot(database, self, index, scopes)
+            # Project names are added after get_index and can change independently.
+            identity = (tuple(sorted(index["project_names"].items())), _subject_key(scopes["projects"]["subject"]))
+            with _SHARED_INDEX_LOCK:
+                cached = _SHARED_INDEXES.get(self.shared_key)
+                if cached and cached[1] and cached[1][0] == identity:
+                    _, items, counts = cached[1]
+                    return dict(items), dict(counts)
+            items, counts = snapshot(database, self, index, scopes)
+            if len(items) <= MAX_SAVED_ROWS and self.index_key[0] == self._token():
+                with _SHARED_INDEX_LOCK:
+                    if self.shared_key in _SHARED_INDEXES:
+                        metadata, _ = _SHARED_INDEXES[self.shared_key]
+                        _SHARED_INDEXES[self.shared_key] = (metadata, (identity, dict(items), dict(counts)))
+            return items, counts
 
     def get_subjects(self, index, *, role=None, individual_sequences=False, combine_campaigns=None):
         with self.lock:

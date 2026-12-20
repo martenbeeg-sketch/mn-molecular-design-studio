@@ -6,7 +6,7 @@ import re
 import streamlit as st
 
 from mn_molecular_design_studio.browser_home import (
-    FOLDERS, VIEWS, directory, favourite_keys, search_sections, set_favourite, snapshot, view_scope,
+    FOLDERS, VIEWS, directory, favourite_keys, search_sections, set_favourite, view_scope,
 )
 from . import browser_home_style
 from mn_molecular_design_studio.data_browser import scope_path
@@ -213,7 +213,7 @@ def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, g
     subject = scopes["projects"]["subject"]
     if not cached or cached[0] != scopes_key:
         with st.spinner("Finding saved data…"):
-            items, counts = snapshot(database, cache, index, scopes)
+            items, counts = cache.home_catalogue(database, index, scopes)
             state["data-browser-home-catalogue"] = (scopes_key, items, counts)
     else:
         _, items, counts = cached

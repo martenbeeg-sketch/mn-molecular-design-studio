@@ -44,7 +44,7 @@ class Shortcut:
     search: str
     date: str = ""
     views: tuple[str, ...] = ()
-    cohort: set[str] | None = None
+    cohort: frozenset[str] | None = None
     linked: int = 0
     evidence: connections.Evidence | None = None
 
@@ -74,6 +74,11 @@ def _cohorts(index, ids):
             members.update(other)
             for member in other:
                 groups[member] = members
+    frozen = {}
+    for mid, members in groups.items():
+        if id(members) not in frozen:
+            frozen[id(members)] = frozenset(members)
+        groups[mid] = frozen[id(members)]
     return groups
 
 
