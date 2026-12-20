@@ -20,7 +20,7 @@ def pose_rate(count, total):
 
 
 def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kinds=(),
-                  replica_ids=(), followed=None):
+                  replica_ids=(), followed=None, percentage_points=False):
     """Rows hold a label, a bar and heat cells. Each measure is [fraction or None, count text]."""
     def select():
         event = st.session_state[key].get("pick")
@@ -128,12 +128,13 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
                         b.onclick=()=>setTriggerValue('pick',[i,j])
                         return b
                     }
-                    const bar=control('bar',-1,data.metric+' · '+percent(value)+' '+count)
+                    const display=data.points?percent(value).replace('%',' pp'):percent(value)
+                    const bar=control('bar',-1,data.metric+' · '+display+' '+count)
                     bar.setAttribute('aria-pressed',String(i===data.active))
                     add(bar,'span','site',label)
                     const track=add(bar,'div','track')
                     if(value>0) add(track,'div','fill').style.width=(value*100)+'%'
-                    add(bar,'span','rate',percent(value))
+                    add(bar,'span','rate',display)
                     if(count) add(bar,'span','count',count)
                     cells.forEach(([rate,detail],j)=>{
                         const [,title,color]=data.cols[j]
@@ -161,7 +162,7 @@ def profile_chart(rows, columns, *, metric, active, key, pick, color=ACCENT, kin
         }
         """,
     )(data=dict(rows=rows, cols=columns, color=color, metric=metric, active=active, typed=bool(kinds),
-                followed=replica_ids.index(followed) if followed in replica_ids else -1),
+                followed=replica_ids.index(followed) if followed in replica_ids else -1, points=percentage_points),
       key=key, on_pick_change=select)
 
 

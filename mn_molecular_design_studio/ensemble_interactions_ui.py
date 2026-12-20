@@ -4,7 +4,7 @@ from __future__ import annotations
 import streamlit as st
 
 from .browser_home_ui import _plain
-from .ensemble_interactions import InteractionSelection, distance_traces, frequency_band, snapshot_atoms, snapshot_sites
+from .ensemble_interactions import REGIONS, InteractionSelection, distance_traces, frequency_band, snapshot_atoms, snapshot_links
 from .ensemble_plots_ui import _chart, curve_points
 from .md_atom_interactions import INTERACTIONS
 from .md_plot_matrix import contact_rows
@@ -33,10 +33,9 @@ def _frequency_filter(key, ordered, replicas, kind):
 def overview(report, series, linked, focus, prefix, key):
     entries = report["contact_consensus"]
     limit = len(entries) if isinstance(entries, list) else 0
-    regions = {"": "Whole residue", "sidechain": "Side chain", "backbone": "Backbone"}
     controls = st.columns([1.2, 1, 1.35], gap="small")
     available = {}
-    for region in regions:
+    for region in REGIONS:
         rows = contact_rows(report, limit=limit, region=region)
         matrix = {i: contact_rows(report, i, limit=limit, region=region) for i in sorted(linked)}
         if any(r["occupancies"] for group in [rows, *matrix.values()] for r in group):
@@ -45,7 +44,7 @@ def overview(report, series, linked, focus, prefix, key):
         st.info("No verified interaction occupancies are available in this report.")
         return
     region = controls[1].selectbox("Protein region", list(available), key=key + "-region",
-                                   format_func=regions.get, disabled=len(available) == 1)
+                                   format_func=REGIONS.get, disabled=len(available) == 1)
     kinds = {kind for entries, replicas in available.values() for group in [entries, *replicas.values()]
              for row in group for kind in row["occupancies"]}
     rows, matrix = available[region]
@@ -83,7 +82,8 @@ def snapshot_viewer(structures, name, key, height, selection):
     from .ligand_pose_interactions_ui import _residue_selection, _viewer_pick
 
     model = structures[0]
-    matches = snapshot_sites(model.pdb, name, selection.sites, selection.axis)
+    links = snapshot_links(model.pdb, name, selection.sites, selection.axis)
+    matches = links.matches
     label = matches.get(selection.selected)
     if label:
         model.highlighted_selections = _residue_selection(label)
@@ -92,11 +92,15 @@ def snapshot_viewer(structures, name, key, height, selection):
             model.pocket_atoms = ids
             model.interaction_focus = {"atoms": ids}
         st.caption(f"Selected in report · {_plain(selection.selected)}  |  Snapshot · {_plain(label)}")
-    elif selection.selected:
+    elif selection.selected and not links.error and selection.selected not in links.repeated:
         st.caption("The selected residue could not be matched reliably to this snapshot.")
+    if links.error:
+        st.warning(links.error)
+    elif links.repeated:
+        st.caption("Repeated labels have no unique position in 3D · " + ", ".join(map(_plain, links.repeated)))
     if matches:
         st.caption("Pick a listed residue in Mol* to select it in the chart. The snapshot shows structure only.")
-    elif selection.sites:
+    elif selection.sites and not links.error and not links.repeated:
         st.caption("Residue linking is unavailable for this snapshot. The saved interaction data remains accessible.")
     value = molstar_custom_component(structures, key=key if matches else key + "-unlinked", height=height, show_controls=False,
                                      show_structure_tools=False, pick_residue=bool(matches))

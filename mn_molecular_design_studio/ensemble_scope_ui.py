@@ -19,6 +19,14 @@ _STYLE = """
 .st-key-ensemble-report-picker [data-testid="stElementContainer"]:first-child {
     min-width:min(100%, 14rem)
 }
+.st-key-ensemble-comparison {container-type:inline-size}
+@container (max-width: 840px) {
+    .st-key-ensemble-comparison [data-testid="stHorizontalBlock"] {flex-wrap:wrap}
+    .st-key-ensemble-comparison [data-testid="stColumn"] {flex:1 1 calc(50% - 1rem)}
+}
+@container (max-width: 420px) {
+    .st-key-ensemble-comparison [data-testid="stColumn"] {flex-basis:100%}
+}
 .st-key-ensemble-list [class*="st-key-ensemble-open-"] button {
     justify-content: flex-start; text-align:left; height:auto; padding:.3rem .1rem;
 }
@@ -154,7 +162,22 @@ def _list(state, available):
     st.caption("Badges indicate saved records. Raw trajectories stay on the workstation that ran the study.")
 
 
-def _compare(database, user, state, available, outcomes):
+def _compare(database, user, index, state, available, outcomes):
+    from . import ensemble_comparison_ui
+
+    checked = tuple(state["checked"])
+    if state.get("comparison_ids") != checked:
+        state["comparison_ids"] = checked
+        state["comparison_mode"] = "Duration"
+        md_browser_ui._remember("ensemble-position", "")
+    mode = st.segmented_control("Compare studies", ["Duration", "Interactions"], required=True,
+                                default=state["comparison_mode"], key="ensemble-compare-mode",
+                                label_visibility="collapsed")
+    state["comparison_mode"] = mode
+    if mode == "Interactions":
+        with st.container(key="ensemble-comparison"):
+            ensemble_comparison_ui.render(database, user, index, state, [available[k] for k in checked], outcomes)
+        return
     st.markdown("#### Recorded duration by replica")
     st.caption("Each bar shows one production chain on the same scale. Only explicit continuations are linked. "
                "Missing or unverified durations stay unknown.")
@@ -219,6 +242,6 @@ def render(database, user, index, inventory, toolbar):
             with viewer:
                 md_browser_ui.render_md_structure(database, user, entry, context)
     elif state.get("compare"):
-        _compare(database, user, state, available, outcomes)
+        _compare(database, user, index, state, available, outcomes)
     else:
         _list(state, available)

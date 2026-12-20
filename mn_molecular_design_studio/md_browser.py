@@ -410,6 +410,12 @@ def snapshot_references(study, production_id="", *, replica=None):
     if len(digests) == 1 and re.fullmatch(r"[A-Za-z0-9_-]+", selected):
         snapshots.append({"label": "Original selected pose", "path": f"artifacts/legacy/{selected}/selected_complex.pdb",
             "sha256": next(iter(digests)), "note": "Original selected complex, verified against preparation source evidence. Not an MD frame."})
+    return snapshots + topology_references(study, production_id, replica=replica)
+
+
+def topology_references(study, production_id, *, replica):
+    """Only recorded MD topologies can identify the protein positions of a production."""
+    snapshots = []
     runs = [row for row in study.get("production_runs") or [] if isinstance(row, dict)
             and (not production_id or row.get("run_id") == production_id)]
     if production_id and len(runs) != 1:

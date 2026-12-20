@@ -8,6 +8,8 @@ import re
 from .md_residue_numbering import protein_residue_name
 from .target_residue_numbering import protein_residue_inventory
 
+REGIONS = {"": "Whole residue", "sidechain": "Side chain", "backbone": "Backbone"}
+
 
 @dataclass(frozen=True)
 class InteractionSelection:
@@ -44,7 +46,15 @@ def _site(label):
     return chain, number, protein_residue_name(name)
 
 
-def snapshot_sites(text, filename, sites, axis):
+@dataclass(frozen=True)
+class SnapshotLinks:
+    matches: dict[str, str]
+    residues: tuple = ()
+    repeated: tuple = ()
+    error: str = ""
+
+
+def snapshot_links(text, filename, sites, axis):
     """Use exact identities or a complete matching single-chain protein axis.
 
     Partial contact lists must never be treated as an ordered protein sequence.
@@ -54,7 +64,7 @@ def snapshot_sites(text, filename, sites, axis):
     try:
         chains = protein_residue_inventory(text.encode(), filename)
     except (RuntimeError, ValueError, UnicodeError):
-        return {}
+        return SnapshotLinks({}, error="The protein residues could not be read from this snapshot.")
     labels = [label for chain in chains.values() for label, _ in chain]
     if axis and isinstance(axis, list) and len(labels) < len(axis) and filename.lower().endswith(".pdb"):
         # Some MD protonation variants are absent from Gemmi's amino-acid table.
@@ -69,25 +79,33 @@ def snapshot_sites(text, filename, sites, axis):
             labels = extra
     actual = [_site(label) for label in labels]
     if not actual or None in actual or len({site[:2] for site in actual}) != len(actual):
-        return {}
+        return SnapshotLinks({}, error="The snapshot has missing or ambiguous residue identifiers.")
     lookup = dict(zip(actual, labels))
-    if axis:
+    repeated = ()
+    if axis is not None:
         if not isinstance(axis, list) or len(axis) != len(labels):
-            return {}
+            return SnapshotLinks({}, error="The report and snapshot contain different numbers of protein residues.")
         source = [_site(label) for label in axis]
         if None in source:
-            return {}
+            return SnapshotLinks({}, error="Some report labels lack a readable chain, number or residue name.")
         if set(source) != set(actual):
             if len({site[0] for site in actual}) != 1 or len({site[0] for site in source}) != 1:
-                return {}
-            if any(a[2] != b[2] for a, b in zip(source, actual)):
-                return {}
+                return SnapshotLinks({}, error="Chain and residue identities differ between the report and snapshot.")
+            differences = sum(a[2] != b[2] for a, b in zip(source, actual))
+            if differences:
+                return SnapshotLinks({}, error=f"Residue names disagree at {differences} of {len(actual)} positions "
+                                               "between the report and snapshot. Check the original numbering.")
             counts = Counter(source)
+            repeated = tuple(site for site in sites if counts[_site(site)] > 1)
             lookup = {site: label for site, label in zip(source, labels) if counts[site] == 1}
     matches = {site: lookup[key] for site in sites if (key := _site(site)) in lookup}
     if len(set(matches.values())) != len(matches):
-        return {}
-    return matches
+        return SnapshotLinks({}, error="Multiple report labels point to the same snapshot residue.")
+    return SnapshotLinks(matches, tuple(actual), repeated)
+
+
+def snapshot_sites(text, filename, sites, axis):
+    return snapshot_links(text, filename, sites, axis).matches
 
 
 def snapshot_atoms(text, label):
