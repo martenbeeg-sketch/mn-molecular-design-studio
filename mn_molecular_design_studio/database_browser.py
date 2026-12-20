@@ -632,9 +632,10 @@ def includes_record(index, subject, molecule_id, group_id, run_key, context, *, 
     return bool(links & targets) if len(links) == 1 else False
 
 
-def _attach_model_metadata(results, structures):
+def _attach_model_metadata(results, structures, groups=None):
     """Resolve coordinate identities only within this authorized snapshot."""
     by_id = {row["id"]: row for row in structures}
+    replicas = None
     for result in results:
         models = result["model_digests"] = {}
         source = result.get("source_structure_id")
@@ -643,15 +644,29 @@ def _attach_model_metadata(results, structures):
             identifiers.append(source)
         for identifier in identifiers:
             row = by_id.get(identifier)
+            # Older replicas retained the owner's ID for the generated model.
+            # Only translate a missing ID within its authorized replica group.
+            is_source = identifier not in result["structure_ids"]
+            if not row and is_source and groups and result.get("source_structure_digest"):
+                group_id = result["group_id"]
+                node = groups[group_id]["origin"].get("_replica_node")
+                if not isinstance(node, str) or not node:
+                    continue
+                if replicas is None:
+                    replicas = _replica_sources(structures)
+                row = replicas.get((node, group_id, result["molecule_id"], source))
+                if row and row["id"] in result["structure_ids"]:
+                    continue
             if not row or row["molecule_id"] != result["molecule_id"]:
                 continue
             context = row["context"]
             digest = str(context.get("portable_sha256") or context.get("sha256") or context.get("content_sha256") or "").lower()
             if len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest):
                 digest = ""
-            if identifier not in result["structure_ids"] and result.get("source_structure_digest") and (
-                    digest != str(result["source_structure_digest"]).lower()):
-                continue
+            if is_source:
+                if result.get("source_structure_digest") and digest != str(result["source_structure_digest"]).lower():
+                    continue
+                identifier = result["source_structure_id"] = row["id"]
             models[identifier] = digest
             # MN-Ligand kept the ligand as the sole component of older cofolds.
             # Require the saved prediction to match the evaluated coordinates.
@@ -659,6 +674,18 @@ def _attach_model_metadata(results, structures):
                     and identifier in result["structure_ids"] and context.get("task_group") == "refolding"
                     and context.get("database_structure_policy") == "best_prediction"):
                 result["has_saved_prediction"] = True
+
+
+def _replica_sources(structures):
+    """Keep ambiguous owner references unresolved, even if the files match."""
+    replicas = {}
+    for row in structures:
+        context = row["context"]
+        node, source = context.get("_replica_node"), context.get("_replica_structure")
+        if isinstance(node, str) and node and isinstance(source, str) and source:
+            key = (node, row["group_id"], row["molecule_id"], source)
+            replicas[key] = None if key in replicas else row
+    return replicas
 
 
 def subject_results(database, index, subject, *, run_view=False, include_inputs=False, include_metrics=False):
@@ -902,7 +929,7 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
         existing["group_ids"].update(row["group_ids"])
         existing["collection"] = ", ".join(sorted(index["groups"][group_id]["name"] for group_id in existing["group_ids"]))
     result = list(combined.values())
-    _attach_model_metadata(result, prepared_structures)
+    _attach_model_metadata(result, prepared_structures, index["groups"])
     result.sort(key=lambda row: (row["name"].casefold(), row["id"]))
     result.sort(key=lambda row: row["created_at"], reverse=True)
     result.sort(key=lambda row: (bool(row["structure_ids"]), bool(row["evaluation_id"])), reverse=True)
