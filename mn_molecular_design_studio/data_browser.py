@@ -440,7 +440,8 @@ def saved_results(index, results, *, include_references=False):
         ):
             continue
         prepared.append(result)
-    results = prepared
+    ensembles = [r for r in prepared if r.get("bioemu_ensemble")]
+    results = [r for r in prepared if not r.get("bioemu_ensemble")] if ensembles else prepared
     projected = scientific_outcomes(index, results)
     for result in projected:
         if result["outcome_kind"] == "Structure prediction" and any(row.get("legacy_import") and (
@@ -469,6 +470,11 @@ def saved_results(index, results, *, include_references=False):
             "target_id": target_id, "acceptance_level": "Recorded dynamics; no design pass asserted",
             "md_label": study_label(primary, originals),
             "structure_count": len({value for row in originals for value in row["structure_ids"]})})
+    for row in ensembles:
+        outcomes.append({**row, "primary": row, "originals": [row], "outcome_kind": "BioEmu ensemble",
+                         "kind_label": "BioEmu ensemble", "eligibility": "Recorded", "origin_tools": [row["tool"]],
+                         "source_runs": 1, "target_name": "", "target_id": "", "structure_count": 1,
+                         "acceptance_level": "Recorded ensemble summary and topology"})
     represented = {row["molecule_id"] for outcome in outcomes for row in outcome["originals"]}
     members = defaultdict(list)
     for result in [*results, *references]:

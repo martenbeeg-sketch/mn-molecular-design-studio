@@ -81,7 +81,10 @@ def _replica_values(report, field, replica):
         if isinstance(row, list) and column < len(row)}
 
 
-def contact_rows(report, replica=None, *, limit=12):
+def contact_rows(report, replica=None, *, limit=12, region=""):
+    """Read one recorded region. Whole-residue values cannot supply regional measurements."""
+    if region not in {"", "sidechain", "backbone"}:
+        raise ValueError("Unknown contact region.")
     rows = _rows(report.get("contact_consensus"))
     counts = {}
     for row in rows:
@@ -92,10 +95,11 @@ def contact_rows(report, replica=None, *, limit=12):
     ranked = any(_number(row.get("mean_binding_importance_score")) is not None for row in rows)
     score = "mean_binding_importance_score" if ranked else "mean_contact_occupancy"
     rows.sort(key=lambda row: (-(_number(row.get(score)) or 0), row["residue"]))
-    fields = [field for _, field, _ in INTERACTIONS.values()]
-    mapped = {field: _replica_values(report, field, replica) for field in fields} if replica is not None else {}
+    fields = {kind: field.replace("_occupancy", f"_{region}_occupancy") if region else field
+              for kind, (_, field, _) in INTERACTIONS.items()}
+    mapped = {field: _replica_values(report, field, replica) for field in fields.values()} if replica is not None else {}
     return [{"residue": row["residue"], "ligand_atom": str(row.get("top_ligand_atom") or ""),
-        "occupancies": {kind: value for kind, (_, field, _) in INTERACTIONS.items()
+        "occupancies": {kind: value for kind, field in fields.items()
             if (value := _occupancy(row.get("mean_" + field) if replica is None else mapped[field].get(row["residue"]))) is not None}}
         for row in rows[:limit]]
 

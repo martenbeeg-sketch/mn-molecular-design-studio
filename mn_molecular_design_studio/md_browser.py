@@ -175,6 +175,12 @@ def endpoint_segments(context):
     return tuple(row["run_id"] for row in rows if isinstance(row, dict) and row.get("run_id"))
 
 
+def report_key(observation):
+    context = observation["context"]
+    return (context.get("_replica_node") or context.get("source_node"), context.get("task_group"),
+            context.get("run_id"), context.get("source_summary_relative_path"), context.get("source_summary_sha256"))
+
+
 def report_choices(observations, *, replica=None, category="production", production_id=None):
     selected = {}
     for observation in segment_observations(observations, replica, production_id):
@@ -184,9 +190,7 @@ def report_choices(observations, *, replica=None, category="production", product
             namespace == "md.analysis" if category == "analysis" else namespace.startswith("md.mmgbsa"))
         if not matches or not context.get("source_summary_relative_path"):
             continue
-        key = (context.get("_replica_node") or context.get("source_node"), context.get("task_group"),
-            context.get("run_id"), context["source_summary_relative_path"], context.get("source_summary_sha256"))
-        selected.setdefault(key, observation)
+        selected.setdefault(report_key(observation), observation)
     return sorted(selected.values(), key=lambda row: (
         str(row["context"].get("source_completed_at") or row["created_at"]), row["id"]), reverse=True)
 
@@ -396,7 +400,7 @@ def matching_study(reader, outcome):
     return study
 
 
-def snapshot_references(study, production_id=""):
+def snapshot_references(study, production_id="", *, replica=None):
     if not study:
         return []
     snapshots = []
@@ -406,9 +410,19 @@ def snapshot_references(study, production_id=""):
     if len(digests) == 1 and re.fullmatch(r"[A-Za-z0-9_-]+", selected):
         snapshots.append({"label": "Original selected pose", "path": f"artifacts/legacy/{selected}/selected_complex.pdb",
             "sha256": next(iter(digests)), "note": "Original selected complex, verified against preparation source evidence. Not an MD frame."})
+    return snapshots + topology_references(study, production_id, replica=replica)
+
+
+def topology_references(study, production_id, *, replica):
+    """Only recorded MD topologies can identify the protein positions of a production."""
+    snapshots = []
+    runs = [row for row in study.get("production_runs") or [] if isinstance(row, dict)
+            and (not production_id or row.get("run_id") == production_id)]
+    if production_id and len(runs) != 1:
+        return snapshots
     seen = set()
-    for row in study.get("production_runs") or []:
-        if not isinstance(row, dict) or production_id and row.get("run_id") != production_id:
+    for row in runs:
+        if replica is not None and row.get("repeat_index") is not None and str(row["repeat_index"]) != str(replica):
             continue
         path, digest = row.get("topology_path"), row.get("topology_sha256")
         if path and digest and (path, digest) not in seen:

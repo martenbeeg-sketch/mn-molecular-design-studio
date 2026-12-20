@@ -70,11 +70,11 @@ def _change_workspace():
     st.session_state["data-browser-pin-folders"] = layout == "Split" and st.session_state.get("data-browser-scope") != "protein"
 
 
-def _workspace(protein_toolbar=None):
+def _workspace(scope_toolbar=None):
     settings = None
-    if protein_toolbar is not None:
-        controls = tools = protein_toolbar
-        pin_control = settings = protein_toolbar.popover("Layout", icon=":material/tune:")
+    if scope_toolbar is not None:
+        controls = tools = scope_toolbar
+        pin_control = settings = scope_toolbar.popover("Layout", icon=":material/tune:")
     else:
         controls, pin_control, tools = st.columns([3, 1.5, 2.5], vertical_alignment="bottom")
     with controls:
@@ -86,7 +86,7 @@ def _workspace(protein_toolbar=None):
         st.session_state.setdefault("data-browser-pin-folders", True)
         pinned = st.toggle("Pin folders", key="data-browser-pin-folders",
             help="Keep the folder tree beside the content, or unpin it to open it as an overlay.")
-    toolbar = protein_toolbar if protein_toolbar is not None else tools.container(horizontal=True, horizontal_alignment="right", gap="small")
+    toolbar = scope_toolbar if scope_toolbar is not None else tools.container(horizontal=True, horizontal_alignment="right", gap="small")
     if not pinned:
         navigation = toolbar.popover("Folders", icon=":material/folder_open:",
             help="Browse or refine folders without leaving this focused workspace.")
@@ -586,6 +586,11 @@ def _resume_explorer():
 
 
 def _back():
+    if st.session_state.get("data-browser-entry-v2") == "ensemble":
+        from .ensemble_scope_ui import back
+
+        if back():
+            return
     if st.session_state.get("data-browser-back-stack"):
         restore_view(st.session_state)
     else:
@@ -605,7 +610,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if destination is not None or st.session_state.get("data-browser-viewer") != viewer:
         st.session_state["data-browser-viewer"] = viewer
         for key in list(st.session_state):
-            if str(key).startswith("screen-") or key == "data-browser-screening":
+            if str(key).startswith(("screen-", "ensemble-")) or key in {"data-browser-screening", "data-browser-ensemble"}:
                 st.session_state.pop(key, None)
         for key in ("data-browser-home", "data-browser-home-catalogue", "data-browser-home-root",
                     "data-browser-home-origin", "data-browser-home-request", "data-browser-model-link",
@@ -643,12 +648,16 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     in_screen = st.session_state["data-browser-view"] == "Results" and st.session_state.get("data-browser-screening")
     in_protein = st.session_state["data-browser-view"] == "Results" and (
         st.session_state.get("data-browser-home-request") or st.session_state.get("data-browser-entry-v2")) == "protein"
+    in_ensemble = st.session_state["data-browser-view"] == "Results" and (
+        st.session_state.get("data-browser-home-request") or st.session_state.get("data-browser-entry-v2")) == "ensemble"
     with st.container(key="browser-heading"):
         title, actions = st.columns([2, 3], vertical_alignment="center")
         if in_screen:
             title.subheader("Small Molecule Scope")
         elif in_protein:
             title.subheader("ProteinScope")
+        elif in_ensemble:
+            title.subheader("EnsembleScope")
         else:
             title.title("Data browser")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
@@ -657,16 +666,21 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     with actions.container(horizontal=True, horizontal_alignment="right"):
         if st.session_state["data-browser-view"] == "Results" and (
                 st.session_state.get("data-browser-back-stack") or st.session_state.get("data-browser-home-origin")):
-            st.button("Back", icon=":material/arrow_back:", key="data-browser-back",
-                      on_click=_back, help="Return to the previous folder or Home.")
+            label = "Back"
+            if in_ensemble and (ensemble := st.session_state.get("data-browser-ensemble")):
+                if ensemble.get("focus") and ensemble.get("compare"):
+                    label = "Back to comparison"
+                elif any(ensemble.get(key) for key in ("focus", "compare", "folders")):
+                    label = "Back to studies"
+            st.button(label, icon=":material/arrow_back:", key="data-browser-back", on_click=_back)
         render_library_actions(database, user, projects, browser_only=True)
-    screen_toolbar = protein_toolbar = None
+    screen_toolbar = scope_toolbar = None
     if in_screen:
         navigation, screen_toolbar = st.container(key="scope-navigation").columns([3, 5], vertical_alignment="center")
         project_control = None
-    elif in_protein:
-        navigation, workspace_control = st.columns([3, 5], vertical_alignment="center")
-        protein_toolbar = workspace_control.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center")
+    elif in_protein or in_ensemble:
+        navigation, workspace_control = st.columns([5, 4] if in_ensemble else [3, 5], vertical_alignment="center")
+        scope_toolbar = workspace_control.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center")
         project_control = None
     elif st.session_state["data-browser-view"] == "Home":
         navigation, project_control = st.columns([2, 1], vertical_alignment="center")
@@ -748,7 +762,21 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if not index["molecules"] and not index["groups"]:
         st.info("No saved molecules are accessible to this account.")
         return
-    layout, left, middle, right = _workspace(protein_toolbar)
+    if in_ensemble and st.session_state.get("data-browser-entry-v2") == "ensemble" and "ensemble" in scopes:
+        from . import ensemble_scope_ui
+
+        ensemble = st.session_state.setdefault("data-browser-ensemble", {})
+        if not ensemble.get("focus") and not ensemble.get("compare"):
+            scope_toolbar.button("Studies" if ensemble.get("folders") else "Folders & table",
+                icon=":material/table_rows:", key="ensemble-layout", on_click=ensemble_scope_ui.switch_layout)
+        if not ensemble.get("folders"):
+            st.session_state["data-browser-scope"] = "ensemble"
+            st.session_state.pop("data-browser-current-view", None)
+            saved = cache.get_saved_results(database, index, scopes["ensemble"]["subject"])
+            ensemble_scope_ui.render(database, user, index, view_inventory("ensemble", index, scientific_inventory(saved)),
+                                     scope_toolbar)
+            return
+    layout, left, middle, right = _workspace(scope_toolbar)
     roots = {"projects": "Projects", "targets": "Targets", "ligands": "Compounds", "collections": "Libraries & datasets"}
     roots["campaigns"] = "Experiments"
     if key := st.session_state.get("data-browser-home-root"):

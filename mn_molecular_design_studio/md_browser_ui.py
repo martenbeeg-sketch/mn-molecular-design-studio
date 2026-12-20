@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
+from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -17,7 +19,7 @@ from mn_molecular_design_studio.md_results_ui import (
 )
 
 
-def _study_choice(label, options, *, key, index=0, format_func=str):
+def _study_choice(label, options, *, key, index=0, format_func=str, **display):
     """Streamlit discards widgets when another row or a filter hides this study."""
     recent = st.session_state.setdefault("md-browser-controls", {})
     previous = recent.pop(key, None)
@@ -25,11 +27,45 @@ def _study_choice(label, options, *, key, index=0, format_func=str):
         index = options.index(previous)
     if key in st.session_state and st.session_state[key] not in options:
         st.session_state.pop(key)
-    chosen = st.selectbox(label, options, key=key, index=index, format_func=format_func)
+    chosen = st.selectbox(label, options, key=key, index=index, format_func=format_func, **display)
     recent[key] = chosen
     if len(recent) > 80:
         recent.pop(next(iter(recent)))
     return chosen
+
+
+def _remember(key, value):
+    st.session_state.setdefault("md-browser-controls", {})[key] = value
+    st.session_state.pop(key, None)
+
+
+def _open_report(prefix, identifier, replica, contacts_key=None):
+    _remember(prefix + "-overview-report", identifier)
+    _remember(prefix + "-report-replica", int(replica))
+    st.session_state[prefix + "-section"] = "Overview · all replicas"
+    if contacts_key:
+        chart_key = prefix + "-matrix-" + identifier
+        st.session_state[prefix + "-report-view-" + identifier] = "Interactions"
+        origin = st.session_state.pop("ensemble-contact-origin", {})
+        if origin.get("chart") == chart_key and origin.get("segment") == contacts_key:
+            for suffix, value in origin["filters"].items():
+                st.session_state[chart_key + suffix] = value
+        kind = st.session_state.get(contacts_key + "-type")
+        if kind and kind != "all":
+            st.session_state[chart_key + "-type"] = kind
+        st.session_state[chart_key + "-pick"] = st.session_state.get(contacts_key + "-residue")
+
+
+def _open_segment(prefix, replica, identifier, contacts_key=None, chart_key=None):
+    _remember(prefix + "-replica-None", str(replica))
+    _remember(prefix + "-production-" + str(replica), identifier)
+    st.session_state[prefix + "-section"] = "Contacts" if contacts_key else "Dynamics"
+    if contacts_key:
+        filters = {suffix: st.session_state[chart_key + suffix] for suffix in ("-region", "-cutoff", "-band")
+                   if chart_key + suffix in st.session_state}
+        st.session_state["ensemble-contact-origin"] = {"segment": contacts_key, "chart": chart_key, "filters": filters}
+        st.session_state[contacts_key + "-pick"] = st.session_state.get(chart_key + "-residue")
+        st.session_state[contacts_key + "-type"] = st.session_state.get(chart_key + "-type", "all")
 
 
 def _reader(database, user, index, outcome, observation):
@@ -83,12 +119,12 @@ def _thermodynamics(analytics):
     st.caption("Long thermodynamic series are sampled for display only; the saved report is unchanged.")
 
 
-def _contact_plot(structural, prefix):
+def _contact_plot(structural, prefix, *, visible_sites=None):
     from .md_atom_interactions import INTERACTIONS, interaction_residues
     from .residue_charts import trajectory_chart
 
     measured = [row for row in interaction_residues(structural) if row["occupancies"]]
-    picked = trajectory_chart(measured, prefix) if measured else None
+    picked = trajectory_chart(measured, prefix, visible_sites=visible_sites) if measured else None
     # Keep access to legacy fields outside the classified interaction vocabulary.
     rows = _section(structural, "contacts").get("residues") or []
     if not isinstance(rows, list):
@@ -109,26 +145,96 @@ def _contact_plot(structural, prefix):
     return picked
 
 
-def _render_study_overview(database, user, index, outcome, observations, prefix):
-    from mn_molecular_design_studio.md_plot_matrix import validate_report_sources
+def _render_study_overview(database, user, index, outcome, observations, prefix, *, ensemble=False):
+    from .ensemble_reports import linked_productions, replica_series, report_labels, window_label
+    from .ensemble_plots_ui import report_curves, render_report_curve
 
     choices = report_choices(observations, category="analysis")
     if not choices:
         st.info("No saved multi-replica analysis is attached to this study. Individual production reports remain available under Dynamics and Contacts.")
         return
     lookup = {row["id"]: row for row in choices}
-    chosen = _study_choice("Stored overview report", list(lookup),
-        format_func=lambda value: str(lookup[value]["context"].get("source_created_at") or lookup[value]["created_at"])[:16].replace("T", " ") + " · saved multi-replica analysis",
-        key=prefix + "-overview-report")
+    labels = report_labels(choices)
+    controls = st.container(horizontal=True, vertical_alignment="bottom", gap="xsmall",
+                            key="ensemble-report-picker" if ensemble else None)
+    with controls:
+        chosen = _study_choice("Saved analysis" if ensemble else "Stored overview report", list(lookup),
+                               format_func=labels.get, key=prefix + "-overview-report")
     observation = lookup[chosen]
     reader = _reader(database, user, index, outcome, observation)
     report = reader.report()
     if report is None:
-        st.info("The overview report is loading or unavailable. Individual production reports and SQL summaries remain accessible.")
+        st.info("The overview report is loading or unavailable. You can still inspect the individual reports and saved measurements.")
         return
-    productions = {str(row["context"]["source_production_run_id"]): str(row["context"].get("replica_index"))
-        for row in observations if row["namespace"] == "md.production" and row["context"].get("source_production_run_id")}
-    validate_report_sources(report, productions)
+    if ensemble and report.get("schema_version") == 1 and "source" in report and "units" in report:
+        st.caption("This is an individual trajectory analysis. Open Dynamics for the source segment.")
+        _render_analysis_report(st, report, text_loader=reader.text, key_prefix=prefix + "-overview-" + chosen)
+        return
+    linked = linked_productions(report, observations)
+    production = None
+    view = None
+    interaction = None
+    if ensemble:
+        if not linked:
+            st.warning("No successful replicas are verified for this analysis. Check Measurements or Provenance.")
+            return
+        series = replica_series(report, linked)
+        # Apply the same source checks when switching back to the original plot matrix.
+        report = {**report, "replica_series": list(series.values())}
+        options = report_curves(series)
+        with controls:
+            focus = _study_choice("Follow replica", sorted(linked), key=prefix + "-report-replica", width=110)
+        production = linked[focus]
+        can_open = production in report_choices(observations, replica=str(focus))
+        count = "1 replica" if len(linked) == 1 else f"{len(linked)} replicas"
+        segment = str(production["context"]["source_production_run_id"])[-8:]
+        st.caption(f"{window_label(report)} · {count}  |  Following replica {focus} · segment {segment}")
+        if can_open:
+            # Keep the ordinary Dynamics, Contacts and structure controls on this report's exact source.
+            _remember(prefix + "-replica-None", str(focus))
+            _remember(prefix + "-production-" + str(focus), production["id"])
+        from .ensemble_dynamics_ui import fluctuation_view, rmsf_values
+        from .ensemble_energy_ui import report_link
+
+        views = (["Curves"] if options else []) + (["Interactions"] if report.get("contact_consensus") else [])
+        if any(any(v is not None for v in rmsf_values(row)) for row in series.values()):
+            views.append("Fluctuations")
+        views += ["Plot matrix"]
+        with st.container(horizontal=True, vertical_alignment="center"):
+            view_key = prefix + "-report-view-" + chosen
+            if st.session_state.get(view_key) not in views:
+                st.session_state[view_key] = views[0]
+            view = st.segmented_control("Report view", views, required=True, key=view_key, label_visibility="collapsed")
+            if view == "Curves":
+                field = _study_choice("Measurement", list(options), key=prefix + "-metric",
+                                      format_func=lambda f: options[f][0], label_visibility="collapsed")
+        if view == "Curves":
+            render_report_curve(series, field, options[field][1], linked, focus)
+        chart_key = prefix + "-matrix-" + chosen
+        contacts_key = None
+        if view == "Fluctuations":
+            interaction = fluctuation_view(series, focus, chart_key, "Interactions" in views)
+        if view == "Interactions":
+            from .ensemble_interactions_ui import overview
+
+            interaction = overview(report, series, linked, focus, prefix, chart_key)
+            contacts_key = prefix + "-contacts-" + str(production["context"]["source_production_run_id"]) + "-" + str(focus)
+        report_link(observations, production, prefix, chosen, view, interaction)
+        controls.button("Open contacts" if contacts_key else "Open segment",
+                        icon=":material/arrow_forward:", key=prefix + "-open-segment",
+                        on_click=_open_segment, args=(prefix, focus, production["id"], contacts_key, chart_key),
+                        disabled=not can_open, help="Inspect the saved production report for this replica.")
+    if not ensemble:
+        _overview_interactions(report, prefix + "-matrix-" + chosen)
+    if not ensemble or view == "Plot matrix":
+        _render_analysis_report(st, report, text_loader=reader.text, key_prefix=prefix + "-overview-" + chosen)
+    with st.expander("Overview source and production IDs"):
+        render_result_details(st, {"Source report": observation["context"], "Replicas": report.get("replicas"),
+                                   "Analysis window": report.get("analysis_window")})
+    return production, interaction
+
+
+def _overview_interactions(report, key):
     from .md_plot_matrix import contact_rows, replica_ids
     from .residue_charts import trajectory_chart
 
@@ -138,16 +244,30 @@ def _render_study_overview(database, user, index, outcome, observations, prefix)
     if any(row["occupancies"] for row in consensus):
         with st.expander("Interaction explorer · compare replicas"):
             replicas = {i: contact_rows(report, i, limit=limit) for i in replica_ids(report)}
-            trajectory_chart(consensus, prefix + "-matrix-" + observation["id"], replicas)
-    st.caption("All replicas below belong to this one saved analysis report. Earlier sampling windows remain separately selectable; replicas and continuation segments are not silently stitched together.")
-    st.caption("The replica / production selectors above control the structure viewer. This overview compares all selected report replicas; Expand overview gives the plots more space.")
-    _render_analysis_report(st, report, text_loader=reader.text, key_prefix=prefix + "-overview-" + observation["id"])
-    with st.expander("Overview source and production IDs"):
-        render_result_details(st, {"Source report": observation["context"], "Replicas": report.get("replicas"), "Analysis window": report.get("analysis_window")})
+            trajectory_chart(consensus, key, replicas)
 
 
-def _render_experiment(observations):
-    overview = experiment_overview(observations)
+def duration_bars(chains, maximum):
+    if not chains:
+        st.caption("No recorded production chains to plot.")
+        return
+    lines = []
+    counts = Counter(row["replica"] for row in chains)
+    seen = Counter()
+    for row in chains:
+        value = row["duration_ns"]
+        text = f"{value:g} ns" if value is not None else "Unknown"
+        width = 100 * value / maximum if value is not None and maximum else 0
+        replica = row["replica"]
+        seen[replica] += 1
+        suffix = f" · chain {seen[replica]}" if counts[replica] > 1 else ""
+        lines.append(f'<div class="es-track"><span>Replica {escape(replica)}{suffix}</span>'
+                     f'<div class="es-rail"><i style="width:{width:.3f}%"></i></div>'
+                     f'<span>{text}</span></div>')
+    st.html("".join(lines))
+
+
+def _render_experiment(overview):
     if overview["preparations"]:
         with st.expander("Preparation"):
             for preparation in overview["preparations"]:
@@ -174,12 +294,28 @@ def _render_experiment(observations):
             hide_index=True, use_container_width=True)
 
 
-def render_md_study(database, user, index, entry, selection, *, show_structure=True):
+def _sections(observations, production, *, allow_overview=True):
+    sections = ["Experiment"]
+    if allow_overview and report_choices(observations, category="analysis"):
+        sections.append("Overview · all replicas")
+    if production:
+        sections.extend(["Dynamics", "Contacts", "Thermodynamics"])
+    if any(row["namespace"].startswith("md.mmgbsa") for row in observations):
+        sections.append("Endpoint energy")
+    return [*sections, "SQL summary", "Provenance"]
+
+
+def render_md_study(database, user, index, entry, selection, *, show_structure=True, ensemble_name=""):
     outcome = entry["outcome"]
     from mn_molecular_design_studio.data_browser import concise_result_label
 
-    st.markdown("### Molecular dynamics")
-    st.markdown("**" + concise_result_label(outcome) + "**")
+    if ensemble_name:
+        from .browser_home_ui import _plain
+
+        st.subheader(_plain(ensemble_name))
+    else:
+        st.markdown("### Molecular dynamics")
+        st.markdown("**" + concise_result_label(outcome) + "**")
     observations = study_observations(database, user, outcome)
     if not observations:
         st.info("No MD observations remain accessible. Refresh the SQL view.")
@@ -194,26 +330,53 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         st.caption("Starting pose ID not recorded.")
     has_production = any(row["namespace"] == "md.production" or
                          row["context"].get("workflow_role") == "molecular_dynamics" for row in observations)
+    measurements = "Measurements" if ensemble_name else "SQL summary"
     if not has_production:
-        st.info("Saved analyses only. No corresponding production record is available in this study. "
-                "Open SQL summary to inspect the recorded measurements.")
+        st.info("This study has saved analyses but no production record. "
+                f"Open {measurements} to see the saved values.")
+    whole_study = False
+    if ensemble_name:
+        sections = _sections(observations, report_choices(observations), allow_overview=has_production)
+        names = {"Experiment": "Summary", "Overview · all replicas": "All replicas", "SQL summary": measurements,
+                 "Dynamics": "Segment plots", "Contacts": "Segment contacts"}
+        section_key = prefix + "-section"
+        if st.session_state.get(section_key) not in sections:
+            st.session_state[section_key] = "Experiment"
+        with st.container(horizontal=True, vertical_alignment="center", gap="xsmall", key="ensemble-navigation"):
+            category = st.pills("Explore study", sections, required=True, wrap=True, width="stretch",
+                                format_func=lambda key: names.get(key, key), key=section_key, label_visibility="collapsed")
+            whole_study = category in {"Experiment", "Overview · all replicas", "Endpoint energy", "SQL summary", "Provenance"}
+            refresh = False
+            if show_structure or category not in {"Experiment", "SQL summary", "Provenance"}:
+                refresh = st.button("", icon=":material/refresh:", key=prefix + "-refresh",
+                                    help="Refresh reports and retry failed transfers.")
+        if show_structure and whole_study and has_production and category not in {"Overview · all replicas", "Endpoint energy"}:
+            st.caption("Replica and segment control the structure. This section covers the whole study.")
+    linked_view = bool(ensemble_name) and category == "Overview · all replicas"
+    energy_view = bool(ensemble_name) and category == "Endpoint energy"
+    show_controls = not (linked_view or energy_view) and (show_structure or not whole_study)
     replicas = sorted({str(row["context"]["replica_index"]) for row in observations
         if row["context"].get("replica_index") is not None}, key=lambda value: (len(value), value))
+    if not show_controls:
+        replicas = []
     chosen_replica = selection.get("md_replica")
-    replica_column, segment_column = st.columns([.24, .76])
-    with replica_column:
-        replica = _study_choice("Replica", replicas, index=replicas.index(chosen_replica) if chosen_replica in replicas else 0,
-            key=prefix + "-replica-" + str(chosen_replica)) if replicas else None
-    if not replicas:
+    replica = None
+    if show_controls:
+        replica_column, segment_column = st.columns([.24, .76])
+        with replica_column:
+            replica = _study_choice("Replica", replicas, index=replicas.index(chosen_replica) if chosen_replica in replicas else 0,
+                key=prefix + "-replica-" + str(chosen_replica)) if replicas else None
+    if show_controls and not replicas:
         st.caption("Replica identity was not recorded for this run.")
-    productions = report_choices(observations, replica=replica)
+    productions = report_choices(observations, replica=replica) if show_controls else []
     production = None
     if productions:
-        lookup = {row["id"]: row for row in productions}
+        production_by_id = {row["id"]: row for row in productions}
         with segment_column:
-            chosen = _study_choice("Production segment", list(lookup), format_func=lambda value: report_label(lookup[value]),
-                key=prefix + "-production-" + str(replica))
-        production = lookup[chosen]
+            chosen = _study_choice("Production segment", list(production_by_id),
+                                   format_func=lambda value: report_label(production_by_id[value]),
+                                   key=prefix + "-production-" + str(replica))
+        production = production_by_id[chosen]
         context = production["context"]
         original = next(row for row in outcome["originals"] if row["observation_id"] == chosen)
         project = index["runs"][original["run_key"]].get("project_id")
@@ -237,22 +400,14 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     st.session_state["pipeline-workspace-view"] = "Node canvas"
                     st.session_state["page"] = "Pipelines"
                     st.rerun()
-    analysis_column, refresh_column = st.columns([.72, .28], vertical_alignment="bottom")
-    with analysis_column:
-        categories = ["SQL summary", "Provenance"]
-        if any(row["namespace"].startswith("md.mmgbsa") for row in observations):
-            categories.insert(0, "Endpoint energy")
-        if production:
-            categories[:0] = ["Dynamics", "Contacts", "Thermodynamics"]
-        if report_choices(observations, category="analysis"):
-            categories.insert(0, "Overview · all replicas")
-        categories.insert(0, "Experiment")
-        category = _study_choice("Analysis", categories,
-            key=prefix + "-view")
-    with refresh_column:
-        refresh = st.button("Refresh", key=prefix + "-refresh", help="Check pending artifact transfers and retry failed transfers.")
+    if not ensemble_name:
+        analysis_column, refresh_column = st.columns([.72, .28], vertical_alignment="bottom")
+        with analysis_column:
+            category = _study_choice("Analysis", _sections(observations, production), key=prefix + "-view")
+        with refresh_column:
+            refresh = st.button("Refresh", key=prefix + "-refresh", help="Check pending artifact transfers and retry failed transfers.")
     production_id = production["context"].get("source_production_run_id") if production else None
-    current = segment_observations(observations, replica, production_id)
+    current = observations if whole_study else segment_observations(observations, replica, production_id)
     if refresh:
         from mn_molecular_design_studio.cluster.ui import _request
         from mn_molecular_design_studio.cluster.transport import ClusterUnavailable
@@ -262,7 +417,23 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                 lambda command: _request("/commands/" + command, st.session_state.get("studio-session-token") or ""))
         except (ValueError, ClusterUnavailable) as exc:
             st.caption("The owning workstation could not be checked: " + str(exc))
-    structure_context = {"outcome": outcome, "observation": production, "study": None, "reader": None}
+    interaction = None
+    if energy_view:
+        from .ensemble_energy_ui import detail
+
+        production = detail(database, user, index, outcome, observations, prefix)
+    if linked_view:
+        try:
+            selected_report = _render_study_overview(database, user, index, outcome, observations, prefix, ensemble=True)
+        except (OSError, ValueError, PermissionError, UnicodeError) as exc:
+            st.warning("The saved analysis could not be verified. " + str(exc))
+            st.caption("Open Measurements to see the saved values.")
+            return None
+        if not selected_report:
+            return None
+        production, interaction = selected_report
+    structure_context = {"outcome": outcome, "observation": production, "study": None, "reader": None,
+                         "ensemble": bool(ensemble_name), "interaction": interaction}
     try:
         if production and (show_structure or category in {"Dynamics", "Contacts", "Thermodynamics"}):
             reader = _reader(database, user, index, outcome, production)
@@ -272,12 +443,37 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     structure_context["study"] = matching_study(reader, outcome)
                 except (OSError, ValueError, PermissionError, UnicodeError) as exc:
                     st.caption("Structure-link manifest unavailable: " + str(exc))
-        if category == "Experiment":
-            _render_experiment(observations)
+        if linked_view or energy_view:
+            return structure_context
+        if category in {"Dynamics", "Contacts"}:
+            analyses = report_choices(observations, replica=replica, category="analysis", production_id=production_id)
+            if ensemble_name and analyses and str(replica).isdecimal():
+                analyses = _report_links(observations, analyses, replica, production_id, prefix,
+                                         contacts=category == "Contacts")
+        if category == "Experiment" and ensemble_name:
+            from .ensemble_energy_ui import energy_rows
+
+            overview = experiment_overview(observations)
+            chains = overview["production"]
+            if chains:
+                st.markdown("**Recorded duration by replica**")
+                duration_bars(chains, max(row["duration_ns"] or 0 for row in chains))
+                st.caption("Independent production chains are shown separately.")
+            energies = energy_rows(observations)
+            current_count = sum(r["Status"] == "Current" for r in energies)
+            st.caption(f"{len(overview['analyses'])} saved trajectory reports · {current_count} current endpoint "
+                       f"measurements · {len(energies)-current_count} historical or flagged")
+            if "Overview · all replicas" in sections:
+                st.caption("Open All replicas for curves, interactions and fluctuations. "
+                           "Segment plots and contacts cover one production segment at a time.")
+            with st.expander("Production, analyses and source jobs"):
+                _render_experiment(overview)
+        elif category == "Experiment":
+            _render_experiment(experiment_overview(observations))
         elif category == "Overview · all replicas":
             _render_study_overview(database, user, index, outcome, observations, prefix)
         elif category == "SQL summary":
-            if production_id:
+            if production_id and not whole_study:
                 st.caption("Measurements linked to the selected segment, including endpoint calculations spanning it.")
             st.dataframe(_summary_table(current), hide_index=True, use_container_width=True)
         elif category == "Provenance":
@@ -304,11 +500,11 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     if context.get("endpoint_superseded_by_run_id"):
                         st.warning("This historical endpoint calculation is marked superseded.")
                 else:
-                    st.info("Endpoint report is loading or unavailable. SQL values remain available under SQL summary.")
+                    st.info(f"The endpoint report is loading or unavailable. Saved values are under {measurements}.")
         elif production:
             report = reader.report()
             if report is None:
-                st.info("The report is loading or unavailable on its workstation. Use Refresh MD artifacts; SQL summary remains available.")
+                st.info(f"The report is loading or unavailable. Refresh to try again, or open {measurements}.")
             elif report.get("success") is not True or production["context"].get("production_status") in {"failed", "cancelled", "error"}:
                 st.warning("The production report does not record success. Its values are not presented as successful analysis.")
             else:
@@ -327,7 +523,8 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                         reference = st.selectbox("RMSD timeline", ["Production-local", "Original recorded timeline"], key=prefix + "-rmsd-reference")
                         if reference == "Production-local":
                             rmsd = local
-                    st.caption("Each curve uses its own recorded time axis. Continuation segments are not concatenated. The displayed structure is not automatically the RMSD reference.")
+                    if not ensemble_name:
+                        st.caption("Each curve uses its own recorded time axis. Continuation segments are not concatenated. The displayed structure is not automatically the RMSD reference.")
                     if category == "Thermodynamics":
                         _thermodynamics(analytics)
                     elif structural or rmsd:
@@ -343,17 +540,30 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                             except (OSError, ValueError, PermissionError, UnicodeError) as exc:
                                 atom_block, atom_note = "", "Ligand atom source could not be verified: " + str(exc)
                             contacts_key = prefix + "-contacts-" + str(production_id) + "-" + str(replica)
-                            contact_selection = _contact_plot(structural, contacts_key)
+                            if ensemble_name:
+                                st.caption("Whole-residue measurements from this production segment. "
+                                           "Use All replicas for the saved analysis window and regional filters.")
+                            sites = []
+                            contact_selection = _contact_plot(structural, contacts_key, visible_sites=sites)
+                            if ensemble_name and contact_selection:
+                                from .ensemble_interactions import InteractionSelection
+
+                                structure_context["interaction"] = InteractionSelection(
+                                    contacts_key, tuple(sites), contact_selection[1], _section(structural, "rmsf").get("residues"))
                             render_interaction_diagram(st, structural, selection=contact_selection,
                                 ligand_smiles=context.get("ligand_smiles") or context.get("identity_smiles") or "",
                                 ligand_pdb=atom_block, atom_source_note=atom_note,
                                 ligand_label=context.get("compound_id") or "Ligand", key_prefix=prefix,
                                 scope="Replica " + str(replica or "not recorded") + " · production " + str(production_id or "not recorded"))
-                        _render_structural_dynamics(st, selected, {} if category == "Contacts" else rmsd,
-                            label="replica " + str(replica or "not recorded"), key_prefix=prefix,
-                            focus_residue=contact_selection[1] if contact_selection else "")
+                        from .ensemble_plots_ui import render_segment_curve
+
+                        if not (ensemble_name and category == "Dynamics" and
+                                render_segment_curve(rmsd, selected, prefix + "-" + production["id"])):
+                            _render_structural_dynamics(st, selected, {} if category == "Contacts" else rmsd,
+                                label="replica " + str(replica or "not recorded"), key_prefix=prefix,
+                                focus_residue=contact_selection[1] if contact_selection else "")
                     else:
-                        st.info("No rich production curves are recorded in this report. Check the attached trajectory analysis or SQL summary.")
+                        st.info(f"No production curves were saved in this report. Check the attached analysis or {measurements}.")
                     with st.expander("Recorded analysis window and reference metadata"):
                         render_result_details(st, {"Analysis window": structural.get("analysis_window"),
                             "Residue numbering": structural.get("residue_numbering"),
@@ -362,36 +572,66 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
                     if analytics.get("error"):
                         st.warning(str(analytics["error"]))
         else:
-            st.info("No production report is attached at this level. SQL measurements remain available.")
-        if category in {"Dynamics", "Contacts"}:
-            analyses = report_choices(observations, replica=replica, category="analysis", production_id=production_id)
-            if analyses:
-                with st.expander("Attached trajectory-analysis reports"):
-                    lookup = {row["id"]: row for row in analyses}
-                    chosen = _study_choice("Trajectory analysis", list(lookup), format_func=lambda value: report_label(lookup[value]), key=prefix + "-analysis-" + str(replica) + "-" + str(production_id))
-                    if st.button("Open stored trajectory analysis", key=prefix + "-open-analysis-" + str(replica)):
-                        st.session_state[prefix + "-active-analysis"] = chosen
-                    if st.session_state.get(prefix + "-active-analysis") == chosen:
-                        analysis_reader = _reader(database, user, index, outcome, lookup[chosen])
-                        report = analysis_reader.report()
-                        if report is not None:
-                            _render_analysis_report(st, report, text_loader=analysis_reader.text, key_prefix=prefix + "-aggregate")
+            st.info(f"No production report is attached to this replica. Saved values are under {measurements}.")
+        if category in {"Dynamics", "Contacts"} and analyses:
+            with st.expander("Attached trajectory-analysis reports"):
+                lookup = {row["id"]: row for row in analyses}
+                chosen = _study_choice("Trajectory analysis", list(lookup), format_func=lambda value: report_label(lookup[value]),
+                                       key=prefix + "-analysis-" + str(replica) + "-" + str(production_id))
+                if st.button("Open stored trajectory analysis", key=prefix + "-open-analysis-" + str(replica)):
+                    st.session_state[prefix + "-active-analysis"] = chosen
+                if st.session_state.get(prefix + "-active-analysis") == chosen:
+                    analysis_reader = _reader(database, user, index, outcome, lookup[chosen])
+                    report = analysis_reader.report()
+                    if report is not None:
+                        _render_analysis_report(st, report, text_loader=analysis_reader.text, key_prefix=prefix + "-aggregate")
     except (OSError, ValueError, PermissionError, UnicodeError) as exc:
         st.warning("The stored MD artifact could not be verified: " + str(exc))
-        st.caption("Missing or changed artifacts do not erase the saved SQL measurements.")
+        st.caption(f"Open {measurements} to see the saved values.")
     return structure_context
 
 
+def _report_links(observations, analyses, replica, production_id, prefix, *, contacts):
+    """Offer one link per shared analysis. Keep individual reports in the segment reader."""
+    from .ensemble_reports import segment_reports, report_labels
+    from .md_browser import report_key
+
+    linked = segment_reports(observations, replica, production_id)
+    if not linked:
+        return analyses
+    labels = report_labels(report_choices(observations, category="analysis"))
+    contacts_key = prefix + "-contacts-" + str(production_id) + "-" + str(replica) if contacts else None
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption("Compare interactions across replicas" if contacts else "Analyses linked to this segment")
+        for observation in linked:
+            identifier = observation["id"]
+            st.button(labels[identifier], key=prefix + "-jump-" + identifier,
+                      icon=":material/arrow_forward:", on_click=_open_report,
+                      args=(prefix, identifier, replica, contacts_key))
+    shared = {report_key(row) for row in linked}
+    return [row for row in analyses if report_key(row) not in shared]
+
+
 def render_md_structure(database, user, entry, context):
-    st.markdown("#### MD structure context")
-    snapshots = snapshot_references(context.get("study"), (context.get("observation") or {}).get("context", {}).get("source_production_run_id", ""))
+    observation = context.get("observation") or {}
+    source_context = observation.get("context", {})
+    run = source_context.get("source_production_run_id", "")
+    replica = source_context.get("replica_index")
+    st.markdown("#### Study structure")
+    if run:
+        st.caption("Replica " + str(replica if replica is not None else "unknown") + " · segment " + str(run)[-8:])
+    snapshots = snapshot_references(context.get("study"), run, replica=replica) if run else []
     if snapshots and context.get("reader"):
         lookup = {row["path"]: row for row in snapshots}
         remembered = st.session_state.get("md-browser-snapshot-choice") or {}
-        default = remembered.get("chosen") if remembered.get("outcome") == entry["outcome"]["id"] else None
-        chosen = st.selectbox("Structure snapshot", list(lookup), index=list(lookup).index(default) if default in lookup else 0,
-            format_func=lambda value: lookup[value]["label"], key="md-browser-snapshot-" + entry["outcome"]["id"])
-        st.session_state["md-browser-snapshot-choice"] = {"outcome": entry["outcome"]["id"], "chosen": chosen}
+        identity = (entry["outcome"]["id"], observation["id"])
+        default = remembered.get("chosen") if remembered.get("identity") == identity else None
+        if default not in lookup:
+            default = snapshots[-1 if context.get("ensemble") else 0]["path"]
+        index = list(lookup).index(default)
+        chosen = st.selectbox("Structure snapshot", list(lookup), index=index,
+            format_func=lambda value: lookup[value]["label"], key="md-browser-snapshot-" + observation["id"])
+        st.session_state["md-browser-snapshot-choice"] = {"identity": identity, "chosen": chosen}
         snapshot = lookup[chosen]
         st.caption(snapshot["note"])
         try:
@@ -400,10 +640,17 @@ def render_md_structure(database, user, entry, context):
                 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
                 from mn_molecular_design_studio.docking_results import pose_visualizations
 
-                molstar_custom_component(pose_visualizations(text, Path(chosen).name, include_pocket_sidechains=False),
-                    key="md-browser-snapshot-viewer-" + snapshot["sha256"],
-                    height=720 if st.session_state.get("data-browser-layout") == "Structure" else 430,
-                    show_controls=False, show_structure_tools=False)
+                name = Path(chosen).name
+                structures = pose_visualizations(text, name, include_pocket_sidechains=False)
+                viewer_key = "md-browser-snapshot-viewer-" + snapshot["sha256"]
+                height = 720 if st.session_state.get("data-browser-layout") == "Structure" else 430
+                if interaction := context.get("interaction"):
+                    from .ensemble_interactions_ui import snapshot_viewer
+
+                    snapshot_viewer(structures, name, viewer_key + interaction.key, height, interaction)
+                else:
+                    molstar_custom_component(structures, key=viewer_key, height=height,
+                                             show_controls=False, show_structure_tools=False)
                 st.download_button("Download verified snapshot", text, file_name=snapshot["label"].replace(" ", "_") + Path(chosen).suffix)
             else:
                 st.info("The selected snapshot is loading or unavailable. No substitute pose is shown.")

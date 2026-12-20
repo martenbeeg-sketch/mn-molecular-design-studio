@@ -2032,6 +2032,9 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
     project = str(marker.get("project_id") or metadata.get("project_id") or embedded.get("project_id") or "")
     user = {"id": owner, "role": "admin"}  # Trusted job adapter; all reads still enforce group access.
     tool = str(metadata.get("tool") or inputs.get("tool") or run_dir.parent.name)
+    from .bioemu2_results import BIOEMU2_JOB_TOOLS
+
+    bioemu = run_dir.parent.name == "simulation" and tool in BIOEMU2_JOB_TOOLS
     mode = _run_mode(run_dir, metadata, inputs)
     analysis_only = _analysis_only_workflow(run_dir, metadata, inputs)
     needs_compound_identity_refresh = run_dir.parent.name == "ligand-docking" or _is_cofolding_prediction(tool, metadata, inputs, mode)
@@ -2046,6 +2049,11 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
         "artifacts/input/target.pdb", "artifacts/input/complex.pdb",
         "artifacts/raw/optimized_prediction/input_mapping.json",
         "artifacts/raw/af3_jax_cofolding/input_mapping.json")]
+    if bioemu:
+        from .bioemu_ensemble import SUMMARY
+
+        observed_paths.append(run_dir / SUMMARY)
+        observed_paths.extend(sorted((run_dir / SUMMARY.parent).glob("*/topology.cif")))
     if is_legacy_aggregate:
         replicate_root = run_dir / "artifacts" / "replicates"
         if replicate_root.is_dir():
@@ -2087,6 +2095,13 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
     stamp = str(metadata.get("completed_at") or metadata.get("created_at") or _now())
     origin = {"type": "job", "run_id": run_dir.name, "task_group": run_dir.parent.name, "run_dir": str(run_dir.resolve()),
               "tool": tool, "workstation": socket.gethostname(), "status": metadata.get("status"), **_run_lineage(metadata)}
+    if bioemu:
+        from .bioemu_ensemble import collect
+
+        count = collect(database, user, project, run_dir, result.get("metrics"), origin, source_key)
+        with database.connection() as connection:
+            connection.execute("INSERT OR REPLACE INTO molecular_ingestions VALUES (?,?,?)", (source_key, signature, _now()))
+        return count
     legacy_input_cache = {}
     legacy_registered_targets = {}
 
