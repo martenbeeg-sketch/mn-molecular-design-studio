@@ -668,6 +668,8 @@ def _attach_model_metadata(results, structures, groups=None):
                     continue
                 identifier = result["source_structure_id"] = row["id"]
             models[identifier] = digest
+            if row.get("label"):
+                result.setdefault("model_labels", {})[identifier] = row["label"]
             # MN-Ligand kept the ligand as the sole component of older cofolds.
             # Require the saved prediction to match the evaluated coordinates.
             if (digest and digest == str(result.get("structure_digest")).lower()

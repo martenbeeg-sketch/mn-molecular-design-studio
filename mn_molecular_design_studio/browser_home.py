@@ -154,10 +154,20 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
         detail = " · ".join(dict.fromkeys(filter(None, [row["activity"], *tools[:2], *sorted(projects - {None})])))
         components = index["molecules"][row["molecule_id"]]["components"]
         identifiers = [c.get("sequence") or c.get("smiles") or c.get("ccd") or "" for c in components]
-        search = " ".join([result_search_text(row), detail, row.get("target_reference_label") or "", *identifiers]).casefold()
+        evidence = connections.result_evidence(index, row)
+        terms = {result_search_text(row), detail, row.get("target_reference_label") or "",
+                 *identifiers, *evidence.structures, *evidence.reports, *(VIEWS[v][0] for v in views)}
+        for original in row["originals"]:
+            terms.update(original.get("model_labels", {}).values())
+            terms.update(str(original.get(field) or "") for field in ("model", "native_candidate_id"))
+            md = original.get("md") or {}
+            terms.update(str(md.get(field) or "") for field in (
+                "dataset_name", "target_receptor", "md_engine", "experiment_label", "source_production_run_id",
+                "selected_complex_run_id", "analysis_run_id", "endpoint_run_id"))
+        search = " ".join(sorted(terms)).casefold()
         cohort = cohorts[row["molecule_id"]] if cohorts else None
         items[key] = Shortcut(key, "results", result_label(row), detail, search, primary.get("created_at") or "",
-                              views, cohort, evidence=connections.result_evidence(index, row))
+                              views, cohort, evidence=evidence)
     links = {"projects": (by_group, "group_ids"), "campaigns": (by_run, "run_keys"),
              "collections": (by_molecule, "molecule_ids")}
     for key, scope in scopes.items():
@@ -170,7 +180,10 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
         if category == "targets" and subject.get("type") == "protein" and subject.get("sequence"):
             detail = f"{len(subject['sequence']):,} aa · {detail}"
         title = scope["label"]
-        search = " ".join((title, scope.get("search", ""), subject.get("smiles") or "")).casefold()
+        projects = {index["project_names"].get(index["groups"][gid].get("project_id"))
+                    for gid in subject.get("group_ids", ()) if gid in index["groups"]}
+        search = " ".join((title, scope.get("search", ""), subject.get("smiles") or "",
+                           *sorted(projects - {None}))).casefold()
         # Only count explicit links. Project folders use collection membership,
         # experiments use run identity, datasets can have outcomes in other groups.
         linked = set()
@@ -197,6 +210,22 @@ def directory(items, category, query, recent, favourites):
         return sorted((item for item in rows if all(term in item.search for term in terms)),
                       key=lambda item: item.rank(terms))
     return sorted(rows, key=lambda item: (not item.linked, item.label.casefold()))
+
+
+def search_sections(items, query, pins):
+    """Partition a single ranked search without double-counting cofolds in All."""
+    matches = directory(items, "all", query, [], pins)
+    sections = defaultdict(list)
+    sections["all"] = matches
+    for item in matches:
+        sections[item.category].append(item)
+        if item.key in pins:
+            sections["favourites"].append(item)
+        if item.evidence and item.evidence.structures:
+            sections["structures"].append(item)
+        for key in item.views:
+            sections[key].append(item)
+    return sections
 
 
 def view_scope(key, items, subject):

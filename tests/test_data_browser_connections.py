@@ -64,3 +64,32 @@ def test_same_title_project_or_target_never_implies_a_shared_result():
     assert relation(first, third) == "Uses this structure"
     assert relation(third, first) == "Recorded source structure"
     assert not relation(first, first)
+
+
+def test_search_uses_the_authorized_structure_and_counts_shared_results_once(database):
+    from mn_molecular_design_studio.browser_home import search_sections
+
+    _demo(database)
+    items = _items(database)
+    cofold, = [i for i in items.values() if i.evidence.kind == "Cofolding"]
+    sid = next(iter(cofold.evidence.structures))
+    for query in (sid, "CCO Boltz", "Example ProteinScope"):
+        sections = search_sections(items, query, {cofold.key})
+        assert sections["all"] == sections["protein"] == sections["small"] == [cofold]
+        assert sections["structures"] == sections["favourites"] == [cofold]
+    assert not search_sections(items, "absent", set())["all"]
+
+
+def test_search_refines_by_scope_and_resets_stale_filter(database, monkeypatch):
+    from test_data_browser_home import _app
+
+    _demo(database)
+    app = _app(database, monkeypatch)
+    app.text_input(key="home-search").set_value("Example").run()
+    app.pills(key="home-category").set_value("protein").run()
+    assert not app.exception
+    assert len([b for b in app.button if (b.key or "").startswith("home-open-")]) == 1
+    app.text_input(key="home-search").set_value("rosetta").run()
+    assert not app.exception
+    assert app.pills(key="home-category").value == "all"
+    assert any((b.key or "").startswith("home-open-result:") for b in app.button)
