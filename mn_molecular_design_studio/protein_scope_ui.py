@@ -198,7 +198,37 @@ def compare(database, user, cache, index, index_filters, entries, selection):
     except (OSError, ValueError):
         st.warning("Could not compare these models. Choose different saved structures or reopen the results.")
         return
-    st.iframe(comparison_document(data), height=640, alt="Linked structure viewers and saved measurements")
+    mode = st.segmented_control("Comparison view", ["Side by side", "Superposition", "Sequence comparison"],
+                                default="Side by side", required=True, label_visibility="collapsed",
+                                key="protein-comparison-mode")
+    if mode == "Side by side":
+        st.iframe(comparison_document(data), height=640, alt="Linked structure viewers and saved measurements")
+        return
+    from .protein_alignment import aligned_models, read_chains
+
+    chains = [read_chains(model) for model in data["models"]]
+    available = [i for i, group in enumerate(chains) if group]
+    if len(available) < 2:
+        st.info("Choose at least two models with observed protein chains to compare sequences or superpose structures.")
+        return
+    controls = st.columns([1.5] + [1] * len(chains))
+    references = {chosen[i]: "ABCD"[i] + " · " + data["models"][i]["name"] for i in available}
+    if st.session_state.get("protein-align-reference") not in references:
+        st.session_state.pop("protein-align-reference", None)
+    reference = chosen.index(controls[0].selectbox("Reference", list(references),
+        format_func=references.get, key="protein-align-reference"))
+    selected = []
+    for i, group in enumerate(chains):
+        chain = controls[i + 1].selectbox("ABCD"[i] + " · Chain", list(group),
+            format_func=lambda name, group=group: f"{name} · {len(group[name])} aa",
+            disabled=not group, placeholder="Unavailable", key="protein-align-" + chosen[i])
+        selected.append((chain, group.get(chain, [])))
+    try:
+        aligned = aligned_models(data["models"], selected, reference, overlay=mode == "Superposition")
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    st.iframe(comparison_document(aligned), height=570, alt="Aligned protein chains with linked 3D selection")
 
 
 def _show_analyses():

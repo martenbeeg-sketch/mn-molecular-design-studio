@@ -106,13 +106,16 @@ def measurement_rows(columns):
     return rows
 
 
-def display_coordinates(content):
+def display_coordinates(content, *, chain_names=None):
     """Reuse the local PDB/mmCIF reader. Never silently pick one model from an ensemble."""
     try:
         structure = _structure(content.decode("utf-8"))
         if not structure[0].count_atom_sites():
             raise ValueError("No atoms in model.")
+        original = [chain.name for chain in structure[0]]
         structure.shorten_chain_names()
+        if chain_names is not None:
+            chain_names.update((chain.name, label) for chain, label in zip(structure[0], original))
         return structure.make_minimal_pdb()
     except (RuntimeError, ValueError, UnicodeError) as exc:
         raise ValueError("This file needs a single readable PDB or mmCIF model.") from exc
@@ -134,7 +137,8 @@ def _model_data(database, user, entry):
             expected = result.get("model_digests", {}).get(sid)
             if expected and hashlib.sha256(content).hexdigest() != expected:
                 raise PermissionError("The saved coordinates have changed. Reopen the comparison.")
-            model["pdb"] = display_coordinates(content)
+            model["chain_names"] = {}
+            model["pdb"] = display_coordinates(content, chain_names=model["chain_names"])
     except PermissionError:
         raise
     except (OSError, ValueError):
@@ -166,7 +170,11 @@ def comparison_data(database, user, index, entries):
 
 
 def comparison_document(data):
+    template = "alignment" if "reference" in data else "index"
+    script = "alignment.js" if "reference" in data else "compare.js"
     encoded = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
     parts = {"DATA": encoded, "LIBRARY": _viewer_library().replace("</script", "<\\/script"),
-             "STYLE": (ASSETS / "compare.css").read_text(), "SCRIPT": (ASSETS / "compare.js").read_text()}
-    return re.sub(r"__STUDIO_(DATA|LIBRARY|STYLE|SCRIPT)__", lambda m: parts[m[1]], (ASSETS / "index.html").read_text())
+             "STYLE": (ASSETS / "compare.css").read_text(), "SCRIPT": (ASSETS / script).read_text()}
+    if "reference" in data:
+        parts["STYLE"] += (ASSETS / "alignment.css").read_text()
+    return re.sub(r"__STUDIO_(DATA|LIBRARY|STYLE|SCRIPT)__", lambda m: parts[m[1]], (ASSETS / (template + ".html")).read_text())

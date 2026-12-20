@@ -16,6 +16,22 @@ available in the table and CSV. The existing Database page is unchanged.
 Construct labels use the calculation's recorded receptor/PDB context, so a shared
 sequence named under another PDB does not relabel the selected experiment.
 
+## Compare saved protein models
+
+Open **Compare models** in ProteinScope. Select two to four models. **Side by
+side** links cameras and displays saved measurements on their original scales.
+**Sequence comparison** shows observed chains in the original coordinate
+frames. **Superposition** overlays the models and reports the number of paired
+Cα positions and RMSD in Å. Pick the reference and one chain per model. Turn
+off **Selected chains only** to show the rest of each structure in the same fit.
+
+Select a letter or pick a residue on a selected chain to highlight its column.
+The labels use original chain names and residue numbers. Each sequence is
+aligned separately to the reference. Insertions share space between reference
+residues. A dash indicates a gap in that alignment. Only observed residues are
+shown. Equally scoring alignments are flagged. The display fit uses paired
+Cα positions and leaves saved structures and scores unchanged.
+
 ## Compare saved Foldseek runs in ProteinScope
 
 Open **Lists & Foldseek** next to the method filter. In Table or Structure

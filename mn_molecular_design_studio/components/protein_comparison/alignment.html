@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; worker-src blob:; connect-src 'none'">
+  <title>Compare observed protein chains</title>
+  <style>__STUDIO_STYLE__</style>
+</head>
+<body>
+  <main>
+    <div id="models"></div>
+    <aside id="legend" aria-label="Model visibility and fits" hidden></aside>
+    <div class="view-actions">
+      <button id="reset">Reset views</button>
+      <label><input id="only" type="checkbox" checked>Selected chains only</label>
+    </div>
+  </main>
+  <section aria-label="Observed chain alignment">
+    <div class="toolbar">
+      <h2>Aligned sequences</h2>
+      <span class="hint">Select a letter or a residue in 3D</span>
+      <button id="previous" aria-label="Previous difference">← Difference</button>
+      <button id="next" aria-label="Next difference">Difference →</button>
+    </div>
+    <div id="sequence" tabindex="0" aria-label="Aligned positions. Use left and right arrows to move."></div>
+    <div id="selection" role="status"></div>
+    <footer id="notes"></footer>
+  </section>
+  <script>__STUDIO_LIBRARY__</script>
+  <script id="comparison-data" type="application/json">__STUDIO_DATA__</script>
+  <script>__STUDIO_SCRIPT__</script>
+</body>
+</html>
