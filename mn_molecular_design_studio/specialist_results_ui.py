@@ -84,7 +84,7 @@ def _unique_labels(labels):
 
 
 def select_record(label, labels, rows, *, key, measures=(), default=0, projection=None,
-                  evaluation=None, horizontal=None):
+                  evaluation=None, horizontal=None, registration=None):
     """Show one selector, a bounded table and a linked scatter plot over one page."""
     if not labels or len(labels) != len(rows):
         raise ValueError("A result label is required for every row.")
@@ -97,7 +97,15 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
         current = default
     from .result_evaluation_ui import filter_records, pick_records
 
-    order, review = filter_records(rows, labels, measures, key=key, projection=projection, controls=evaluation)
+    order, review = filter_records(rows, labels, measures, key=key, projection=projection, controls=evaluation,
+                                   registration=registration)
+    direct_save = registration and evaluation is None and isinstance(order, range)
+
+    def single_action(selected):
+        if direct_save:
+            from .result_registration_ui import action
+            action(st, registration, [selected], labels, key)
+
     if not order:
         return None
     picking = review and review.picking
@@ -105,6 +113,7 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
         selected = st.selectbox(label, [0], format_func=labels.__getitem__, key=key)
         if review:
             review.actions(selected)
+        single_action(selected)
         return selected
 
     # A large run sends only one page of labels and values to the browser.
@@ -146,6 +155,7 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
     if review:
         review.actions(selected)
     if mode == "Focus":
+        single_action(selected)
         return selected
     x_field = horizontal
     y_field = None
@@ -202,7 +212,15 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
                                config={"displayModeBar": False, "scrollZoom": False})
         if len(ids) < len(order):
             chart.caption(f"{len(order) - len(ids):,} records have no plotted value.")
+    single_action(selected)
     return selected
+
+
+def candidate_source(run_dir, candidates, *, kind='candidate'):
+    if run_dir is not None:
+        from pathlib import Path
+        from .result_registration import Source
+        return Source(Path(run_dir), kind, candidates)
 
 
 def candidate_fields(candidate, row):
@@ -223,7 +241,7 @@ def candidate_fields(candidate, row):
     return values
 
 
-def select_design(label, candidates, rows, *, key, labels=None, default=0):
+def select_design(label, candidates, rows, *, key, labels=None, default=0, run_dir=None):
     """Reuse the tool's table, labels and default without reordering its source objects."""
     labels = labels or [str(item.get("candidate_id") or f"Design {i + 1}") for i, item in enumerate(candidates)]
     if len(rows) == 1:
@@ -250,6 +268,7 @@ def select_design(label, candidates, rows, *, key, labels=None, default=0):
         first = number(rows[0].get(field))
         return all(number(row.get(field)) == first for row in rows)
     return select_record(label, labels, rows, key=key, default=default, measures=sorted(fields, key=constant),
+                         registration=candidate_source(run_dir, candidates),
                          projection=lambda: [candidate_fields(c, r) for c, r in zip(candidates, rows, strict=True)])
 
 
@@ -268,7 +287,7 @@ def matching_structure(run_dir, candidate, allowed):
     return None
 
 
-def select_candidate(candidates, rows, scope, *, key):
+def select_candidate(candidates, rows, scope, *, key, run_dir=None):
     """Preserve original indexes when filtering, including repeated candidate IDs."""
     indexes = [i for i, row in enumerate(rows) if scope == "All" or row["Design Status"] == scope]
     if not indexes:
@@ -290,6 +309,7 @@ def select_candidate(candidates, rows, scope, *, key):
               **{name: rows[i].get(k) for k, name in headings.items()}} for i in indexes]
     selection = select_record("Candidate details", labels, table, key=key,
                               measures=[*headings.values(), "Length"],
+                              registration=candidate_source(run_dir, [candidates[i] for i in indexes]),
                               projection=lambda: [candidate_fields(candidates[i], {**rows[i], **table[j]})
                                                   for j, i in enumerate(indexes)])
     return indexes[selection] if selection is not None else None

@@ -5690,7 +5690,7 @@ def _render_cofolding_prediction_results(
                     )
                     st.caption("One top-ranked structure per input compound or sequence. The best model follows the saved engine rank or confidence score; interface confidence, pTM, then pLDDT are used when a rank is unavailable.")
         candidates, labels, selected_index = select_models(
-            candidates, key=f"cofolding-{run_id}", input_labels=input_labels,
+            candidates, key=f"cofolding-{run_id}", input_labels=input_labels, run_dir=run_dir,
             input_label="Design" if comparison_report else "Input complex",
         )
         if selected_index is None:
@@ -6876,7 +6876,7 @@ def _render_job_details() -> None:
             from mn_molecular_design_studio import specialist_results_ui
 
             selected_candidate_index = specialist_results_ui.select_candidate(
-                candidates, candidate_rows, design_scope, key=f"job-candidate-{reference}-{design_scope}",
+                candidates, candidate_rows, design_scope, key=f"job-candidate-{reference}-{design_scope}", run_dir=run_dir,
             )
             full_table = st.expander("Full table and sequences", key=f"job-all-candidates-{reference}", on_change="rerun")
             if full_table.open:

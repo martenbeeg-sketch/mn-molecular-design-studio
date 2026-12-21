@@ -845,7 +845,7 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
             "Target Chains": ", ".join(candidate.get("target_chains") or []) or "—",
             "Total Residues": metrics.get("generated_residue_count"),
         })
-    selected = select_design("Design to view", candidates, rows, key=f"rfd4-result-{run_id}")
+    selected = select_design("Design to view", candidates, rows, run_dir=run_dir, key=f"rfd4-result-{run_id}")
     if selected is None:
         return
     candidate = candidates[selected]

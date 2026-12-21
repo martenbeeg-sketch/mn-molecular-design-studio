@@ -116,7 +116,7 @@ def render_results(run_id, run_dir, candidates, parameters, result):
                    "Rosetta score": row.get("metrics", {}).get("rosetta_total_score"),
                    "Complex backbone RMSD": row.get("metrics", {}).get("template_complex_backbone_rmsd")}
                   for row in candidates]
-    index = select_design("Candidate", candidates, table, key="peptide-trap-result-" + run_id)
+    index = select_design("Candidate", candidates, table, run_dir=run_dir, key="peptide-trap-result-" + run_id)
     if index is None:
         return
     row = candidates[index]

@@ -201,7 +201,7 @@ def render_results(run_id, run_dir, candidates, parameters, result):
         }
         for candidate in candidates
     ]
-    selected_index = select_design("Design", candidates, table, key="beta-pairing-result-" + run_id)
+    selected_index = select_design("Design", candidates, table, run_dir=run_dir, key="beta-pairing-result-" + run_id)
     if selected_index is None:
         return
     candidate = candidates[selected_index]

@@ -757,7 +757,7 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
         })
     from mn_molecular_design_studio.specialist_results_ui import select_design
     selected = select_design(
-        "Design to visualize", candidates, rows, key=f"rfab-result-{run_id}",
+        "Design to visualize", candidates, rows, run_dir=run_dir, key=f"rfab-result-{run_id}",
         default=rf2_indices[0] if rf2_indices else 0,
         labels=[f"{rf2_rank[i]}. RF2 · {item.get('candidate_id')}" if i in rf2_rank
                 else f"Generated backbone · {item.get('candidate_id')}" for i, item in enumerate(candidates)],

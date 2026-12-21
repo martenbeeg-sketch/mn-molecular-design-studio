@@ -187,7 +187,7 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
               "Designed chains": ",".join(c.get("binder_chains") or []),
               "Designed residues": (c.get("metrics") or {}).get("generated_residue_count"),
               "Stage": "Backbone generation"} for c in candidates]
-    selected = select_design("Design", candidates, table, key=f"rfd3-result-{run_id}")
+    selected = select_design("Design", candidates, table, run_dir=run_dir, key=f"rfd3-result-{run_id}")
     if selected is None:
         return
     candidate = candidates[selected]

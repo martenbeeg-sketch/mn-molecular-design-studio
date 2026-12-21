@@ -196,7 +196,7 @@ def render_results(run_id, run_dir, candidates, parameters, result):
         "Repulsive-energy increase": row.get("metrics", {}).get("delta_fa_rep"),
         "Template": Path(row.get("raw_metadata", {}).get("template", {}).get("path", "")).name,
     } for row in candidates]
-    selected = select_design("Threaded candidate", candidates, table, key="kejia-result-" + run_id)
+    selected = select_design("Threaded candidate", candidates, table, run_dir=run_dir, key="kejia-result-" + run_id)
     if selected is None:
         return
     row = candidates[selected]

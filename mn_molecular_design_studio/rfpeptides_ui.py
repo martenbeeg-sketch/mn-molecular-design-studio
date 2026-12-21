@@ -195,7 +195,7 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
         })
     from mn_molecular_design_studio.specialist_results_ui import select_design
     selected = select_design(
-        "Design to visualize", candidates, rows, key=f"rfpeptides-result-{run_id}",
+        "Design to visualize", candidates, rows, run_dir=run_dir, key=f"rfpeptides-result-{run_id}",
         labels=[f"{i + 1}. {item.get('candidate_id')}" for i, item in enumerate(candidates)],
     )
     if selected is None:

@@ -137,7 +137,7 @@ def evaluation_controls(key):
     return None
 
 
-def filter_records(rows, labels, measures, *, key, projection=None, controls=None):
+def filter_records(rows, labels, measures, *, key, projection=None, controls=None, registration=None):
     """Filter before pagination. Keep additional source fields off the default table."""
     controls = controls or evaluation_controls(key)
     if not controls:
@@ -171,7 +171,7 @@ def filter_records(rows, labels, measures, *, key, projection=None, controls=Non
                                            label_visibility="collapsed", key=prefix + "-mode",
                                            persist_state="session")
             if mode != "Review":
-                return _saved_view(items, mode, prefix, rows, labels)
+                return _saved_view(items, mode, prefix, rows, labels, registration)
         if state.pop(prefix + "-copied", None):
             st.caption("Editing a copy. Give it a new name to save a separate version.")
         native = Counter(r.get("Design Status") for r in records)
@@ -211,6 +211,9 @@ def filter_records(rows, labels, measures, *, key, projection=None, controls=Non
                             st.warning(str(exc))
                         except OSError:
                             st.warning("Private storage is unavailable on this workstation.")
+        if registration and visible and state.get(review.key + "-view") == "Shortlist":
+            from .result_registration_ui import action
+            action(tools, registration, visible, labels, prefix, title="Shortlist")
         return visible, review
 
 
@@ -382,11 +385,12 @@ def _csv(rows, labels, order):
     return out.getvalue().encode("utf-8-sig")
 
 
-def _saved_view(items, mode, key, rows, labels):
+def _saved_view(items, mode, key, rows, labels, registration):
     if mode == "Saved":
         item = _choose_saved("Saved evaluation", items, key + "-saved")
         _report(item, len(rows))
         order = list(item.selected)
+        versions, title = [item], "Saved evaluation"
         actions = st.container(horizontal=True)
         actions.button("Edit a copy", key=key + "-copy", on_click=_copy, args=(key, item),
                        help="Replace your current draft with these filters and decisions. Saved versions stay intact.")
@@ -404,7 +408,11 @@ def _saved_view(items, mode, key, rows, labels):
                                            format_func=lambda v: f"{v} · {len(groups[v]):,}",
                                            default="Both", required=True, key=key + "-comparison")
         order = groups[choice]
+        versions, title = [first, second], "Comparison · " + choice
     if order:
+        if registration:
+            from .result_registration_ui import action
+            action(actions, registration, order, labels, key, title=title, snapshots=versions)
         title = "Download 1 record" if len(order) == 1 else f"Download {len(order):,} records"
         actions.download_button(title, data=lambda: _csv(rows, labels, order),
                                 file_name="evaluation.csv", mime="text/csv", key=key + "-csv",
