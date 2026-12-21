@@ -134,7 +134,23 @@ def render_clustering_results(summary, project_id, run_id):
     if not table:
         st.info("No representatives were selected in this run.")
         return
+    from .result_evaluation_ui import evaluation_controls
+    from .specialist_results_ui import select_record
+
     key = f"foldseek-open-row-{run_id}-{scope}"
+    if review := evaluation_controls(key):
+        for item, row in zip(table, visible, strict=True):
+            item["Candidate ID"] = row["candidate_id"]
+            item["Status"] = row["status"]
+            item.pop("Structure")
+        chosen = select_record("Design", [r["Design"] for r in table], table, key=key + "-selection",
+                               measures=["Cluster size"], evaluation=review,
+                               projection=lambda: [{**item, "_source": saved_members([row])}
+                                                   for item, row in zip(table, visible, strict=True)])
+        if chosen is not None and project_id and (member := saved_members([visible[chosen]])):
+            st.button("Open this structure in Data browser", key=key + "-member",
+                      on_click=_open_members, args=(project_id, member), kwargs={"focus": True})
+        return
     st.dataframe(
         table, hide_index=True, width="stretch",
         column_config={"Structure": st.column_config.ButtonColumn(

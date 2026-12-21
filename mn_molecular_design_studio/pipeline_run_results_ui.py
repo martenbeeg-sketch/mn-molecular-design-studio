@@ -119,15 +119,29 @@ def render_docked_pose_shortlist(path, key):
             if isinstance(passed, (int, float)) and isinstance(failed, (int, float)):
                 values.append(f"PoseBusters {passed:.0f}/{passed + failed:.0f} checks passed")
             st.caption(" · ".join([*values, preparation]))
+    from .bulk_screening_results import REVIEW_ROWS
+    from .result_evaluation_ui import evaluation_controls
+    from .specialist_results_ui import select_record
+
+    review = evaluation_controls(key)
+    limit = REVIEW_ROWS if review else pipeline_run_results.PREVIEW_LIMIT
     try:
-        preview = pd.read_csv(path, usecols=lambda name: name in columns, nrows=pipeline_run_results.PREVIEW_LIMIT)
+        preview = pd.read_csv(path, usecols=lambda name: name in columns, nrows=limit + 1,
+                              dtype={"compound_id": str, "target_contact_residue": str})
     except (OSError, ValueError, UnicodeError) as exc:
         st.warning(f"Could not read the shortlist preview. {exc}")
     else:
-        visible = preview[[name for name in columns if name in preview]].rename(columns=columns)
-        st.dataframe(visible, hide_index=True, width="stretch")
-        if len(preview) == pipeline_run_results.PREVIEW_LIMIT:
-            st.caption(f"Showing the first {len(preview)} ranked poses. The CSV includes all poses and structure references.")
+        visible = preview.head(limit)[[name for name in columns if name in preview]].rename(columns=columns)
+        if len(preview) > limit:
+            st.caption(f"Showing only the first {limit:,} ranked poses. The CSV includes all poses and structure references.")
+        if review and len(visible):
+            rows = visible.astype(object).where(visible.notna(), None).to_dict("records")
+            labels = [str(row.get("Compound") or f"Pose {i + 1}") for i, row in enumerate(rows)]
+            measures = [field for field in visible if field != "Rank" and pd.api.types.is_numeric_dtype(visible[field])
+                        and not pd.api.types.is_bool_dtype(visible[field])]
+            select_record("Ranked pose", labels, rows, key=key + "-record", measures=measures, evaluation=review)
+        else:
+            st.dataframe(visible, hide_index=True, width="stretch")
     st.download_button("Download all ranked poses (CSV)", data=path.read_bytes, file_name=path.name,
                        mime="text/csv", key=key)
 

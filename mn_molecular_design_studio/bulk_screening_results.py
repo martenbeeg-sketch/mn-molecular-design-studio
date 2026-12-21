@@ -331,3 +331,45 @@ def import_final_results(run_dir, user, limit, *, database=None, selected_compou
     return publish_final_selection(selected, user, limit, database=database,
                                    selected_compound_ids=selected_compound_ids,
                                    explicit_selection=True)
+
+
+# Reading a range for private review is independent of the database import limit.
+REVIEW_ROWS = 20_000
+
+
+def review_window(run_dir, user, start, expected_count):
+    """Project only the requested portion of a score-ordered local Parquet file."""
+    import pyarrow.parquet as pq
+    from .molecular_database_results import _authorized_run
+
+    selected = _authorized_run(run_dir, user)[0]
+    path = (selected / RESULT_DIRECTORY / "docking_scores.parquet").resolve(strict=True)
+    if not path.is_relative_to(selected):
+        raise PermissionError("The score table is outside this run.")
+    if type(start) is not int or not 0 <= start < expected_count:
+        raise ValueError("Choose a range within the ranked results.")
+    rows = []
+    end = min(start + REVIEW_ROWS, expected_count)
+    with pq.ParquetFile(path) as table:
+        if table.metadata.num_rows != expected_count:
+            raise ValueError("The number of scored compounds has changed. Refresh the run.")
+        columns = [k for k in ("compound_id", "compound_name", "name", "smiles", "score", "score_units",
+                                "best_score", "first_round", "best_round", "rank", "original_score_kcal_mol")
+                   if k in table.schema_arrow.names]
+        if "compound_id" not in columns:
+            raise ValueError("This ranking has no compound IDs.")
+        position = 0
+        for group in range(table.metadata.num_row_groups):
+            size = table.metadata.row_group(group).num_rows
+            if position + size <= start:
+                position += size
+                continue
+            for batch in table.iter_batches(columns=columns, row_groups=[group], batch_size=8192):
+                count = batch.num_rows
+                if position + count > start:
+                    offset = max(0, start - position)
+                    rows.extend(batch.slice(offset, min(count, end - position) - offset).to_pylist())
+                position += count
+                if position >= end:
+                    return rows
+    raise ValueError("The requested ranking is incomplete. Refresh the run.")

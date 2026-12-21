@@ -6325,9 +6325,10 @@ def _render_job_details() -> None:
         render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
         return
 
-    if (view == "Results" and st.session_state.get("pipeline-final-results-reference") == reference
-            and str(job.get("tool")) == "visual_pipeline"
-            and (metadata.get("active_learning") or (input_payload.get("params") or {}).get("active_learning"))):
+    if (view == "Results" and str(job.get("tool")) == "visual_pipeline"
+            and (metadata.get("active_learning") or (input_payload.get("params") or {}).get("active_learning"))
+            and (st.session_state.get("pipeline-final-results-reference") == reference
+                 or (run_dir / "artifacts/active_learning/docking_scores.parquet").is_file())):
         from mn_molecular_design_studio.screening_results_ui import render_local_results
         render_local_results(run_dir, CURRENT_USER, result, name=str(job.get("campaign_name") or "Pipeline"),
                              status=str(job.get("status") or "unknown"), embedded=True)

@@ -124,7 +124,56 @@ def render_saturation(payload, metrics):
             hide_index=True, width="stretch")
 
 
-def render_summary(payload, metrics, *, name, status, preview=True, embedded=False):
+def review_ranking(payload, key, *, run_dir=None, user=None):
+    """Separate personal evaluation from the existing promotion controls."""
+    from .bulk_screening_results import REVIEW_ROWS, review_window
+    from .result_evaluation_ui import evaluation_controls
+    from .specialist_results_ui import select_record
+
+    controls = evaluation_controls(key)
+    if not controls:
+        return False
+    count, start = int(payload["compound_count"]), 0
+    if run_dir is not None:
+        if count > REVIEW_ROWS:
+            start = st.selectbox("Ranked rows to evaluate", range(0, count, REVIEW_ROWS), key=key + "-start",
+                                 format_func=lambda i: f"{i + 1:,}–{min(i + REVIEW_ROWS, count):,} of {count:,}",
+                                 persist_state="session")
+        try:
+            rows = review_window(run_dir, user, start, count)
+        except (OSError, ValueError):
+            st.warning("Cannot read this range of saved results. Refresh the run and check access.")
+            return True
+    else:
+        rows = payload.get("rows") or []
+    if not rows:
+        st.info("No ranked rows available for review.")
+        return True
+    if len(rows) < count:
+        st.info(f"Evaluating only rows {start + 1:,}–{start + len(rows):,} of {count:,}. "
+                + ("Open the owning workstation to evaluate other ranges." if run_dir is None
+                   else "Selections and counts apply to this range."))
+    table, labels, measures = [], [], {}
+    for i, row in enumerate(rows, start + 1):
+        unit = row.get("score_units") or payload.get("score_units")
+        field = f"Score ({unit})" if unit else "Score"
+        label = str(row.get("compound_id") or f"Row {i}")
+        values = {"Compound": label, "Rank": row.get("rank") or i,
+                  field: _finite(row.get("score", row.get("best_score"))),
+                  "First round": row.get("first_round"), "Best round": row.get("best_round"),
+                  "Name": row.get("compound_name") or row.get("name"), "SMILES": row.get("smiles")}
+        if "original_score_kcal_mol" in row:
+            values["Original score (kcal/mol)"] = _finite(row["original_score_kcal_mol"])
+            measures["Original score (kcal/mol)"] = None
+        measures[field] = None
+        labels.append(label)
+        table.append(values)
+    select_record("Ranked compound", labels, table, key=f"{key}-rows-{start}", measures=measures,
+                  evaluation=controls)
+    return True
+
+
+def render_summary(payload, metrics, *, name, status, preview=True, embedded=False, review_key=None):
     terminal = str(status).casefold() in {"completed", "succeeded"}
     heading = "Final screening results" if terminal else "Screening results so far"
     if embedded:
@@ -157,6 +206,8 @@ def render_summary(payload, metrics, *, name, status, preview=True, embedded=Fal
             "Stable comparisons": row.get("stable_round_count")} for row in rounds], hide_index=True, width="stretch")
     if preview:
         st.subheader("Combined compound ranking")
+        if review_key and review_ranking(payload, review_key):
+            return
         columns = {"rank", "compound_id", "compound_name", "smiles", "score", "score_units", "first_round", "best_round"}
         st.dataframe([{k: v for k, v in row.items() if k in columns} for row in payload.get("rows", [])],
                      hide_index=True, width="stretch")
@@ -208,6 +259,11 @@ def render_local_results(run_dir, user, result, *, name, status, embedded=False)
     payload = external_results(run_dir, user)
     render_summary(payload, result.get("metrics") or {}, name=name, status=status, preview=False, embedded=embedded)
     if payload:
+        if payload["compound_count"]:
+            st.subheader("Combined compound ranking")
+            if review_ranking(payload, "screening-review-" + Path(run_dir).name, run_dir=run_dir, user=user):
+                st.caption("Turn off Evaluate to see the original preview and import actions.")
+                return
         _render_external_screening_results(run_dir, user)
         if status == "completed":
             render_shortlist_preview(run_dir, user)

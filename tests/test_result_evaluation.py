@@ -231,3 +231,36 @@ def test_md_frame_empty_or_out_of_range_never_requests_files():
         _render_trajectory_frame_view(None, {"interaction_frames": {"count": 2, "frames_per_chunk": 2}}, None,
                                       text_loader=lambda *_: pytest.fail("unexpected read"), key_prefix="tests",
                                       timeseries=[{}, {}], evaluated_frame=value)
+
+
+def test_remote_ranking_is_explicit_about_partial_rows_and_unit_scope():
+    def viewer():
+        from mn_molecular_design_studio.screening_results_ui import review_ranking
+        review_ranking({"rows": [{"compound_id": "01", "score": -1, "score_units": "kcal/mol"},
+                                 {"compound_id": "01", "score": 0, "score_units": "REU"}],
+                        "compound_count": 42000}, "scope")
+
+    app = AppTest.from_function(viewer).run()
+    app.toggle[0].set_value(True).run()
+    assert not app.exception
+    assert "only rows 1–2 of 42,000" in app.info[0].value
+    assert list(app.dataframe[0].value["Compound"]) == ["01", "01"]
+    assert app.dataframe[0].value["Score (REU)"].isna().tolist() == [True, False]
+    app.selectbox[0].select("Score (kcal/mol)").run()
+    assert list(app.dataframe[0].value["Rank"]) == [1]
+
+
+def test_ranked_pose_review_preserves_compound_ids_and_filters_contact_evidence(tmp_path):
+    path = tmp_path / "shortlist.csv"
+    path.write_text("compound_id,shortlist_rank,vina_score,target_contact_residue,target_side_chain_hydrogen_bond\n"
+                    "001,1,0,A:50,True\n002,2,-1,A:51,False\n")
+    app = AppTest.from_string(f"""
+from pathlib import Path
+from mn_molecular_design_studio.pipeline_run_results_ui import render_docked_pose_shortlist
+render_docked_pose_shortlist(Path({str(path)!r}), 'shortlist-test')
+""").run()
+    app.toggle[0].set_value(True).run()
+    app.selectbox[0].select("Author residue").run()
+    app.text_input[0].set_value("A:51").run()
+    assert not app.exception
+    assert list(app.dataframe[0].value["Compound"]) == ["002"]

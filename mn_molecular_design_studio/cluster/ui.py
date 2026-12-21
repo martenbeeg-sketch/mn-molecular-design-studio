@@ -3705,7 +3705,8 @@ def _render_remote_pipeline_results(jid, row, token):
     cached = st.session_state.get(key + "-response")
     if cached is not None:
         render_summary(cached.get("screening_results"), (cached.get("result") or {}).get("metrics") or row.get("metrics") or {},
-                       name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown", embedded=True)
+                       name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown",
+                       embedded=True, review_key="cluster-screening-review-" + jid)
         return
     if not st.session_state.get(key):
         try:
