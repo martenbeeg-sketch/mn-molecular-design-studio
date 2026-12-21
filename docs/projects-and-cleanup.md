@@ -1,10 +1,9 @@
 # Projects and cleanup review
 
-Projects is the default landing page. All tools retains its original separate
-position at the top of the sidebar. Below its divider, the order is Projects,
-Pipelines, My results, Database, Complex Analysis, then account/administrative
-controls. Existing job-detail routes and tool back links keep their original
-destinations.
+Projects is the default landing page. Tools comes first in the sidebar, followed
+by Projects, Datasets and Pipelines. My results and Data browser follow the
+divider. Account and administration controls depend on the signed-in user.
+Existing job-detail routes and tool back links keep their original destinations.
 
 ## Project workspace
 
