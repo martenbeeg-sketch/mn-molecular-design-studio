@@ -82,3 +82,57 @@ def test_two_poses_for_one_compound_keep_distinct_native_ids(poses):
     assert params["candidate_ids"] == [o["pose_id"] for o in reversed(options) if o["available"]]
     assert len(set(params["candidate_ids"])) == 2
     assert cont.parameters(plan, params, workflow_schema("analysis.posebusters")) == params
+
+
+def test_private_dataset_preserves_distinct_models_even_for_one_sequence(database, models):
+    from mn_molecular_design_studio import datasets, result_input_dataset as inputs
+
+    plan = reg.review(models.subset([2, 0]), A)
+    assert inputs.counts(plan) == {"structure": 2, "protein": 1}
+    receipt = inputs.create(database, A, plan, "My selection")
+    with pytest.raises(PermissionError):
+        inputs.inputs(database, B, plan.project, plan, receipt)
+    group, choices = inputs.inputs(database, A, plan.project, plan, receipt)
+    assert not datasets.catalog(database, B, source="results")
+    assert group["visibility"] == "personal" and not group["project_id"]
+    assert len(choices["protein"]) == 1
+    assert len(choices["structure"]) == 2
+    for i, record in zip([2, 0], choices["structure"]):
+        assert database.structure_file(A, record["structure_id"]).read_bytes() == (
+            models.run_dir / f"model-{i}.pdb").read_bytes()
+    with database.connection() as conn:
+        assert not conn.execute("SELECT COUNT(*) FROM molecule_observations").fetchone()[0]
+        conn.execute("UPDATE molecule_members SET metadata='{}' WHERE group_id=?", (group["id"],))
+    with pytest.raises(ValueError):
+        inputs.inputs(database, A, plan.project, plan, receipt)
+
+
+def test_two_poses_create_one_compound_and_the_source_receptor(database, poses):
+    from mn_molecular_design_studio import result_input_dataset as inputs
+
+    plan = reg.review(poses, A)
+    receipt = inputs.create(database, A, plan, "One compound")
+    _, choices = inputs.inputs(database, A, plan.project, plan, receipt)
+    assert set(choices) == {"small_molecule", "structure"}
+    compound, = choices["small_molecule"]
+    assert compound["smiles"] == "CCO" and len(compound["metadata"]["result_inputs"]) == 2
+    target, = choices["structure"]
+    assert database.structure_file(A, target["structure_id"]).read_bytes() == plan.receptor.read_bytes()
+
+
+def test_refuse_changed_read_only_and_wrong_dataset(database, designs, monkeypatch):
+    from mn_molecular_design_studio import result_input_dataset as inputs
+
+    plan = reg.review(designs, A)
+    with monkeypatch.context() as patch:
+        patch.setenv("MDS_READ_ONLY_PREVIEW", "1")
+        with pytest.raises(PermissionError):
+            inputs.create(database, A, plan, "Read only")
+    assert not database.groups(A)
+    receipt = inputs.create(database, A, plan, "Two inputs")
+    with pytest.raises(ValueError):
+        inputs.inputs(database, A, plan.project, reg.review(designs.subset([0]), A), receipt)
+    (designs.run_dir / "complex-0.pdb").write_text(_pdb_efg_acd_complex() + "REMARK changed\n")
+    with pytest.raises(ValueError, match="changed"):
+        inputs.create(database, A, plan, "Changed")
+    assert len(database.groups(A)) == 1

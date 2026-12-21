@@ -106,7 +106,7 @@ def _pipeline(database, user, project, group, choices, preset):
         st.rerun(scope="app")
 
 
-def _tool(database, user, project, group, choices, preset):
+def _tool(database, user, project, group, choices, preset, *, source_receptor=False):
     from . import database_selections, tool_presets_ui
 
     tiles, _ = tool_presets_ui.tile_rows(preset)
@@ -118,19 +118,21 @@ def _tool(database, user, project, group, choices, preset):
         tools["small_molecule"] = {**docking, **({"boltz2": "Boltz-2"} if boltz else {})}
     if "protein" in choices and boltz:
         tools["protein"] = {"boltz2": "Boltz-2"}
-    if "structure" in choices and docking:
+    if "structure" in choices and docking and not source_receptor:
         tools["structure"] = {k + ":receptor": v for k, v in docking.items()}
     kinds = [k for k in tools if tools[k]]
     if not kinds:
         st.info("No compatible tools in your current menu. The dataset is still available in the Datasets picker.")
         return
-    kind = st.selectbox("Input", kinds, format_func=lambda k: f"{_LABELS[k]} ({len(choices[k]):,})")
+    input_field, tool_field = st.columns(2)
+    kind = input_field.selectbox("Input", kinds, format_func=lambda k: f"{_LABELS[k]} ({len(choices[k]):,})")
     rows = choices[kind]
-    workflow = st.selectbox("Tool", list(tools[kind]), format_func=tools[kind].get)
+    workflow = tool_field.selectbox("Tool", list(tools[kind]), format_func=tools[kind].get)
     receptor_id = None
     if kind == "small_molecule" and workflow in docking and "structure" in choices:
         targets = choices["structure"]
-        target = st.selectbox("Receptor from this dataset (optional)", range(len(targets)), index=None,
+        target = st.selectbox("Receptor from this dataset (optional)", range(len(targets)),
+            index=0 if source_receptor and len(targets) == 1 else None,
             placeholder="Choose later in the tool", format_func=lambda i: f"{i+1} · {targets[i]['label']}")
         if target is not None:
             receptor_id = targets[target]["structure_id"]

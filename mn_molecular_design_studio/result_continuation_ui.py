@@ -17,9 +17,11 @@ def _summary(plan, title, labels):
     st.subheader(f"{title} · {count:,} {'record' if count == 1 else 'records'}")
     st.caption(f"{plan.source.run_dir.name} · {molecules:,} distinct "
                f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved structures")
+    field = {"pose": "Score row", "ranking": "Final rank"}.get(plan.source.kind, "Model")
     with st.expander("Review selected records"):
         st.dataframe([{"Record": label, "Source ID": str(e.identity[0]),
-                       "Model / rank / row": str(e.identity[1] + 1 if plan.source.kind == "pose" else e.identity[1])}
+                       field: str(e.identity[1] + 1 if plan.source.kind == "pose"
+                                  else e.context.get("model_id") or e.identity[1])}
                       for label, e in zip(labels, plan.entries)], hide_index=True, width="stretch")
 
 
@@ -43,8 +45,14 @@ def dialog(plan, title, labels):
         st.warning("Open your writable Studio workspace to continue.")
         return
     _summary(plan, title, labels)
+    options = ["Analysis", "Tool"] if plan.source.kind != "ranking" and plan.project else ["Tool"]
+    destination = st.segmented_control("Continue in", options, default=options[0], required=True,
+                                       key="continue-destination-" + plan.revision)
     try:
-        _analysis(plan, user, title, labels)
+        if destination == "Analysis":
+            _analysis(plan, user, title, labels)
+        else:
+            _prepare(plan, user)
     except ERRORS as exc:
         st.info(str(exc))
 
@@ -72,3 +80,72 @@ def analyze(selection, user, workflow_schema, submit):
             submit(schema, workflow, params, plan.project, settings, methods[workflow])
     except ERRORS as exc:
         st.warning(f"Could not continue with this analysis. {exc}")
+
+
+def _project(plan, user):
+    from . import auth, workspace
+    from .database_ui import _projects
+    from .project_lifecycle import project_writable
+
+    allowed = set(auth.accessible_project_ids(user))
+    projects = [p for p in workspace.load_organization().get("projects", []) if project_writable(p)
+                and (user.get("role") == "admin" or p["id"] in allowed)]
+    if not projects:
+        st.info("Create or join a project before opening these inputs.")
+        return None
+    if len(projects) == 1:
+        st.caption("Project · " + projects[0]["name"])
+        project = projects[0]["id"]
+    else:
+        project = _projects(projects, "continue-project-" + plan.revision, default=plan.project,
+                            optional=False, label="Destination project")
+    auth.require_project_access(user, project)
+    return workspace.validate_project_id(project)
+
+
+def _prepare(plan, user):
+    from . import dataset_picker, navigation, result_input_dataset as inputs
+
+    project = _project(plan, user)
+    if not project:
+        return
+    amounts = inputs.counts(plan)
+    if not amounts:
+        st.info("This selection has no inputs supported by the dataset picker.")
+        return
+    source_receptor = "small_molecule" in amounts and "structure" in amounts
+    if "small_molecule" in amounts:
+        count = amounts["small_molecule"]
+        st.write(f"{count:,} distinct {'compound' if count == 1 else 'compounds'}"
+                 + (" + source receptor" if source_receptor else ""))
+        st.caption("Use the original SMILES for new calculations. Docked positions and scores stay in Results.")
+    else:
+        labels = {"protein": ("protein sequence", "protein sequences"), "structure": ("structure", "structures")}
+        st.write(" · ".join(f"{n:,} {labels[k][n != 1]}" for k, n in amounts.items()))
+        st.caption("Sequences use distinct molecules. Structures use each record’s primary file, "
+                   "including the full complex when available.")
+    database = dataset_picker.library()
+    saved = st.session_state.setdefault("results-prepared-inputs", {})
+    key = plan.revision
+    if key not in saved:
+        st.caption("Create a private dataset to choose inputs. You can reuse it in Datasets. No job starts.")
+        name = st.text_input("Private dataset name", value=f"{plan.source.run_dir.name} · {len(plan.entries)} selected",
+                             key="result-input-name-" + key, max_chars=250)
+        if not st.button("Prepare inputs", type="primary", disabled=not name.strip(), key="prepare-inputs-" + key):
+            return
+        saved[key] = inputs.create(database, user, plan, name.strip())
+        st.rerun(scope="fragment")
+    try:
+        group, choices = inputs.inputs(database, user, project, plan, saved[key])
+    except ERRORS:
+        saved.pop(key, None)
+        st.warning("These inputs changed or are unavailable. Review the source before preparing them again.")
+        st.button("Review inputs")
+        return
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.text("Private dataset · " + group["name"])
+        if st.button("View dataset", icon=":material/folder_open:"):
+            navigation.open_datasets(st.session_state, project_id=project, group_id=group["id"])
+            st.rerun(scope="app")
+    preset = tool_presets_ui.current_preset(user)
+    dataset_handoff_ui._tool(database, user, project, group, choices, preset, source_receptor=source_receptor)
