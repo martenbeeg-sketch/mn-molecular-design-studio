@@ -34,7 +34,7 @@ def _edit(rows, numeric, fields, key):
     rules = state.get(key + "-rules", [])
     rev = key + "-" + str(state.get(key + "-revision", 0))
     controls = st.container(horizontal=True, vertical_alignment="bottom")
-    controls.selectbox("Add filter", fields, index=None, placeholder="Choose a measurement or property",
+    controls.selectbox("Add filter", fields, index=None, placeholder="Choose a field",
                        key=rev + "-add", on_change=_add, args=(state, key, rev + "-add", numeric, rows))
     match_any = state.get(key + "-any", False)
     if len(rules) > 1:
@@ -68,6 +68,20 @@ def _edit(rows, numeric, fields, key):
     return edited, match_any, details
 
 
+def _chart_range(finite):
+    """Offer a focused axis only when long tails would flatten the central distribution."""
+    import numpy as np
+
+    low, high = float(finite.min()), float(finite.max())
+    if len(finite) < 20:
+        return low, high
+    left, right = map(float, np.quantile(finite, [0.25, 0.75]))
+    spread = right - left
+    if spread <= 0 or high - low <= 20 * spread:
+        return low, high
+    return max(low, left - 3 * spread), min(high, right + 3 * spread)
+
+
 def _distribution(rows, rules, matches, key):
     """Bin on the server so even a large result sends only counts to the plot."""
     fields = list(dict.fromkeys(r.field for r in rules if r.test in NUMERIC))
@@ -85,7 +99,17 @@ def _distribution(rows, rules, matches, key):
     if not len(finite):
         panel.caption("No measured values for this field.")
         return
-    total, edges = np.histogram(finite, bins=min(40, max(1, int(len(finite) ** 0.5))))
+    low, high = _chart_range(finite)
+    outside = int(((finite < low) | (finite > high)).sum())
+    if outside:
+        full = panel.checkbox("Show full range", key=key + "-full-range",
+                              help="The focused chart extends three interquartile ranges beyond each quartile.")
+        if full:
+            low, high = float(finite.min()), float(finite.max())
+        else:
+            panel.caption(f"Focused on {low:.5g} to {high:.5g}. {outside:,} values outside this range "
+                          "still count toward the filters and totals.")
+    total, edges = np.histogram(finite, range=(low, high), bins=min(40, max(1, int(len(finite) ** 0.5))))
     selected, _ = np.histogram(values[matches], bins=edges)
     fig = go.Figure()
     for name, counts, color in (("Measured", total, "#bbcec9"), ("Match", selected, "#237c66")):
@@ -93,9 +117,13 @@ def _distribution(rows, rules, matches, key):
                     marker_color=color)
     for rule in rules:
         if rule.field == field and rule.test in NUMERIC:
-            fig.add_vline(x=rule.value, line_color="#bf592a", line_dash="dash")
-    fig.update_layout(height=200, margin=dict(t=6, b=4, l=12, r=12), barmode="overlay",
-                      xaxis_title=field, yaxis_title="Records", legend=dict(orientation="h"))
+            if edges[0] <= rule.value <= edges[-1]:
+                fig.add_vline(x=rule.value, line_color="#bf592a", line_dash="dash")
+            else:
+                panel.caption(f"Threshold {rule.value:g} lies outside the chart.")
+    fig.update_layout(height=226, margin=dict(t=12, b=4, l=12, r=12), barmode="overlay",
+                      xaxis_title=field, yaxis_title="Records",
+                      legend=dict(orientation="h", y=1.02, yanchor="bottom"))
     panel.plotly_chart(fig, key=key + "-hist", width="stretch", config={"displayModeBar": False})
 
 
@@ -245,7 +273,8 @@ def _personal(prefix, matches):
               "Excluded": sorted(i for i, status in decisions.items() if status == "Exclude"),
               "Unreviewed": [i for i in matches if i not in decisions]}
     bar = st.container(horizontal=True, vertical_alignment="bottom")
-    view = bar.segmented_control("Review", list(groups), default="Matches", required=True, key=key + "-view",
+    view = bar.segmented_control("Review", list(groups), default="Matches", required=True, wrap=True,
+                                 key=key + "-view",
                                  format_func=lambda v: f"{v} · {len(groups[v]):,}", persist_state="session",
                                  help="Matches and Unreviewed use your filters. Shortlist and Excluded show all "
                                       "your decisions in this set, even when you change the filters.")
@@ -255,6 +284,13 @@ def _personal(prefix, matches):
                    help="Add every matching record across all pages except your exclusions.")
     picking = view == "Matches" and len(matches) > 1 and bar.checkbox("Pick several", key=key + "-pick",
                                                                      persist_state="session")
+    if view in ("Shortlist", "Excluded"):
+        st.caption("Showing your decisions across this set, including records outside the current filters.")
+        if groups[view]:
+            with bar.popover("Clear list", key=key + "-clear-list"):
+                st.caption("This affects only the current draft. Saved evaluations stay unchanged.")
+                st.button("Clear shortlist" if view == "Shortlist" else "Undo all exclusions",
+                          key=key + "-reset-" + view, on_click=_mark, args=(key, groups[view], "Clear"))
     if view != "Matches" and not groups[view]:
         st.caption("Nothing here yet. Open Matches to review records.")
     return groups[view], Review(key, decisions, picking)
@@ -364,7 +400,7 @@ def _saved_view(items, mode, key, rows, labels):
             _report(second, len(rows))
         groups = store.comparison(first, second)
         actions = st.container(horizontal=True, vertical_alignment="bottom")
-        choice = actions.segmented_control("Compare saved records", list(groups),
+        choice = actions.segmented_control("Compare saved records", list(groups), wrap=True,
                                            format_func=lambda v: f"{v} · {len(groups[v]):,}",
                                            default="Both", required=True, key=key + "-comparison")
         order = groups[choice]

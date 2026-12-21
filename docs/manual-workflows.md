@@ -504,6 +504,57 @@ The record stays in the table even when it has no point on the plot.
   requires a matching frame archive and time series. The inline table
   covers up to 20,000 recorded rows.
 
+### Evaluate a result and keep a private selection
+
+Open **My results → Results** for a run and turn on **Evaluate** beside its
+records. A pose, model, cluster member or frame counts as one record.
+Select **All inputs** or **All designs** first if you want to review the
+whole batch. The current input, scope and ranked range determine which
+records can be compared.
+
+1. Choose **Add filter** and a measurement or property. For an interval,
+   add the same measurement twice and use **All**. Choose **Any** to keep
+   a record matching either condition. Each row reports its own matches
+   and missing values. Ordinary comparisons skip missing measurements.
+   Use **is missing** or **is present** to inspect them explicitly.
+2. Open **Score distribution** to compare measured and matching values.
+   The dashed lines show your thresholds. When extreme values would
+   flatten the chart, a caption counts values outside the focused range.
+   **Show full range** includes them on the plot. Filters always use all
+   records in the stated scope. Search and paging only narrow the display.
+3. Pick **Shortlist** or **Exclude** while inspecting a record. Turn on
+   **Pick several** to check rows or drag a box around points. **Shortlist
+   matches** adds matches across pages and respects explicit exclusions.
+   **Unreviewed** shows matches you have yet to decide on. **Shortlist**
+   and **Excluded** include your decisions outside the current filters.
+   **Clear list** affects only the current draft.
+4. Choose **Save evaluation** to name a snapshot and optionally add a note.
+   Check whether you are saving all matches except exclusions or the entire
+   shortlist. Both choices keep the filters and your decisions. Saving
+   leaves native acceptance, pipeline selections and Data Browser membership
+   unchanged. Unsaved changes last only for this session.
+5. Under **Saved**, inspect the selection, download the selected rows or
+   **Edit a copy**. This replaces the draft and keeps the original version.
+   With two versions, open **Compare** and pick **Both**, **Only A**,
+   **Only B** or **Either**. The table, plot and linked viewer follow this
+   choice. The CSV includes all pages in the chosen set.
+6. Use **Filter presets** to save criteria separately and apply them to
+   another compatible run. Only the conditions transfer. Check the meaning
+   and units of the measurements before reusing a preset.
+
+Evaluations and presets are private on the workstation serving this page.
+To reopen an evaluation, return to the same run and record scope. Studio
+checks the current source, order, labels and measurements before applying
+saved positions. Changed or unavailable records can make a snapshot
+unavailable.
+
+Local external screening rankings support ranges of 20,000 rows. A peer
+review covers only the returned ranking preview. Pipeline pose CSV review
+and MD time-series review cover up to the first 20,000 rows. Check the
+range before saving. For MD, switch between trajectory measurements to keep
+reviewing the same frame set. Without a matching frame archive only the
+measurements are available.
+
 **Prepare CSV export** captures all matching local jobs in one database read.
 Refresh and prepare again to include later changes. On a cluster, **Run
 summary CSV** includes job references and workstation IDs. A matching job can

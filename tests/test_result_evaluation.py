@@ -264,3 +264,26 @@ render_docked_pose_shortlist(Path({str(path)!r}), 'shortlist-test')
     app.text_input[0].set_value("A:51").run()
     assert not app.exception
     assert list(app.dataframe[0].value["Compound"]) == ["002"]
+
+
+def test_extreme_scores_do_not_flatten_the_chart_or_disappear_from_counts():
+    import numpy as np
+    from mn_molecular_design_studio.result_evaluation_ui import _chart_range
+    values = np.asarray([-1e6, *range(-12, 0), *range(-12, 0), 1e7])
+    lo, hi = _chart_range(values)
+    assert -1e6 < lo <= -12 and -1 < hi < 1e7
+    rows = [{"score": value} for value in values]
+    assert evaluate(rows, [Criterion("score", "≤", -12)], ["score"]).matches == [0, 1, 13]
+    assert _chart_range(np.ones(100)) == (1, 1)
+    assert _chart_range(np.arange(100)) == (0, 99)
+
+
+def test_clear_list_only_resets_draft_shortlist():
+    app = app_with_filter()
+    button(app, "Exclude").click().run()
+    button(app, "Shortlist matches").click().run()
+    app.segmented_control[0].set_value("Shortlist").run()
+    button(app, "Clear shortlist").click().run()
+    assert not app.exception and app.session_state["picked"] is None
+    app.segmented_control[0].set_value("Excluded").run()
+    assert app.session_state["picked"] == 105
