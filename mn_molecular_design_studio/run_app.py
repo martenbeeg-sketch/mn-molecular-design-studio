@@ -7980,7 +7980,7 @@ def _render_user_access() -> None:
 
 def _render_projects() -> None:
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    from mn_molecular_design_studio.navigation import open_datasets, open_project_database, open_project_results
+    from mn_molecular_design_studio.navigation import open_project_database, open_project_datasets, open_project_results
     from mn_molecular_design_studio.projects import load_project_jobs
     from mn_molecular_design_studio.projects_ui import render_projects
     from mn_molecular_design_studio.job_dependencies import request_cancellation
@@ -8003,7 +8003,7 @@ def _render_projects() -> None:
         st.rerun()
 
     def datasets(project_id):
-        open_datasets(st.session_state, project_id=project_id)
+        open_project_datasets(st.session_state, project_id)
         st.rerun()
 
     from mn_molecular_design_studio.project_lifecycle import archive_project, runtime_coordinator

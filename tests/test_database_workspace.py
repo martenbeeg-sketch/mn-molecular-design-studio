@@ -116,6 +116,7 @@ def test_inaccessible_source_link_never_opens_a_different_collection(database, m
     assert app.session_state["data-browser-scope"] == "collections"
     assert any("No other collection has been substituted" in item.value for item in app.warning)
     assert private["group_id"] not in app.session_state["data-browser-scopes"]
+    assert not app.dataframe and "data-browser-page-selection" not in app.session_state
     assert database.list_molecules(USER)["total"] == before
     assert source_collection_scope(build_browser_index(database, USER), private["group_id"]) is None
 
@@ -246,3 +247,25 @@ def test_selection_action_never_implicitly_selects_the_current_folder(database):
         f"render_selection_actions(ReadOnlyLibrary(Path({str(database.root)!r})), {USER!r}, [], [])").run()
     assert not app.exception
     assert app.button(key="data-browser-selection-actions").disabled
+
+
+def test_empty_project_never_falls_through_to_personal_results(database, monkeypatch):
+    _library(database)
+    app = _app(database, monkeypatch, projects=[{"id": "p", "name": "Empty project"}])
+    route = {"open-screening-run": "previous"}
+    navigation.open_project_database(route, "p")
+    assert "open-screening-run" not in route
+    for key, value in route.items():
+        app.session_state[key] = value
+    for _ in range(2):
+        app.run()
+        assert not app.exception
+        assert any("No saved data is visible for Empty project" in item.value for item in app.info)
+        assert not app.dataframe and "data-browser-page-selection" not in app.session_state
+    app.button(key="data-browser-project-results").click().run()
+    assert app.session_state["results-project-filter"] == "p"
+    app.button(key="data-browser-browse-all").click().run()
+    assert not app.exception
+    assert "data-browser-pending-destination" not in app.session_state
+    assert app.selectbox(key="data-browser-entry-v2").value == "projects"
+    assert app.session_state["data-browser-scope-path"] == ["projects"]

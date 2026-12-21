@@ -756,6 +756,20 @@ def render_datasets(user, projects, *, database=None, submit=None):
             discard_import(st.session_state)
             st.rerun()
 
+    if project_id := st.session_state.get("datasets-open-project"):
+        if project_id not in _project_names(projects):
+            st.warning("This project is no longer available.")
+            if st.button("Browse all datasets"):
+                st.session_state.pop("datasets-open-project")
+                _clear_filters()
+                st.rerun()
+            return
+        st.session_state.pop("datasets-open-project")
+        for prefix in ("datasets-", "saved-selection-"):
+            _clear_filters(prefix)
+            _set_filter(prefix + "project", project_id)
+        st.session_state["saved-selection-query"] = ""
+
     view_key = "datasets-view"
     if next_view := st.session_state.pop("datasets-next-view", ""):
         st.session_state[view_key] = next_view

@@ -36,7 +36,7 @@ from mn_molecular_design_studio.data_browser_table import (
 )
 from mn_molecular_design_studio.binderscope_table import NUMBER_FORMATS, PREFIX, VIEWER_COLUMN, inspector_choices, inspector_label
 from mn_molecular_design_studio.database_actions_ui import read_only_workspace, render_library_notice, render_selection_actions
-from mn_molecular_design_studio.navigation import database_destination
+from mn_molecular_design_studio.navigation import database_destination, open_project_results
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 
 
@@ -593,6 +593,7 @@ def _render_details(database, user, cache, index, entry):
 
 
 def _resume_explorer():
+    st.session_state.pop("data-browser-pending-destination", None)
     if st.session_state.get("data-browser-view") == "Results":
         st.session_state.update(st.session_state.get("data-browser-current-view", {}))
     elif st.session_state.get("data-browser-view") == "Home":
@@ -620,6 +621,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         database = ReadOnlyLibrary(Path(configured) if configured else None)
     st.html(browser_home_style.workspace_style())
     destination = database_destination(st.session_state)
+    if destination is not None:
+        st.session_state.pop("data-browser-pending-destination", None)
     viewer = (str(database.path.resolve()), user["id"], user.get("role"), tuple(sorted(p["id"] for p in projects)),
               bool(st.session_state.get("data-browser-indexed-history")))
     if st.session_state.get("data-browser-viewer") != viewer:
@@ -801,13 +804,35 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         dataset_context.get("molecule_id", "")) if dataset_context else None
     if dataset_context and dataset_context.get("molecule_id") and connected_scope is None:
         st.warning("No unique connected-data route was found for this dataset member. Its input data remains available in Datasets; result relationships have not been guessed.")
+    if destination is None:
+        destination = st.session_state.pop("data-browser-pending-destination", None)
     if destination is not None:
         desired = "collection:" + str(destination["group_id"]) if destination.get("group_id") else (
             "project:" + (destination.get("project_id") or "personal") if "project_id" in destination else "projects")
         desired = connected_scope or desired
         if desired not in scopes:
-            st.warning("The requested collection or project has no accessible saved data in this view. No other collection has been substituted.")
-            desired = "collections" if destination.get("group_id") else "projects"
+            # Keep the requested scope across reruns. Never show the root's
+            # records until the user deliberately broadens the search.
+            st.session_state["data-browser-pending-destination"] = destination
+            root = "collections" if destination.get("group_id") else "projects"
+            st.session_state.update({"data-browser-entry-v2": root, "data-browser-scope": root,
+                                     "data-browser-folder": root, "data-browser-focus-molecule": ""})
+            project_id = destination.get("project_id")
+            if root == "projects" and project_id in index["project_names"]:
+                st.info(f"No saved data is visible for {index['project_names'][project_id]} in this view. "
+                        "You can still check the project's runs in My Results.")
+                if st.button("Open My Results", key="data-browser-project-results", type="primary"):
+                    open_project_results(st.session_state, project_id)
+                    st.rerun()
+            else:
+                st.warning("The requested collection or project has no accessible saved data in this view. "
+                           "No other collection has been substituted.")
+            if st.button(f"Browse all {root}", key="data-browser-browse-all"):
+                st.session_state.pop("data-browser-pending-destination")
+                st.session_state.pop("data-browser-source-group", None)
+                st.session_state.pop("data-browser-dataset-context", None)
+                st.rerun()
+            return
         st.session_state.update({"data-browser-entry-v2": scope_path(scopes, desired)[0],
             "data-browser-scope": desired, "data-browser-folder": desired,
             "data-browser-focus-molecule": "" if connected_scope else destination.get("molecule_id") or ""})

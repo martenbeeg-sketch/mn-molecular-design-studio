@@ -119,6 +119,8 @@ def open_project_results(state, project_id):
 
 
 def open_project_database(state, project_id):
+    for key in ("open-screening-run", "data-browser-show-saved-selections", "data-browser-entry-v2"):
+        state.pop(key, None)
     for key in list(state):
         if str(key).startswith(("molecular-preselect-", "database-results-", "database-outcomes-")) or (
             str(key).startswith("database-browser-") and key != "database-browser-cache"
@@ -132,10 +134,17 @@ def open_project_database(state, project_id):
 
 
 def open_datasets(state, *, project_id="", group_id="", molecule_id=""):
+    state.pop("datasets-open-project", None)
     state.update({"page": "Datasets", "datasets-next-view": "Imported data",
         "datasets-project": project_id, "datasets-open-group": group_id,
         "datasets-focus-molecule": molecule_id, "datasets-member-query": ""})
     state.pop("datasets-page-selection", None)
+
+
+def open_project_datasets(state, project_id):
+    open_datasets(state, project_id=project_id)
+    state["datasets-open-project"] = project_id
+    state.pop("saved-selection-open", None)
 
 
 def discard_import(state):
