@@ -26,6 +26,14 @@ def render_page_layout(layout="workspace"):
     """)
 
 
+def render_request_summary(*details):
+    """Show quantities requested by the current controls without estimating successful outputs."""
+    text = " · ".join(detail for detail in details if detail)
+    if text:
+        st.html(f'<div class="studio-request-preview" role="status"><strong>Requested</strong>'
+                f'<span>{escape(text)}</span></div>')
+
+
 def _result_preview(workflow):
     """Use the same possible outputs and review guidance as My Results, without opening a job."""
     from .result_profiles import WORKFLOW_PROFILES

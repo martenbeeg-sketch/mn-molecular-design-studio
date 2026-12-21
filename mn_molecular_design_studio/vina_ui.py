@@ -850,6 +850,25 @@ def _render_ligand_input(owner_id: str, project_id: str | None, compound_sets: l
     return selected
 
 
+def _docking_request(compound_count, parameters):
+    if not compound_count:
+        return ()
+    count = min(compound_count, parameters["compound_limit"] or compound_count)
+    parts = [f"{count:,} of {compound_count:,} selected compounds" if count < compound_count
+             else f"{count:,} compound{'s' if count != 1 else ''}"]
+    if "num_modes" in parameters:
+        poses = parameters["num_modes"]
+        parts.append(f"Up to {poses} pose{'s' if poses != 1 else ''} per compound")
+    if "replicates" in parameters:
+        copies = parameters["replicates"]
+        parts.append(f"{copies} replicate{'s' if copies != 1 else ''} per compound")
+    if parameters.get("retained_pose_count"):
+        parts.append(f"Keep up to {parameters['retained_pose_count']:,} best poses")
+    if parameters.get("import_to_database"):
+        parts.append("Import into Data Browser")
+    return parts
+
+
 def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, project_selector, submit, title, prediction_state=None):
     from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
     from mn_molecular_design_studio.ligand_tools_ui import (
@@ -900,7 +919,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
     }
     info_link_label = "Protocol docs" if is_rosetta else "Paper"
     source_url, paper_url = paper_links[tool_key]
-    from mn_molecular_design_studio.studio_layout import render_tool_header
+    from mn_molecular_design_studio.studio_layout import render_request_summary, render_tool_header
 
     st.html(vina_inputs.EXAMPLE_ROOT / "form.css")
     with st.container(key="vina-page"):
@@ -1084,89 +1103,87 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
         if is_rosetta:
             st.caption("RosettaLigand anchors the search at the displayed box center. Its protocol-specific search padding is set below.")
         compounds = _render_ligand_input(owner_id, project_id, compound_sets)
-        scrub_protocol = DEFAULT_SCRUB_PROTOCOL
-        if not is_rosetta:
-            st.markdown("**Ligand preparation protocol**")
-            scrub_protocol = docking_settings_ui.render_scrub_protocol(DEFAULT_SCRUB_PROTOCOL, key=f"ligand-{tool_key}")
-            st.caption(
-                "SMILES → RDKit 3D starting structure → MolScrub applies pH-dependent acid/base preparation "
-                "and the selected conformer/minimization settings → Meeko converts the result to PDBQT → docking. "
-                "Tautomers are skipped by default; Scrub failures fall back to the RDKit SDF and are recorded."
+        settings_key = f"ligand-{tool_key}"
+        alignment_upload = reference_upload = None
+        align = unidock_reference_required = reference_required = False
+        st.markdown("**Search and output**")
+        if is_rosetta:
+            search = docking_settings_ui.render_search_settings(
+                workflow_id, {"cpu_cores": min(128, parallel_cpu_workers())},
+                key=settings_key, max_compounds=compound_limit_max, standalone=True,
             )
-            st.caption(SCRUB_PROTOCOLS[scrub_protocol]["benchmark"])
-        with st.container(key="vina-optional"):
-            with st.expander("View Optional Settings"):
-                settings_key = f"ligand-{tool_key}"
-                alignment_upload = reference_upload = None
-                if is_rosetta:
-                    search = docking_settings_ui.render_search_settings(
-                        workflow_id, {"cpu_cores": min(128, parallel_cpu_workers())},
-                        key=settings_key, max_compounds=compound_limit_max, standalone=True,
-                    )
-                    reference_mode = search["reference_mode"]
-                    reference_upload = select_dataset_files(
-                        "Reference ligand coordinates (SDF) *" if reference_mode == "reference_guided" else "Reference ligand coordinates (SDF, optional)",
-                        formats=("sdf",), project_id=project_id, key="vina-target-dataset-rosetta-reference",
-                    )
-                    st.caption("RosettaLigand scores are reported in REU. Compare scores within the same protocol.")
-                    parameters = {**center, **search, "job_name": job_name}
-                else:
-                    st.markdown("**Ligand preparation**")
-                    preparation = docking_settings_ui.render_scrub_settings({}, key=settings_key, standalone=True)
-                    scrub_settings = SCRUB_PROTOCOLS[scrub_protocol]
-                    tautomer_text = "skipped" if preparation["scrub_skip_tautomer"] else "enabled"
-                    st.caption(
-                        f"pH {preparation['scrub_ph']:g}, tautomer enumeration {tautomer_text}, "
-                        f"{scrub_settings['conformers']} conformer(s), up to {scrub_settings['ff_iterations']} force-field iterations."
-                    )
-                    st.markdown("**Search settings**")
-                    search = docking_settings_ui.render_search_settings(
-                        workflow_id, {"cpu_cores": parallel_cpu_workers()},
-                        key=settings_key, max_compounds=compound_limit_max, standalone=True,
-                    )
-                    unidock_mode = search.get("mode", "classic")
-                    align = search["align_longest_axis_to_x"]
-                    needs_reference_ligand = is_unidock and unidock_mode in {"hybrid", "ligand_based"}
-                    alignment_label = ("Reference ligand SDF for UniDock Pro docking and coordinate alignment *"
-                                       if needs_reference_ligand and align else
-                                       "Reference ligand SDF for UniDock Pro docking *"
-                                       if needs_reference_ligand else "Coordinate-bearing alignment ligand (SDF) *")
-                    if align or needs_reference_ligand:
-                        alignment_upload = select_dataset_files(
-                            alignment_label, formats=("sdf",), project_id=project_id, key=f"vina-target-dataset-{tool_key}-alignment",
-                            help="Use coordinate-bearing SDF. Axis alignment rotates the receptor, box, and returned poses together.",
-                        )
-                    if is_gnina:
-                        st.caption("Concurrent compounds share the assigned GPU and split the CPU allocation.")
-                    if is_unidock:
-                        st.caption("Uni-Dock Pro uses CUDA. In ligand-based and hybrid modes, supply the reference ligand.")
-                    if is_autodock_gpu:
-                        st.caption("AutoDock-GPU uses AutoGrid maps and reports the best pose per compound.")
-                    parameters = {
-                        **center, **size, "gpu_device": "none", **search, **preparation,
-                        "use_scrub": True, "scrub_protocol": scrub_protocol, "job_name": job_name,
-                    }
-                parameters["import_to_database"] = docking_settings_ui.render_results_import(False, key=settings_key)
+            reference_required = search["reference_mode"] == "reference_guided"
+            reference_upload = select_dataset_files(
+                "Reference ligand coordinates (SDF) *" if reference_required else "Reference ligand coordinates (SDF, optional)",
+                formats=("sdf",), project_id=project_id, key="vina-target-dataset-rosetta-reference",
+            )
+            st.caption("RosettaLigand scores are reported in REU. Compare scores within the same protocol.")
+            parameters = {**center, **search, "job_name": job_name}
+        else:
+            with st.expander("Ligand preparation"):
+                scrub_protocol = docking_settings_ui.render_scrub_protocol(DEFAULT_SCRUB_PROTOCOL, key=settings_key)
+                preparation = docking_settings_ui.render_scrub_settings({}, key=settings_key, standalone=True)
+                scrub_settings = SCRUB_PROTOCOLS[scrub_protocol]
+                tautomer_text = "skipped" if preparation["scrub_skip_tautomer"] else "enabled"
+                st.caption(
+                    f"pH {preparation['scrub_ph']:g}, tautomer enumeration {tautomer_text}, "
+                    f"{scrub_settings['conformers']} conformer(s), up to {scrub_settings['ff_iterations']} force-field iterations."
+                )
+                st.caption("MolScrub prepares the RDKit starting structure, then Meeko converts it to PDBQT. "
+                           "If MolScrub fails, Studio records the failure and uses the RDKit SDF.")
+                st.caption(scrub_settings["benchmark"])
+            search = docking_settings_ui.render_search_settings(
+                workflow_id, {"cpu_cores": parallel_cpu_workers()},
+                key=settings_key, max_compounds=compound_limit_max, standalone=True,
+            )
+            align = search["align_longest_axis_to_x"]
+            unidock_reference_required = is_unidock and search.get("mode") in {"hybrid", "ligand_based"}
+            alignment_label = ("Reference ligand SDF for UniDock Pro docking and coordinate alignment *"
+                               if unidock_reference_required and align else
+                               "Reference ligand SDF for UniDock Pro docking *"
+                               if unidock_reference_required else "Coordinate-bearing alignment ligand (SDF) *")
+            if align or unidock_reference_required:
+                alignment_upload = select_dataset_files(
+                    alignment_label, formats=("sdf",), project_id=project_id, key=f"vina-target-dataset-{tool_key}-alignment",
+                    help="Use coordinate-bearing SDF. Axis alignment rotates the receptor, box, and returned poses together.",
+                )
+            if is_gnina:
+                st.caption("Concurrent compounds share the assigned GPU and split the CPU allocation.")
+            if is_unidock:
+                st.caption("Uni-Dock Pro uses CUDA. In ligand-based and hybrid modes, supply the reference ligand.")
+            if is_autodock_gpu:
+                st.caption("AutoDock-GPU uses AutoGrid maps and reports the best pose per compound.")
+            parameters = {
+                **center, **size, "gpu_device": "none", **search, **preparation,
+                "use_scrub": True, "scrub_protocol": scrub_protocol, "job_name": job_name,
+            }
+        parameters["import_to_database"] = docking_settings_ui.render_results_import(False, key=settings_key)
         with st.container(key="vina-example"):
             st.button("Load example inputs", on_click=_load_example,
                 kwargs={"owner_id": owner_id, "project_id": str(project_id or ""), "job_name_key": job_name_key, "example_job_name": example_names[tool_key]},
                 key="vina-load-example")
-        runtime_estimate = (
-            "depends on ligand count, box size, LGA runs per compound, and GPU availability."
-            if is_autodock_gpu else
-            "depends on ligand count, concurrent compound workers, CNN mode, and GPU availability."
-            if is_gnina else
-            "depends on ligand count, box size, CPU allocation, and exhaustiveness."
-        )
-        st.caption(f"Estimated runtime {runtime_estimate}")
+        missing = []
+        if not project_id:
+            missing.append("project")
+        if not target_path or not coordinates:
+            missing.append("receptor structure")
+        elif not pocket_ready:
+            missing.append("confirmed docking box")
+        if not compounds:
+            missing.append("compounds")
+        if reference_required and reference_upload is None:
+            missing.append("reference ligand")
+        if (align or unidock_reference_required) and alignment_upload is None:
+            missing.append("reference ligand" if unidock_reference_required else "alignment ligand")
+        if is_rosetta and not rosetta_readiness["ready"]:
+            missing.append("available RosettaLigand runner")
+        if compounds:
+            render_request_summary(*_docking_request(compounds["compound_count"], parameters))
+        if missing:
+            st.caption("Still needed · " + " · ".join(missing))
         with st.container(key="vina-submit"):
-            rosetta_ready = not is_rosetta or rosetta_readiness["ready"]
-            reference_required = is_rosetta and reference_mode == "reference_guided"
-            unidock_reference_required = is_unidock and unidock_mode in {"hybrid", "ligand_based"}
-            run = st.button("Submit", type="primary", disabled=(not project_id or not target_path or not coordinates or not compounds or not pocket_ready or not rosetta_ready or (reference_required and reference_upload is None) or (not is_rosetta and align and alignment_upload is None) or (unidock_reference_required and alignment_upload is None)), key=f"ligand-{tool_key}-run", use_container_width=True)
-            compound_count = compounds["compound_count"] if compounds else 0
-            limit = parameters["compound_limit"]
-            st.caption(f"Submit 1 job · {min(compound_count, limit) if limit else compound_count} ligand(s)")
+            run = st.button("Submit", type="primary", disabled=bool(missing),
+                            key=f"ligand-{tool_key}-run", use_container_width=True)
         if run:
             try:
                 parameters.update({"compound_set_file": str(compounds["path"]), "target_pdb": str(target_path)})

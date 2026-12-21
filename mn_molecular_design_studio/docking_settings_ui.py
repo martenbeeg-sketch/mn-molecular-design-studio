@@ -87,12 +87,12 @@ def render_scrub_settings(initial, *, key, standalone=False):
 
 def render_results_import(initial, *, key):
     return st.checkbox(
-        "Automatically import compounds and results into Database", value=initial, key=key + "-import-to-database",
+        "Automatically import compounds and results into Data Browser", value=initial, key=key + "-import-to-database",
         help="Complete runs and their files are always available in Results.",
     )
 
 
-def _render_rosetta_settings(initial, *, key, max_compounds):
+def _render_rosetta_settings(initial, *, key, max_compounds, standalone):
     values = {
         "reference_mode": _choice(st, "Placement mode", {"pocket_center": "Pocket-centered global search",
                                                          "reference_guided": "Reference-guided search"},
@@ -100,13 +100,13 @@ def _render_rosetta_settings(initial, *, key, max_compounds):
         "protocol": _choice(st, "Protocol", {"vsh": "VSH", "vsx": "VSX", "convergence": "Convergence"},
                             initial.get("protocol", "vsh").strip().lower(), key=key + "-protocol"),
     }
-    columns = st.columns(3)
+    columns = st.columns(2)
     values["compound_limit"] = columns[0].number_input("Compound limit (0 = all selected)", 0, max_compounds,
                                                        initial.get("compound_limit", 0), key=key + "-limit")
-    values["cpu_cores"] = columns[1].number_input("CPU workers", 1, 128, initial.get("cpu_cores", 8), key=key + "-cpu")
-    values["replicates"] = columns[2].number_input("Replicates", 1, 100, initial.get("replicates", 1),
+    values["replicates"] = columns[1].number_input("Replicates", 1, 100, initial.get("replicates", 1),
                                                    key=key + "-replicates")
-    columns = st.columns(3)
+    advanced = st.expander("Advanced preparation and compute settings") if standalone else st
+    columns = advanced.columns(3)
     values["ph"] = columns[0].number_input("Ligand protonation pH", 0.0, 14.0, float(initial.get("ph", 7.4)),
                                            step=0.1, key=key + "-ph")
     values["conformers"] = columns[1].number_input("Input conformers", 1, 1000, initial.get("conformers", 20),
@@ -114,7 +114,8 @@ def _render_rosetta_settings(initial, *, key, max_compounds):
     values["minimization_steps"] = columns[2].number_input("Minimization steps", 1, 100000,
                                                           initial.get("minimization_steps", 2000),
                                                           step=100, key=key + "-min-steps")
-    columns = st.columns(2)
+    columns = advanced.columns(3)
+    values["cpu_cores"] = columns[2].number_input("CPU workers", 1, 128, initial.get("cpu_cores", 8), key=key + "-cpu")
     values["padding"] = columns[0].number_input("Search padding (Å)", 1.0, 30.0, float(initial.get("padding", 4.0)),
                                                 step=0.5, key=key + "-padding")
     values["seed_start"] = columns[1].number_input("Seed start", 1, 2_147_483_646, initial.get("seed_start", 1001),
@@ -125,13 +126,13 @@ def _render_rosetta_settings(initial, *, key, max_compounds):
 def render_search_settings(workflow, initial, *, key, max_compounds, standalone=False):
     engine = workflow.rsplit(".", 1)[-1]
     if engine == "rosetta_ligand":
-        return _render_rosetta_settings(initial, key=key, max_compounds=max_compounds)
+        return _render_rosetta_settings(initial, key=key, max_compounds=max_compounds, standalone=standalone)
 
     values = {}
     autodock_gpu = engine == "autodock_gpu"
-    columns = st.columns(4)
+    columns = st.columns(2 if autodock_gpu else 3)
     search, poses = columns[:2]
-    limit, cpu = columns[1:3] if autodock_gpu else columns[2:]
+    limit = columns[-1]
     if autodock_gpu:
         values["nrun"] = search.number_input("LGA runs per compound", 1, 500, initial.get("nrun", 20),
                                              key=key + "-nrun")
@@ -155,13 +156,14 @@ def render_search_settings(workflow, initial, *, key, max_compounds, standalone=
                                                  key=key + "-num-modes")
     values["compound_limit"] = limit.number_input("Compound limit (0 = all selected)", 0, max_compounds,
                                                    initial.get("compound_limit", 0), key=key + "-compound-limit")
+    advanced = st.expander("Advanced search and compute settings") if standalone else st
+    cpu, seed, *extra = advanced.columns(2 if engine == "vina" else 3)
     values["cpu_cores"] = cpu.number_input("CPU cores", 1, 256, initial.get("cpu_cores", 4), key=key + "-cpu-cores")
     if engine != "vina":
-        gpu = columns[3] if autodock_gpu else st
-        values["gpu_device"] = gpu.text_input("GPU device", value=initial.get("gpu_device", "0"), key=key + "-gpu")
-    values["seed"] = st.number_input("Random seed", 1, 2_147_483_646, initial.get("seed", 42), key=key + "-seed")
+        values["gpu_device"] = extra[0].text_input("GPU device", value=initial.get("gpu_device", "0"), key=key + "-gpu")
+    values["seed"] = seed.number_input("Random seed", 1, 2_147_483_646, initial.get("seed", 42), key=key + "-seed")
     if engine == "gnina":
-        values["cnn_scoring"] = _choice(st, "CNN scoring", {
+        values["cnn_scoring"] = _choice(advanced, "CNN scoring", {
             "rescore": "Rescore poses", "refinement": "Refine and rescore",
             "all": "CNN throughout docking", "none": "Empirical scoring only",
         }, initial.get("cnn_scoring", "rescore").strip().lower(), key=key + "-cnn-scoring")
@@ -171,7 +173,7 @@ def render_search_settings(workflow, initial, *, key, max_compounds, standalone=
         saved = initial.get("compound_workers")
         if saved and saved > maximum:
             maximum = 4
-        values["compound_workers"] = st.number_input("Concurrent compounds", 1, maximum,
+        values["compound_workers"] = advanced.number_input("Concurrent compounds", 1, maximum,
                                                      initial.get("compound_workers", min(2, maximum)),
                                                      key=key + "-compound-workers")
     values["align_longest_axis_to_x"] = st.checkbox(
@@ -179,7 +181,7 @@ def render_search_settings(workflow, initial, *, key, max_compounds, standalone=
         key=key + "-align-axis-x",
     )
     if engine == "unidock_pro":
-        values["cleanup_preparation"] = st.checkbox(
+        values["cleanup_preparation"] = advanced.checkbox(
             "Remove preparation intermediates after docking", value=initial.get("cleanup_preparation", True),
             key="ligand-unidock-cleanup-preparation" if standalone else key + "-cleanup-preparation",
         )

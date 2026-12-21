@@ -20,6 +20,17 @@
     line-height: 1.4;
 }
 
+.studio-request-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem .75rem;
+    align-items: baseline;
+    padding: .65rem .85rem;
+    border-left: .2rem solid var(--st-primary-color, #2d7053);
+    background: color-mix(in srgb, var(--st-primary-color, #2d7053) 7%, transparent);
+    font-size: .9rem;
+}
+
 .studio-output-preview {
     display: flex;
     flex-wrap: wrap;
