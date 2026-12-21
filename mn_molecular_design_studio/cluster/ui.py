@@ -1698,13 +1698,8 @@ def _render_remote_docking_preview(jid, row, data, token):
 
     saved = data.get("results") if isinstance(data.get("results"), dict) else {}
     result = data.get("result") or saved.get("result")
-    selected = st.selectbox(
-        "Docked pose",
-        range(len(pose_rows)),
-        index=docking_results.default_pose_index(pose_rows, result),
-        format_func=lambda index: pose_rows[index]["_pose_label"],
-        key=f"cluster-docking-pose-{jid}",
-    )
+    from mn_molecular_design_studio.specialist_results_ui import select_pose
+    selected = select_pose(pose_rows, result, key=f"cluster-docking-pose-{jid}")
     pose_row = pose_rows[selected]
     pose_path = pose_row["_pose_file"]
     pose_text = _fetch_remote_artifact_text(

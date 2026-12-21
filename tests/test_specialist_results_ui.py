@@ -1,0 +1,64 @@
+"""Cross-view selections must never change which saved artifact a row represents."""
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from mn_molecular_design_studio import specialist_results_ui as ui
+
+
+def test_plot_keeps_original_position_across_missing_values():
+    rows = [{"v": 0}, {"v": None}, {"v": "NaN"}, {"v": "5.5"}, {"v": True}]
+    figure, ids = ui._figure(rows, range(5), ["a", "b", "c", "d", "e"], 3, None, "v")
+    assert ids == [0, 3]
+    assert list(figure.data[0].y) == [0, 5.5]
+    assert ui.source_index({"selection": {"points": [{"point_index": 1}]}}, ids, plot=True) == 3
+    assert ui.source_index({"selection": {"rows": [1]}}, [4, 2, 1]) == 2
+
+
+@pytest.mark.parametrize("index", [-1, 4, "0", None, True])
+def test_bad_event_does_not_redirect_the_viewer(index):
+    assert ui.source_index({"selection": {"rows": [index]}}, [0, 1]) is None
+    assert ui.source_index({"selection": {"points": [{"point_number": index}]}}, [0, 1], plot=True) is None
+
+
+def test_pose_selection_preserves_units_default_and_original_rows():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.specialist_results_ui import select_pose
+
+        rows = [{"compound_id": "a", "_pose_label": "a", "estimated_dg_reu": "-1.0", "_score_row_index": 3},
+                {"compound_id": "b", "_pose_label": "b", "best_score_kcal_mol": "0", "_score_row_index": 7}]
+        chosen = select_pose(rows, {"metrics": {"best_compound_id": "b"}}, key="pose")
+        st.session_state["file"] = rows[chosen]["_score_row_index"]
+
+    app = AppTest.from_function(viewer, default_timeout=10).run()
+    assert not app.exception
+    assert app.session_state["file"] == 7
+    assert app.selectbox(key="pose-measure").options == ["Score (kcal/mol)", "Score (REU)"]
+    app.selectbox(key="pose").select(0).run()
+    assert app.session_state["file"] == 3
+    app.segmented_control(key="pose-display").set_value("Focus").run()
+    assert not app.dataframe and not app.get("plotly_chart")
+    assert app.session_state["file"] == 3
+
+
+def test_search_large_tables_keeps_the_source_index():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.specialist_results_ui import select_record
+
+        labels = [f"sample-{i}" for i in range(220)]
+        index = select_record("Record", labels, [{"Name": s} for s in labels], key="item", default=172)
+        st.session_state["selected"] = index
+
+    app = AppTest.from_function(viewer).run()
+    assert not app.exception
+    assert app.session_state["selected"] == 172
+    assert len(app.dataframe[0].value) == 100
+    app.text_input(key="item-find").set_value("sample-217").run()
+    assert not app.exception
+    assert app.session_state["selected"] == 217
+    assert len(app.dataframe[0].value) == 1
+    app.text_input(key="item-find").set_value("").run()
+    assert app.session_state["selected"] == 217
+    app.selectbox(key="item-page").select(1).run()
+    assert app.session_state["selected"] == 100

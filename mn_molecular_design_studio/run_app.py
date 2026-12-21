@@ -4078,13 +4078,8 @@ def _render_docking_pose_preview(
     if not poses:
         st.info("No saved docked poses are available to preview for this run.")
         return
-    selected = st.selectbox(
-        "Docked pose",
-        range(len(poses)),
-        index=docking_results.default_pose_index(poses, result),
-        format_func=lambda index: poses[index]["_pose_label"],
-        key=f"job-docking-pose-{run_id}",
-    )
+    from mn_molecular_design_studio.specialist_results_ui import select_pose
+    selected = select_pose(poses, result, key=f"job-docking-pose-{run_id}")
     pose_row = poses[selected]
     pose_path = Path(pose_row["_pose_file"])
     reason = docking_results.pose_analysis_blocker(job, pose_row)
@@ -6696,6 +6691,9 @@ def _render_job_details() -> None:
                             },
                         )
 
+        if is_docking_job:
+            _render_docking_pose_preview(run_id, run_dir, artifact_paths, result, {**job, "project_id": project_id})
+
         csv_artifacts = (
             []
             if has_dedicated_prediction_results or has_dedicated_surface_results
@@ -6718,6 +6716,8 @@ def _render_job_details() -> None:
         )
         csv_loaded = False
         csv_df = None
+        if csv_artifacts and is_docking_job and not st.toggle("Show original output tables", key="dock-raw-" + reference):
+            csv_artifacts = []
         if csv_artifacts:
             selected_csv = st.selectbox(
                 "Tool output table",
@@ -6925,9 +6925,7 @@ def _render_job_details() -> None:
             elif "candidates" in run_summary.profile.outputs:
                 st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
 
-        if is_docking_job:
-            _render_docking_pose_preview(run_id, run_dir, artifact_paths, result, {**job, "project_id": project_id})
-        elif (visible_structure_artifacts or trajectory_preview_artifacts) and not has_dedicated_prediction_results and not has_dedicated_surface_results:
+        if not is_docking_job and (visible_structure_artifacts or trajectory_preview_artifacts) and not has_dedicated_prediction_results and not has_dedicated_surface_results:
             preview = st.expander("Structure preview", key=f"job-structure-preview-{run_id}", on_change="rerun")
             if preview.open:
                 with preview:

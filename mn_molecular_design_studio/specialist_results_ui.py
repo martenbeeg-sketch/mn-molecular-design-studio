@@ -1,0 +1,178 @@
+"""Lightweight, read-only navigation over rows already authorized for this run.
+
+Callbacks translate *visible* positions to the original row numbers. Viewers
+and downloads continue to use their existing source records and checks.
+"""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+from html import escape
+from math import isfinite
+
+import streamlit as st
+
+
+PAGE_SIZE = 100
+
+
+def number(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return result if isfinite(result) else None
+
+
+def source_index(state, order, *, plot=False):
+    """Missing values can make the plotted index differ from the visible row."""
+    selection = (state or {}).get("selection") or {}
+    if plot:
+        points = selection.get("points") or []
+        if not points:
+            return None
+        index = points[-1].get("point_index", points[-1].get("point_number"))
+    else:
+        indexes = selection.get("rows") or []
+        if not indexes:
+            return None
+        index = indexes[-1]
+    if type(index) is int and 0 <= index < len(order):
+        return order[index]
+    return None
+
+
+def _choose(widget, order, destination, plot=False):
+    index = source_index(st.session_state.get(widget), order, plot=plot)
+    if index is not None:
+        st.session_state[destination] = index
+
+
+def _figure(rows, order, labels, selected, x_field, y_field, *, line=False):
+    import plotly.graph_objects as go
+
+    xs = [number(rows[i].get(x_field)) if x_field else i + 1 for i in order]
+    ys = [number(rows[i].get(y_field)) for i in order]
+    points = [(i, x, y) for i, x, y in zip(order, xs, ys) if x is not None and y is not None]
+    ids = [i for i, _, _ in points]
+    figure = go.Figure()
+    # Do not draw a continuous line across missing observations.
+    if line:
+        figure.add_scatter(x=xs, y=ys, mode="lines", line=dict(width=1.5, color="#77a89a"),
+                           hoverinfo="skip", connectgaps=False)
+    figure.add_scatter(
+        x=[x for _, x, _ in points], y=[y for _, _, y in points], mode="markers",
+        marker=dict(color=["#d36c29" if i == selected else "#27816c" for i in ids],
+                    size=[13 if i == selected else 8 for i in ids],
+                    line=dict(width=1, color="white")),
+        text=[escape(str(labels[i])[:140]) for i in ids],
+        hovertemplate="%{text}<br>" + escape(y_field) + " · %{y:.6g}<extra></extra>",
+    )
+    figure.update_layout(
+        height=214, margin=dict(l=12, r=20, t=10, b=12), showlegend=False,
+        xaxis_title=x_field or "Record number", yaxis_title=y_field,
+        font=dict(size=12), clickmode="event+select", dragmode=False,
+    )
+    return figure, ids
+
+
+def _unique_labels(labels):
+    counts = Counter(labels)
+    return [label if counts[label] == 1 else f"{label} · row {i + 1}" for i, label in enumerate(labels)]
+
+
+def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=None, line=False):
+    """Show one selector, a bounded table and a linked scatter plot over one page."""
+    if not labels or len(labels) != len(rows):
+        raise ValueError("A result label is required for every row.")
+    total = len(rows)
+    labels = _unique_labels([str(value) for value in labels])
+    default = default if 0 <= default < total else 0
+    current = st.session_state.get(key, default)
+    if type(current) is not int or not 0 <= current < total:
+        st.session_state.pop(key, None)
+        current = default
+    if total == 1:
+        return st.selectbox(label, [0], format_func=labels.__getitem__, key=key)
+
+    # A large run sends only one page of labels and values to the browser.
+    order = range(total)
+    if total > PAGE_SIZE:
+        toolbar = st.container(horizontal=True, vertical_alignment="bottom")
+        search = toolbar.text_input(f"Find {label.lower()}", key=key + "-find", icon=":material/search:",
+                                    placeholder="Search by name or ID").strip().casefold()
+        if search:
+            order = [i for i, text in enumerate(labels) if search in text.casefold()]
+            if not order:
+                st.caption("No matches. Showing the unfiltered records.")
+                order = range(total)
+        page_key = key + "-page"
+        pages = (len(order) + PAGE_SIZE - 1) // PAGE_SIZE
+        start = order.index(current) // PAGE_SIZE if current in order else 0
+        if st.session_state.get(key + "-last-query") != search:
+            st.session_state[key + "-last-query"] = search
+            st.session_state.pop(page_key, None)
+        if st.session_state.get(page_key, 0) >= pages:
+            st.session_state.pop(page_key, None)
+        matches = len(order)
+        page = toolbar.selectbox("Page", range(pages), index=start, key=page_key,
+                                 format_func=lambda i: f"{i + 1} of {pages} · {matches:,} records")
+        order = order[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    if current not in order:
+        current = order[0]
+        st.session_state.pop(key, None)
+    available = [name for name in measures if any(number(rows[i].get(name)) is not None for i in order)]
+    bar = st.container(horizontal=True, vertical_alignment="bottom")
+    selected = bar.selectbox(label, order, index=order.index(current), format_func=labels.__getitem__, key=key)
+    modes = ["Both", "Table", "Plot", "Focus"] if available else ["Table", "Focus"]
+    mode = bar.segmented_control("Show", modes, default=modes[0], required=True, key=key + "-display",
+                                 help="Focus hides the comparison while keeping the selected record.")
+    if mode == "Focus":
+        return selected
+    y_field = None
+    if mode in {"Both", "Plot"}:
+        y_field = available[0]
+        if len(available) > 1:
+            y_field = bar.selectbox("Plot measurement", available, key=key + "-measure")
+    st.caption("Select a row or a point to inspect it. Orange marks the current record."
+               if mode == "Both" else "Select a point to inspect it." if mode == "Plot"
+               else "Select a row to inspect it.")
+    table, chart = st.columns([1.13, 1]) if mode == "Both" else (st, st)
+    # A new page, measurement or selection invalidates old widget selection events.
+    stamp = hashlib.sha256(repr((list(order), [labels[i] for i in order], selected, y_field)).encode()).hexdigest()[:14]
+    if mode in {"Table", "Both"}:
+        widget = key + "-rows-" + stamp
+        table.dataframe(
+            [rows[i] for i in order],
+            key=widget, width="stretch", hide_index=True, height=min(214, 38 + 35 * len(order)),
+            selection_mode="single-row-required", on_select=lambda: _choose(widget, order, key),
+            selection_default={"selection": {"rows": [order.index(selected)]}},
+        )
+    if y_field:
+        figure, ids = _figure(rows, order, labels, selected, x_field, y_field, line=line)
+        plot_key = key + "-points-" + stamp
+        if ids:
+            chart.plotly_chart(figure, key=plot_key, width="stretch", selection_mode="points",
+                               on_select=lambda: _choose(plot_key, ids, key, True),
+                               config={"displayModeBar": False, "scrollZoom": False})
+        if len(ids) < len(order):
+            chart.caption(f"{len(order) - len(ids):,} records have no plotted value.")
+    return selected
+
+
+def select_pose(poses, result, *, key):
+    from .docking_results import default_pose_index
+
+    scores = {"best_score_kcal_mol": "Score (kcal/mol)", "estimated_dg_reu": "Score (REU)",
+              "cnn_score": "CNN score", "cnn_affinity": "CNN affinity"}
+    columns = {field: title for field, title in scores.items()
+               if any(number(row.get(field)) is not None for row in poses)}
+    fields = [("replicate", "Replicate"), ("pose_rank", "Pose")]
+    fields = [(f, title) for f, title in fields if any(p.get(f) not in (None, "") for p in poses)]
+    rows = [{"Compound": row.get("compound_id") or row.get("compound") or row["_pose_label"],
+             **{title: row.get(field) for field, title in fields},
+             **{title: number(row.get(field)) for field, title in columns.items()}} for row in poses]
+    return select_record("Docked pose", [row["_pose_label"] for row in poses], rows,
+                         key=key, default=default_pose_index(poses, result), measures=columns.values())
