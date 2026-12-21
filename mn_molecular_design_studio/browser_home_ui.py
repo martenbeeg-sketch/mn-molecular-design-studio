@@ -112,7 +112,7 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
     if pose := home.pop("pose", None):
         browser_connections_ui.resolve_pose(home, items, pose)
     if home.get("connections"):
-        browser_connections_ui.render(home, items, groups)
+        browser_connections_ui.render(database, user, home, items, groups)
         return
     for col, (key, (name, description)) in zip(st.columns(3), VIEWS.items()):
         n = counts[key]
@@ -195,9 +195,10 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
             models = f"{count:,} structure" + ("s" if count != 1 else "") if count else ""
             detail.caption(" · ".join(filter(None, [kind if category != item.category else "",
                                                     _plain(item.detail), models])))
-            related.button("Connections", type="tertiary", key="home-links-" + item.key,
+            related.button("History" if item.category in {"results", "ligands"} else "Connections",
+                           type="tertiary", key="home-links-" + item.key,
                            icon=":material/hub:", on_click=browser_connections_ui.show, args=(item.key,),
-                           help="See the related datasets, results and runs")
+                           help="See saved analyses, related datasets, results and runs")
             star.button("★" if pinned else "☆", type="tertiary", key="home-star-" + item.key,
                         help="Remove from favourites" if pinned else "Add to favourites on this workstation",
                         on_click=_pin, args=(database, user, item.key, not pinned))

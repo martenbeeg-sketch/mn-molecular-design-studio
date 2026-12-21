@@ -17,6 +17,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from . import config
+from .. import browser_reviews, browser_shortlist_sync as shortlists
 from .result_history import LABEL_FEATURE, LABEL_KIND, migrate_local_labels, valid_target, validate_label_record
 from .store import Store, encoded
 
@@ -32,7 +33,7 @@ OPENMM_PROTOCOL_FEATURE = "openmm-protocol-versions.v1"
 
 
 def metadata_record_limit(kind):
-    return MAX_MOLECULAR_RECORD_BYTES if kind == "molecule_entry" else 2 * 1024 * 1024
+    return MAX_MOLECULAR_RECORD_BYTES if kind in ("molecule_entry", shortlists.KIND) else 2 * 1024 * 1024
 
 
 def _merge_concurrent_review_values(previous_record, incoming_record):
@@ -286,11 +287,14 @@ class Replica:
             return changed
 
     def export(self, since=0, limit=500, *, include_molecular=True, include_review_annotations=True, include_entity_names=True,
-               include_entity_properties=True, include_openmm_protocols=True, include_result_labels=True):
+               include_entity_properties=True, include_openmm_protocols=True, include_result_labels=True,
+               include_shortlists=True):
         if type(since) is not int or since < 0 or type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("Invalid synchronization cursor.")
         if type(include_molecular) is not bool:
             raise ValueError("Invalid Molecular Database sharing setting.")
+        if type(include_shortlists) is not bool:
+            raise ValueError("Invalid shortlist sharing setting.")
         if type(include_review_annotations) is not bool:
             raise ValueError("Invalid human review sharing setting.")
         if type(include_entity_names) is not bool:
@@ -307,6 +311,8 @@ class Replica:
             excluded.add(OPENMM_PROTOCOL_KIND)
         if not include_result_labels:
             excluded.add(LABEL_KIND)
+        if not include_molecular or not include_shortlists:
+            excluded.update((shortlists.KIND, browser_reviews.KIND))
         with self.db() as db:
             if not excluded and include_entity_properties:
                 rows = db.execute("SELECT * FROM records WHERE seq>? ORDER BY seq LIMIT ?", (since, limit)).fetchall()
@@ -386,7 +392,12 @@ class Replica:
                 if not isinstance(record, dict) or set(record) != {'key','kind','author','counter','value'}:
                     raise ValueError("Invalid peer metadata record.")
                 key, kind, author, counter, value = (record[k] for k in ('key','kind','author','counter','value'))
-                if author not in known or kind not in IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry', 'external_library', 'complex_review_annotation', 'entity_name', OPENMM_PROTOCOL_KIND, LABEL_KIND} or not isinstance(key, str) or not key.startswith(kind + ':') or len(key) > 300 or type(counter) is not int or not 0 < counter < 2**62:
+                kinds = IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry',
+                                          'external_library', 'complex_review_annotation', 'entity_name',
+                                          OPENMM_PROTOCOL_KIND, LABEL_KIND, shortlists.KIND, browser_reviews.KIND}
+                if (author not in known or kind not in kinds or not isinstance(key, str)
+                        or not key.startswith(kind + ':') or len(key) > 300
+                        or type(counter) is not int or not 0 < counter < 2**62):
                     raise ValueError("Invalid metadata authority or version.")
                 if len(encoded(record).encode()) > metadata_record_limit(kind):
                     raise ValueError("A metadata record exceeds its synchronization size limit.")
@@ -521,6 +532,12 @@ class Replica:
 
     def _apply(self, kind, key, value, author, *, molecule_connection=None):
         identifier = key.split(':', 1)[1]
+        if kind == shortlists.KIND:
+            shortlists.validate(key, value)
+            return
+        if kind == browser_reviews.KIND:
+            browser_reviews.validate(key, value)
+            return
         if kind == LABEL_KIND:
             validate_label_record(key, value)
             return
@@ -717,6 +734,7 @@ def sync_peer(peer, snapshot, jobs=None):
     if share_molecular_database:
         from mn_molecular_design_studio.molecular_database_peer import capture
         capture(replica)
+        shortlists.migrate_local_lists(replica)
         from mn_molecular_design_studio.entity_names import publish
         publish()
     state = replica.state('peer:'+peer['id'], {'push':0, 'pull':0})
@@ -767,10 +785,12 @@ def sync_peer(peer, snapshot, jobs=None):
         state.setdefault(pull_cursor_name, 0)
     supports_openmm_protocols = OPENMM_PROTOCOL_FEATURE in response.get("replication_features", [])
     supports_result_labels = LABEL_FEATURE in response.get("replication_features", [])
+    supports_shortlists = share_molecular_database and shortlists.FEATURE in response.get("replication_features", [])
     # Keep unfiltered cursors parked for peers that haven't upgraded yet.
     # Otherwise a skipped edit or clear could be lost when support arrives.
     for supported, suffix in ((supports_openmm_protocols, "_without_openmm_protocols"),
-                              (supports_result_labels, "_without_result_labels")):
+                              (supports_result_labels, "_without_result_labels"),
+                              (supports_shortlists, "_without_shortlists")):
         if not supported:
             state.setdefault(cursor_name + suffix, state[cursor_name])
             state.setdefault(pull_cursor_name + suffix, state[pull_cursor_name])
@@ -790,6 +810,7 @@ def sync_peer(peer, snapshot, jobs=None):
             include_entity_properties=supports_entity_properties,
             include_openmm_protocols=supports_openmm_protocols,
             include_result_labels=supports_result_labels,
+            include_shortlists=supports_shortlists,
         )
         if page['records']:
             transport.node_request('/peer/records', {'records':page['records']}, method='POST', base_url=peer['url'], timeout=15)
@@ -806,6 +827,7 @@ def sync_peer(peer, snapshot, jobs=None):
             + ("&include_entity_properties=true" if supports_entity_properties else "")
             + ("&include_openmm_protocols=true" if supports_openmm_protocols else "")
             + ("&include_result_labels=true" if supports_result_labels else "")
+            + ("&include_shortlists=true" if supports_shortlists else "")
             + f"&limit={replication_page_size}",
             base_url=peer['url'], timeout=15,
         )

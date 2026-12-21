@@ -5,10 +5,11 @@ from collections import defaultdict
 import hashlib
 import json
 import os
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
-from . import browser_screen_links, small_molecule_scope as scope
+from . import browser_screen_links, browser_shortlist_sync as sync, small_molecule_scope as scope
 from .cluster import config
 
 
@@ -30,11 +31,20 @@ class Row(NamedTuple):
         return "small" if self.view in {"screen", "docking"} else self.view or "other"
 
 
-def matching(rows, category, query):
+def matching(rows, category, query, *, histories=None, decision="All decisions"):
     terms = query.casefold().split()
-    return {pick: row for pick, row in rows.items()
-            if (category == "all" or row.scope == category)
-            and all(term in f"{row.label} {row.detail}".casefold() for term in terms)}
+    matched = {}
+    for pick, row in rows.items():
+        if category != "all" and row.scope != category:
+            continue
+        history = (histories or {}).get(pick)
+        current = history[0][1] if history else {}
+        if decision != "All decisions" and decision != current.get("decision", "Unrated"):
+            continue
+        extra = " ".join((current.get("note", ""), current.get("criteria", ""), *current.get("tags", [])))
+        if all(term in f"{row.label} {row.detail} {extra}".casefold() for term in terms):
+            matched[pick] = row
+    return matched
 
 
 def table_poses(compounds, selected, lane, *, checks=(), contacts=None):
@@ -192,25 +202,60 @@ def _file(database, user, name):
     return _folder(database, user) / (hashlib.sha256(name.casefold().encode()).hexdigest() + ".json")
 
 
-def save(database, user, name, picks):
-    name = name.strip()
-    if not name or len(name) > 80 or not picks or not name.isprintable():
+def save(database, user, name, picks, *, project="", question="", original=None, expected=None, duplicate=False):
+    """Edit a specific saved revision. None keeps every link, including unavailable ones."""
+    from .cluster.replication import locked
+
+    name, question = name.strip(), question.strip()
+    if not name or len(name) > 80 or not name.isprintable() or (not picks and not (original and picks is None)):
         raise ValueError("Enter a name of up to 80 characters for a nonempty shortlist.")
+    if original and not expected:
+        raise ValueError("Reopen the shortlist before editing it.")
+    details = sync.details(project, question)
+    if sync.enabled(database):
+        return sync.save(database, user, name, picks, details, original, expected, duplicate)
     path = _file(database, user, name)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Publish a complete snapshot without replacing a list from another tab.
-    with NamedTemporaryFile(mode="w", dir=path.parent) as tmp:
-        json.dump({"name": name, "items": list(dict.fromkeys(picks))}, tmp)
-        tmp.flush()
-        os.link(tmp.name, path)
+    with locked():
+        previous = _file(database, user, original) if original else None
+        if previous:
+            raw = _current(previous, expected)
+        replace = previous == path and not duplicate
+        if path.exists() and not replace:
+            raise FileExistsError(name)
+        items = json.loads(raw)["items"] if picks is None else list(dict.fromkeys(picks))
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+            temporary = Path(tmp.name)
+            try:
+                json.dump({"name": name, "items": items, **details}, tmp)
+                tmp.flush()
+                if replace:
+                    os.replace(temporary, path)
+                else:
+                    os.link(temporary, path)
+                    if previous and not duplicate:
+                        previous.unlink()
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
-def load(database, user):
+def _current(path, expected):
+    if path.exists():
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() == expected:
+            return raw
+    raise ValueError("The saved list changed. Reopen it before making changes.")
+
+
+def _local_lists(database, user, *, paths=None, metadata=None):
     saved = {}
     invalid = 0
-    for path in _folder(database, user).glob("*.json"):
+    if paths is None:
+        paths = _folder(database, user).glob("*.json")
+    for path in paths:
         try:
-            payload = json.loads(path.read_text())
+            raw = path.read_bytes()
+            payload = json.loads(raw)
             name = payload["name"]
             if not isinstance(name, str) or path != _file(database, user, name):
                 raise ValueError
@@ -221,11 +266,33 @@ def load(database, user):
                         not all(v is None or isinstance(v, str) for v in ref)):
                     raise ValueError
                 picks.append(Pick(kind, key, tuple(ref)))
+            if metadata is not None:
+                metadata[name] = dict(sync.details(payload.get("project", ""), payload.get("question", "")),
+                                      revision=hashlib.sha256(raw).hexdigest())
             saved[name] = picks
         except (OSError, ValueError, KeyError, TypeError):
             invalid += 1
     return saved, invalid
 
 
-def delete(database, user, name):
-    _file(database, user, name).unlink(missing_ok=True)
+def snapshots(database, user, *, metadata=None):
+    if sync.enabled(database):
+        return sync.load(database, user, metadata=metadata)
+    saved, invalid = _local_lists(database, user, metadata=metadata)
+    return saved, invalid, {}
+
+
+def load(database, user):
+    return snapshots(database, user)[:2]
+
+
+def delete(database, user, name, *, expected=None):
+    if sync.enabled(database):
+        return sync.delete(user, name, expected)
+    from .cluster.replication import locked
+
+    with locked():
+        path = _file(database, user, name)
+        if expected:
+            _current(path, expected)
+        path.unlink(missing_ok=True)

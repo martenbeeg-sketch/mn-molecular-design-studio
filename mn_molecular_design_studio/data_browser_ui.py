@@ -732,6 +732,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if not database.path.is_file():
         if mode == "Saved selections":
             shortlist.render(database, user, filters, {}, groups, projects)
+        elif mode == "Home" and home.get("connections"):
+            from . import browser_connections_ui
+            browser_connections_ui.render(database, user, home, {}, groups)
         elif mode == "Home" and groups:
             from .screening_browser_ui import shortcuts
             shortcuts(groups, "", latest_only=False)
