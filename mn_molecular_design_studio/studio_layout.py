@@ -26,6 +26,25 @@ def render_page_layout(layout="workspace"):
     """)
 
 
+def _result_preview(workflow):
+    """Use the same possible outputs and review guidance as My Results, without opening a job."""
+    from .result_profiles import WORKFLOW_PROFILES
+    from .result_views import REVIEWS
+
+    profile = WORKFLOW_PROFILES.get(workflow)
+    if not profile:
+        return (), ""
+    labels = {
+        "confidence": "Confidence data", "series": "Time series", "study": "Prepared system",
+        "report": "Summary report",
+    }
+    # Keep the header short. Prefer the actual result types over bookkeeping files.
+    primary = [kind for kind in profile.outputs if kind not in {"manifest", "report", "candidates"}]
+    others = [kind for kind in profile.outputs if kind not in primary]
+    kinds = primary[:3] if len(primary) >= 2 else (primary + others)[:3]
+    return tuple(labels.get(kind, kind.capitalize()) for kind in kinds), REVIEWS[profile.key][1]
+
+
 def render_tool_header(title, description, *, eyebrow="", metadata="", links=(), step=False):
     """Return a guide container so each tool can add its own reference material."""
     if step:
@@ -33,7 +52,8 @@ def render_tool_header(title, description, *, eyebrow="", metadata="", links=(),
         return None
 
     item = None
-    if st.session_state.get("page") == "Workflow setup":
+    setup = st.session_state.get("page") == "Workflow setup"
+    if setup:
         from . import tool_browser_ui, tool_presets_ui
 
         actor = st.session_state.get("_molecular_database_user") or {}
@@ -43,9 +63,14 @@ def render_tool_header(title, description, *, eyebrow="", metadata="", links=(),
     # Saved work can still open a setup outside the current menu.
     summary = item["summary"] if item else description
     name = item["title"] if item else title
+    outputs, review = _result_preview(st.session_state.get("selected_workflow")) if setup else ((), "")
+    preview = ""
+    if outputs:
+        preview = ('<div class="studio-output-preview"><strong>Possible outputs</strong>'
+                   f'<span>{escape(" · ".join(outputs))}</span></div>')
     with st.container(horizontal=True, vertical_alignment="top", key="tool-setup-heading"):
         st.html(f'<header class="studio-setup-header"><h1>{escape(name)}</h1>'
-                f'<p>{escape(summary)}</p></header>')
+                f'<p>{escape(summary)}</p>{preview}</header>')
         guide = st.popover("Tool guide", icon=":material/menu_book:", key="tool-setup-guide")
 
     parts = [f'<div class="studio-tool-guide"><h3>{escape(name)}</h3>']
@@ -57,6 +82,8 @@ def render_tool_header(title, description, *, eyebrow="", metadata="", links=(),
             if values:
                 parts.append(f'<dt>{label}</dt><dd>{escape(" · ".join(values))}</dd>')
         parts.append("</dl>")
+    if review:
+        parts.append(f'<strong>In My Results</strong><p>{escape(review)}</p>')
     version = item.get("version") if item else None
     if metadata:
         parts.append(f'<p class="studio-tool-meta">{escape(metadata)}</p>')

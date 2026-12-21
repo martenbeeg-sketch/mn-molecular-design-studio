@@ -20,6 +20,20 @@
     line-height: 1.4;
 }
 
+.studio-output-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .15rem .65rem;
+    align-items: baseline;
+    margin-top: .45rem;
+    font-size: .88rem;
+}
+
+.studio-output-preview strong {
+    color: var(--st-primary-color, #2d7053);
+    font-weight: 600;
+}
+
 .st-key-tool-setup-heading {
     margin-bottom: .35rem;
 }

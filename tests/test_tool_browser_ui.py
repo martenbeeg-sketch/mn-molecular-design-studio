@@ -149,3 +149,21 @@ def test_return_to_search_is_one_shot_and_scoped_to_the_current_menu(monkeypatch
     else:
         assert not restored
     assert "tools-return" not in app.session_state
+
+
+def test_result_previews_follow_the_registered_workflow():
+    from mn_molecular_design_studio.studio_layout import _result_preview
+    from mn_molecular_design_studio.result_profiles import WORKFLOW_PROFILES
+    from mn_molecular_design_studio.result_views import REVIEWS
+
+    rows, _ = menus.tile_rows(None)
+    for row in rows:
+        for mode in row["registered_modes"]:
+            workflow = mode["workflow"]
+            outputs, guide = _result_preview(workflow)
+            assert 0 < len(outputs) <= 3 and all(outputs)
+            assert guide == REVIEWS[WORKFLOW_PROFILES[workflow].key][1]
+    assert _result_preview("ligand.docking.vina")[0] == ("Compounds", "Poses", "Scores")
+    assert _result_preview("refolding.optimized_prediction")[0] == ("Structures", "Scores", "Confidence data")
+    assert _result_preview("ligand.md.analysis")[0] == ("Time series", "Structures", "Contacts")
+    assert _result_preview("unknown") == ((), "")

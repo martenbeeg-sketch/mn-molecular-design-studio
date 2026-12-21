@@ -28,6 +28,8 @@ def _tile_form(tile, mode):
     headers = [h.proto.body for h in app.main.get("html") if "studio-setup-header" in h.proto.body]
     assert len(headers) == 1, (tile["key"], headers)
     assert f"<h1>{escape(tile['display_title'])}</h1>" in headers[0], (tile["key"], headers)
+    assert "Possible outputs" in headers[0], (tile["key"], mode["label"])
+    assert any("In My Results" in h.proto.body for h in app.main.get("html"))
     assert sum(p.proto.popover.label == "Tool guide" for p in app.main.get("popover")) == 1
     assert not any(e.label.startswith("About this") for e in app.main.expander)
     for field in app.main.text_input:
