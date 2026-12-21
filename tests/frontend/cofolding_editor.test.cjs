@@ -8,7 +8,7 @@ const assets = resolve(__dirname, '../../mn_molecular_design_studio/components/c
 const source = readFileSync(resolve(assets, 'editor.js'), 'utf8');
 const template = readFileSync(resolve(assets, 'index.html'), 'utf8');
 
-function editor(t, capabilities, settings) {
+function editor(t, capabilities, settings, initial = {}) {
   const {window} = new JSDOM(template, {runScripts: 'outside-only', pretendToBeVisual: true});
   t.after(() => window.close());
   const events = [];
@@ -19,7 +19,7 @@ function editor(t, capabilities, settings) {
   window.eval(source);
   const render = overrides => window.dispatchEvent(new window.MessageEvent('message', {
     data: {type: 'streamlit:render', args: {
-      initial: {cards: [], restraints: [], settings}, capabilities: {...capabilities, ...overrides},
+      initial: {cards: [], restraints: [], settings, ...initial}, capabilities: {...capabilities, ...overrides},
     }},
   }));
   const control = key => window.document.querySelector(`[data-path="settings.${key}"]`);
@@ -211,4 +211,87 @@ test('Review setting opens the hidden invalid field without submitting', t => {
   assert.equal(form.find('.review-setting').hidden, true);
   assert.equal(form.apply().disabled, false);
   assert.equal(form.find('.compute span').textContent, '6 CPU cores · 2 GPUs');
+});
+
+function filledEditor(t) {
+  return editor(t, {types: ['protein', 'dna'], examples: true}, {}, {
+    cards: [{id: 42, kind: 'protein', value: 'ACDE', copies: 1, plain: true, modifications: []}],
+    msa_files: [{name: 'sample.a3m', chain_id: 'A'}],
+  });
+}
+
+test('Clear lists affected data, leaves it intact on Escape and clears only on confirmation', t => {
+  const {find, events} = filledEditor(t);
+  const clear = find('[data-action="clear"]');
+  clear.click();
+  const panel = find('.discard-prompt');
+  assert.match(panel.textContent, /inputs.*alignments/);
+  const doc = panel.ownerDocument;
+  assert.equal(doc.activeElement.textContent, 'Cancel');
+  doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+  assert.equal(find('.discard-prompt'), null);
+  assert.equal(doc.activeElement, clear);
+  assert.equal(find('[data-sequence]').value, 'ACDE');
+  assert.equal(events.length, 0);
+  clear.click();
+  find('.confirm').click();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].cards[0].value, '');
+  assert.deepEqual(events[0].msa_files, []);
+  assert.equal(events[0].submit_token, undefined);
+  find('[data-action="clear"]').click();
+  assert.equal(find('.discard-prompt'), null);
+});
+
+test('Selecting the current type preserves data, changing type requires a decision', t => {
+  const {find, events} = filledEditor(t);
+  const choose = kind => {
+    find('[data-action="type-menu"]').click();
+    find('[data-kind="' + kind + '"]').click();
+  };
+  choose('protein');
+  assert.equal(find('[data-sequence]').value, 'ACDE');
+  assert.equal(find('.discard-prompt'), null);
+  choose('dna');
+  find('.discard-prompt .outline').click();
+  assert.equal(find('[data-sequence]').value, 'ACDE');
+  assert.equal(events.length, 0);
+  choose('dna');
+  find('.confirm').click();
+  assert.equal(events.at(-1).cards[0].kind, 'dna');
+  assert.equal(events.at(-1).cards[0].value, '');
+  assert.equal(events.at(-1).submit_token, undefined);
+});
+
+test('Loading examples or removing a chain cannot silently replace ongoing edits', t => {
+  const {find, events} = filledEditor(t);
+  find('[data-action="example"]').click();
+  assert.match(find('.discard-prompt').textContent, /Replace/);
+  find('[data-action="delete"]').click();
+  assert.match(find('.discard-prompt').textContent, /Remove/);
+  assert.equal(events.length, 0);
+  const field = find('[data-sequence]');
+  field.value = 'ACDEF';
+  field.dispatchEvent(new field.ownerDocument.defaultView.Event('input', {bubbles: true}));
+  assert.equal(find('.discard-prompt'), null);
+  find('[data-action="delete"]').click();
+  find('.confirm').click();
+  assert.equal(events.at(-1).cards[0].value, '');
+  assert.equal(events.at(-1).submit_token, undefined);
+});
+
+test('A delayed example cannot overwrite newer typing', async t => {
+  const {find, events} = filledEditor(t);
+  const field = find('[data-sequence]');
+  const win = field.ownerDocument.defaultView;
+  let finish;
+  win.fetch = () => new Promise(resolve => { finish = resolve; });
+  find('[data-action="example"]').click();
+  find('.confirm').click();
+  field.value = 'ACDEF';
+  field.dispatchEvent(new win.Event('input', {bubbles: true}));
+  finish({json: () => ({'7QF4': {cards: []}})});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(find('[data-sequence]').value, 'ACDEF');
+  assert.equal(events.some(event => event.cards.length === 0), false);
 });

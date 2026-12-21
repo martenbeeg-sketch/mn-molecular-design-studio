@@ -41,3 +41,15 @@
 .submit-area .validation:not(:empty) {font-size:14px;font-style:normal;color:#4c5c61;margin:0 0 8px}
 .submit-area .review-setting {background:transparent;color:#225c46;border:1px solid #bacfc5;border-radius:4px;padding:8px 14px;font-size:12px}
 .submit-area .review-setting:focus-visible {outline:2px solid #225c46;outline-offset:2px}
+
+.discard-prompt {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;padding:12px;border:1px solid #e2c9b2;border-radius:6px;background:#fff9f3;color:#4a3428}
+.discard-prompt span {flex:1 1 280px}
+.discard-prompt button {min-height:36px}
+.discard-prompt .confirm {background:#943921;border-color:#943921;color:white;padding:6px 12px}
+.discard-prompt button:focus-visible {outline:2px solid #225c46;outline-offset:2px}
+@media (max-width:620px) {
+  .actions {flex-wrap:wrap}
+  .stepper {height:34px}
+  .stepper button,.toolbar .icon {min-width:32px;min-height:32px}
+  .examples button,.toolbar button.pill,.actions button,.type-menu button {min-height:36px}
+}

@@ -459,8 +459,74 @@
     const ligandPath=node.dataset.path?.match(/^cards\.(\d+)\.value$/);if(ligandPath&&state.cards[Number(ligandPath[1])].kind==='ligand'){state.cards[Number(ligandPath[1])].preview_value=node.value;notify(true);}
     if(node.type==='checkbox'||node.tagName==='SELECT'||node.dataset.path?.endsWith('.copies')||node.dataset.path?.endsWith('.pocket_residues')){render();notify(true);}
   });
-  root.addEventListener('click',async event=>{
+  function hasContent(card){
+    return decoration(card)||card.value?.trim()||card.modifications?.length||card.cyclic||
+      card.copies>1||Object.values(card.mode_values||{}).some(Boolean);
+  }
+  function discardPrompt(node){
+    const {action,index}=node.dataset;
+    const card=state.cards[index];
+    if(action==='delete'&&hasContent(card))return ['Remove this input and its settings?', 'Remove input'];
+    if(action==='set-type'&&hasContent(card))return ['Changing the type clears this input.', 'Change type'];
+    if(action!=='example'&&action!=='clear')return;
+    if(state.cards.length<=1&&!state.cards.some(hasContent)&&!state.restraints.length&&
+        !state.msa_files.length&&!state.settings.use_yaml)return;
+    const inputs=['inputs'];
+    if(state.restraints.length)inputs.push('restraints');
+    if(state.msa_files.length)inputs.push('alignments');
+    const list=inputs.length===1?inputs[0]:inputs.slice(0,-1).join(', ')+' and '+inputs.at(-1);
+    return action==='clear'?[`Clear all ${list}?`, 'Clear inputs']:
+      [`Replace current ${list} with this example?`, 'Use example'];
+  }
+
+  // Keep the pending decision in the current DOM only. Rerenders and new edits cancel it.
+  function dismissPrompt(){
+    const panel=root.querySelector('.discard-prompt');
+    if(panel){panel.remove();fit();}
+  }
+  function askBeforeDiscard(node,[message,label]){
+    const panel=document.createElement('div');
+    panel.className='discard-prompt';
+    panel.setAttribute('role','group');
+    panel.setAttribute('aria-label',message);
+    panel.innerHTML=`<span>${esc(message)}</span><button type="button" class="outline">Cancel</button><button type="button" class="confirm">${esc(label)}</button>`;
+    const [cancel,confirm]=panel.querySelectorAll('button');
+    const picker=node.closest('.type-picker');
+    const trigger=picker?.querySelector('.type-button')||node;
+    if(picker){
+      picker.querySelector('.type-menu').remove();
+      trigger.setAttribute('aria-expanded','false');
+      menu=null;
+    }
+    const cancelAction=()=>{dismissPrompt();trigger.focus();};
+    cancel.addEventListener('click',cancelAction);
+    panel.addEventListener('keydown',event=>{if(event.key==='Escape')cancelAction();});
+    confirm.addEventListener('click',()=>{dismissPrompt();performAction(node);});
+    const card=trigger.closest('[data-card]');
+    if(card)card.before(panel);
+    else trigger.parentElement.after(panel);
+    cancel.focus();
+    fit();
+  }
+  let editRevision=0;
+  function cancelPendingAction(){
+    editRevision++;
+    dismissPrompt();
+  }
+  root.addEventListener('input',cancelPendingAction);
+  root.addEventListener('change',cancelPendingAction);
+  root.addEventListener('click',event=>{
     const node=event.target.closest('[data-action]');if(!node)return;
+    cancelPendingAction();
+    if(node.dataset.action==='set-type'){
+      const card=state.cards[node.dataset.index];
+      if(card.kind===node.dataset.kind||kindOf(card)===node.dataset.kind){menu=null;render();return;}
+    }
+    const prompt=discardPrompt(node);
+    if(prompt)askBeforeDiscard(node,prompt);
+    else performAction(node);
+  });
+  async function performAction(node){
     const action=node.dataset.action,index=Number(node.dataset.index),card=state.cards[index];
     if(action==='type-menu'){menu=menu===index?null:index;render();return;}
     if(action==='localfold-options'){card.localfold_options_open=!card.localfold_options_open;render();return;}
@@ -493,10 +559,32 @@
     if(action==='randomize'){const values=new Uint32Array(1);crypto.getRandomValues(values);state.settings.seed=values[0]%2147483646+1;}
     if(action==='remove-bioemu-structure'){state.settings.bioemu2_structure_text='';state.bioemu_structure_name='';}
     if(action==='remove-file'){if(node.dataset.kind==='yaml_files'&&node.closest('.setting')?.querySelector('[data-file="yaml"]')&&node.closest('.file-row').querySelector('.filename').textContent===state.yaml_name){state.yaml_text='';state.yaml_name='';}else state[node.dataset.kind].splice(index,1);}
-    if(action==='example'){try{if(!examples[node.dataset.name])examples=await(await fetch('examples.json')).json();const example=examples[node.dataset.name];if(example){state.cards=clone(example.cards).filter(card=>{const kind=card.kind==='ligand'?(card.mode||'smiles'):card.kind;return kind!=='ligand'||cap.ligand_examples;});state.cards.filter(card=>card.kind==='ligand').forEach(card=>card.preview_value=card.value);state.restraints=cap.restraints?clone(example.restraints||[]):[];state.msa_files=[];state.settings.use_yaml=false;state.settings.predict_affinity=Boolean(cap.affinity_control&&example.affinity);state.settings.affinity_binder=state.settings.predict_affinity?(catalog().find(row=>['ccd','smiles'].includes(row.kind))?.id||''):'';}}catch{state.message='Could not load the example.';}}
+    if(action==='example'){
+      const revision=editRevision;
+      try{
+        if(!examples[node.dataset.name])examples=await(await fetch('examples.json')).json();
+        // An example can finish loading after the user has started a different edit.
+        if(revision!==editRevision||!node.isConnected)return;
+        const example=examples[node.dataset.name];
+        if(!example)throw new Error('Missing example');
+        state.cards=clone(example.cards).filter(card=>{
+          const kind=card.kind==='ligand'?(card.mode||'smiles'):card.kind;
+          return kind!=='ligand'||cap.ligand_examples;
+        });
+        state.cards.filter(card=>card.kind==='ligand').forEach(card=>card.preview_value=card.value);
+        state.restraints=cap.restraints?clone(example.restraints||[]):[];
+        state.msa_files=[];
+        state.settings.use_yaml=false;
+        state.settings.predict_affinity=Boolean(cap.affinity_control&&example.affinity);
+        state.settings.affinity_binder=state.settings.predict_affinity?(catalog().find(row=>['ccd','smiles'].includes(row.kind))?.id||''):'';
+      }catch{
+        if(revision!==editRevision||!node.isConnected)return;
+        state.message='Could not load the example.';
+      }
+    }
     if(action==='submit'){if(error()||!cap.can_submit)return;state.submit_token=String(Date.now())+'-'+Math.random().toString(36).slice(2);notify(true);return;}
     render();notify(true);
-  });
+  }
   let selection=null;
   root.addEventListener('pointerdown',event=>{const node=event.target.closest('[data-residue]');if(!node)return;event.preventDefault();selection={index:Number(node.dataset.restraint),start:Number(node.dataset.residue),last:Number(node.dataset.residue)};});
   root.addEventListener('pointerover',event=>{const node=event.target.closest('[data-residue]');if(selection&&node&&Number(node.dataset.restraint)===selection.index)selection.last=Number(node.dataset.residue);});
