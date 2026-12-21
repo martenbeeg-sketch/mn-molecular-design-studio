@@ -52,6 +52,29 @@ def _activity_summary(activity):
     st.caption("A run can contain several jobs. Completion and attention counts refer to individual jobs.")
 
 
+def _dataset_link(group, project_id):
+    if group["project_id"] == project_id:
+        return "Project dataset"
+    reasons = []
+    if project_id in group["project_references"]:
+        reasons.append("Reference")
+    if project_id in group["shared_projects"]:
+        reasons.append("Shared with project")
+    if project_id in group["source_projects"]:
+        reasons.append("Source of results")
+    return " · ".join(reasons)
+
+
+def _linked_datasets(groups, project_id):
+    if not groups:
+        return
+    with st.expander(f"Linked datasets · {len(groups):,}"):
+        st.caption("A project reference helps you find a dataset. It leaves sharing and ownership unchanged.")
+        st.dataframe([{"Dataset": group["display_label"], "Members": group["molecule_count"],
+                       "Access": group["visibility"].title(), "Connection": _dataset_link(group, project_id)}
+                      for group in groups], hide_index=True, use_container_width=True)
+
+
 def render_projects(user, projects, *, load_inventory, on_create, on_results, on_database,
                     read_only=False, physical_purge=True, on_archive=None, coordinator=None, on_cancel=None, on_rename=None,
                     on_datasets=None, preset_selector=None):
@@ -62,7 +85,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if create.button("New project", icon=":material/add:", key="projects-new", disabled=read_only):
         on_create()
     reload_requested = refresh.button("Refresh", icon=":material/refresh:", key="projects-refresh")
-    st.caption("Start with a research project. Browse its runs and saved designs, or review its test data before cleanup.")
+    st.caption("Choose a project to continue work, check runs, or open linked data.")
     from mn_molecular_design_studio.project_lifecycle_ui import render_pending
     render_pending(user, coordinator, read_only=read_only)
     viewer = str(user.get("id") or "")
@@ -125,6 +148,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     options = [str(item["project"]["id"]) for item in visible]
     if st.session_state.get("projects-selected") not in options:
         st.session_state["projects-selected"] = options[0]
+
     def project_label(value):
         count = len(items[value]["activity"]["logical_runs"])
         return f"{items[value]['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}"
@@ -155,16 +179,25 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed. Input targets and reference molecules are separate from admitted results.")
         activity = item["activity"]
         _activity_summary(activity)
+        linked = None
+        if on_datasets:
+            from .datasets_ui import project_datasets
+            try:
+                linked = project_datasets(user, selected, projects)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                st.warning("Linked datasets could not be counted. Open Datasets to check the library.")
         results, database, datasets = st.columns(3)
-        if results.button("Open project results", icon=":material/query_stats:", key="projects-results", use_container_width=True):
+        if results.button("My Results", icon=":material/query_stats:", key="projects-results", use_container_width=True):
             on_results(selected)
-        if database.button("Open saved designs & molecules", icon=":material/storage:", key="projects-database", use_container_width=True):
+        if database.button("Data Browser", icon=":material/storage:", key="projects-database", use_container_width=True):
             on_database(selected)
-        if datasets.button("Datasets", icon=":material/library_books:", key="projects-datasets",
-                disabled=on_datasets is None, use_container_width=True):
+        dataset_label = "Datasets" if linked is None else f"Datasets · {len(linked):,}"
+        if datasets.button(dataset_label, icon=":material/library_books:", key="projects-datasets",
+                           disabled=on_datasets is None, use_container_width=True):
             on_datasets(selected)
         overview, cleanup = st.tabs(["Runs & data", "Cleanup review"])
         with overview:
+            _linked_datasets(linked, selected)
             if activity["jobs"]:
                 tools = sorted({display_tool_label(row) for row in activity["jobs"]})
                 st.caption("Tools: " + ", ".join(tools))
@@ -184,19 +217,17 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                     render_execution_dependencies(runs, selected, on_cancel=on_cancel, read_only=read_only)
             else:
                 st.info("No current runs are visible for this project.")
-            with st.expander(f"Saved / imported collections · {len(item['protected'])}"):
-                if item["protected"]:
-                    st.dataframe([{"Collection": row["name"], "Records": row.get("molecule_count", 0)}
-                                  for row in item["protected"]], hide_index=True, use_container_width=True)
-                else:
-                    st.caption("No saved or imported collections are assigned here. Unassigned legacy data is not inferred to belong to this project.")
-            st.caption("Datasets are reusable inputs; Data browser shows admitted designs and their attached analyses. Automatic run collections stay out of this overview.")
+            st.caption("Use Datasets for reusable inputs and Data Browser for saved results and analyses.")
         with cleanup:
             st.markdown("#### Review first — nothing is deleted without confirmation")
             st.write(f"Includes hidden and historical jobs. {len(item['finished']):,} finished jobs to review · "
                      f"{len(item['blocked']):,} active or unresolved jobs blocked.")
             with st.expander("Technical inventory & existing Results controls"):
                 st.caption("This inventory may be cached. Confirmed project actions always obtain a fresh, authoritative review. Counts include hidden executions.")
+                if item["protected"]:
+                    st.caption("Protected project collections")
+                    st.dataframe([{"Collection": row["name"], "Records": row.get("molecule_count", 0)}
+                                  for row in item["protected"]], hide_index=True, use_container_width=True)
                 st.download_button("Download cleanup review", json.dumps(cleanup_plan(item, catalog_stale=bool(data.get('stale'))), indent=2),
                                    file_name="project-cleanup-review.json", mime="application/json", key="projects-cleanup-download")
                 if st.button("Review and select runs in My results", key="projects-cleanup-results"):

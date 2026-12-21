@@ -720,10 +720,43 @@ def _results_link():
     st.session_state.pop("data-browser-show-saved-selections", None)
 
 
+def _library_database():
+    configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
+    return ReadOnlyLibrary(Path(configured) if configured else None)
+
+
+def _library_groups(database, user):
+    """Refresh access on every visit and resolve restored copies in the same owner scope."""
+    groups = datasets.catalog(database, user, summary_cache=st.session_state.setdefault("datasets-summary-cache", {}))
+    canonical_ids = {
+        ((group["origin"] or {}).get("_replica_node", ""), (group["origin"] or {}).get("_replica_group", group["id"]),
+         group["owner_id"], group["project_id"]): group["id"] for group in groups
+    }
+    restored = {}
+    for group in groups:
+        canonical = datasets.registration(group).get("canonical_dataset_id")
+        if canonical:
+            key = ((group["origin"] or {}).get("_replica_node", ""), canonical, group["owner_id"], group["project_id"])
+            if target := canonical_ids.get(key):
+                if target != group["id"]:
+                    restored[group["id"]] = target
+    groups = [group for group in groups if group["id"] not in restored]
+    return groups, restored
+
+
+def project_datasets(user, project_id, projects):
+    database = _library_database()
+    if not database.path.is_file():
+        return []
+    groups, _ = _library_groups(database, user)
+    linked = _project_groups(groups, project_id)
+    labels = datasets.display_labels(linked, projects)
+    return [dict(group, display_label=labels[group["id"]]) for group in linked]
+
+
 def render_datasets(user, projects, *, database=None, submit=None):
     if database is None:
-        configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
-        database = ReadOnlyLibrary(Path(configured) if configured else None)
+        database = _library_database()
     read_only = read_only_workspace()
     from mn_molecular_design_studio.entity_properties_ui import render_notice, render_record_properties
     from mn_molecular_design_studio import tool_levels, tool_presets_ui
@@ -827,25 +860,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
     from mn_molecular_design_studio.dataset_surface_analysis import dataset_counts
 
     try:
-        groups = datasets.catalog(database, user,
-                                  summary_cache=st.session_state.setdefault("datasets-summary-cache", {}))
+        groups, restored = _library_groups(database, user)
         surface = dataset_counts(database, user, [group["id"] for group in groups])
     except ERRORS as exc:
         st.error("Datasets could not be loaded: " + str(exc))
         return
-    canonical_ids = {
-        ((group["origin"] or {}).get("_replica_node", ""), (group["origin"] or {}).get("_replica_group", group["id"]),
-         group["owner_id"], group["project_id"]): group["id"] for group in groups
-    }
-    restored = {}
-    for group in groups:
-        canonical = datasets.registration(group).get("canonical_dataset_id")
-        if canonical:
-            key = ((group["origin"] or {}).get("_replica_node", ""), canonical, group["owner_id"], group["project_id"])
-            if target := canonical_ids.get(key):
-                if target != group["id"]:
-                    restored[group["id"]] = target
-    groups = [group for group in groups if group["id"] not in restored]
     checked_group = _checked_group(database, user, groups, "library")
     if st.session_state.get("datasets-selected") in restored:
         st.session_state["datasets-selected"] = restored[st.session_state["datasets-selected"]]

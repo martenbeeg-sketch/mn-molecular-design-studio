@@ -145,6 +145,7 @@ def open_project_datasets(state, project_id):
     open_datasets(state, project_id=project_id)
     state["datasets-open-project"] = project_id
     state.pop("saved-selection-open", None)
+    state.pop("saved-selection-reset-project", None)
 
 
 def discard_import(state):
