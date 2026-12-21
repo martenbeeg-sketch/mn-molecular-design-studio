@@ -7,6 +7,58 @@ from mn_molecular_design_studio.binder_pipeline import FORMATS, ROUTES, TARGET_I
 
 
 ACCESS = {"pipeline": "Build pipeline", "canvas": "Pipeline Builder", "tile": "Open tool", "api": "API only"}
+CANDIDATE_SELECTION_TASK = "Combine, filter & rank candidates"
+ANALYSIS_TASKS = {
+    "Protein design evaluation": {
+        "tile_binderscope": "Assess binder interfaces, liabilities, and tag placement",
+        "biotite_interface": "Measure residue contacts across a protein interface",
+        "complex_analysis": "Compare saved complexes for downstream analysis",
+        "ipsae": "Measure interface confidence from PAE and compare refolded structures",
+        "rosetta_metrics": "Measure interface packing, buried surface area, and hydrogen bonds",
+        "sabr": "Annotate antibody CDRs",
+        "tile_validation_acceptance": "Apply acceptance criteria to saved design evidence",
+    },
+    "Sequence & protein properties": {
+        "sequence_qc": "Summarize length, composition, isoelectric point, and hydropathy",
+        "proteinsol": "Estimate protein solubility from sequence",
+        "esm1v_score": "Score amino-acid compatibility with sequence context",
+        "esmif_score": "Score sequence compatibility with a backbone structure",
+        "pep_patch": "Measure surface electrostatic patches",
+    },
+    "Similarity & clustering": {
+        "sequence_clustering": "Group candidates by sequence similarity",
+        "interface_clustering": "Group complexes by similar interface contacts",
+        "foldseek": "Compare and cluster structures by shape similarity",
+    },
+    "Protein–ligand pose analysis": {
+        "native_ligand_interactions": "Classify hydrogen bonds, hydrophobic contacts, water bridges, and salt bridges in a pose",
+        "plip": "Identify protein–ligand contacts",
+        "pandamap": "Map contacts between a ligand and binding-site residues",
+        "posebusters": "Check ligand geometry and clashes in a pose",
+        "pharmit_pose_match": "Match 3D pharmacophore positions in the saved receptor frame",
+        "ligand_pose_assessment": "Measure buried unsatisfied polar atoms and optional RDKit torsion penalties",
+    },
+    "Binding-site detection": {
+        "surface_analysis": "Compare surface and interface predictions across methods",
+        "tile_detection_masif_seed": "Find protein surface patches for interaction design",
+        "tile_detection_pesto": "Predict interface residues on a protein structure",
+        "tile_detection_scannet": "Predict protein–protein interaction sites",
+        "tile_detection_surf2spot": "Predict binding-site hotspots on a protein surface",
+    },
+    "MD trajectory analysis": {
+        "md_analysis": "Measure motion, radius of gyration, and protein–ligand interactions across trajectory frames",
+    },
+    CANDIDATE_SELECTION_TASK: {
+        "refold_select": "Send the best-ranked structure per prediction input to analysis and acceptance.",
+        "candidate_merge": "Combine design lists for the same target and keep each design's source.",
+        "candidate_analyzer": "Put predictions and measurements for the same design variant side by side.",
+        "filter": "Use your own cutoffs to route designs to Pass, Fail, or Unresolved.",
+        "shared_filter": "Apply a binder acceptance profile to a combined list and record each decision.",
+        "candidate_rank": "Shortlist eligible designs within comparable scoring protocols. Optionally keep one per exact sequence.",
+    },
+}
+
+
 NATIVE_VERIFICATION_LABELS = {
     "archived_downstream": "Archived downstream verified",
     "archived_results": "Archived Results verified",
