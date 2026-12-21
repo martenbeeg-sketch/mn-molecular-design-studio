@@ -70,11 +70,11 @@ def render_setup(schema: dict, *, owner_id: str, header, project_selector, submi
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, header, project_selector, submit) -> None:
-    render_tool_header(
+    guide = render_tool_header(
         "RFdiffusion3", "Design protein backbones around proteins, catalytic motifs, DNA, RNA and small molecules.",
         metadata=inputs.CODE_VERSION,
     )
-    with st.expander("About this workflow"):
+    with guide:
         st.caption(inputs.CODE_VERSION)
         st.markdown("[RFdiffusion3 documentation](https://github.com/RosettaCommons/foundry/tree/production/models/rfd3) · "
                     "[Tamarind input reference](https://app.tamarind.bio/tools/rfdiffusion3)")

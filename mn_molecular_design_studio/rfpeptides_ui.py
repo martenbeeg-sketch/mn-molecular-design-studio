@@ -61,11 +61,11 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    render_tool_header(
+    guide = render_tool_header(
         "RFpeptides", "Design macrocyclic peptide binder backbones for a selected protein surface.",
         metadata=f"{inputs.CODE_VERSION} · GPU required",
     )
-    with st.expander("About RFpeptides", expanded=False):
+    with guide:
         st.write("This standalone tool runs the RFpeptides macrocyclic binder protocol from RFdiffusion.")
         st.markdown(
             "[RFdiffusion source](https://github.com/RosettaCommons/RFdiffusion) · "

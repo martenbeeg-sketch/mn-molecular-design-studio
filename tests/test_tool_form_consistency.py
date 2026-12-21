@@ -29,6 +29,10 @@ def _tile_form(tile, mode):
     assert len(headers) == 1, (tile["key"], headers)
     assert f"<h1>{escape(tile['display_title'])}</h1>" in headers[0], (tile["key"], headers)
     assert sum(p.proto.popover.label == "Tool guide" for p in app.main.get("popover")) == 1
+    assert not any(e.label.startswith("About this") for e in app.main.expander)
+    shortcuts = [button.label for button in app.main.button]
+    shortcuts.extend(p.proto.popover.label for p in app.main.get("popover"))
+    assert not any(re.search("show outputs|show settings|api docs", label, re.I) for label in shortcuts)
     return app
 
 

@@ -165,21 +165,15 @@ def render_setup(engine, schema, *, owner_id, project_selector, submit, search_j
     meta = inputs.ENGINES[engine]
     prefix = "inverse-" + engine
     with st.container(key="inverse-surface"):
-        render_tool_header(meta["title"], meta["description"])
-        a, b, c, d = st.columns(4)
-        if a.button("Show Outputs", key=prefix + "-outputs", use_container_width=True):
-            st.session_state[prefix + "-show-outputs"] = not st.session_state.get(prefix + "-show-outputs")
-        if b.button("Show Settings", key=prefix + "-settings", use_container_width=True):
-            st.session_state[prefix + "-show-settings"] = not st.session_state.get(prefix + "-show-settings")
-        c.link_button("Source code", meta["source"], use_container_width=True)
-        d.link_button("Input reference", meta["reference"], use_container_width=True)
-        if st.session_state.get(prefix + "-show-outputs"):
-            st.info("FASTA sequences, scores CSV, and matching backbone structures with original chain and residue IDs. Structures retain input geometry; connect a structure-prediction node to evaluate each new sequence.")
-        if st.session_state.get(prefix + "-show-settings"):
-            st.dataframe([dict(parameter=f["name"], default=str(f.get("default", ""))) for f in schema["parameters"]], hide_index=True)
-        with st.expander("About this workflow"):
-            st.write(meta["description"] + " Inputs can come from any generator, structure-prediction engine or uploaded structure. Output sequences connect to the same folding and analysis nodes as ProteinMPNN.")
-            st.caption(meta["version"])
+        guide = render_tool_header(meta["title"], meta["description"], metadata=meta["version"],
+                                   links=(("Source code", meta["source"]), ("Input reference", meta["reference"])))
+        with guide:
+            st.markdown("**Outputs**")
+            st.write("FASTA sequences, scores CSV, and matching backbone structures with original chain and residue IDs. Structures retain input geometry.")
+            st.caption("Output sequences connect to the same folding and analysis nodes as ProteinMPNN.")
+            with st.expander("Default settings"):
+                st.dataframe([dict(parameter=f["name"], default=str(f.get("default", "")))
+                              for f in schema["parameters"]], hide_index=True)
         a, b = st.columns(2)
         name = a.text_input("Job name", engine.replace("_", "-") + "-design", key=prefix + "-name").strip()
         with b:

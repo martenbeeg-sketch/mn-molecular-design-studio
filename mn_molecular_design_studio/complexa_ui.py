@@ -198,13 +198,13 @@ def render_setup(schema, *, owner_id, project_selector, submit):
     prefix="complexa-generator" if generation_only else "complexa"
     title="Proteina-Complexa Generator" if generation_only else "Proteina-Complexa"
     with st.container(key="complexa-surface"):
-        render_tool_header(
+        guide = render_tool_header(
             title, "Design protein binders, ligand-binding proteins, and scaffolds around functional motifs.",
             metadata=inputs.CODE_VERSION,
         )
         steps=["Generate backbone + sequence","Choose downstream tools on canvas"] if generation_only else ["Generate","Filter","Sequence design & refold","Analyze"]
         st.caption(" → ".join(steps))
-        with st.expander("About this workflow"):
+        with guide:
             st.write("Generate structures and sequences with the native design engine. Generated designs can feed sequence design and structure prediction nodes in Pipelines." if generation_only else "Each job runs the installed engine’s complete native pipeline: generation, filtering, refolding, task-specific success analysis, and sequence redesign where configured.")
             st.markdown("[Source code](https://github.com/NVIDIA-BioNeMo/Proteina-Complexa) · [Tamarind input reference](https://app.tamarind.bio/tools/proteina-complexa)")
             if not generation_only:st.caption("Protein binders use AF2 evaluation; ligand-aware pipelines use RF3.")

@@ -662,18 +662,18 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
     title='RFD4-Proteina Structure Prediction' if folding else 'RFD4-Proteina'
     if cuda:
         title=inputs.CUDA_FOLDING_LABEL if folding else inputs.GENERATION_ONLY_LABEL if generation_only else inputs.CUDA_LABEL
-    render_tool_header(
+    guide = render_tool_header(
         title, "Predict protein structures with RFD4 while keeping the input sequences fixed." if folding else
         "Generates protein structure and sequence together, from scratch or around a target, motif or ligand.",
         metadata=("Structure prediction" if folding else "Protein design") + (" · CUDA" if cuda else " · v0.0.3"),
         links=(("Source code", "https://github.com/RosettaCommons/RFD4-Proteina"), ("Paper", "https://rfd4-proteina.org/")),
     )
-    for col,label,text in zip(st.columns([1,1,1,.8]),['Show Outputs','Show Settings','API Docs','Details'],[
-        'CIF structures, sequences and per-design metrics.','The task selects its matching controls.','[RFD4 API and documentation](https://rfd4-proteina.org/latest/)',
-        'RFD4 native generation and sequence-conditioned folding. Select a separate folding engine for independent checks.']):
-        with col:
-            with st.popover(label):st.markdown(text)
-    st.divider()
+    with guide:
+        st.markdown("[API and documentation](https://rfd4-proteina.org/latest/)")
+        st.markdown("**Outputs**")
+        st.write("CIF structures, sequences and per-design metrics.")
+        st.write("The task selects its matching controls. RFD4 supports native generation and sequence-conditioned folding. "
+                 "Select a separate folding engine for independent checks.")
     if notice:=st.session_state.pop('rfd4-example-loaded-notice',None):st.success(notice)
     a,b=st.columns([1.1,1])
     job_name=a.text_input('Job Name',value='rfd4-structure-prediction' if folding else 'rfd4-proteina-design',key='rfd4-job-name')

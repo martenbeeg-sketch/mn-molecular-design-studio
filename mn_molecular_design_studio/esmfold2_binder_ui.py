@@ -125,11 +125,11 @@ def render_setup(schema: dict, *, project_selector, submit) -> None:
 
 
 def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
-    render_tool_header(
+    guide = render_tool_header(
         "ESMFold2 Binder Design",
         "Design protein binders against a target sequence with gradient-guided ESMFold2 optimization.",
     )
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write("The Biohub method optimizes binder sequences using ESMFold2 structure and interface predictions with ESMC sequence regularization. It runs from sequence alone; no target PDB or MSA is required.")
         st.markdown("[Tamarind workflow reference](https://app.tamarind.bio/tools/esmfold2-binder-design) · [Biohub ESM source](https://github.com/Biohub/esm/tree/main/cookbook/tutorials)")
         st.caption("This tile uses the installed Biohub ESMFold2 experimental fast checkpoint. The upstream protocol provides miniprotein and scFv prompts; the VHH presets come from the local ESMFold2 pipeline framework panel and are passed as masked sequence prompts.")

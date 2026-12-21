@@ -57,11 +57,11 @@ def render_numbering_settings(values, *, key, standalone=False):
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, search_jobs) -> None:
     with st.container(key="sabr-surface"):
-        render_tool_header(
+        guide = render_tool_header(
             "SAbR", "Number antibody chains and map IMGT CDR1, CDR2, and CDR3 positions onto the original structure.",
             links=(("SAbR source code", "https://github.com/delalamo/sabr"),),
         )
-        with st.expander("About SAbR"):
+        with guide:
             st.write("SAbR uses the antibody backbone to assign residue numbering. CDR selections are mapped back to the input residue IDs, so downstream design tools can keep the framework fixed and act only on chosen loops. The numbering pass does not change the source file.")
 
         project = project_selector("sabr")

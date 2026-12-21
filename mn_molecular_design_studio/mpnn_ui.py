@@ -225,7 +225,7 @@ def render_inputs(*, owner_id, key_prefix, initial=None, connected=False, connec
     if not connected:
         p["verify_sequences"] = st.selectbox("Verify Sequences", [False, True], format_func=lambda v: "ESMFold · each designed chain" if v else "None",
             index=int(p.get("verify_sequences", False)), key=prefix + "-field-verify", help="Optionally queue structure verification after sequence design. Other folding engines can be connected on the pipeline canvas.")
-    with st.expander("View Optional Settings", expanded=st.session_state.get(prefix + "-show-settings", False)):
+    with st.expander("Optional settings"):
         p["sampling_temp"] = render_temperature(
             p["sampling_temp"], key=prefix + "-field-temperature",
             help_text="Suggested values: 0.1, 0.15, 0.2, 0.25, 0.3. Higher values give more sequence diversity.",
@@ -293,17 +293,14 @@ def render_setup(schema, *, owner_id, project_selector, submit, search_jobs, abm
     with st.container(key=prefix + "-surface"):
         title = "AbMPNN" if abmpnn_only else "ProteinMPNN"
         subtitle = "Antibody structure to CDR sequence redesign · SAbR IMGT loop detection" if abmpnn_only else "Protein structure to sequence design · ProteinMPNN family, LigandMPNN, HyperMPNN & AbMPNN"
-        render_tool_header(title, subtitle)
-        a, b, c, d = st.columns(4)
-        if a.button("Show outputs", key=prefix + "-outputs", use_container_width=True):
-            st.session_state[prefix + "-show-outputs"] = not st.session_state.get(prefix + "-show-outputs", False)
-        if b.button("Show settings", key=prefix + "-settings", use_container_width=True):
-            st.session_state[prefix + "-show-settings"] = not st.session_state.get(prefix + "-show-settings", False)
-        c.link_button("Source code", "https://github.com/dauparas/LigandMPNN", use_container_width=True)
-        d.link_button("Input reference", "https://app.tamarind.bio/tools/abmpnn" if abmpnn_only else "https://app.tamarind.bio/tools/proteinmpnn", use_container_width=True)
-        if st.session_state.get(prefix + "-show-outputs"):
-            st.info("Each input backbone produces designed sequences, matching structure files, model scores and parameters. Outputs can be connected to folding and analysis on the pipeline canvas.")
-        with st.expander("About this workflow"):
+        reference = "abmpnn" if abmpnn_only else "proteinmpnn"
+        guide = render_tool_header(title, subtitle, links=(
+            ("Source code", "https://github.com/dauparas/LigandMPNN"),
+            ("Input reference", "https://app.tamarind.bio/tools/" + reference),
+        ))
+        with guide:
+            st.markdown("**Outputs**")
+            st.write("Each input backbone produces designed sequences, matching structure files, model scores and parameters. Outputs can be connected to folding and analysis on the pipeline canvas.")
             if abmpnn_only:
                 st.write("SAbR assigns antibody numbering and identifies CDR loops from the supplied backbone. AbMPNN redesigns only the selected loops; the target, framework, and unselected loops are kept fixed.")
             else:

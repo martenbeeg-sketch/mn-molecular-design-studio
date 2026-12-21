@@ -89,10 +89,10 @@ def render_options(initial, *, key, library):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    render_tool_header(inputs.TITLE,
+    guide = render_tool_header(inputs.TITLE,
                        "Template threading and flexible peptide docking for intrinsically disordered targets")
     st.markdown("Enter a sequence fragment and a binder–peptide template. Studio runs native [Kejia threading](https://github.com/drhicks/Kejia_peptide_binders) in a dedicated CPU container. Use the pipeline canvas to add ProteinMPNN and AlphaFold2 Initial Guess.")
-    with st.expander("About the method"):
+    with guide:
         st.write("The peptide can adopt different conformations across templates and flexible docking. A template is still required; the workflow does not predict an unbound IDR structure. A longer input than the template peptide is evaluated as overlapping fragments, with the matched range recorded for each candidate.")
         st.write("Walle and Walle2 are the authors' recommended starting libraries. Mini and Strand mainly represent strand-pairing geometries. The Studio starter uses existing ProteinMPNN and AF2 adapters; the upstream iterative filtering and modified diffusion branch are not reproduced automatically.")
         st.code(inputs.CODE_VERSION, language=None)

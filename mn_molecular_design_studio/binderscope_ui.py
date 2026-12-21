@@ -336,11 +336,11 @@ def render_browser_action(database, user, index, entries, selected, *, signature
 
 
 def render_setup(schema, *, user, project_selector, submit):
-    render_tool_header("BinderScope", "Assess interfaces, diversity and potential liabilities in saved designs.",
+    guide = render_tool_header("BinderScope", "Assess interfaces, diversity and potential liabilities in saved designs.",
                        metadata="Integrated analysis source · revision " + REVISION[:7] + " · " + METHOD_VERSION)
     if _read_only_preview():
         st.info("Read-only development preview: configuration is available, but job submission is disabled.")
-    st.write("Interface chemistry, liabilities, surface patches, structural diversity, binding modes and tag/fusion assessment. "
+    guide.write("Interface chemistry, liabilities, surface patches, structural diversity, binding modes and tag/fusion assessment. "
              "Reference context, specificity and scaffold evidence are enabled only when their inputs are supplied.")
     st.info("Start in Data browser: select table rows or all matching admitted designs at any tree level, then choose Analyze · BinderScope. "
             "Generator, topology and confidence settings are taken from the selected designs, with per-design overrides when needed.")

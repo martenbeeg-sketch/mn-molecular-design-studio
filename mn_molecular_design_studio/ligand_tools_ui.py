@@ -211,15 +211,6 @@ def _render_complex_preparation_setup(
     submit: Callable[..., None],
     title: str,
 ) -> None:
-    st.write(
-        "Import a protein–ligand complex, run Studio's bundled protein-repair workflow, "
-        "and optionally extend or trim the protein before using the result in other tiles."
-    )
-    st.caption(
-        "The original complex is preserved as an input artifact. The prepared outputs "
-        "include a protein-only target for docking and a complex that retains the input "
-        "ligand and non-water cofactors."
-    )
     readiness = ligand_tools.ligand_complex_preparation_readiness()
     if not readiness["ready"]:
         st.warning(
@@ -364,8 +355,13 @@ def render_setup(
             title=title,
         )
         return
-    render_tool_header("OpenMM (OMM CUDA)" if is_omm_cuda else title, schema.get("description", ""))
+    guide = render_tool_header("OpenMM (OMM CUDA)" if is_omm_cuda else title, schema.get("description", ""))
     if is_complex_prepare:
+        guide.caption(
+            "The original complex is preserved as an input artifact. The prepared outputs "
+            "include a protein-only target for docking and a complex that retains the input "
+            "ligand and non-water cofactors."
+        )
         _render_complex_preparation_setup(
             workflow_id,
             schema,
@@ -376,8 +372,6 @@ def render_setup(
         )
         return
     if is_docking:
-        engine_description = "AutoDock Vina" if is_vina else "AutoDock-GPU with AutoGrid and AutoDock4 scoring" if is_autodock_gpu else "GNINA with CNN pose rescoring" if is_gnina else "GPU-accelerated Uni-Dock Pro" if is_unidock else "RosettaLigand global or reference-guided docking"
-        st.write(f"Dock compounds from a Database set using {engine_description}.")
         if is_rosetta:
             readiness = ligand_tools.rosettaligand_runner_readiness()
             st.caption("This tile uses Studio's bundled RosettaLigand/OpenVS runner. Rosetta energy values are reported in REU and should only be ranked within this protocol.")
@@ -392,7 +386,6 @@ def render_setup(
         elif is_autodock_gpu:
             st.caption("AutoDock-GPU uses AutoGrid affinity maps and AutoDock4 scoring; rank its kcal/mol scores within this scoring protocol.")
     elif is_nesso:
-        st.write("Predict protein–ligand affinity for compounds from a Database set.")
         st.caption("Nesso-1 returns affinity estimates; it does not generate a bound structure or docking pose.")
         readiness = ligand_tools.nesso_readiness()
         if not readiness["ready"]:
@@ -405,19 +398,6 @@ def render_setup(
             ]
             st.warning("This tile needs reference resources before it can run: " + ", ".join(missing) + ".")
     elif is_generation:
-        generation_descriptions = {
-            "lddm": "Generate new ligand structures around a known bound ligand with LDDM.",
-            "pocketxmol": "Generate de novo 3D ligand structures inside a defined protein pocket with PocketXMol.",
-            "omtra": "Generate ligands with OMTRA; an optional pocket, reference ligand, and pharmacophore add structural context.",
-            "flowr_root": "Generate or redesign ligands using a pocket and reference ligand to define the binding frame.",
-            "conditar": "Generate pocket-conditioned ligands with conDitar.",
-            "paopt": "Steer pocket-conditioned conDitar generation toward selected ADMET objectives.",
-            "drugrpg": "Generate pocket-conditioned ligands with the physics-guided DrugRPG model.",
-            "pfm": "Generate pocket-conditioned ligands with perturbed flow matching.",
-            "pocketflow": "Generate chemically constrained molecules autoregressively inside a protein pocket.",
-            "pgmg": "Generate compounds from a pharmacophore hypothesis using PGMG.",
-        }
-        st.write(generation_descriptions[generator_engine])
         if is_lddm:
             st.caption("Uses the MIT-licensed CD+BB checkpoint. Select a coordinate-bearing reference ligand in SDF format.")
         elif is_pgmg:
@@ -430,8 +410,8 @@ def render_setup(
             st.caption("All generated compound tables and coordinates are saved as typed job artifacts for Database import and downstream pipelines.")
     elif is_md:
         engine_label = "OpenMM" if is_openmm else "GROMACS"
-        st.write(f"Prepare a bound protein–ligand complex, run explicit-solvent {engine_label} molecular dynamics, and save its trajectory.")
-        st.caption("The ligand SDF must match the selected bound residue's heavy-atom count and element order. The result includes the prepared system, production trajectory, checkpoint, and run summary.")
+        st.caption("The ligand SDF must match the selected bound residue's heavy-atom count and element order.")
+        guide.write("Results include the prepared system, production trajectory, checkpoint and run summary.")
         readiness = ligand_tools.openmm_md_runner_readiness() if is_openmm else ligand_tools.gromacs_md_runner_readiness()
         if not readiness["ready"]:
             st.warning(f"Studio's bundled {engine_label} runtime is unavailable at {readiness['source']}.")

@@ -491,13 +491,13 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
     turbo = schema.get("workflow") == "design.turbocraft2"
     title = "TurboCraft2" if turbo else "BindCraft2 Generator" if generator_only else "BindCraft2"
     with st.container():
-        render_tool_header(
+        guide = render_tool_header(
             title,
             "Design binders for your target as miniproteins, antibodies, peptides or scaffolds.",
             metadata=("Gradient generation only · ProteinMPNN sequence redesign is a separate step"
                       if generator_only else "Full design workflow"),
         )
-        with st.expander("About this workflow", expanded=False):
+        with guide:
             st.write(schema["description"])
             if turbo:
                 st.markdown("[TurboCraft2 source code](https://github.com/cytokineking/TurboCraft2)")
@@ -1035,9 +1035,9 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     metadata = ("VHH nanobody scaffold design" if mimosa_only else
                 "Backbone generation only · Sequence redesign and evaluation are separate steps" if generator_only
                 else "Full design workflow")
-    render_tool_header(title, "Run BoltzGen protein, nanobody, peptide, small-molecule, and redesign workflows.",
+    guide = render_tool_header(title, "Run BoltzGen protein, nanobody, peptide, small-molecule, and redesign workflows.",
                        metadata=metadata)
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write(schema["description"])
         st.caption("Each task maps to a native BoltzGen protocol or native design YAML feature.")
         if generator_only:
@@ -1856,11 +1856,11 @@ def _render_af2_pdb_chain_selector(
 
 def _render_af2_initial_guess_setup(schema: dict) -> None:
     title = "AlphaFold2 Initial Guess"
-    _render_cofolding_header(
+    guide = _render_cofolding_header(
         title,
         "Predict protein structures from PDB templates and optional partner sequences.",
     )
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write(
             "Use one target PDB, separate target and partner PDBs, or a complex PDB. "
             "Batch inputs in a job must use the same template type and AF2 parameter family."
@@ -2124,8 +2124,8 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
     is_jax = family == "af3_jax"
     title = "ColabFold 2.0 preview" if is_jax else "ESMFold2 Cofolding"
     workflow_id = "refolding.af3_jax_cofolding" if is_jax else "refolding.esmfold2_cofolding"
-    _render_cofolding_header(title, "Choose a model and enter molecular chains for structure prediction.")
-    with st.expander("About this workflow", expanded=False):
+    guide = _render_cofolding_header(title, "Choose a model and enter molecular chains for structure prediction.")
+    with guide:
         st.write(schema["description"])
     name_col, project_col = st.columns([1.25, 1.25])
     with name_col:
@@ -2193,8 +2193,8 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
 
 
 def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, Any]) -> None:
-    _render_cofolding_header("Boltz-2", "Predict protein, nucleic acid, and small molecule complexes · v2.2.1")
-    with st.expander("About this workflow", expanded=False):
+    guide = _render_cofolding_header("Boltz-2", "Predict protein, nucleic acid, and small molecule complexes · v2.2.1")
+    with guide:
         st.write("Runs Boltz-2 locally through the Studio GPU scheduler.")
         st.code(profile["image"], language=None)
         st.caption("Available inference profiles: " + ", ".join(profile["modes"]))
@@ -2254,8 +2254,8 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
         st.error(f"Could not start the Boltz-2 prediction: {exc}")
 
 
-def _render_cofolding_header(title: str, description: str) -> None:
-    render_tool_header(title, description)
+def _render_cofolding_header(title: str, description: str):
+    return render_tool_header(title, description)
 
 
 def _submit_cofolding_job(schema: dict, workflow_id: str, parameters: dict, project_id: str, settings: dict, label: str) -> dict | None:
@@ -2311,7 +2311,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
     if engine_id == "boltz2":
         _render_boltz_prediction_setup(profile, schema)
         return
-    _render_cofolding_header(profile["label"], profile.get("input_summary", "Predict molecular structures."))
+    guide = _render_cofolding_header(profile["label"], profile.get("input_summary", "Predict molecular structures."))
     if engine_id == "localfold":
         from mn_molecular_design_studio import localfold
         model = str(st.session_state.get("localfold-model", "alphafold3"))
@@ -2328,13 +2328,13 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
         profile = localfold.profile_for(profile, model, ui=True)
         editor_engine_key = "localfold"
         reference = Path(reference_root()).expanduser().resolve()
-        st.caption(f"Shared weights and cache: {localfold.cache_root(reference)}")
+        guide.caption(f"Shared weights and cache: {localfold.cache_root(reference)}")
     submit_prediction = _submit_cofolding_job
     if engine_id == "localfold":
         def submit_prediction(schema, workflow, parameters, project, settings, title):
             parameters.setdefault("engine_options", {}).setdefault('model', model)
             return _submit_cofolding_job(schema, workflow, parameters, project, settings, title)
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write("Predict molecular structures through the Studio GPU scheduler.")
         st.code(profile["image"], language=None)
     name_col, project_col = st.columns([1.25, 1.25])

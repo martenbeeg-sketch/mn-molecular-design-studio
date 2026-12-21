@@ -402,7 +402,7 @@ def render_md_analysis_setup(
     source_job = source["job"] if source else {}
     source_selection = source["selection"] if source else None
     if not source:
-        render_tool_header(title, "Select a saved production segment for analysis.")
+        guide = render_tool_header(title, "Select a saved production segment for analysis.")
     project_id = str(source_job.get("project_id") or "") if source else project_selector("md-analysis")
     if opengbsa and source:
         st.caption("Select a saved production segment for MM/GBSA binding enthalpy, or connect an MD node to OpenGBSA in Pipeline Builder.")
@@ -413,8 +413,12 @@ def render_md_analysis_setup(
         st.session_state["pipeline-pending-draft"] = {"project_id": project_id, "graph": new_graph(starter)}
         st.session_state["page"] = "Pipelines"
         st.rerun()
-    st.write("Analyze one selected MD production segment at a time. The source trajectory stays on its owning workstation and is mounted read-only; it is never downloaded into the analysis job.")
-    st.caption("Each input file is treated as its own recorded segment. Previous and target durations are shown as lineage metadata and are not added together or presented as one continuous trajectory.")
+    if source:
+        st.write("Analyze one selected MD production segment at a time. The source trajectory stays on its owning workstation and is mounted read-only; it is never downloaded into the analysis job.")
+        st.caption("Each input file is treated as its own recorded segment. Previous and target durations are shown as lineage metadata and are not added together or presented as one continuous trajectory.")
+    else:
+        st.caption("Choose one production segment. The trajectory stays read-only on its owning workstation.")
+        guide.write("Each file is a separate segment. Previous and target durations describe its history and are not added together.")
     if not project_id:
         st.info("Select a project before choosing a source MD job.")
         return

@@ -381,11 +381,11 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimos
 
 def _render_setup_content(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
     page_title = "RFantibody · MIMOSA" if mimosa_only else "RFantibody"
-    render_tool_header(
+    guide = render_tool_header(
         page_title, "Design antibody and nanobody binders with RFdiffusion, ProteinMPNN and RF2.",
         metadata=f"{inputs.CODE_VERSION} · GPU required",
     )
-    with st.expander("About this tool", expanded=False):
+    with guide:
         st.write("RFantibody runs backbone generation, CDR sequence design and complex prediction as one standalone design job.")
         st.markdown("[RFantibody source](https://github.com/RosettaCommons/RFantibody) · "
                     "[Tamarind input reference](https://app.tamarind.bio/tools/rfantibody) · "

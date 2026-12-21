@@ -149,8 +149,8 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
     slug = _slug(workflow_id)
 
     with st.container(key="surface-tool-surface"):
-        render_tool_header(config["title"], config["description"], metadata=config["version"])
-        with st.expander("About this tool", expanded=False):
+        guide = render_tool_header(config["title"], config["description"], metadata=config["version"])
+        with guide:
             st.write(config["about"])
 
         st.markdown("**Target structure**")

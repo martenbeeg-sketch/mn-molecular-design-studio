@@ -53,11 +53,11 @@ def render_optional_sampling(initial, *, key, include_compute=False):
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     with st.container(key="beta-pairing-surface"):
-        render_tool_header(
+        guide = render_tool_header(
             "RFdiffusion β-pairing",
             "Design a binder β-strand that pairs with a selected target edge strand.",
         )
-        with st.expander("How this method works", expanded=False):
+        with guide:
             st.write("Studio builds the published SS/adjacency interface tensors for the selected target β-strand(s), then samples RFdiffusion backbones across the possible binder-strand registers. This is a backbone generator: run ProteinMPNN for sequences, then use AlphaFold2 Initial Guess or another structure-prediction step to evaluate them.")
             st.markdown("[Paper: Improved protein binder design using β-pairing targeted RFdiffusion](https://doi.org/10.1038/s41467-025-67866-3) · [RFdiffusion source](https://github.com/RosettaCommons/RFdiffusion) · [Published tensor script](https://files.ipd.uw.edu/pub/strand_pairing_binders_2025/interface_tensors.zip)")
             st.caption("Studio uses its existing RFdiffusion and PyRosetta scoring images. The cited AF2 initial-guess implementation is available as a downstream Studio step; this tile does not duplicate or bundle AF2 model weights.")

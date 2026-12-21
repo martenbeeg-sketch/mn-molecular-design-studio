@@ -265,40 +265,32 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
     cuda = schema["workflow"] == "simulation.bioemu2_cuda"
     title = "BioEmu-2 (CUDA)" if cuda else "BioEmu-2"
     default_job_name = "bioemu2-cuda-sampling" if cuda else "bioemu2-sampling"
-    render_tool_header(
+    guide = render_tool_header(
         title, "Predict structures, sample ensembles, and propagate complexes in time.",
         metadata="Conformational sampling · colabfold-cuda 1063c96" if cuda else "Conformational sampling · BioEmu-2 0.1.0rc0",
         links=(("Source code", "https://github.com/sokrypton/colabfold-cuda" if cuda else "https://github.com/microsoft/bioemu2/"),
+               ("BioEmu-2 documentation", "https://github.com/microsoft/bioemu2/"),
                ("Model card", "https://github.com/microsoft/bioemu2/blob/main/MODEL_CARD.md")),
     )
-    action_cols = st.columns([1, 1, 1, .8])
-    with action_cols[0]:
-        with st.popover("▤ Show Outputs"):
-            st.markdown("**Propagation**")
-            st.write("Produces sampled endpoints and a topology for each starting complex." if cuda else
-                     "Produces sampled trajectory frames, a topology structure, and a physicality summary for each starting complex.")
-            st.markdown("**Sequence modes**")
-            st.write("Produce predicted or sampled structures and a run summary. Full files remain available from the job results page.")
-    with action_cols[1]:
-        with st.popover("⚙ Show Settings"):
-            st.write("Choose the sample count and sampler below. Advanced controls include precision, seed, denoising steps, and reuse of cached sequence alignments." if cuda else
-                     "Choose the sample count and sampler below. Advanced controls include GPU batch size, precision, seed, denoising steps, and physicality profile.")
-    with action_cols[2]:
-        with st.popover("↗ API Docs"):
-            st.markdown("[BioEmu-2 GitHub](https://github.com/microsoft/bioemu2/) · [Model card](https://github.com/microsoft/bioemu2/blob/main/MODEL_CARD.md)")
-    with action_cols[3]:
-        with st.popover("⌄ Details"):
-            st.write(
-                "Propagate starting proteins and CCD-defined protein–ligand complexes. Equilibrium Sampling and Structure Prediction take protein chain sequences."
-            )
-    st.divider()
+    with guide:
+        st.markdown("**Outputs**")
+        st.markdown("**Propagation**")
+        st.write("Produces sampled endpoints and a topology for each starting complex." if cuda else
+                 "Produces sampled trajectory frames, a topology structure, and a physicality summary for each starting complex.")
+        st.markdown("**Sequence modes**")
+        st.write("Produce predicted or sampled structures and a run summary. Full files remain available from the job results page.")
+        st.markdown("**Settings**")
+        st.write("Choose the sample count and sampler below. Advanced controls include precision, seed, denoising steps, and reuse of cached sequence alignments." if cuda else
+                 "Choose the sample count and sampler below. Advanced controls include GPU batch size, precision, seed, denoising steps, and physicality profile.")
+        st.write(
+            "Propagate starting proteins and CCD-defined protein–ligand complexes. Equilibrium Sampling and Structure Prediction take protein chain sequences."
+        )
     name_col, project_col = st.columns([1.2, 1.2])
     with name_col:
         job_name = st.text_input("Job Name", value=default_job_name,
                                  key="bioemu2-cuda-job-name" if cuda else "bioemu2-job-name").strip()
     with project_col:
         project_id = project_selector("bioemu2-project")
-    st.caption("Keep related design, prediction, and analysis jobs in the same project to see their inputs and results together.")
 
     mode_labels = {label: mode for mode, (label, _) in BIOEMU2_MODES.items()}
     mode_label = st.pills(
