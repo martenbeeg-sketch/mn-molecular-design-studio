@@ -1002,9 +1002,12 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             st.caption(f"Connected step · {amber_source}")
             st.caption("OpenMM uses the AmberTools topology and inherits the complex, ligand, bound residue, and preparation settings.")
 
+    # workflow_request uses the step name as the job name. An existing explicit
+    # override must remain editable, but a second name on a fresh step is misleading.
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
                    if parameter["name"] not in sources and parameter["name"] not in shared_parameters
-                   and parameter["name"] not in local_interface]
+                   and parameter["name"] not in local_interface
+                   and (parameter["name"] != "job_name" or "job_name" in settings or parameter["required"])]
     opengbsa = tile.workflow == "ligand.md.opengbsa"
     if opengbsa:
         source_fields = connected_parameter_names(tile, "trajectory")
