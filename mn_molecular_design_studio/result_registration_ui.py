@@ -126,8 +126,22 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
     if not user.get("id"):
         return
     selection_key = registration.digest([user["id"], key, source.kind, title, order, [labels[i] for i in order]])
+    if panel is st:
+        panel = st.container(horizontal=True)
+    locked = read_only_workspace() or bool(os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT"))
+    if panel.button("Continue with…", icon=":material/arrow_forward:", key=key + "-continue",
+                    disabled=locked, help=f"{title} · {len(order):,} selected. Review the inputs before continuing."):
+        from .result_continuation_ui import dialog
+
+        try:
+            with st.spinner("Checking the selected records…"):
+                plan = registration.review(source.subset(order), user)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            _message(exc)
+        else:
+            dialog(plan, title, [labels[i] for i in order])
     if panel.button("Save to Data Browser", key=key + "-collect", icon=":material/database:",
-                    disabled=read_only_workspace() or bool(os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT")),
+                    disabled=locked,
                     help=f"{title} · Review before saving."):
         try:
             with st.spinner("Checking identities, files and existing records…"):

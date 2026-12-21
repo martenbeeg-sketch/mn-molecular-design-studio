@@ -14,7 +14,7 @@ def open_followup(kind, job, selection, *, remote=False):
         source_job.pop("cluster_job_id", None)
     st.session_state["results-followup"] = {"kind": kind, "job": source_job, "selection": selection}
     st.session_state["page"] = "Results follow-up"
-    st.rerun()
+    st.rerun(scope="app")
 
 
 def selected_docking_option(options, selection):
@@ -128,7 +128,11 @@ def render_followup(user, *, workflow_schema, project_selector, submit):
         record.update(reference=reference, label=label, job_code=str(job.get("job_code") or job.get("run_id") or ""))
         source["receipt"] = {**record, "attempt": attempt}
 
-    if source["kind"] == "dock":
+    if source["kind"] == "selection":
+        from .result_continuation_ui import analyze
+
+        analyze(source["selection"], user, workflow_schema, submit_followup)
+    elif source["kind"] == "dock":
         _render_docking(source["job"], source["selection"], user, workflow_schema, submit_followup)
     else:
         from mn_molecular_design_studio.md_analysis_ui import render_md_analysis_setup

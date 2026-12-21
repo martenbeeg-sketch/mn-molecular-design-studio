@@ -168,7 +168,7 @@ def _authorize(source, user):
     return root, owner, project
 
 
-def preview(source, user, *, database=None):
+def review(source, user):
     """Read the authorized source again. A UI label or a row number alone is never sufficient."""
     root, owner, project = _authorize(source, user)
     if not source.rows:
@@ -186,6 +186,13 @@ def preview(source, user, *, database=None):
     revision = digest([user["id"], owner, project, root.parent.name, root.name, source.kind, receptor_digest,
                        sorted((entry.identity, digest(vars(entry))) for entry in entries)])
     group_id = _id("result-set-", revision)
+    return Plan(source, owner, project, entries, group_id, revision, 0, False, receptor, receptor_digest)
+
+
+def preview(source, user, *, database=None):
+    plan = review(source, user)
+    root = source.run_dir.resolve()
+    entries, group_id, receptor_digest = plan.entries, plan.group_id, plan.receptor_digest
     db = database or MolecularDatabase()
     ids = {e.molecule for e in entries}
     known = set()
@@ -201,7 +208,7 @@ def preview(source, user, *, database=None):
             db._group(conn, group_id, user)
     from .result_registration_analysis import discover
 
-    plan = Plan(source, owner, project, entries, group_id, revision, len(known), exists, receptor, receptor_digest)
+    plan.known, plan.exists = len(known), exists
     with db.connection() as conn:
         covered = set()
         for row in conn.execute(
