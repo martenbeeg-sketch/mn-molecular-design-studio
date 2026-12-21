@@ -106,11 +106,11 @@ def followups(database, user, project, ref=None):
     visible = json.dumps(ids)
     with database.connection() as db:
         return [dict(method=r[0], run=r[1], metrics=json.loads(r[2]), refined=r[3], refined_digest=r[4],
-                     ref=r[5], report=r[6], node=r[7])
+                     ref=r[5], report=r[6], node=r[7], observation=r[8], date=r[9], status=r[10])
                 for r in db.execute("""
             SELECT o.namespace,o.run_id,o.metrics,f.id,json_extract(o.context,'$.refined_structure_digest'),
                    json_extract(s.context,'$.scope_pose'), json_extract(o.context,'$.native_report'),
-                   json_extract(o.context,'$._replica_node')
+                   json_extract(o.context,'$._replica_node'), o.id, o.created_at, json_extract(o.context,'$.status')
             FROM molecule_structures s
             JOIN molecule_observations o ON o.molecule_id=s.molecule_id
               AND json_extract(o.context,'$.representation_id')=s.id

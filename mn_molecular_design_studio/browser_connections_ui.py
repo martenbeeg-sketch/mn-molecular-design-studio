@@ -60,6 +60,7 @@ def _visit(home, key, **values):
     if not trail or trail[-1]["key"] != key:
         trail.append({"key": key})
         del trail[:-10]
+    trail[-1].update(reference=None, pose=None, screen=None, pick=None)
     trail[-1].update(values)
 
 
@@ -67,6 +68,21 @@ def show(key, reference=None, screen=None):
     st.session_state.pop("browser-shortlist-return", None)
     _visit(st.session_state["data-browser-home"], key, reference=reference, screen=screen)
     st.session_state["data-browser-view"] = "Home"
+
+
+def from_shortlist(key, pick, route):
+    home = st.session_state["data-browser-home"]
+    home.pop("connections", None)
+    _, view, _, pose, _ = route
+    _visit(home, key, pick=pick, reference=pick.ref if pick.kind == "model" else None,
+           pose=pose if view == "docking" else None, screen=pose if view == "screen" else None,
+           from_shortlist=True)
+    st.session_state["data-browser-view"] = "Home"
+
+
+def _back_to_list():
+    st.session_state["data-browser-home"].pop("connections", None)
+    shortlist.show()
 
 
 def _show_pose(pose):
@@ -87,13 +103,13 @@ def pose_button(parent, row):
         parent = parent.container(horizontal=True, gap="xsmall")
         shortlist.toggle(parent, lists.pose(row))
     if row and row.get("molecule_id") and row.get("group_id"):
-        parent.button("Connections", key="scope-links-pose", type="tertiary", icon=":material/hub:",
+        parent.button("History & connections", key="scope-links-pose", type="tertiary", icon=":material/hub:",
                       on_click=_show_pose, args=((row["molecule_id"], row["group_id"], row["candidate"]),))
     elif row and row.get("owner") and row.get("checksum"):
         from .browser_screen_links import key_for, reference
 
         ref = reference(row)
-        parent.button("Connections", key="scope-links-pose", type="tertiary", icon=":material/hub:",
+        parent.button("History & connections", key="scope-links-pose", type="tertiary", icon=":material/hub:",
                       on_click=show, args=(key_for(ref), None, ref))
 
 
@@ -101,7 +117,7 @@ def result_button(parent, identifier, reference=None):
     if parent is st:
         parent = parent.container(horizontal=True, gap="xsmall")
     shortlist.toggle(parent, lists.result(identifier, reference))
-    parent.button("Connections", key="scope-links-result", type="tertiary", icon=":material/hub:",
+    parent.button("History & connections", key="scope-links-result", type="tertiary", icon=":material/hub:",
                   on_click=show, args=("result:" + identifier, reference))
 
 
@@ -198,19 +214,23 @@ def _open_button(parent, item):
 
 def _row(item, reason):
     _, color = _GROUPS[_group(item)]
+    subtitle = _kind(item)
+    if item.category == "results" and item.date:
+        subtitle += " · " + item.date[:10]
     main, why, action, follow = st.columns([4.7, 2.3, 2.7, .55], vertical_alignment="center", gap="small")
     main.html(f'<div class="link-row" style="--tone:{color}">'
-              f'<div class="kind">{escape(_kind(item))}</div>'
+              f'<div class="kind">{escape(subtitle)}</div>'
               f'<strong>{escape(item.label)}</strong>'
               f'<div class="sub">{escape(_detail(item))}</div></div>')
     why.caption(reason)
     _open_button(action, item)
-    follow.button("", icon=":material/hub:", type="tertiary", key="link-follow-" + item.key,
+    icon = ":material/history:" if item.category == "results" else ":material/hub:"
+    follow.button("", icon=icon, type="tertiary", key="link-follow-" + item.key,
                   on_click=show, args=(item.key, None, item.evidence.screen),
-                  help="Explore connections for " + _plain(item.label))
+                  help="Inspect history and connections for " + _plain(item.label))
 
 
-def render(home, items, groups):
+def render(database, user, home, items, groups):
     from . import browser_screen_links
 
     trail = home["connections"]
@@ -226,6 +246,8 @@ def render(home, items, groups):
     anchor = items.get(key)
     back = "Back to search" if home.get("query") else "Back to Home"
     with st.container(horizontal=True, vertical_alignment="center"):
+        if trail[0].get("from_shortlist"):
+            st.button("Back to shortlist", icon=":material/arrow_back:", key="link-list", on_click=_back_to_list)
         if len(trail) > 1:
             st.button("Previous item", icon=":material/arrow_back:", key="link-previous", on_click=_return)
         st.button(back, icon=":material/search:" if home.get("query") else ":material/home:",
@@ -240,11 +262,23 @@ def render(home, items, groups):
         info, action = st.columns([3, 1], vertical_alignment="center")
         info.caption("Connections  /  " + _kind(anchor))
         info.subheader(_plain(anchor.label))
-        info.caption(_plain(_detail(anchor)))
+        detail = _detail(anchor)
+        if (ref := page.get("reference")) and ref[1] in anchor.evidence.versions:
+            versions = anchor.evidence.versions
+            detail += f" · Viewing structure {versions.index(ref[1])+1} of {len(versions)}"
+        info.caption(_plain(detail))
         _open_button(action, anchor)
+    if anchor.category == "results":
+        from . import browser_history_ui
+        project = home.get("project", "")
+        filters = {"scope": "mine" if project == "mine" else "all",
+                   "project_id": project.removeprefix("project:") if project.startswith("project:") else ""}
+        browser_history_ui.render(database, user, filters, groups or {}, anchor, page)
     if not rows:
         st.info("No direct links in this view. Try All projects on Home.")
         return
+    compound = anchor.category == "ligands"
+    st.markdown("**Experiments with this compound**" if compound else "**Related data**")
     counts = Counter(_group(row) for row in rows)
     options = {"all": f"All · {len(rows):,}"}
     options.update({g: f"{title} · {counts[g]:,}" for g, (title, _) in _GROUPS.items() if counts[g]})
@@ -270,13 +304,13 @@ def render(home, items, groups):
     if not rows:
         st.info("No matches. Clear the filter to see this section.")
         return
-    order = list(_GROUPS)
-    rows.sort(key=lambda r: r.date, reverse=True)
-    rows.sort(key=lambda r: order.index(_group(r)))
+    # Keep independently recorded experiments date-ordered, apart from
+    # the folders and datasets where this molecule also appears.
+    rows.sort(key=lambda r: (r.category != "results", not r.date, r.date))
     number = page["page"] = min(page.get("page", 0), (len(rows)-1)//_PAGE)
     start = _PAGE * number
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption("How they connect · Shared molecules can come from independent calculations.", width="stretch")
+        st.caption("Sorted by date saved. Experiments on the same molecule can be independent.", width="stretch")
         if len(rows) > _PAGE:
             st.caption(f"{start+1}–{min(len(rows), start+_PAGE)} of {len(rows):,}")
             st.button("Previous", key="link-prev-page", on_click=_page, args=(number-1,), disabled=not number)

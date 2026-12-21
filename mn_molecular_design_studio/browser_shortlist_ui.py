@@ -179,6 +179,8 @@ def _saved(database, user, picks, items, projects):
             return
         if saved_name := st.session_state.pop("browser-shortlist-saved", ""):
             st.session_state["browser-shortlist-name"] = identities.get(saved_name, saved_name)
+        if st.session_state.get("browser-shortlist-chosen") in options:
+            st.session_state.setdefault("browser-shortlist-name", st.session_state["browser-shortlist-chosen"])
         if st.session_state.get("browser-shortlist-name") not in options:
             # Explicitly update the displayed text when a peer deletes the
             # current choice. The browser can otherwise retain the old label.
@@ -188,6 +190,7 @@ def _saved(database, user, picks, items, projects):
                                   format_func=lambda k: title(options[k]),
                                   key="browser-shortlist-name")
             name = options[choice]
+            st.session_state["browser-shortlist-chosen"] = choice
             links = lists.sync.local_models(saved[name], items) if identities else saved[name]
             additions = set(links).difference(picks)
             label = f"Add {len(additions):,} new" if additions else "Already added"
@@ -229,6 +232,7 @@ def _filter(rows, histories):
 
 
 def render(database, user, filters, items, groups, projects=()):
+    from . import browser_connections, browser_connections_ui
     from . import browser_shortlist_cards, browser_shortlist_compare, browser_shortlist_reuse
     from .browser_home import VIEWS
 
@@ -310,7 +314,7 @@ def render(database, user, filters, items, groups, projects=()):
     with st.container(key="shortlist-rows", gap="xsmall"):
         for i, pick in enumerate(visible, page*_PAGE):
             row = matches[pick]
-            select, info, review, action, remove = st.columns([.4, 6, 1, 2.5, .5], vertical_alignment="center")
+            select, info, review, history_button, action, remove = st.columns([.4, 6, 1, 1, 2.5, .5], vertical_alignment="center")
             view = row.scope
             widget = f"browser-shortlist-check-{i}"
             st.session_state[widget] = pick in checked
@@ -322,6 +326,11 @@ def render(database, user, filters, items, groups, projects=()):
             if review.button("Review", key=f"shortlist-review-{i}", type="tertiary", disabled=not can_review,
                              icon=":material/edit_note:", help="Decision, notes, tags and selection criteria"):
                 browser_reviews_ui.edit(database, user, pick, row, history)
+            source = browser_connections.observation_key(items, pick.key) if pick.kind == "pose" else pick.key
+            history_button.button("History", key=f"shortlist-history-{i}", type="tertiary", icon=":material/history:",
+                                  disabled=not source, on_click=browser_connections_ui.from_shortlist,
+                                  args=(source, pick, row.route), help="Inspect saved analyses and related records"
+                                  if source else "No unique result in this view. Open the pose in Small Molecule Scope.")
             action.button(VIEWS[view][0] if view in VIEWS else "Open result", key=f"shortlist-view-{i}",
                           icon=":material/arrow_outward:", on_click=_open, args=(row.route,), width="stretch",
                           help=_plain(pick.ref[1] if pick.kind in {"model", "screen"} and pick.ref[1] else pick.key))
