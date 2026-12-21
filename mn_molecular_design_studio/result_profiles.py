@@ -71,6 +71,16 @@ PROFILES = {p.key: p for p in (
     _profile("pose_qc", "Pose quality", "poses candidates scores report", "scored_count failed_count",
              "quality_ui.render_ligand_pose_results"),
     _profile("import", "Imported results", "candidates compounds scores structures sequences", "molecule_count"),
+    _profile("accepted_import", "Accepted design import", "candidates structures sequences scores",
+             "accepted_candidate_count"),
+    _profile("fragments", "Target fragments", "structures manifest files",
+             "residue_count source_fragment_count split_chain_count source_break_count"),
+    _profile("backfill", "Benchmark scoring", "scores report", "source_run_count rows_scored"),
+    _profile("design_campaign", "Design campaign", "steps candidates structures sequences scores report",
+             "completed_engine_count failed_engine_count refined_candidate_count"),
+    _profile("design_collection", "Design campaign collection", "candidates structures sequences scores report",
+             "source_run_count engine_count"),
+    _profile("campaign", "Campaign", "steps report", "step_count completed_steps"),
     _profile("benchmark", "Benchmark", "scores report", "task_count failed_task_count"),
     _profile("validation", "Validation", "candidates scores report",
              "accepted_count rejected_count unresolved_count not_evaluated_count native_pass_count"),
@@ -196,7 +206,20 @@ def _by_tool():
     return {key: next(iter(values)) for key, values in index.items() if len(values) == 1}
 
 
-_HISTORICAL = {
+# Jobs created by Studio outside the registered workflow launcher. These have
+# their own output schemas even when they refer to registered child jobs.
+DIRECT_PRODUCERS = {
+    ("candidate-import", "accepted_design_import"): "accepted_import",
+    ("target-prep", "target_fragment_splitter"): "fragments",
+    ("benchmark", "benchmark_pyrosetta_backfill"): "backfill",
+    ("design-campaign", "design_campaign"): "design_campaign",
+    ("design-campaign", "design_campaign_collection_merge"): "design_collection",
+    ("campaign", "campaign"): "campaign",
+    ("analysis", "ranking"): "assessment",
+    ("refolding-validation", "esmfold2_initial_guess_validation"): "prediction",
+    ("refolding-validation", "protenix_v2"): "prediction",
+    ("detection", "surf2spot"): "surface",
+    ("prediction", "preview_prediction_source"): "prediction",
     ("campaign", "active_learning_model"): "screen",
     ("campaign", "unidock_pro"): "screen",
     ("design", "bindcraft2_campaign"): "design",
@@ -231,7 +254,7 @@ def for_job(job, metadata=None):
         return PROFILES["pipeline"]
     if group == "refolding-validation" and tool.startswith("optimized_prediction_"):
         return PROFILES["prediction"]
-    family = _HISTORICAL.get((group, tool), _HISTORICAL_GROUPS.get(group, "generic"))
+    family = DIRECT_PRODUCERS.get((group, tool), _HISTORICAL_GROUPS.get(group, "generic"))
     if family == "generic" and (group, tool) not in _by_tool():
         # Some old records store a display spelling instead of the producer ID.
         producer = (tool or str(job.get("job_type") or "")).casefold().replace("-", "_").replace(" ", "_")

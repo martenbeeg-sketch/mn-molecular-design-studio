@@ -44,6 +44,13 @@ METRICS = {
     "not_evaluated_count": ("Not evaluated", ""), "round_number": ("Round", ""),
     "training_compounds": ("Training compounds", ""), "requested_compounds": ("Requested compounds", ""),
     "verified_new_scores_and_poses": ("New scores and poses verified", ""), "failed_compounds": ("Failed compounds", ""),
+    "accepted_candidate_count": ("Accepted designs imported", ""),
+    "residue_count": ("Residues", ""), "source_fragment_count": ("Source fragments", ""),
+    "split_chain_count": ("Resulting chains", ""), "source_break_count": ("Chain breaks", ""),
+    "source_run_count": ("Source runs", ""), "rows_scored": ("Rows scored", ""),
+    "completed_engine_count": ("Engines completed", ""), "failed_engine_count": ("Engines failed", ""),
+    "refined_candidate_count": ("Refined candidates", ""), "engine_count": ("Engines", ""),
+    "step_count": ("Steps", ""), "completed_steps": ("Completed steps", ""),
 }
 
 

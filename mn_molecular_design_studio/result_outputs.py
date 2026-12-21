@@ -30,7 +30,7 @@ KINDS = {
     "poses": _kind("PDB PDBQT mmCIF", "view_3d inspect_contacts analyze_pose", "pose_directory retained_poses"),
     "scores": _kind("CSV TSV Parquet JSONL", "inspect filter compare export",
                     "scores docking_scores docking_scores.parquet design_table designs_table measurements "
-                    "acceptance_measurements affinity_metrics"),
+                    "acceptance_measurements affinity_metrics harmonized_candidates_csv"),
     "confidence": _kind("JSON NPZ", "plot inspect", "pae confidence"),
     "clusters": _kind("CSV TSV JSON", "inspect filter", "clusters"),
     "study": _kind("JSON ZIP", "inspect", "prepared_amber_system prepared_system"),
@@ -39,9 +39,10 @@ KINDS = {
     "contacts": _kind("CSV JSON", "plot inspect_contacts", "ligand_interactions residue_contacts ligand_atom_pairs"),
     "report": _kind("JSON CSV", "inspect export",
                     "run_summary analysis_summary summary assessment acceptance_report validation_report "
-                    "md_analyses surface_analyses generation_report native_run_summary trajectory_analysis workflow_summary"),
-    "manifest": _kind("JSON", "inspect", "feature_manifest centroid_manifest batch_manifest centroid_seed_selection"),
-    "steps": _kind("JSON", "inspect open_step", "pipeline_nodes"),
+                    "md_analyses surface_analyses generation_report native_run_summary trajectory_analysis workflow_summary "
+                    "pyrosetta_backfill_sources design_campaign_collection_sources"),
+    "manifest": _kind("JSON", "inspect", "feature_manifest centroid_manifest batch_manifest centroid_seed_selection target"),
+    "steps": _kind("JSON", "inspect open_step", "pipeline_nodes pipeline child_runs completed_jobs"),
     "files": _kind("native", "inspect export", "artifacts"),
 }
 
