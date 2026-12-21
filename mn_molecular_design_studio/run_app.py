@@ -34,6 +34,7 @@ if os.environ.get("MDS_READ_ONLY_PREVIEW") == "1":
 from mn_molecular_design_studio.result_details_ui import (
     job_failure_reason, render_result_details, result_field_label, result_value_text,
 )
+from mn_molecular_design_studio.tool_submission_ui import submit_request
 from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
 from mn_molecular_design_studio.workflow_settings_ui import analysis_sections, read_workflow_input, render_workflow_input
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
@@ -942,16 +943,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                         staged_fasta.write(f">{target_name}\n{target_sequence}\n")
                         target_fasta_staging = Path(staged_fasta.name)
                     parameters["target_fasta"] = str(target_fasta_staging)
-                validation = _post_local_api("/api/v1/workflows/validate", payload)
-                if not validation.get("valid"):
-                    st.error("The workflow inputs did not pass validation.")
-                else:
-                    result = _post_local_api("/api/v1/workflows", payload)
-                    mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                    job_reference = result.get("job", {})
-                    queue_label = "Generator queued" if generator_only else "Design queued"
-                    st.success(f"{queue_label} · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
-                    st.session_state["last_submitted_job"] = result["job"]
+                submit_request(payload, title, post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 st.error(f"Could not start {title}: {exc}")
             finally:
@@ -1590,16 +1582,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             "priority": 1000 if prioritize_job else 0,
         }
         try:
-            validation = _post_local_api("/api/v1/workflows/validate", payload)
-            if not validation.get("valid"):
-                st.error("The workflow inputs did not pass validation.")
-            else:
-                result = _post_local_api("/api/v1/workflows", payload)
-                mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                job_reference = result.get("job", {})
-                queue_label = "Generator queued" if generator_only else "Design pipeline queued"
-                st.success(f"{queue_label} · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
-                st.session_state["last_submitted_job"] = result["job"]
+            submit_request(payload, title, post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             st.error(f"Could not start BoltzGen: {exc}")
 
@@ -2268,15 +2251,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
             "parameters": parameters, "project_id": project_id,
             "priority": 1000 if settings.get("prioritize") else 0,
         }
-        validation = _post_local_api("/api/v1/workflows/validate", payload)
-        if not validation.get("valid"):
-            st.error("The Boltz-2 inputs did not pass validation.")
-            return
-        result = _post_local_api("/api/v1/workflows", payload)
-        mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-        st.session_state["last_submitted_job"] = result["job"]
-        job = result.get("job", {})
-        st.success(f"Boltz-2 job queued · Job {job.get('job_code') or job.get('run_id') or 'submitted'}")
+        submit_request(payload, "Boltz-2", post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
     except (ValueError, TypeError, json.JSONDecodeError) as exc:
         st.error(f"Could not start the Boltz-2 prediction: {exc}")
 
@@ -2316,17 +2291,11 @@ def _submit_cofolding_job(schema: dict, workflow_id: str, parameters: dict, proj
         payload["resources"] = {"gpu_device": "none"}
     if isinstance(settings.get("_execution"), dict):
         payload["execution"] = settings["_execution"]
-    validation = _post_local_api("/api/v1/workflows/validate", payload)
-    if not validation.get("valid"):
-        st.error(f"The {label} inputs did not pass validation.")
-        return
-    result = _post_local_api("/api/v1/workflows", payload)
-    mark_studio_job(result, project_id=project_id or None, owner_id=str(CURRENT_USER["id"]),
-                    allow_private_source=bool((database_source or interface_clustering_collection or foldseek_collection or binderscope_collection) and not project_id))
-    st.session_state["last_submitted_job"] = result["job"]
-    job = result.get("job", {})
-    st.success(f"{label} job queued · Job {job.get('job_code') or job.get('run_id') or 'submitted'}")
-    return result
+    return submit_request(
+        payload, label, post=_post_local_api, owner_id=str(CURRENT_USER["id"]),
+        allow_private_source=bool((database_source or interface_clustering_collection
+                                   or foldseek_collection or binderscope_collection) and not project_id),
+    )
 
 
 @st.fragment
@@ -2958,15 +2927,7 @@ def _render_workflow_setup() -> None:
                 payload["source_job"] = selected_source_job
             if workflow_id == "analysis.ipsae" and selected_source_candidate_ids:
                 payload["parameters"]["candidate_ids"] = selected_source_candidate_ids
-            validation = _post_local_api("/api/v1/workflows/validate", payload)
-            if not validation.get("valid"):
-                st.error("The workflow inputs did not pass validation.")
-            else:
-                result = _post_local_api("/api/v1/workflows", payload)
-                mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                job_reference = result.get("job", {})
-                st.success(f"Workflow queued · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
-                st.session_state["last_submitted_job"] = result["job"]
+            submit_request(payload, title, post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             st.error(f"Could not start workflow: {exc}")
 
