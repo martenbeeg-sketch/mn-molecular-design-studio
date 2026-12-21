@@ -23,6 +23,8 @@ def render_summary(panel, summary, *, tool, pipeline="", context=()):
     """Same compact, escaped output strip for a catalog preview and a full inspection."""
     heading = " · ".join(dict.fromkeys(str(s) for s in (summary.profile.label, tool, pipeline) if s))
     values = [(m.label, m.display) for m in summary.measurements]
+    if not values and summary.profile.key == "preparation" and "study" in summary.outputs:
+        values.append(("Recorded output", "Prepared system"))
     chips = "".join(
         f'<span style="display:inline-flex;gap:.45rem;align-items:baseline;'
         f'padding:.32rem .62rem;background:var(--secondary-background-color,color-mix(in srgb,currentColor 5%,transparent));border-radius:.5rem">'

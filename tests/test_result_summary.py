@@ -20,6 +20,9 @@ def test_every_profile_measure_has_an_explicit_display_definition():
      {"Production": "0.05 ns", "Time step": "4 fs"}),
     ("simulation.bioemu2", {"total_sampled_structures": 8}, {"Sampled structures": "8"}),
     ("library.prepare", {"compound_count": 5}, {"Compounds": "5"}),
+    ("library.centroids", {"centroid_count": 4}, {"Centroids": "4"}),
+    ("ligand.generation.omtra", {"generated_compound_count": 2}, {"Generated compounds": "2"}),
+    ("sequence.boltzgen_inverse", {"sequence_count": 1}, {"Candidates": "0", "Sequences": "1"}),
     ("design.rfd4_proteina", {"input_design_count": 1}, {"Candidates": "0", "Input designs": "1"}),
 ])
 def test_local_peer_inspection_and_catalog_agree(workflow, metrics, expected):
@@ -87,3 +90,67 @@ def test_common_renderer_escapes_job_labels():
 
     render_summary(Target, summarize({}), tool="<test>", context=[("Project", "<script>")])
     assert "<test>" not in markup[0] and "&lt;script&gt;" in markup[0]
+    job = {"workflow": "ligand.md.prepare_amber", "has_candidate_collection": False}
+    system = summarize(job, {"result": {"outputs": {"prepared_amber_system": "system.zip"}}, "candidate_count": 0})
+    render_summary(Target, system, tool="Preparation")
+    assert "Prepared system" in markup[-1] and "Candidates" not in markup[-1]
+
+
+def test_output_capabilities_require_saved_evidence_and_respect_catalog_limits():
+    job = {"workflow": "ligand.docking.gnina", "availability": "online"}
+    assert not summarize(job).supports("poses", "view_3d")
+    saved = {"result": {"outputs": {"pose_directory": "poses", "scores": "table"}}}
+    summary = summarize(job, saved)
+    assert summary.supports("poses", "view_3d") and summary.supports("scores", "export")
+    assert not summary.supports("scores", "analyze_pose")
+    assert not summarize(dict(job, availability="offline"), saved).supports("poses", "view_3d")
+    stale = dict(job, has_candidate_collection=False, candidate_summary={"candidate_count": 33})
+    assert not summarize(stale).can_page
+    assert not summarize(stale, {"result": {"outputs": {"candidates": "old.jsonl"}}, "candidate_count": 33}).can_page
+
+
+@pytest.mark.parametrize("workflow,fields,expected", [
+    ("ligand.md.analysis", ["analysis_summary", "rmsf", "ligand_atom_pairs", "representative_frame"],
+     {"report", "series", "contacts", "structures"}),
+    ("ligand.generation.omtra", ["generated_compounds", "generated_coordinates", "generation_report"],
+     {"compounds", "structures", "report"}),
+    ("sequence.ligandmpnn", ["sequences_fasta", "sequences_csv", "candidates"], {"sequences", "candidates"}),
+    ("refolding.optimized_prediction", ["batch_manifest", "structures", "validation_report"],
+     {"manifest", "structures", "report"}),
+])
+def test_saved_output_shapes_survive_the_agent_envelope(workflow, fields, expected):
+    job = {"workflow": workflow, "run_id": "sample"}
+    result = {"outputs": {**dict.fromkeys(fields, "opaque"), "unknown_field": "ignored.pdb"}}
+    local = summarize(job, {"result": result})
+    peer = summarize(job, {"results": {"result": result, "job": job}})
+    assert peer == local
+    assert local.outputs == expected
+    assert local.outputs <= set(local.profile.outputs)
+    assert "opaque" not in repr(local)
+
+
+def test_archived_validation_summary_preserves_decisions_without_offering_a_missing_collection():
+    job = {"workflow": "analysis.validation_acceptance", "has_candidate_collection": False}
+    metrics = {"validation_acceptance": {"candidate_count": 6, "accepted": 3, "rejected": 2, "unresolved": 1,
+                                         "not_evaluated": 0, "source_run_id": "unrelated"}}
+    summary = summarize(job, {"result": {"metrics": metrics}, "candidate_count": 0})
+    assert not summary.can_page
+    assert {m.label: m.value for m in summary.measurements} == {
+        "Candidates": 6, "Accepted": 3, "Rejected": 2, "Unresolved": 1, "Not evaluated": 0,
+    }
+    assert not summarize({"workflow": "ligand.docking.vina", "metrics": metrics}).measurements
+
+
+def test_historical_training_and_screening_are_not_interchangeable():
+    model = {"task_group": "campaign", "tool": "active_learning_model",
+             "metrics": {"training_compounds": 200, "round_number": 9}}
+    screen = {"task_group": "campaign", "tool": "unidock_pro"}
+    result = {"outputs": {"docking_scores.parquet": "scores"},
+              "metrics": {"requested_compounds": 20, "failed_compounds": 3,
+                          "verified_new_scores_and_poses": 17}}
+    assert {m.label: m.value for m in summarize(model).measurements} == {"Training compounds": 200, "Round": 9}
+    summary = summarize(screen, {"results": {"result": result}})
+    assert summary.outputs == {"scores"} and summary.profile.key == "screen"
+    assert {m.label: m.value for m in summary.measurements} == {
+        "Requested compounds": 20, "Failed compounds": 3, "New scores and poses verified": 17,
+    }

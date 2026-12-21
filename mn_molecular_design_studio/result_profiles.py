@@ -5,8 +5,10 @@ result contract, even when a sibling workflow already has one.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
+
+from .result_outputs import KINDS
 
 
 @dataclass(frozen=True)
@@ -26,22 +28,25 @@ def _profile(key, label, outputs, measurements="", viewers=""):
 # Output kinds refer to scientific objects. A single job can produce several.
 # Viewer names point at reusable components, some of which need local artifacts.
 PROFILES = {p.key: p for p in (
-    _profile("library", "Compound library", "compounds manifest", "compound_count input_rows rejected_count"),
-    _profile("preparation", "Structure preparation", "structures report", "artifact_count",
+    _profile("library", "Compound library", "compounds manifest",
+             "compound_count input_compound_count centroid_count input_rows rejected_count"),
+    _profile("preparation", "Structure preparation", "structures study report", "artifact_count",
              "dataset_preparation_ui.render_prepared_outputs"),
     _profile("target", "Target preparation", "structures sequences report", "artifact_count"),
-    _profile("docking", "Docking", "compounds poses scores",
+    _profile("docking", "Docking", "compounds poses scores manifest report",
              "compound_count scored_count scored_pose_count failed_count best_score_kcal_mol best_estimated_dg_reu",
-             "run_app._render_docking_pose_preview cluster.ui._render_remote_docking_preview"),
+             "run_app._render_docking_pose_preview cluster.ui._render_remote_docking_preview "
+             "selected_pose_interactions_ui.render_docking_interactions"),
     _profile("redocking", "Pose assessment", "compounds poses candidates scores contacts report",
              "assessed_count completed_analysis_count minimized_count unminimized_count",
              "quality_ui.render_ligand_pose_results"),
-    _profile("affinity", "Affinity prediction", "compounds scores report", "compound_count scored_count failed_count"),
-    _profile("generation", "Molecule generation", "compounds structures scores", "compound_count generated_count"),
+    _profile("affinity", "Affinity prediction", "compounds structures scores report", "compound_count scored_count failed_count"),
+    _profile("generation", "Molecule generation", "compounds structures scores report",
+             "requested_compound_count generated_compound_count compound_count generated_count"),
     _profile("md", "Molecular dynamics", "study trajectories structures report", "production_ns timestep_fs",
              "md_results_ui.render_md_results md_remote_ui.render_remote_md_results"),
     _profile("md_analysis", "Trajectory analysis", "report series structures contacts", "selected_frame_count trajectory_atom_count",
-             "md_results_ui.render_md_results md_remote_ui.render_remote_md_results"),
+             "md_results_ui.render_md_results md_remote_ui.render_remote_md_results md_results_ui.render_classified_interactions"),
     _profile("energy", "Energy analysis", "report series scores", "selected_frame_count",
              "md_results_ui.render_md_results md_remote_ui.render_remote_md_results"),
     _profile("ensemble", "Conformational ensemble", "trajectories structures report", "systems total_sampled_structures samples_per_system"),
@@ -49,25 +54,31 @@ PROFILES = {p.key: p for p in (
              "surface_ui.render_results surface_ui.render_surface_analysis_results"),
     _profile("design", "Protein design", "candidates structures sequences scores", "requested_designs input_design_count",
              "binder_results_ui.render_binder_outcomes"),
-    _profile("sequence", "Sequence design", "candidates sequences scores", "artifact_count"),
-    _profile("prediction", "Structure prediction", "candidates structures scores confidence",
-             "completed_task_count task_count failed_task_count sample_count", "cofolding_results_ui.render_confidence_plots"),
-    _profile("assessment", "Design assessment", "candidates scores report", "scored_count missing_count error_count",
+    _profile("sequence", "Sequence design", "candidates sequences scores", "sequence_count artifact_count"),
+    _profile("prediction", "Structure prediction", "candidates structures scores confidence manifest report",
+             "completed_task_count task_count failed_task_count sample_count",
+             "cofolding_results_ui.render_confidence_plots run_app._render_cofolding_prediction_results "
+             "cluster.ui._render_remote_prediction_results selected_pose_interactions_ui.render_cofolding_interactions"),
+    _profile("assessment", "Design assessment", "candidates scores report",
+             "scored_count completed_count failed_count missing_count error_count",
              "binder_results_ui.render_binder_outcomes"),
-    _profile("sequence_qc", "Sequence analysis", "sequences candidates scores report", "scored_count error_count"),
+    _profile("sequence_qc", "Sequence analysis", "sequences candidates scores report", "scored_count invalid_count error_count"),
     _profile("interface", "Interface analysis", "candidates scores contacts report", "scored_count missing_count error_count",
              "quality_ui.render_contact_maps"),
-    _profile("clusters", "Clustering", "clusters candidates report", "cluster_count"),
-    _profile("contacts", "Pose interactions", "poses contacts scores report", "scored_count failed_count",
+    _profile("clusters", "Clustering", "clusters candidates report", "cluster_count scored_count invalid_count error_count"),
+    _profile("contacts", "Pose interactions", "poses contacts candidates scores report", "scored_count failed_count",
              "quality_ui.render_ligand_pose_results"),
     _profile("pose_qc", "Pose quality", "poses candidates scores report", "scored_count failed_count",
              "quality_ui.render_ligand_pose_results"),
-    _profile("import", "Imported results", "candidates scores structures sequences"),
+    _profile("import", "Imported results", "candidates compounds scores structures sequences", "molecule_count"),
     _profile("benchmark", "Benchmark", "scores report", "task_count failed_task_count"),
-    _profile("validation", "Validation", "candidates scores report", "accepted_count rejected_count"),
-    _profile("pipeline", "Pipeline", "steps candidates report", "node_count failed_steps md_analysis_count surface_analysis_count",
+    _profile("validation", "Validation", "candidates scores report",
+             "accepted_count rejected_count unresolved_count not_evaluated_count native_pass_count"),
+    _profile("pipeline", "Pipeline", "steps candidates report trajectories", "node_count failed_steps md_analysis_count surface_analysis_count",
              "pipeline_run_results_ui.render_pipeline_steps"),
-    _profile("screen", "Screening", "steps compounds scores report", "unique_docked_compounds",
+    _profile("screen", "Screening", "steps compounds scores poses report",
+             "unique_docked_compounds round_count round_number training_compounds requested_compounds "
+             "verified_new_scores_and_poses failed_compounds",
              "screening_results_ui.render_summary"),
     _profile("generic", "Saved output", "files"),
 )}
@@ -239,5 +250,12 @@ def inventory():
         specialist = SPECIALISTS.get(workflow)
         yield dict(workflow=workflow, task_group=spec.task_group, tool=spec.tool,
                    job_type=spec.job_type, family=profile.key, outputs=profile.outputs,
+                   output_types={name: asdict(KINDS[name]) for name in profile.outputs},
                    run_metrics=profile.measurements, candidate_metrics=measure_capabilities(spec.tool),
                    viewers=profile.viewers + ((specialist,) if specialist else ()))
+
+
+if __name__ == "__main__":
+    import json
+
+    print(json.dumps(list(inventory()), indent=2, ensure_ascii=False))

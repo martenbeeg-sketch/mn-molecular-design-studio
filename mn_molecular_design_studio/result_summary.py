@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 
+from .result_outputs import KINDS, recorded_kinds
 from .result_profiles import Profile, for_job
 
 
@@ -34,18 +35,15 @@ METRICS = {
     "accepted_count": ("Accepted", ""), "rejected_count": ("Rejected", ""),
     "node_count": ("Steps", ""), "failed_steps": ("Failed steps", ""),
     "md_analysis_count": ("MD analyses", ""), "surface_analysis_count": ("Surface analyses", ""),
-    "unique_docked_compounds": ("Docked compounds", ""),
-}
-
-# Keys describe the declared output. They are never opened as paths.
-_OUTPUTS = {
-    "candidates": "candidates", "scores": "scores", "pose_directory": "poses",
-    "structures": "structures", "trajectory_set": "trajectories", "ensemble_root": "trajectories",
-    "run_summary": "report", "analysis_summary": "report", "summary": "report",
-    "assessment": "report", "acceptance_report": "report", "validation_report": "report",
-    "timeseries": "series", "ligand_interactions": "contacts", "residue_contacts": "contacts",
-    "pipeline_nodes": "steps", "md_analyses": "report", "surface_analyses": "report",
-    "feature_manifest": "manifest", "centroid_manifest": "manifest",
+    "unique_docked_compounds": ("Docked compounds", ""), "round_count": ("Rounds", ""),
+    "requested_compound_count": ("Requested compounds", ""), "generated_compound_count": ("Generated compounds", ""),
+    "centroid_count": ("Centroids", ""), "input_compound_count": ("Input compounds", ""),
+    "sequence_count": ("Sequences", ""), "molecule_count": ("Molecules", ""),
+    "invalid_count": ("Invalid", ""), "native_pass_count": ("Native passes", ""),
+    "completed_count": ("Completed", ""), "unresolved_count": ("Unresolved", ""),
+    "not_evaluated_count": ("Not evaluated", ""), "round_number": ("Round", ""),
+    "training_compounds": ("Training compounds", ""), "requested_compounds": ("Requested compounds", ""),
+    "verified_new_scores_and_poses": ("New scores and poses verified", ""), "failed_compounds": ("Failed compounds", ""),
 }
 
 
@@ -84,10 +82,17 @@ class Summary:
     deferred: bool
     trajectory_count: int
 
+    def supports(self, kind: str, action: str) -> bool:
+        """Check evidence and availability. The action's own reader still verifies access."""
+        if self.availability not in {"online", "local"} or kind not in self.outputs or kind not in KINDS:
+            return False
+        if kind == "candidates" and not self.candidate_count:
+            return False
+        return action in KINDS[kind].actions
+
     @property
     def can_page(self):
-        return bool(self.candidate_count and "candidates" in self.outputs
-                    and self.availability in {"online", "local"})
+        return self.supports("candidates", "page")
 
 
 def _facts(profile, metrics, count, foldseek, trajectories):
@@ -134,7 +139,17 @@ def summarize(job, details=None):
     profile = for_job({**source, **job, "metrics": metrics}, metadata)
     if profile.key == "generic":
         profile = for_job(job, _mapping(details.get("input")))
-    recorded = {kind for key, kind in _OUTPUTS.items() if outputs.get(key)}
+    recorded = recorded_kinds(outputs)
+    if profile.key == "validation":
+        # A saved decision report is authoritative only for its own validation job.
+        decisions = _mapping(metrics.get("validation_acceptance"))
+        if decisions:
+            recorded.add("report")
+            totals = {key + "_count": decisions.get(key)
+                      for key in ("accepted", "rejected", "unresolved", "not_evaluated")}
+            metrics = {**totals, "candidate_count": decisions.get("candidate_count"), **metrics}
+    if profile.key == "preparation" and isinstance(outputs.get("artifacts"), list):
+        metrics = {"artifact_count": len(outputs["artifacts"]), **metrics}
     if job.get("has_docking_results") or saved.get("screening_results"):
         recorded.add("scores")
     tiles = outputs.get("tile_runs")
@@ -150,10 +165,17 @@ def summarize(job, details=None):
     if count is None:
         candidates = details.get("candidates", saved.get("candidates"))
         count = len(candidates) if isinstance(candidates, list) else _count(compact.get("candidate_count"))
-    declared = job.get("has_candidate_collection") or "candidates" in recorded
-    if count == 0 and not (declared or "candidate_count" in metrics or "candidates" in profile.outputs):
+    missing = job.get("has_candidate_collection") is False or source.get("has_candidate_collection") is False
+    declared = not missing and (job.get("has_candidate_collection") or "candidates" in recorded)
+    if count == 0 and not declared and (missing or _count(metrics.get("candidate_count"))):
+        # A summary can survive the original collection. Retain the reported
+        # number without enabling remote paging for an absent file.
         count = None
-    if declared or count:
+    elif count == 0 and not (declared or "candidate_count" in metrics or "candidates" in profile.outputs):
+        count = None
+    if missing:
+        recorded.discard("candidates")
+    elif declared or count:
         recorded.add("candidates")
     # A reported count alone cannot open a missing or restricted collection.
     if count is None and (declared or "candidates" in profile.outputs):

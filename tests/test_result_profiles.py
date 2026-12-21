@@ -1,8 +1,10 @@
 """An undeclared workflow must fail coverage even if it shares a producer tool."""
 import ast
+import json
 from pathlib import Path
 
 from mn_molecular_design_studio import result_profiles as profiles
+from mn_molecular_design_studio.result_outputs import KINDS
 from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import WORKFLOWS
 
 
@@ -23,12 +25,23 @@ def test_inventory_and_reusable_views_are_resolvable():
     assert "poses" in inventory["ligand.docking.gnina"]["outputs"]
     assert "trajectories" in inventory["simulation.bioemu2"]["outputs"]
     assert "confidence" in inventory["refolding.optimized_prediction"]["outputs"]
+    assert "view_3d" in inventory["ligand.docking.gnina"]["output_types"]["poses"]["actions"]
+    assert "XTC" in inventory["simulation.bioemu2"]["output_types"]["trajectories"]["formats"]
+    assert "confidence" not in inventory["sequence.mpnn"]["output_types"]
+    assert len(json.loads(json.dumps(inventory))) == len(WORKFLOWS)
     viewers = {v for profile in profiles.PROFILES.values() for v in profile.viewers}
     for path in viewers | set(profiles.SPECIALISTS.values()):
         module, function = path.rsplit(".", 1)
         source = Path(profiles.__file__).parent / (module.replace(".", "/") + ".py")
         tree = ast.parse(source.read_text())
         assert function in {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}, path
+
+
+def test_output_types_cover_all_families_and_have_unique_evidence_keys():
+    assert {kind for p in profiles.PROFILES.values() for kind in p.outputs} == set(KINDS)
+    assert all(kind.actions and kind.formats for kind in KINDS.values())
+    keys = [field for kind in KINDS.values() for field in kind.fields]
+    assert len(keys) == len(set(keys))
 
 
 def test_historical_and_ambiguous_jobs_do_not_depend_on_titles():
