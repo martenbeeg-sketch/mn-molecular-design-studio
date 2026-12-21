@@ -659,8 +659,6 @@ def render_connected_folding(params, *, key, cuda):
 
 
 def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False,cuda=False,generation_only=False):
-    if st.button('← Back to All tools',key='rfd4-back'):
-        st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
     title='RFD4-Proteina Structure Prediction' if folding else 'RFD4-Proteina'
     if cuda:
         title=inputs.CUDA_FOLDING_LABEL if folding else inputs.GENERATION_ONLY_LABEL if generation_only else inputs.CUDA_LABEL

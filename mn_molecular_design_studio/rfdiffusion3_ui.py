@@ -70,10 +70,6 @@ def render_setup(schema: dict, *, owner_id: str, header, project_selector, submi
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, header, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="rfd3-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     render_tool_header(
         "RFdiffusion3", "Design protein backbones around proteins, catalytic motifs, DNA, RNA and small molecules.",
         metadata=inputs.CODE_VERSION,

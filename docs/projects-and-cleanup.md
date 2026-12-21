@@ -5,6 +5,18 @@ by Projects, Datasets and Pipelines. My results and Data browser follow the
 divider. Account and administration controls depend on the signed-in user.
 Existing job-detail routes and tool back links keep their original destinations.
 
+## Find a tool
+
+Open **Tools** and search by name, task or input. Select a task such as **Docking**
+or **Analysis** to narrow the results. **Filters** adds input, modality, category
+and function choices. Search includes tools beyond the first twelve cards.
+
+Select a card to open its setup. **Details** shows the full input list, linked
+pipeline steps, version and references when available. **Back to Tools** returns
+to the selected card with the search and filters restored. Changing the tool
+preset or switching between Compact and Full starts a fresh search within the
+account's assigned menu.
+
 ## Project workspace
 
 Search and order projects, then select one project. The workspace displays:

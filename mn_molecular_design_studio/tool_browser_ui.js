@@ -63,19 +63,25 @@ export default function({data, parentElement, setTriggerValue}) {
   const root = parentElement.querySelector(".browser");
   const items = data.items;
   const pageSize = 12;
-  let family = "", limit = pageSize;
-  const selected = Object.fromEntries(Object.keys(facets).map(key => [key, new Set()]));
+  const restore = data.restore;
+  let family = restore.family || "", limit = Math.max(pageSize, restore.limit || 0);
+  const selected = Object.fromEntries(Object.keys(facets).map(key => [key, new Set(restore.filters?.[key])]));
   const indexed = items.map(item => ({
     item, name: normalize(item.title),
     text: [normalize(item.title),item.id,item.family,item.summary,item.description,item.category,item.version,
            ...item.inputs,...item.functions,...item.modalities,...item.nodes,...item.modes,...item.keywords]
       .filter(Boolean).map(indexText).join(" "),
   }));
-  const open = item => setTriggerValue("action", {id:item.id});
+  function view() {
+    const filters = Object.fromEntries(Object.entries(selected).map(([key,set]) => [key, [...set]]));
+    return {query:query.value, family, limit, ...filters};
+  }
+  const open = item => setTriggerValue("action", {id:item.id, view:view()});
   const bar = el("div", "bar");
   const search = el("div", "search");
   const query = el("input");
   query.type = "search";
+  query.value = restore.query || "";
   query.placeholder = "Search by tool, task or input";
   query.setAttribute("aria-label", "Search tools");
   query.oninput = () => refresh();
@@ -92,7 +98,7 @@ export default function({data, parentElement, setTriggerValue}) {
   filter.setAttribute("aria-expanded", "false");
   bar.append(search, filter);
   if (data.compare) bar.append(button("Compare capabilities", "control compare",
-    () => setTriggerValue("action", {compare:true})));
+    () => setTriggerValue("action", {compare:true, view:view()})));
   const tabs = el("div", "tabs");
   tabs.setAttribute("role", "group");
   tabs.setAttribute("aria-label", "Browse by task");
@@ -177,6 +183,7 @@ export default function({data, parentElement, setTriggerValue}) {
     const tile = el("article", "tile " + item.family);
     const launch = button("", "launch", () => open(item));
     launch.setAttribute("aria-label", "Open " + item.title);
+    launch.dataset.id = item.id;
     const head = el("span", "row");
     head.append(icon(item.family), el("strong","",item.title), icon("arrow"));
     const purpose = el("span", "purpose", item.summary);
@@ -245,5 +252,15 @@ export default function({data, parentElement, setTriggerValue}) {
       footer.append(el("span","",limit + " of " + countLabel(rows.length)), more);
     }
   }
-  refresh();
+  refresh(false);
+  if (restore.anchor) {
+    const target = Array.from(results.querySelectorAll(".launch")).find(btn => btn.dataset.id === restore.anchor);
+    if (target) requestAnimationFrame(() => {
+      if (!target.isConnected) return;
+      target.focus({preventScroll:true});
+      const rect = target.getBoundingClientRect();
+      if (rect.top < 60 || rect.bottom > window.innerHeight)
+        target.closest(".tile").scrollIntoView({block:"center"});
+    });
+  }
 }

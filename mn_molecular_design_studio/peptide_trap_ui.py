@@ -45,10 +45,6 @@ def render_options(initial, *, key):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="peptide-trap-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     st.title(inputs.TITLE)
     st.caption("Retarget published β-strand peptide-binding clefts")
     st.markdown("Based on [Design of amyloidogenic peptide traps](https://doi.org/10.1038/s41589-024-01578-5). Matches a target fragment to the paper's buried/exposed residue pattern, threads it into a published scaffold, then redesigns the binder interface with Rosetta.")

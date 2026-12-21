@@ -125,11 +125,6 @@ def render_setup(schema: dict, *, project_selector, submit) -> None:
 
 
 def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="esm2bd-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
     render_tool_header(
         "ESMFold2 Binder Design",
         "Design protein binders against a target sequence with gradient-guided ESMFold2 optimization.",

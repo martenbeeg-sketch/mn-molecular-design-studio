@@ -60,13 +60,20 @@ def render_workspace_navigation(user, *, development=False):
             st.session_state["page"] = page
             if page == "My runs":
                 st.session_state["cluster-results-force-refresh"] = True
-            if page == "All tools":
-                st.session_state.pop("selected_workflow", None)
-                st.session_state.pop("selected_workflow_group", None)
-                st.session_state.pop("selected_workflow_engine", None)
+            st.session_state.pop("tools-compare", None)
+            if page != "All tools":
+                st.session_state.pop("tools-return", None)
+            else:
+                open_tools(st.session_state)
             st.rerun()
         if page == "Pipelines":
             st.divider()
+
+
+def open_tools(state):
+    state["page"] = "All tools"
+    for key in ("selected_workflow", "selected_workflow_group", "selected_workflow_engine"):
+        state.pop(key, None)
 
 
 def open_workflow_tool(state, workflow):

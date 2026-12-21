@@ -87,10 +87,6 @@ def render_options(initial, *, key, library):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="kejia-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     st.title(inputs.TITLE)
     st.caption("Template threading and flexible peptide docking for intrinsically disordered targets")
     st.markdown("Enter a sequence fragment and a binder–peptide template. Studio runs native [Kejia threading](https://github.com/drhicks/Kejia_peptide_binders) in a dedicated CPU container. Use the pipeline canvas to add ProteinMPNN and AlphaFold2 Initial Guess.")

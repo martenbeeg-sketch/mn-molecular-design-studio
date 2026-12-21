@@ -310,7 +310,7 @@ else:
         st.session_state["page"] = "Pipelines"
         st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = pipeline_link[1]
 
-from mn_molecular_design_studio.navigation import render_workspace_navigation
+from mn_molecular_design_studio.navigation import open_tools, render_workspace_navigation
 from mn_molecular_design_studio import tool_presets_ui
 
 with st.sidebar:
@@ -490,11 +490,6 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
 
     turbo = schema.get("workflow") == "design.turbocraft2"
     title = "TurboCraft2" if turbo else "BindCraft2 Generator" if generator_only else "BindCraft2"
-    if st.button("← Back to All tools", key=f"back-from-bindcraft2-{int(generator_only)}"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
     with st.container():
         render_tool_header(
             title,
@@ -1036,11 +1031,6 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if st.session_state.pop("boltzgen-example-job-pending", False):
         st.session_state[f"boltzgen-job-name-{int(generator_only)}"] = "boltzgen-7jzu-example"
         st.session_state["boltzgen-task-pills"] = "protein"
-    if st.button("← Back to All tools", key=f"back-from-boltzgen-{int(generator_only)}"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
     title = "MIMOSA · BoltzGen" if mimosa_only else "BoltzGen Generator" if generator_only else "BoltzGen"
     metadata = ("VHH nanobody scaffold design" if mimosa_only else
                 "Backbone generation only · Sequence redesign and evaluation are separate steps" if generator_only
@@ -1866,10 +1856,6 @@ def _render_af2_pdb_chain_selector(
 
 def _render_af2_initial_guess_setup(schema: dict) -> None:
     title = "AlphaFold2 Initial Guess"
-    if st.button("← Back to All tools", key="back-from-af2-initial-guess"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     _render_cofolding_header(
         title,
         "Predict protein structures from PDB templates and optional partner sequences.",
@@ -2138,10 +2124,6 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
     is_jax = family == "af3_jax"
     title = "ColabFold 2.0 preview" if is_jax else "ESMFold2 Cofolding"
     workflow_id = "refolding.af3_jax_cofolding" if is_jax else "refolding.esmfold2_cofolding"
-    if st.button("← Back to All tools", key=f"back-from-{family}-cofolding"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     _render_cofolding_header(title, "Choose a model and enter molecular chains for structure prediction.")
     with st.expander("About this workflow", expanded=False):
         st.write(schema["description"])
@@ -2326,11 +2308,6 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
     editor_engine_key = engine_id
     workflow_id = "refolding.optimized_prediction"
     schema = workflow_schema(workflow_id)
-    if st.button("← Back to All tools", key="back-to-optimized-images"):
-        st.session_state["page"] = "All tools"
-        for key in ("selected_workflow", "selected_workflow_engine", "selected_workflow_group"):
-            st.session_state.pop(key, None)
-        st.rerun()
     if engine_id == "boltz2":
         _render_boltz_prediction_setup(profile, schema)
         return
@@ -2439,10 +2416,6 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
 
 def _render_validation_acceptance_setup() -> None:
     """Standalone filter over saved design evidence; it never predicts."""
-    if st.button("← Back to All tools", key="back-to-validation-acceptance"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     _render_cofolding_header(
         "Validation & Acceptance",
         "Filter completed designs using recorded measurements and their saved structures. No predictor is launched.",
@@ -2472,6 +2445,9 @@ def _render_validation_acceptance_setup() -> None:
 
 
 def _render_workflow_setup() -> None:
+    if st.button("Back to Tools", icon=":material/arrow_back:", key="back-to-all-tools"):
+        open_tools(st.session_state)
+        st.rerun()
     group_id = st.session_state.get("selected_workflow_group")
     if group_id in TOOL_CATALOG_GROUPS:
         group = TOOL_CATALOG_GROUPS[group_id]
@@ -2723,12 +2699,6 @@ def _render_workflow_setup() -> None:
 
     base_title = workflow_id.split(".", 1)[-1].replace("_", " ").title()
     title = QUALITY_WORKFLOWS.get(workflow_id, {}).get("name") or WORKFLOW_TITLES.get(base_title, base_title)
-
-    if st.button("← Back to All tools", key="back-to-all-tools"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.session_state.pop("selected_workflow_group", None)
-        st.rerun()
 
     render_tool_header(title, schema["description"], eyebrow=schema["category"].replace("_", " "))
     project_id = _render_project_selector(f"workflow-{workflow_id}")

@@ -290,9 +290,6 @@ def _existing_results(project, search_jobs, prefix, *, antibody_backbones_only=F
 
 def render_setup(schema, *, owner_id, project_selector, submit, search_jobs, abmpnn_only=False):
     prefix = "abmpnn" if abmpnn_only else "mpnn"
-    if st.button("← Back to All tools", key=prefix + "-back"):
-        st.session_state["page"] = "All tools"
-        st.rerun()
     with st.container(key=prefix + "-surface"):
         title = "AbMPNN" if abmpnn_only else "ProteinMPNN"
         subtitle = "Antibody structure to CDR sequence redesign · SAbR IMGT loop detection" if abmpnn_only else "Protein structure to sequence design · ProteinMPNN family, LigandMPNN, HyperMPNN & AbMPNN"

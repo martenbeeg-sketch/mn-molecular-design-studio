@@ -164,9 +164,6 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
 def render_setup(engine, schema, *, owner_id, project_selector, submit, search_jobs):
     meta = inputs.ENGINES[engine]
     prefix = "inverse-" + engine
-    if st.button("← Back to All tools", key=prefix + "-back"):
-        st.session_state["page"] = "All tools"
-        st.rerun()
     with st.container(key="inverse-surface"):
         render_tool_header(meta["title"], meta["description"])
         a, b, c, d = st.columns(4)

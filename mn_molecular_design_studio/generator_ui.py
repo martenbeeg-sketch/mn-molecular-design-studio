@@ -329,8 +329,6 @@ def render_setup(schema,*,owner_id,project_selector,submit):
     engine=next(k for k,v in inputs.WORKFLOWS.items() if v==schema['workflow']);spec=inputs.ENGINES[engine]
     prefix='generator-'+engine
     with st.container(key='generator-surface'):
-        if st.button('← Back to All tools',key=prefix+'-back'):
-            st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
         render_tool_header(spec["title"], spec["description"], metadata=spec["version"])
         a,b,c,d=st.columns(4)
         if a.button('Show settings',icon=':material/tune:',key=prefix+'-settings-link',use_container_width=True):st.session_state[prefix+'-show-settings']=True

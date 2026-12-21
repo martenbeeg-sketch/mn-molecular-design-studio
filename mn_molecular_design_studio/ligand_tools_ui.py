@@ -352,7 +352,6 @@ def render_setup(
         "Nesso-1" if is_nesso else
         generation_titles.get(generator_engine, "OpenMM" if is_openmm else "GROMACS")
     )
-    st.button("← Back to All tools", key=f"back-to-ligand-tool-{workflow_id}", on_click=lambda: st.session_state.update({"page": "All tools"}))
     if is_shared_docking_page:
         _render_vina_setup(
             workflow_id,

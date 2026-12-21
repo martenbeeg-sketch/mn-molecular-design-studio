@@ -198,8 +198,6 @@ def render_setup(schema, *, owner_id, project_selector, submit):
     prefix="complexa-generator" if generation_only else "complexa"
     title="Proteina-Complexa Generator" if generation_only else "Proteina-Complexa"
     with st.container(key="complexa-surface"):
-        if st.button("← Back to All tools",key=prefix+"-back"):
-            st.session_state["page"]="All tools";st.session_state.pop("selected_workflow",None);st.rerun()
         render_tool_header(
             title, "Design protein binders, ligand-binding proteins, and scaffolds around functional motifs.",
             metadata=inputs.CODE_VERSION,

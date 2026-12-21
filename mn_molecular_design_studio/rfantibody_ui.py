@@ -380,10 +380,6 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimos
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
-    if st.button("← Back to All tools", key="rfab-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     page_title = "RFantibody · MIMOSA" if mimosa_only else "RFantibody"
     render_tool_header(
         page_title, "Design antibody and nanobody binders with RFdiffusion, ProteinMPNN and RF2.",

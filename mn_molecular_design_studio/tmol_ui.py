@@ -81,10 +81,6 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
 
 
 def render_setup(schema, *, owner_id, project_selector, submit, source_job_options):
-    if st.button("← Back to All tools", key="back-to-tmol-tools"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     st.title("TMol")
     st.write("Score a saved geometry, minimize coordinates, or run FastRelax on existing molecular structures.")
     project_id = project_selector("tmol")

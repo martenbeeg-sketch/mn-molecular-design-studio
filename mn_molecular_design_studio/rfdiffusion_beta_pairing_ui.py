@@ -53,10 +53,6 @@ def render_optional_sampling(initial, *, key, include_compute=False):
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
     with st.container(key="beta-pairing-surface"):
-        if st.button("← Back to All tools", key="beta-pairing-back"):
-            st.session_state["page"] = "All tools"
-            st.session_state.pop("selected_workflow", None)
-            st.rerun()
         render_tool_header(
             "RFdiffusion β-pairing",
             "Design a binder β-strand that pairs with a selected target edge strand.",

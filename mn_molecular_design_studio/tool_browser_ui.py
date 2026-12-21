@@ -100,18 +100,46 @@ def _browser(**kwargs):
     return component(**kwargs)
 
 
+def _return_view(action, items):
+    """Keep only search controls that exist in the current menu."""
+    source = action.get("view")
+    if not isinstance(source, dict):
+        return {}
+    query, family, limit = (source.get(key) for key in ("query", "family", "limit"))
+    filters = {}
+    for key in ("inputs", "modalities", "functions", "category", "update"):
+        values = source.get(key)
+        if isinstance(values, list):
+            allowed = {v for item in items for v in (
+                item[key] if isinstance(item[key], list) else [item[key]]) if v}
+            filters[key] = sorted({v for v in values if isinstance(v, str) and v in allowed})
+    return {
+        "query": query[:180] if isinstance(query, str) else "",
+        "family": family if any(item["family"] == family for item in items) else "",
+        "limit": min(limit, len(items)) if isinstance(limit, int) and limit > 0 else 0,
+        "anchor": None if action.get("compare") else action.get("id"),
+        "filters": filters,
+    }
+
+
 def render_catalog(*, highlight_days):
     heading, picker, level = st.columns([1.25, 1.1, .85], vertical_alignment="center")
     heading.title("Tools")
     with picker:
         preset = tool_presets_ui.selector(level_column=level)
     rows, _ = tool_presets_ui.tile_rows(preset)
+    key = tool_presets_ui.filter_key("browser")
+    actor = st.session_state.get("_molecular_database_user") or {}
+    scope = (actor.get("id"), key, tuple(row["key"] for row in rows))
+    if st.session_state.get("tools-return", {}).get("scope") != scope:
+        st.session_state.pop("tools-return", None)
+        st.session_state.pop("tools-compare", None)
     if not rows:
         st.info("This view has no tools. Choose another preset or check Pipelines for available steps.")
         return
 
     if preset is None and st.session_state.get("tools-compare"):
-        if st.button("Back to tools", icon=":material/arrow_back:", key="tools-compare-back"):
+        if st.button("Back to Tools", icon=":material/arrow_back:", key="tools-compare-back"):
             st.session_state.pop("tools-compare", None)
             st.rerun()
         from .design_capabilities_ui import render_design_tasks
@@ -120,18 +148,21 @@ def render_catalog(*, highlight_days):
         render_design_tasks("all-tools-capabilities", open_capability_graph)
         return
     st.session_state.pop("tools-compare", None)
+    items = [catalog_item(row, highlight_days) for row in rows]
+    restore = st.session_state.pop("tools-return", {}).get("view", {})
     result = _browser(
-        data={"items": [catalog_item(row, highlight_days) for row in rows],
+        data={"items": items, "restore": restore,
               "compact": bool(preset and preset["level"] == tool_levels.BASIC),
               "compare": preset is None, "days": highlight_days},
-        key=tool_presets_ui.filter_key("browser"), on_action_change=lambda: None,
+        key=key, on_action_change=lambda: None,
     )
     action = result.get("action")
     if not isinstance(action, dict):
         return
     if action.get("compare") and preset is None:
         st.session_state["tools-compare"] = True
-        st.rerun()
-    if open_tile(st.session_state, rows, action.get("id")):
-        st.rerun()
-    st.warning("This tool is no longer in the selected view. Choose another tool or preset.")
+    elif not open_tile(st.session_state, rows, action.get("id")):
+        st.warning("This tool is no longer in the selected view. Choose another tool or preset.")
+        return
+    st.session_state["tools-return"] = {"scope": scope, "view": _return_view(action, items)}
+    st.rerun()

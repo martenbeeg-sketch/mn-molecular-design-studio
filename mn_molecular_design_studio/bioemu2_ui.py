@@ -265,12 +265,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
     cuda = schema["workflow"] == "simulation.bioemu2_cuda"
     title = "BioEmu-2 (CUDA)" if cuda else "BioEmu-2"
     default_job_name = "bioemu2-cuda-sampling" if cuda else "bioemu2-sampling"
-    if st.button("← Back to All tools", key="back-to-bioemu2-tools"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.session_state.pop("selected_workflow_group", None)
-        st.rerun()
-
     render_tool_header(
         title, "Predict structures, sample ensembles, and propagate complexes in time.",
         metadata="Conformational sampling · colabfold-cuda 1063c96" if cuda else "Conformational sampling · BioEmu-2 0.1.0rc0",

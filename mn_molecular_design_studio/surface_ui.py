@@ -149,10 +149,6 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
     slug = _slug(workflow_id)
 
     with st.container(key="surface-tool-surface"):
-        if st.button("← Back to All tools", key=f"{slug}-back"):
-            st.session_state["page"] = "All tools"
-            st.session_state.pop("selected_workflow", None)
-            st.rerun()
         render_tool_header(config["title"], config["description"], metadata=config["version"])
         with st.expander("About this tool", expanded=False):
             st.write(config["about"])

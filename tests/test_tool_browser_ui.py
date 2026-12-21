@@ -58,8 +58,12 @@ def test_task_groups_and_purposes_ignore_custom_category_titles():
 
 APP = """
 import streamlit as st
-from mn_molecular_design_studio import tool_browser_ui
-if st.session_state.get("page") != "Workflow setup":
+from mn_molecular_design_studio import tool_browser_ui, navigation
+if st.session_state.get("page") == "Workflow setup":
+    if st.button("Back to Tools"):
+        navigation.open_tools(st.session_state)
+        st.rerun()
+else:
     tool_browser_ui.render_catalog(highlight_days=14)
 """
 
@@ -99,3 +103,37 @@ def test_student_catalog_only_exposes_assigned_tools_and_rechecks_clicks(monkeyp
     app.run()
     assert not app.exception
     assert app.session_state["selected_workflow"] == "analysis.plip"
+
+
+@pytest.mark.parametrize("change", ["back", "different account", "different view"])
+def test_return_to_search_is_one_shot_and_scoped_to_the_current_menu(monkeypatch, change):
+    monkeypatch.setattr(browser, "_browser", capture_browser)
+    app = AppTest.from_string(APP, default_timeout=10)
+    app.session_state["_molecular_database_user"] = {"id": "admin", "role": "admin"}
+    app.run()
+    assert not app.exception
+    items = app.session_state["catalog"]["items"]
+    item = next(i for i in items if i["id"] == "ligand.md.analysis")
+    app.session_state["next-action"] = {
+        "id": item["id"],
+        "view": {"family": "Dynamics", "query": "MD", "limit": 9999,
+                 "inputs": ["MD Trajectory", "unknown", None]},
+    }
+    app.run()
+    assert not app.exception
+    assert app.session_state["page"] == "Workflow setup"
+    if change == "different account":
+        app.session_state["_molecular_database_user"] = {"id": "another", "role": "admin"}
+    elif change == "different view":
+        app.session_state["tool-filter-version"] = 2
+    app.button[0].click().run()
+    assert not app.exception
+    restored = app.session_state["catalog"]["restore"]
+    if change == "back":
+        assert restored == {
+            "query": "MD", "family": "Dynamics", "limit": len(items), "anchor": item["id"],
+            "filters": {"inputs": ["MD Trajectory"]},
+        }
+    else:
+        assert not restored
+    assert "tools-return" not in app.session_state

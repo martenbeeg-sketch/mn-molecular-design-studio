@@ -61,10 +61,6 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="rfpeptides-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     render_tool_header(
         "RFpeptides", "Design macrocyclic peptide binder backbones for a selected protein surface.",
         metadata=f"{inputs.CODE_VERSION} · GPU required",

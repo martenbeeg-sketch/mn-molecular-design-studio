@@ -23,6 +23,7 @@ def _tile_form(tile, mode):
     app.run()
     assert not app.exception, (tile["key"], mode["label"], app.exception)
     assert state["selected_workflow"] == mode["workflow"]
+    assert [b.key for b in app.main.button if b.label == "Back to Tools"] == ["back-to-all-tools"]
     return app
 
 
@@ -41,6 +42,7 @@ render_node_form(step, {"nodes": [step], "edges": []}, key="qa-" + kind, owner_i
     app.run()
     assert not app.exception, (kind, app.exception)
     assert "Save step" in [b.label for b in app.button]
+    assert "Back to Tools" not in [b.label for b in app.button]
     return app
 
 
