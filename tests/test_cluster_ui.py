@@ -600,6 +600,70 @@ def test_remote_job_displays_sequence_and_loads_a_representative_structure(isola
     assert any("How to interpret these scores" in block.value for block in at.markdown)
 
 
+def test_remote_workspace_requests_only_selected_file_and_clears_stale_download(isolated, monkeypatch):
+    row = {
+        "cluster_job_id": "job", "tool": "visual_pipeline", "node_name": "peer",
+        "status": "completed", "availability": "online", "local_reference": "campaign/1",
+        "artifacts": [{"relative_path": name} for name in ("notes.csv", "logs/worker.log")],
+        "metrics": {"step_count": 1},
+    }
+    requests = []
+
+    def request(path, token, payload=None, method="GET", **kwargs):
+        if path == "/jobs/job":
+            return row
+        if path == "/jobs/job/actions":
+            requests.append(payload)
+            return {"command_id": payload["action"]}
+        if path == "/commands/artifact":
+            return {"status": "completed", "response": {"name": "worker.log"}}
+        if path == "/commands/artifact/file":
+            return b"remote worker report"
+        if path == "/commands/inspect":
+            return {"status": "completed", "response": {"job": {}, "result": {},
+                    "input": {"setting": "recorded value"}, "results": {}}}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(ui, "_request", request)
+    app = AppTest.from_string(
+        'from mn_molecular_design_studio.cluster.ui import render_job\n'
+        'render_job("cluster:job", {"id":"reader"}, "token", None)'
+    ).run()
+    assert not app.exception
+    control = "job-detail-tabs-cluster:job"
+    assert app.segmented_control(key=control).options == [
+        "Results", "Steps", "Files", "Logs", "Run details", "Use results",
+    ]
+    app.segmented_control(key=control).set_value("Logs").run()
+    assert not app.exception
+    assert not requests
+    app.button(key="cluster-file-load-job").click().run()
+    assert not app.exception
+    assert requests == [{"action": "artifact", "parameters": {"path": "logs/worker.log"}}]
+    assert app.code[0].value == "remote worker report"
+    assert app.get("download_button")[0].proto.label == "Download worker.log"
+    app.segmented_control(key=control).set_value("Files").run()
+    assert not app.exception
+    assert app.selectbox(key="cluster-file-job").value == "notes.csv"
+    assert not app.get("download_button") and not app.code
+    app.segmented_control(key=control).set_value("Steps").run()
+    assert len(requests) == 1
+    app.button(key="cluster-inspect-job").click().run()
+    assert not app.exception
+    assert any("Step execution has not been recorded" in item.value for item in app.caption)
+    app.segmented_control(key=control).set_value("Run details").run()
+    assert not app.exception
+    assert any("recorded value" in str(frame.value) for frame in app.dataframe)
+    assert requests[1:] == [{"action": "inspect"}]
+    row["availability"] = "offline"
+    app.run()
+    assert not app.exception
+    assert app.segmented_control(key=control).options == ["Results", "Run details"]
+    assert not any(b.key == "cluster-inspect-job" for b in app.button)
+    assert not any("recorded value" in str(frame.value) for frame in app.dataframe)
+    assert any("Reported measurements" == x.value for x in app.subheader)
+
+
 def test_services_use_the_app_conda_and_private_configuration_home(isolated, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: isolated)
     runner = CliRunner()

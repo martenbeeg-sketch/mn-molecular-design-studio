@@ -84,7 +84,7 @@ def choose_file(rows, key, *, logs=False):
     return paths.get(selected)
 
 
-def _format_bytes(size: int) -> str:
+def format_bytes(size: int) -> str:
     value = max(0, int(size))
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if value < 1024 or unit == "TB":
@@ -134,6 +134,18 @@ def run_details(reference, inputs, metadata, result, *, campaign=None):
                 st.write(citation)
 
 
+LOG_BYTES = 200_000
+
+
+def log_tail(content, size):
+    if not content:
+        st.caption("This log is empty.")
+        return
+    st.code(content[-LOG_BYTES:].decode("utf-8", errors="replace"), language="text")
+    if size > LOG_BYTES:
+        st.caption("Showing the last 200 KB.")
+
+
 def local_files(reference, artifacts, run_dir, details, *, logs=False, failure=None):
     if logs:
         artifacts = [(item, path) for item, path in artifacts if is_log(path.name)]
@@ -157,7 +169,7 @@ def local_files(reference, artifacts, run_dir, details, *, logs=False, failure=N
     rows = []
     for item, path in artifacts:
         try:
-            size = _format_bytes(item.get("size_bytes") or path.stat().st_size)
+            size = format_bytes(item.get("size_bytes") or path.stat().st_size)
         except (OSError, ValueError, TypeError):
             size = "Unknown"
         rows.append({"File": str(item.get("relative_path") or path.name),
@@ -174,9 +186,7 @@ def local_files(reference, artifacts, run_dir, details, *, logs=False, failure=N
     try:
         with path.open("rb") as log_file:
             size = log_file.seek(0, 2)
-            log_file.seek(max(0, size - 200_000))
-            st.code(log_file.read(200_000).decode("utf-8", errors="replace"), language="text")
-        if size > 200_000:
-            st.caption("Showing the last 200 KB.")
+            log_file.seek(max(0, size - LOG_BYTES))
+            log_tail(log_file.read(LOG_BYTES), size)
     except OSError as exc:
         st.error(f"Could not read this log: {exc}")

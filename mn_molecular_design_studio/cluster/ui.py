@@ -3143,71 +3143,95 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             st.rerun()
 
 
-def render_job(reference, user, token, submit, *, projects=()):
-    jid = reference.removeprefix("cluster:")
+def _workspace_command(command_id, token, waiting):
+    """Poll pending work only. A finished viewer should keep its position and selection."""
+    path = "/commands/" + command_id
     try:
-        row = _request("/jobs/" + jid, token)
-    except transport.ClusterUnavailable:
-        cached, _ = catalog(user, token)
-        row = next((j for j in cached["items"] if j.get("cluster_job_id") == jid), None)
-        if not row:
-            st.info("The coordinator and this job's cached record are unavailable.")
+        operation = _request(path, token)
+    except (ValueError, transport.ClusterUnavailable) as exc:
+        st.info(str(exc))
+        return None
+    if operation["status"] == "completed":
+        return operation
+    if operation["status"] in {"failed", "cancelled", "canceled"}:
+        st.error(operation.get("error") or "This request was cancelled.")
+        return None
+
+    @st.fragment(run_every=2)
+    def wait_for_report():
+        try:
+            current = _request(path, token)
+        except (ValueError, transport.ClusterUnavailable) as exc:
+            st.info(str(exc))
             return
-        row = dict(row, availability="last known")
-    if (st.session_state.get("pipeline-final-results-reference") == reference and _is_visual_pipeline_row(row)
-            and "unique_docked_compounds" in (row.get("metrics") or {})):
-        _render_remote_pipeline_results(jid, row, token)
+        if current["status"] in {"completed", "failed", "cancelled", "canceled"}:
+            st.rerun(scope="app")
+        st.info(waiting)
+
+    wait_for_report()
+    return None
+
+
+def _remote_job_files(jid, artifacts, token, *, logs=False):
+    """Prepare only the explicitly selected path on the owning workstation."""
+    from mn_molecular_design_studio import result_workspace_ui as workspace
+
+    rows = []
+    for item in artifacts:
+        path = item.get("relative_path")
+        if not path or (logs and not workspace.is_log(path)):
+            continue
+        try:
+            size = workspace.format_bytes(item.get("size_bytes"))
+        except (ValueError, TypeError):
+            size = "Unknown"
+        rows.append({"File": path, "Type": workspace.file_kind(path), "Size": size})
+    if not logs:
+        st.subheader("Workstation files")
+    position = workspace.choose_file(rows, ("cluster-log-" if logs else "cluster-file-") + jid, logs=logs)
+    if position is None:
         return
-    st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
-    from mn_molecular_design_studio.result_summary import summarize
-    from mn_molecular_design_studio.result_details_ui import render_summary
-    from mn_molecular_design_studio.results_calendar_ui import _submission_time
-    project = next((p["name"] for p in projects if p.get("id") == row.get("project_id")),
-                   "Project unavailable" if row.get("project_id") else "No project")
-    submitted = _submission_time(row.get("created_at"))
-    output_panel = st.empty()
-    output_context = dict(
-        tool=display_tool_label(row), pipeline=config.display_text(str(row.get("pipeline_name") or "")),
-        run_id=row.get("run_id") or jid, submitted=submitted.strftime("%d %b %Y · %H:%M") if submitted else "",
-        location=row.get("location") or "",
-        context=(("Status", str(row.get("status") or "unknown").replace("_", " ").title()),
-                 ("Project", project),
-                 ("Workstation", config.display_name(row.get("node_name") or "Not assigned")),
-                 ("Data availability", str(row.get("availability") or "unknown").replace("_", " ").title())),
-    )
-    run_summary = summarize(row)
-    render_summary(output_panel, run_summary, **output_context)
+    path = rows[position]["File"]
+    key = "cluster-file-op-" + jid
+    if st.button("Load log" if logs else "Prepare file for viewing or download", key="cluster-file-load-" + jid):
+        try:
+            operation = _request("/jobs/" + jid + "/actions", token,
+                                 {"action": "artifact", "parameters": {"path": path}}, method="POST")
+        except (ValueError, transport.ClusterUnavailable) as exc:
+            st.warning(str(exc))
+            return
+        st.session_state[key] = (path, operation["command_id"])
+    requested = st.session_state.get(key)
+    if not requested or requested[0] != path:
+        return
+    command_id = requested[1]
+
+    try:
+        cache = "cluster-file-bytes-" + command_id
+        if cache not in st.session_state:
+            operation = _workspace_command(command_id, token, "Waiting for the workstation to serve this file.")
+            if not operation:
+                return
+            content = _request("/commands/" + command_id + "/file", token, raw=True, timeout=60)
+            st.session_state[cache] = (operation["response"].get("name") or Path(path).name, content)
+        name, content = st.session_state[cache]
+        st.download_button("Download " + name, content, file_name=name, key="cluster-download-" + command_id)
+        if workspace.is_log(path):
+            workspace.log_tail(content, len(content))
+        elif Path(name).suffix.lower() in {".pdb", ".cif", ".mmcif"} and len(content) < 50 * 1024 * 1024:
+            from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
+            from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
+            model = StructureVisualization(pdb=content.decode("utf-8", errors="replace"), color="plddt")
+            molstar_custom_component([model], key="cluster-viewer-" + command_id, height=520,
+                                     show_controls=False, show_structure_tools=False)
+    except (ValueError, transport.ClusterUnavailable) as exc:
+        st.info(str(exc))
+
+
+def _remote_job_actions(jid, row, user, token, submit):
     if _is_visual_pipeline_row(row) and row.get("status") == "completed" and row.get("node_id"):
         from mn_molecular_design_studio.screening_registration import render_registration
         render_registration(row.get("run_id"), user, node=row["node_id"])
-    if _is_bindcraft2_job(row):
-        _render_bindcraft2_progress(row, str(row.get("cluster_job_id") or jid), token)
-    if row.get("availability") != "online":
-        st.info("Showing the last workstation report. Refresh after the workstation reconnects to open saved files and full results.")
-    if row.get("wait_reason"):
-        st.info(row["wait_reason"])
-    from mn_molecular_design_studio.tool_presets_ui import result_guide
-    result_guide(row.get("status"), row.get("error"), remote=True)
-    transfer = row.get("library_transfer")
-    if transfer:
-        transferred = int(transfer.get("transferred_bytes") or 0)
-        total = int(transfer.get("total_bytes") or 0)
-        state = str(transfer.get("status") or "waiting").replace("_", " ").title()
-        st.caption(f"Fingerprint outputs to organizer: {state} · {transferred:,} / {total:,} bytes")
-        if total:
-            st.progress(min(1.0, transferred / total))
-        if transfer.get("error"):
-            st.warning(transfer["error"])
-    if row.get("status") not in {"completed", "succeeded", "failed", "cancelled"}:
-        st.caption("Cancellation includes recorded downstream jobs. Completed results and unrelated branches are preserved; offline workstations stop work when they reconnect.")
-        if st.button("Cancel job + downstream", key="cluster-cancel-" + jid):
-            response = _request("/jobs/" + jid + "/actions", token, {"action": "cancel"}, method="POST")
-            st.success(f"Cancellation requested, including {response.get('downstream_count', 0)} recorded downstream jobs. Workstations confirm when execution has stopped.")
-    if row.get("metrics"):
-        metrics_panel = st.expander("Run metrics", key=f"remote-metrics-{jid}", on_change="rerun")
-        if metrics_panel.open:
-            with metrics_panel:
-                render_result_details(st, row["metrics"])
     acceptance_counts = (row.get("candidate_summary") or {}).get("acceptance_counts") or {}
     accepted_count = int(acceptance_counts.get("accepted") or 0)
     if accepted_count and row.get("local_reference") and row.get("availability") == "online":
@@ -3259,11 +3283,112 @@ def render_job(reference, user, token, submit, *, projects=()):
                 st.error(f"Could not finish accepted-design collection: {exc}")
 
         accepted_collection_operation()
-    if str(row.get("task_group") or "") in {"ligand-md", "ligand-mmgbsa", "md-analysis"} and row.get("availability") == "online":
-        from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
-        render_remote_md_results(st, jid, row, token, _fetch_remote_artifact_text)
     if row.get("local_reference"):
-        has_candidate_table = run_summary.can_page and row.get("availability") == "online"
+        with st.expander("Continue on the workstation that owns these results"):
+            workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
+                                    format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
+            if workflow == "analysis.ipsae":
+                parameters = {"pae_cutoff": st.number_input("PAE cutoff", 1.0, 40.0, 10.0, key="cluster-pae-" + jid),
+                              "dist_cutoff": st.number_input("ipSAE contact distance cutoff (Å)", 1.0, 40.0, 10.0, key="cluster-dist-" + jid),
+                              "ipdae_contact_cutoff": st.number_input("i_pDAE Cα contact cutoff (Å)", 1.0, 40.0, 8.0, key="cluster-ipdae-dist-" + jid)}
+            elif workflow == "analysis.rosetta":
+                parameters = {"nprocs": st.number_input("CPU processes", 1, 64, 4, key="cluster-nprocs-" + jid)}
+            elif workflow == "sequence.mpnn":
+                parameters = {"model_type": st.selectbox("MPNN model", ["protein_mpnn", "ligand_mpnn", "soluble_mpnn", "hyper_mpnn", "ab_mpnn"], key="cluster-mpnn-" + jid),
+                              "num_seq_per_target": st.number_input("Sequences per design", 1, 1000, 2, key="cluster-sequences-" + jid),
+                              "fix_interface_residues": st.checkbox("Keep interface residues when a valid source sequence is available", key="cluster-interface-" + jid)}
+            else:
+                parameters = {"require_monomer_success": False, "recycling_steps": st.number_input("Recycles", 1, 20, 3, key="cluster-recycles-" + jid),
+                              "sampling_steps": st.number_input("Sampling steps", 1, 1000, 200, key="cluster-steps-" + jid),
+                              "diffusion_samples": st.number_input("Samples", 1, 20, 1, key="cluster-samples-" + jid)}
+            if st.button("Queue using source data", type="primary", key="cluster-next-" + jid):
+                result = submit("/api/v1/workflows", {"schema_version": 1, "workflow": workflow, "parameters": parameters,
+                                                     "project_id": row["project_id"], "source_job": "cluster:" + jid,
+                                                     "execution": {"placement": "auto", "idempotency_key": str(uuid.uuid4())}})
+                st.success("Queued with data locality preserved · " + result["job"].get("job_code", "submitted"))
+
+
+def render_job(reference, user, token, submit, *, projects=()):
+    jid = reference.removeprefix("cluster:")
+    try:
+        row = _request("/jobs/" + jid, token)
+    except transport.ClusterUnavailable:
+        cached, _ = catalog(user, token)
+        row = next((j for j in cached["items"] if j.get("cluster_job_id") == jid), None)
+        if not row:
+            st.info("The coordinator and this job's cached record are unavailable.")
+            return
+        row = dict(row, availability="last known")
+    from mn_molecular_design_studio import result_workspace_ui as workspace_ui
+    st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
+    from mn_molecular_design_studio.result_summary import summarize
+    from mn_molecular_design_studio.result_details_ui import render_summary
+    from mn_molecular_design_studio.results_calendar_ui import _submission_time
+    project = next((p["name"] for p in projects if p.get("id") == row.get("project_id")),
+                   "Project unavailable" if row.get("project_id") else "No project")
+    submitted = _submission_time(row.get("created_at"))
+    output_panel = st.empty()
+    output_context = dict(
+        tool=display_tool_label(row), pipeline=config.display_text(str(row.get("pipeline_name") or "")),
+        run_id=row.get("run_id") or jid, submitted=submitted.strftime("%d %b %Y · %H:%M") if submitted else "",
+        location=row.get("location") or "",
+        context=(("Status", str(row.get("status") or "unknown").replace("_", " ").title()),
+                 ("Project", project),
+                 ("Workstation", config.display_name(row.get("node_name") or "Not assigned")),
+                 ("Data availability", str(row.get("availability") or "unknown").replace("_", " ").title())),
+    )
+    run_summary = summarize(row)
+    render_summary(output_panel, run_summary, **output_context)
+    if row.get("availability") != "online":
+        st.info("Showing the last workstation report. Refresh after the workstation reconnects to open saved files and full results.")
+    if row.get("wait_reason"):
+        st.info(row["wait_reason"])
+    from mn_molecular_design_studio.tool_presets_ui import result_guide
+    result_guide(row.get("status"), row.get("error"), remote=True)
+    transfer = row.get("library_transfer")
+    if transfer:
+        transferred = int(transfer.get("transferred_bytes") or 0)
+        total = int(transfer.get("total_bytes") or 0)
+        state = str(transfer.get("status") or "waiting").replace("_", " ").title()
+        st.caption(f"Fingerprint outputs to organizer: {state} · {transferred:,} / {total:,} bytes")
+        if total:
+            st.progress(min(1.0, transferred / total))
+        if transfer.get("error"):
+            st.warning(transfer["error"])
+    if row.get("status") not in {"completed", "succeeded", "failed", "cancelled"}:
+        st.caption("Cancellation includes recorded downstream jobs. Completed results and unrelated branches are preserved; offline workstations stop work when they reconnect.")
+        if st.button("Cancel job + downstream", key="cluster-cancel-" + jid):
+            response = _request("/jobs/" + jid + "/actions", token, {"action": "cancel"}, method="POST")
+            st.success(f"Cancellation requested, including {response.get('downstream_count', 0)} recorded downstream jobs. Workstations confirm when execution has stopped.")
+
+    online = row.get("availability") == "online"
+    pipeline = _is_visual_pipeline_row(row)
+    inspectable = bool(online and row.get("local_reference"))
+    artifacts = [a for a in row.get("artifacts") or [] if a.get("relative_path")] if inspectable else []
+    can_register = online and pipeline and row.get("status") == "completed" and row.get("node_id")
+    view = workspace_ui.section(
+        reference, pipeline=pipeline and inspectable, files=bool(artifacts),
+        logs=any(workspace_ui.is_log(a["relative_path"]) for a in artifacts),
+        actions=bool(inspectable or can_register),
+    )
+    if view == "Use results":
+        _remote_job_actions(jid, row, user, token, submit)
+        return
+    if view in {"Files", "Logs"}:
+        _remote_job_files(jid, artifacts, token, logs=view == "Logs")
+        return
+    if view == "Results" and online:
+        if (st.session_state.get("pipeline-final-results-reference") == reference and pipeline
+                and "unique_docked_compounds" in (row.get("metrics") or {})):
+            _render_remote_pipeline_results(jid, row, token)
+            return
+        if _is_bindcraft2_job(row):
+            _render_bindcraft2_progress(row, jid, token)
+        if str(row.get("task_group") or "") in {"ligand-md", "ligand-mmgbsa", "md-analysis"}:
+            from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
+            render_remote_md_results(st, jid, row, token, _fetch_remote_artifact_text)
+    if inspectable:
+        has_candidate_table = view == "Results" and run_summary.can_page
         if has_candidate_table:
             from mn_molecular_design_studio.candidate_table_ui import render_candidate_table
 
@@ -3274,29 +3399,31 @@ def render_job(reference, user, token, submit, *, projects=()):
                 poll=lambda command: _request("/commands/" + command, token),
             )
         inspect_key = "cluster-details-op-" + jid
-        load_results = st.button("Load full results from workstation", key="cluster-inspect-" + jid,
-                                 disabled=row.get("availability") != "online")
+        if view == "Steps" and not st.session_state.get(inspect_key):
+            st.caption("Load the saved pipeline graph to explore each step and its outputs.")
+        load_results = st.button("Reload from workstation" if st.session_state.get(inspect_key)
+                                 else "Load full results from workstation", key="cluster-inspect-" + jid)
         step_link = st.session_state.get("pipeline-step-return") or {}
-        open_from_pipeline = step_link.get("child") == reference and row.get("availability") == "online"
+        open_from_pipeline = view == "Results" and step_link.get("child") == reference
         if load_results or (open_from_pipeline and not has_candidate_table and inspect_key not in st.session_state):
             try:
                 operation = _request("/jobs/" + jid + "/actions", token, {"action": "inspect"}, method="POST")
                 st.session_state[inspect_key] = operation["command_id"]
             except (ValueError, transport.ClusterUnavailable) as exc:
                 st.warning(str(exc))
-        @st.fragment(run_every=2)
+        if not st.session_state.get(inspect_key):
+            if view == "Run details":
+                st.caption("Load the run to see its inputs, settings and citations.")
+                if row.get("metrics"):
+                    st.subheader("Reported measurements")
+                    render_result_details(st, row["metrics"])
+            return
+
         def inspect_operation():
-            command_id = st.session_state.get("cluster-details-op-" + jid)
-            if not command_id:
+            op = _workspace_command(st.session_state[inspect_key], token,
+                                    "Waiting for the workstation to return the results.")
+            if not op:
                 return
-            try:
-                op = _request("/commands/" + command_id, token)
-            except (ValueError, transport.ClusterUnavailable) as exc:
-                st.info(str(exc)); return
-            if op["status"] == "failed":
-                st.error(op["error"]); return
-            if op["status"] != "completed":
-                st.info("Waiting for the owning workstation to return the results."); return
             data = op["response"]
             try:
                 inspected = summarize(row, data)
@@ -3304,23 +3431,28 @@ def render_job(reference, user, token, submit, *, projects=()):
                 st.warning(str(exc))
                 return
             render_summary(output_panel, inspected, **output_context)
-            if _is_visual_pipeline_row(row):
-                from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
+            if view == "Run details":
+                record = data.get("result") or {}
+                metrics = {**(row.get("metrics") or {}), **(record.get("metrics") or {})}
+                workspace_ui.run_details(reference, data.get("input") or {}, data.get("metadata") or {},
+                                         {**record, "metrics": metrics}, campaign=data.get("distributed_campaign_context"))
+                return
+            if pipeline:
                 outputs = (data.get("result") or {}).get("outputs") or {}
-                graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
-                directory = (data.get("job") or {}).get("run_dir")
-                origin_links(reference, graph, row.get("project_id"), user["id"])
-                with st.expander("Pipeline steps", expanded=True):
+                if view == "Steps":
+                    from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
+                    graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
+                    directory = (data.get("job") or {}).get("run_dir")
+                    origin_links(reference, graph, row.get("project_id"), user["id"])
                     render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {},
                                                                   "target_groups": outputs.get("target_groups") or []},
                                           [], run_dir=Path(directory) if directory else None, user_id=user["id"])
+                    return
                 md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]
                 if md_batch_analyses and row.get("node_id"):
                     from mn_molecular_design_studio.md_remote_ui import render_remote_pipeline_md_results
                     render_remote_pipeline_md_results(st, jid, row["node_id"], md_batch_analyses, token,
                                                       _fetch_remote_artifact_text)
-            from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
-            render_campaign_context(st, data.get("distributed_campaign_context"))
             from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
 
             method = str(row.get("tool") or (data.get("metadata") or {}).get("tool") or "")
@@ -3542,74 +3674,19 @@ def render_job(reference, user, token, submit, *, projects=()):
                     )
             if inspected.profile.key == "docking":
                 _render_remote_docking_preview(jid, row, data, token)
-            settings_panel = st.expander("Run settings and inputs", key=f"remote-inputs-{jid}", on_change="rerun")
-            if settings_panel.open:
-                with settings_panel:
-                    render_result_details(st, data.get("input") or {})
             record = data.get("result") or {}
-            if isinstance(record, dict):
-                summary = {key: record[key] for key in ("success", "status", "error", "message", "warnings")
-                           if key in record}
-                if record.get("metrics") and record["metrics"] != row.get("metrics"):
-                    summary["Metrics"] = record["metrics"]
-                render_result_details(st, summary)
+            messages = {key: record[key] for key in ("error", "message", "warnings") if record.get(key)}
+            if messages:
+                render_result_details(st, messages)
             if candidates and not prediction_job and "rfantibody" in tool:
                 from mn_molecular_design_studio.rfantibody_ui import render_confidence_guide
                 render_confidence_guide()
         inspect_operation()
-        artifacts = row.get("artifacts", [])
-        if artifacts:
-            selected = st.selectbox("Saved file", range(len(artifacts)), format_func=lambda i: artifacts[i].get("relative_path", artifacts[i].get("name", "File")), key="cluster-file-" + jid)
-            if st.button("Prepare file for viewing or download", key="cluster-file-load-" + jid):
-                path = artifacts[selected].get("relative_path")
-                operation = _request("/jobs/" + jid + "/actions", token, {"action": "artifact", "parameters": {"path": path}}, method="POST")
-                st.session_state["cluster-file-op-" + jid] = operation["command_id"]
-            @st.fragment(run_every=2)
-            def file_operation():
-                command_id = st.session_state.get("cluster-file-op-" + jid)
-                if not command_id:
-                    return
-                try:
-                    operation = _request("/commands/" + command_id, token)
-                    if operation["status"] == "failed":
-                        st.error(operation["error"]); return
-                    if operation["status"] != "completed":
-                        st.info("Waiting for the owning workstation to serve this file."); return
-                    key = "cluster-file-bytes-" + command_id
-                    if key not in st.session_state:
-                        st.session_state[key] = _request("/commands/" + command_id + "/file", token, raw=True, timeout=60)
-                    content = st.session_state[key]
-                    name = operation["response"].get("name", "result")
-                    st.download_button("Download " + name, content, file_name=name, key="cluster-download-" + command_id)
-                    if Path(name).suffix.lower() in {".pdb", ".cif", ".mmcif"} and len(content) < 50 * 1024 * 1024:
-                        from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
-                        from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
-                        molstar_custom_component([StructureVisualization(pdb=content.decode("utf-8", errors="replace"), color="plddt")], key="cluster-viewer-" + command_id, height=520, show_controls=False, show_structure_tools=False)
-                except (ValueError, transport.ClusterUnavailable) as exc:
-                    st.info(str(exc))
-            file_operation()
-        with st.expander("Continue on the workstation that owns these results"):
-            workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
-                                    format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
-            if workflow == "analysis.ipsae":
-                parameters = {"pae_cutoff": st.number_input("PAE cutoff", 1.0, 40.0, 10.0, key="cluster-pae-" + jid),
-                              "dist_cutoff": st.number_input("ipSAE contact distance cutoff (Å)", 1.0, 40.0, 10.0, key="cluster-dist-" + jid),
-                              "ipdae_contact_cutoff": st.number_input("i_pDAE Cα contact cutoff (Å)", 1.0, 40.0, 8.0, key="cluster-ipdae-dist-" + jid)}
-            elif workflow == "analysis.rosetta":
-                parameters = {"nprocs": st.number_input("CPU processes", 1, 64, 4, key="cluster-nprocs-" + jid)}
-            elif workflow == "sequence.mpnn":
-                parameters = {"model_type": st.selectbox("MPNN model", ["protein_mpnn", "ligand_mpnn", "soluble_mpnn", "hyper_mpnn", "ab_mpnn"], key="cluster-mpnn-" + jid),
-                              "num_seq_per_target": st.number_input("Sequences per design", 1, 1000, 2, key="cluster-sequences-" + jid),
-                              "fix_interface_residues": st.checkbox("Keep interface residues when a valid source sequence is available", key="cluster-interface-" + jid)}
-            else:
-                parameters = {"require_monomer_success": False, "recycling_steps": st.number_input("Recycles", 1, 20, 3, key="cluster-recycles-" + jid),
-                              "sampling_steps": st.number_input("Sampling steps", 1, 1000, 200, key="cluster-steps-" + jid),
-                              "diffusion_samples": st.number_input("Samples", 1, 20, 1, key="cluster-samples-" + jid)}
-            if st.button("Queue using source data", type="primary", key="cluster-next-" + jid):
-                result = submit("/api/v1/workflows", {"schema_version": 1, "workflow": workflow, "parameters": parameters,
-                                                     "project_id": row["project_id"], "source_job": "cluster:" + jid,
-                                                     "execution": {"placement": "auto", "idempotency_key": str(uuid.uuid4())}})
-                st.success("Queued with data locality preserved · " + result["job"].get("job_code", "submitted"))
+    elif view == "Run details":
+        if row.get("metrics"):
+            st.subheader("Reported measurements")
+            render_result_details(st, row["metrics"])
+        st.caption("The full settings and citations require the original run on its workstation.")
 
 
 def _render_remote_pipeline_results(jid, row, token):
@@ -3622,7 +3699,7 @@ def _render_remote_pipeline_results(jid, row, token):
     cached = st.session_state.get(key + "-response")
     if cached is not None:
         render_summary(cached.get("screening_results"), (cached.get("result") or {}).get("metrics") or row.get("metrics") or {},
-                       name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown")
+                       name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown", embedded=True)
         return
     if not st.session_state.get(key):
         try:
