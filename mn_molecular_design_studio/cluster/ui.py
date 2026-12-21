@@ -1665,12 +1665,9 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
 
 
 def _render_remote_docking_preview(jid, row, data, token):
-    tool = " ".join(
-        str(value or "")
-        for value in (row.get("tool"), row.get("workflow"), row.get("job_type"), display_tool_label(row))
-    ).casefold().replace("-", "_")
-    if not any(name in tool for name in ("vina", "autodock_gpu", "gnina", "unidock_pro", "rosetta_ligand", "rosettaligand")):
-        return
+    from mn_molecular_design_studio import docking_results
+
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
 
     st.subheader("Docked protein–ligand complex")
     score_text = _fetch_remote_artifact_text(
@@ -1680,65 +1677,39 @@ def _render_remote_docking_preview(jid, row, data, token):
         f"cluster-docking-scores-{jid}",
         label="docking score table",
     )
-    pose_rows = []
-    if score_text:
-        score_text = score_text.lstrip("\ufeff")
-        header = score_text.partition("\n")[0]
-        reader = csv.DictReader(io.StringIO(score_text), delimiter="\t" if "\t" in header else ",")
-        for row_index, item in enumerate(reader):
-            pose_path = _safe_run_artifact_path(str(item.get("pose_path") or ""))
-            if not pose_path:
-                continue
-            item["pose_path"] = pose_path
-            item["_score_row_index"] = row_index
-            compound = str(item.get("compound_id") or Path(pose_path).stem)
-            details = []
-            if item.get("replicate"):
-                details.append(f"replicate {item['replicate']}")
-            if item.get("pose_rank"):
-                details.append(f"pose {item['pose_rank']}")
-            for key, unit in (("estimated_dg_reu", "REU"), ("best_score_kcal_mol", "kcal/mol")):
-                try:
-                    details.append(f"{float(item.get(key)):g} {unit}")
-                    break
-                except (TypeError, ValueError):
-                    continue
-            item["_label"] = compound + (" · " + " · ".join(details) if details else "")
-            pose_rows.append(item)
+    try:
+        pose_rows = docking_results.pose_rows(io.StringIO(score_text or ""), _safe_run_artifact_path)
+    except csv.Error:
+        st.warning("The saved docking score table could not be read.")
+        return
     if not pose_rows:
         st.info("No docked pose is recorded in the saved score table.")
         return
 
-    result = data.get("result") if isinstance(data, dict) else {}
-    metrics = result.get("metrics") if isinstance(result, dict) and isinstance(result.get("metrics"), dict) else {}
-    best_compound = str(metrics.get("best_compound_id") or "").casefold()
-    default_index = next(
-        (index for index, item in enumerate(pose_rows)
-         if str(item.get("compound_id") or "").casefold() == best_compound),
-        0,
-    )
+    saved = data.get("results") if isinstance(data.get("results"), dict) else {}
+    result = data.get("result") or saved.get("result")
     selected = st.selectbox(
         "Docked pose",
         range(len(pose_rows)),
-        index=default_index,
-        format_func=lambda index: pose_rows[index]["_label"],
+        index=docking_results.default_pose_index(pose_rows, result),
+        format_func=lambda index: pose_rows[index]["_pose_label"],
         key=f"cluster-docking-pose-{jid}",
     )
     pose_row = pose_rows[selected]
-    pose_path = pose_row["pose_path"]
+    pose_path = pose_row["_pose_file"]
     pose_text = _fetch_remote_artifact_text(
         jid, pose_path, token, f"cluster-docking-pose-text-{jid}-{selected}", label="docked pose"
     )
     if pose_text is None:
         return
+    reason = docking_results.pose_analysis_blocker(row, pose_row)
     if st.button("Analyze this pose", key=f"cluster-analyze-docking-pose-{jid}",
-                 disabled=row.get("status") not in {"completed", "succeeded"} or not row.get("project_id")):
+                 disabled=reason is not None, help=reason):
         from mn_molecular_design_studio.results_followup_ui import open_followup
         inputs = {pose_path, "artifacts/input/receptor.pdb", "artifacts/input/target.pdb"}
         manifest = [item for item in row.get("artifacts", []) if isinstance(item, dict)
                     and any(str(item.get("relative_path") or "") == path
                             or str(item.get("relative_path") or "").endswith("/" + path) for path in inputs)]
-        metadata = data.get("metadata") or {}
         source_identity = str(metadata.get("source_job_reference") or
                               f"{metadata.get('task_group') or row['task_group']}:{metadata.get('run_id') or row['run_id']}")
         open_followup("dock", {**row, "cluster_job_id": jid}, {"row_index": pose_row["_score_row_index"],
@@ -1752,12 +1723,7 @@ def _render_remote_docking_preview(jid, row, data, token):
     ]
     artifacts = [path for path in artifacts if path]
     receptor_relative = None
-    for suffix in (
-        "artifacts/prepared/receptor.pdbqt",
-        "prepared/receptor.pdb",
-        "artifacts/input/receptor.pdb",
-        "input/receptor.pdb",
-    ):
+    for suffix in docking_results.RECEPTOR_PATHS:
         receptor_relative = next(
             (suffix for artifact in artifacts if artifact.casefold().endswith("/" + suffix.casefold()) or artifact.casefold() == suffix.casefold()),
             None,
@@ -1776,7 +1742,6 @@ def _render_remote_docking_preview(jid, row, data, token):
         if receptor_text is None:
             return
 
-    from mn_molecular_design_studio import docking_results
     pose_name = Path(pose_path).name
     structures = docking_results.pose_visualizations(
         pose_text,
@@ -3506,7 +3471,8 @@ def render_job(reference, user, token, submit):
                         use_container_width=True,
                         height=min(260, 35 * (len(filter_rows) + 1) + 3),
                     )
-            _render_remote_docking_preview(jid, row, data, token)
+            if inspected.profile.key == "docking":
+                _render_remote_docking_preview(jid, row, data, token)
             settings_panel = st.expander("Run settings and inputs", key=f"remote-inputs-{jid}", on_change="rerun")
             if settings_panel.open:
                 with settings_panel:

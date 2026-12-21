@@ -19,6 +19,7 @@ METRICS = {
     "scored_count": ("Scored", ""), "failed_count": ("Failed", ""),
     "assessed_count": ("Assessed", ""), "completed_analysis_count": ("Analyses completed", ""),
     "best_score_kcal_mol": ("Best score", "kcal/mol"),
+    "scored_pose_count": ("Scored poses", ""), "best_estimated_dg_reu": ("Best estimated ΔG", "REU"),
     "minimized_count": ("Minimized", ""), "unminimized_count": ("Unminimized", ""),
     "generated_count": ("Generated", ""), "production_ns": ("Production", "ns"),
     "timestep_fs": ("Time step", "fs"), "selected_frame_count": ("Selected frames", ""),

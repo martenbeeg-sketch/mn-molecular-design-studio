@@ -30,7 +30,9 @@ PROFILES = {p.key: p for p in (
     _profile("preparation", "Structure preparation", "structures report", "artifact_count",
              "dataset_preparation_ui.render_prepared_outputs"),
     _profile("target", "Target preparation", "structures sequences report", "artifact_count"),
-    _profile("docking", "Docking", "compounds poses scores", "compound_count scored_count failed_count best_score_kcal_mol"),
+    _profile("docking", "Docking", "compounds poses scores",
+             "compound_count scored_count scored_pose_count failed_count best_score_kcal_mol best_estimated_dg_reu",
+             "run_app._render_docking_pose_preview cluster.ui._render_remote_docking_preview"),
     _profile("redocking", "Pose assessment", "compounds poses candidates scores contacts report",
              "assessed_count completed_analysis_count minimized_count unminimized_count",
              "quality_ui.render_ligand_pose_results"),
@@ -219,6 +221,11 @@ def for_job(job, metadata=None):
     if group == "refolding-validation" and tool.startswith("optimized_prediction_"):
         return PROFILES["prediction"]
     family = _HISTORICAL.get((group, tool), _HISTORICAL_GROUPS.get(group, "generic"))
+    if family == "generic" and (group, tool) not in _by_tool():
+        # Some old records store a display spelling instead of the producer ID.
+        producer = (tool or str(job.get("job_type") or "")).casefold().replace("-", "_").replace(" ", "_")
+        if producer in {"vina", "autodock_gpu", "gnina", "unidock_pro", "rosetta_ligand", "rosettaligand"}:
+            family = "docking"
     return _by_tool().get((group, tool), PROFILES[family])
 
 

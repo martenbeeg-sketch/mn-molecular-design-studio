@@ -4018,31 +4018,10 @@ def _docking_pose_rows(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -
     if score_path is not None:
         try:
             with score_path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
-                header = handle.readline()
-                handle.seek(0)
-                reader = csv.DictReader(handle, delimiter="\t" if "\t" in header else ",")
-                for row_index, row in enumerate(reader):
-                    raw_pose = str(row.get("pose_path") or "").strip()
-                    if not raw_pose:
-                        continue
-                    candidate = Path(raw_pose)
-                    if not candidate.is_absolute():
-                        candidate = run_dir / candidate
-                    try:
-                        candidate = candidate.resolve(strict=True)
-                        candidate.relative_to(run_dir.resolve())
-                    except (OSError, ValueError):
-                        continue
-                    if not candidate.is_file() or candidate.suffix.casefold() not in {".pdb", ".ent", ".pdbqt", ".cif", ".mmcif"}:
-                        continue
-                    identity = compounds.get(str(row.get("compound_id") or "").strip(), {})
-                    row["compound_name"] = row.get("compound_name") or identity.get("compound_name") or row.get("compound_id") or ""
-                    row["smiles"] = row.get("smiles") or identity.get("smiles") or ""
-                    row["_pose_file"] = str(candidate)
-                    row["_pose_label"] = _docking_pose_label(row, candidate)
-                    if score_path.resolve() == (run_dir / "artifacts/docking_scores.csv").resolve():
-                        row["_score_row_index"] = row_index
-                    rows.append(row)
+                rows = docking_results.pose_rows(
+                    handle, lambda raw: docking_results.local_pose(run_dir, raw), identities=compounds,
+                    canonical=score_path.resolve() == (run_dir / "artifacts/docking_scores.csv").resolve(),
+                )
         except (OSError, UnicodeError, csv.Error):
             rows = []
     if rows:
@@ -4055,7 +4034,7 @@ def _docking_pose_rows(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -
         relative = str(item.get("relative_path") or "").replace("\\", "/")
         if "/artifacts/poses/" not in f"/{relative}" and "/poses/" not in f"/{relative}":
             continue
-        if path.suffix.casefold() not in {".pdb", ".ent", ".pdbqt", ".cif", ".mmcif"}:
+        if path.suffix.casefold() not in docking_results.POSE_SUFFIXES:
             continue
         try:
             resolved = path.resolve(strict=True)
@@ -4066,46 +4045,16 @@ def _docking_pose_rows(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -
         identity = compounds.get(str(row["compound_id"]).strip(), {})
         row["compound_name"] = identity.get("compound_name") or row["compound_id"]
         row["smiles"] = identity.get("smiles") or ""
-        row["_pose_label"] = _docking_pose_label(row, resolved)
+        row["_pose_label"] = docking_results.pose_label(row, resolved)
         rows.append(row)
     return rows
 
 
-def _docking_pose_label(row: dict[str, Any], path: Path) -> str:
-    compound_id = str(row.get("compound_id") or row.get("compound") or path.stem)
-    compound_name = str(row.get("compound_name") or "").strip()
-    compound = (
-        f"{compound_id} · {compound_name}"
-        if compound_name and compound_name != compound_id
-        else compound_name or compound_id
-    )
-    details = []
-    if row.get("replicate") not in (None, ""):
-        details.append(f"replicate {row['replicate']}")
-    if row.get("pose_rank") not in (None, ""):
-        details.append(f"pose {row['pose_rank']}")
-    for key, unit in (
-        ("estimated_dg_reu", "REU"),
-        ("best_score_kcal_mol", "kcal/mol"),
-    ):
-        try:
-            score = float(row.get(key))
-        except (TypeError, ValueError):
-            continue
-        details.append(f"{score:g} {unit}")
-        break
-    return compound + (" · " + " · ".join(details) if details else "")
-
-
 def _docking_receptor_file(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -> Path | None:
-    preferred = (
-        "artifacts/prepared/receptor.pdbqt",
-        "prepared/receptor.pdb",
-        "artifacts/input/receptor.pdb",
-        "input/receptor.pdb",
-    )
+    from mn_molecular_design_studio import docking_results
+
     root = run_dir.resolve()
-    for relative in preferred:
+    for relative in docking_results.RECEPTOR_PATHS:
         relative_suffix = relative.casefold()
         candidate = None
         for item, path in artifact_paths:
@@ -4143,25 +4092,16 @@ def _render_docking_pose_preview(
     if not poses:
         st.info("No saved docked poses are available to preview for this run.")
         return
-    metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
-    best_compound = str(metrics.get("best_compound_id") or "").casefold()
-    default_index = next(
-        (index for index, row in enumerate(poses)
-         if str(row.get("compound_id") or "").casefold() == best_compound),
-        0,
-    )
     selected = st.selectbox(
         "Docked pose",
         range(len(poses)),
-        index=default_index,
+        index=docking_results.default_pose_index(poses, result),
         format_func=lambda index: poses[index]["_pose_label"],
         key=f"job-docking-pose-{run_id}",
     )
     pose_row = poses[selected]
     pose_path = Path(pose_row["_pose_file"])
-    reason = ("This preview has no exact docking score row." if "_score_row_index" not in pose_row else
-              "The docking run must be completed and assigned to a project."
-              if job.get("status") not in {"completed", "succeeded"} or not job.get("project_id") else None)
+    reason = docking_results.pose_analysis_blocker(job, pose_row)
     if st.button("Analyze this pose", disabled=reason is not None, key=f"job-analyze-docking-pose-{run_id}", help=reason):
         from mn_molecular_design_studio.results_followup_ui import open_followup
         open_followup("dock", job, {"row_index": pose_row["_score_row_index"],
@@ -6428,11 +6368,7 @@ def _render_job_details() -> None:
             input_payload.get("tool"),
         )
     ).casefold().replace("-", "_")
-    docking_tool_ids = {"vina", "autodock_gpu", "gnina", "unidock_pro", "rosetta_ligand"}
-    is_docking_job = (
-        analysis_tool in docking_tool_ids
-        or any(f"ligand.docking.{tool}" in workflow_identity for tool in docking_tool_ids)
-    )
+    is_docking_job = run_summary.profile.key == "docking"
     is_complex_preparation = any(
         marker in workflow_identity
         for marker in (

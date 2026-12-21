@@ -12,6 +12,8 @@ def test_every_profile_measure_has_an_explicit_display_definition():
     ("ligand.docking.unidock_pro", {"compound_count": 24, "scored_count": 24, "failed_count": 0},
      {"Compounds": "24", "Scored": "24", "Failed": "0"}),
     ("ligand.docking.gnina", {"best_score_kcal_mol": -8.13}, {"Best score": "-8.13 kcal/mol"}),
+    ("ligand.docking.rosetta_ligand", {"scored_pose_count": 24, "best_estimated_dg_reu": -6.2},
+     {"Scored poses": "24", "Best estimated ΔG": "-6.2 REU"}),
     ("ligand.md.analysis", {"selected_frame_count": 11, "trajectory_atom_count": 32888},
      {"Selected frames": "11", "Atoms": "32,888"}),
     ("ligand.md.openmm", {"production_ns": 0.05, "timestep_fs": 4.0},

@@ -26,7 +26,7 @@ def test_inventory_and_reusable_views_are_resolvable():
     viewers = {v for profile in profiles.PROFILES.values() for v in profile.viewers}
     for path in viewers | set(profiles.SPECIALISTS.values()):
         module, function = path.rsplit(".", 1)
-        source = Path(profiles.__file__).parent / (module + ".py")
+        source = Path(profiles.__file__).parent / (module.replace(".", "/") + ".py")
         tree = ast.parse(source.read_text())
         assert function in {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}, path
 
@@ -38,6 +38,9 @@ def test_historical_and_ambiguous_jobs_do_not_depend_on_titles():
     assert profiles.for_job(dict(job, task_group="refolding")).key == "prediction"
     assert profiles.for_job({"tool": "optimized_prediction_boltz2", "task_group": "refolding-validation"}).key == "prediction"
     assert profiles.for_job({"tool": "gnina", "task_group": "docking"}).key == "docking"
+    assert profiles.for_job({"tool": "RosettaLigand"}).key == "docking"
+    assert profiles.for_job({"tool": "gnina", "task_group": "rescoring"}).key == "affinity"
+    assert profiles.for_job({"tool": "unidock_pro_assessment"}).key == "redocking"
     assert profiles.for_job({"tool": "legacy_mmgbsa", "task_group": "ligand-mmgbsa"}).key == "energy"
     assert profiles.for_job({"tool": "visual_pipeline"}).key == "pipeline"
     assert profiles.for_job({"tool": "visual_pipeline"}, {"active_learning": True}).key == "screen"
