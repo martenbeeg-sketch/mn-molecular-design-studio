@@ -41,13 +41,14 @@ _CATEGORIES = {
     "ligands": {"Ligand generation", "Target inputs"},
     "analysis": {"Analysis", "Collection", "Input"},
 }
-# Standalone inputs have no workflow discovery tags.
+# Include the upstream sources needed by the built-in tools and collections.
 _INPUTS = {
     "design": {"design_source", "generation_source", "project_design_source", "backbone_source", "structure_set_input"},
     "prediction": {"design_source", "project_design_source", "compound_set_input", "sequence_set_input", "structure_set_input"},
     "docking": {"compound_set_input", "ligand_sdf_input", "docked_pose_source"},
-    "screening": {"compound_set_input", "docked_pose_source"},
-    "dynamics": {"md_source", "docked_pose_source", "ligand_sdf_input", "structure_set_input"},
+    "screening": {"target", "ligand_sdf_input", "compound_set_input", "docked_pose_source"},
+    "dynamics": {"target", "md_source", "docked_pose_source", "ligand_sdf_input", "structure_set_input"},
+    "analysis": {"target", "tile_pose_redocking"},
     "ligands": {"ligand_sdf_input", "compound_set_input"},
 }
 _KEY = "studio-tool-preset"

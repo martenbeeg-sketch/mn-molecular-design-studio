@@ -71,3 +71,28 @@ def test_adapters_keep_saved_ids_and_modes_separate():
     assert "Molecule Fields" in nodes["rf3"]["palette"]["input_types"]
     assert tiles["ligand.md.analysis"]["title"] == "MD Analysis"
     assert "Complex Preparation" in nodes["tile_md_amber_prepare"]["palette"]["functions"]
+
+
+def test_built_in_menus_include_wire_sources_and_linked_steps():
+    from mn_molecular_design_studio import tool_levels
+    from mn_molecular_design_studio.cluster import tool_presets
+
+    inventory = tool_presets_ui._inventory()
+    tiles, nodes, views = inventory
+    sources = defaultdict(set)
+    for edge in tool_connections._connections("", "both"):
+        if edge["source"] != edge["target"]:
+            sources[edge["target"], edge["input"]].add(edge["source"])
+    for key in ["all", *views]:
+        for level in tool_levels.VIEWS:
+            menu = tool_levels.view(tool_presets.initial(), key, level, {"role": "admin"}, inventory)
+            steps = set(menu["nodes"] if menu else nodes)
+            for tile in menu["tiles"] if menu else tiles:
+                assert steps.issuperset(tiles[tile]["node_ids"]), (key, level, tile)
+            for kind in steps:
+                for port in nodes[kind]["inputs"]:
+                    # Saved docking results can optionally be taken from a screening
+                    # campaign. Other menus don't need the entire screening workflow.
+                    if (kind, port["id"]) == ("docked_pose_source", "screen") and port.get("optional"):
+                        continue
+                    assert steps & sources[kind, port["id"]], (key, level, kind, port["id"])
