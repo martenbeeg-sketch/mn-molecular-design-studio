@@ -3476,7 +3476,10 @@ def render_job(reference, user, token, submit, *, projects=()):
                 if not render_ligand_pose_results(None, method, f"remote-interactions-{jid}",
                         artifact_loader=remote_pose_artifact_loader(jid, token), user=user):
                     st.button("Refresh interaction files", key=f"remote-interactions-{jid}-refresh")
-            candidates = data.get("results", {}).get("candidates", [])
+            results = data.get("results") or {}
+            if view == "Results" and results.get("screening_results"):
+                _remote_ranking(jid, row, results, st.session_state[inspect_key])
+            candidates = results.get("candidates", [])
             from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes
             job_identity = {**(data.get("job") or {}), **row}
             render_binder_outcomes(job_identity, candidates, user,
@@ -3705,8 +3708,16 @@ def render_job(reference, user, token, submit, *, projects=()):
         st.caption("The full settings and citations require the original run on its workstation.")
 
 
-def _render_remote_pipeline_results(jid, row, token):
+def _remote_ranking(jid, row, results, inspection):
     from mn_molecular_design_studio.screening_results_ui import render_summary
+
+    render_summary(results.get("screening_results"), (results.get("result") or {}).get("metrics") or row.get("metrics") or {},
+                   name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown",
+                   embedded=True, review_key="cluster-screening-review-" + jid,
+                   peer=_selection_origin(row), inspection=inspection)
+
+
+def _render_remote_pipeline_results(jid, row, token):
     st.caption("Results are stored on " + config.display_name(row.get("node_name") or "the organizer"))
     key = "cluster-screening-inspect-" + jid
     if st.button("Refresh combined results", key=key + "-refresh"):
@@ -3714,9 +3725,7 @@ def _render_remote_pipeline_results(jid, row, token):
         st.session_state.pop(key + "-response", None)
     cached = st.session_state.get(key + "-response")
     if cached is not None:
-        render_summary(cached.get("screening_results"), (cached.get("result") or {}).get("metrics") or row.get("metrics") or {},
-                       name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown",
-                       embedded=True, review_key="cluster-screening-review-" + jid)
+        _remote_ranking(jid, row, cached, st.session_state.get(key))
         return
     if not st.session_state.get(key):
         try:

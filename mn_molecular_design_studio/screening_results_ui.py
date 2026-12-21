@@ -124,7 +124,20 @@ def render_saturation(payload, metrics):
             hide_index=True, width="stretch")
 
 
-def review_ranking(payload, key, *, run_dir=None, user=None):
+def _remote_window(peer, inspection, start, count, user):
+    from .result_peer import ranking_page
+
+    # Keep one range in this session only. Reloading the source invalidates it.
+    identity = (user["id"], peer, inspection, start, count)
+    cached, rows = st.session_state.get("results-ranking-window", (None, None))
+    if identity != cached:
+        with st.spinner(f"Reading ranked compounds from {peer.name}…"):
+            rows = ranking_page(peer, user, st.session_state.get("studio-session-token"), start, count)
+        st.session_state["results-ranking-window"] = (identity, rows)
+    return rows
+
+
+def review_ranking(payload, key, *, run_dir=None, user=None, peer=None, inspection=None):
     """Separate personal evaluation from the existing promotion controls."""
     from .bulk_screening_results import REVIEW_ROWS, review_window
     from .result_evaluation_ui import evaluation_controls
@@ -134,15 +147,20 @@ def review_ranking(payload, key, *, run_dir=None, user=None):
     if not controls:
         return False
     count, start = int(payload["compound_count"]), 0
-    if run_dir is not None:
+    if peer:
+        user = st.session_state.get("_molecular_database_user") or {}
+        if user.get("id") != peer.owner and user.get("role") != "admin":
+            peer = None
+    if run_dir is not None or peer:
         if count > REVIEW_ROWS:
             start = st.selectbox("Ranked rows to evaluate", range(0, count, REVIEW_ROWS), key=key + "-start",
                                  format_func=lambda i: f"{i + 1:,}–{min(i + REVIEW_ROWS, count):,} of {count:,}",
                                  persist_state="session")
         try:
-            rows = review_window(run_dir, user, start, count)
+            rows = (_remote_window(peer, inspection, start, count, user) if peer
+                    else review_window(run_dir, user, start, count))
         except (OSError, ValueError):
-            st.warning("Cannot read this range of saved results. Refresh the run and check access.")
+            st.warning("Cannot read this range of saved results. Refresh the run and check workstation access.")
             return True
     else:
         rows = payload.get("rows") or []
@@ -151,7 +169,7 @@ def review_ranking(payload, key, *, run_dir=None, user=None):
         return True
     if len(rows) < count:
         st.info(f"Evaluating only rows {start + 1:,}–{start + len(rows):,} of {count:,}. "
-                + ("Open the owning workstation to evaluate other ranges." if run_dir is None
+                + ("Open the owning workstation to evaluate other ranges." if run_dir is None and not peer
                    else "Selections and counts apply to this range."))
     table, labels, measures = [], [], {}
     for i, row in enumerate(rows, start + 1):
@@ -169,17 +187,18 @@ def review_ranking(payload, key, *, run_dir=None, user=None):
         labels.append(label)
         table.append(values)
     registration = None
-    if run_dir is not None:
+    if run_dir is not None or peer:
         from .result_registration import Source
-        from pathlib import Path
-        registration = Source(Path(run_dir), "ranking", [
-            dict(row, _position=i, _total=count) for i, row in enumerate(rows, start + 1)])
+
+        registration = Source(None if peer else Path(run_dir), "ranking", [
+            dict(row, _position=i, _total=count) for i, row in enumerate(rows, start + 1)], peer)
     select_record("Ranked compound", labels, table, key=f"{key}-rows-{start}", measures=measures,
                   evaluation=controls, registration=registration)
     return True
 
 
-def render_summary(payload, metrics, *, name, status, preview=True, embedded=False, review_key=None):
+def render_summary(payload, metrics, *, name, status, preview=True, embedded=False, review_key=None,
+                   peer=None, inspection=None):
     terminal = str(status).casefold() in {"completed", "succeeded"}
     heading = "Final screening results" if terminal else "Screening results so far"
     if embedded:
@@ -212,7 +231,7 @@ def render_summary(payload, metrics, *, name, status, preview=True, embedded=Fal
             "Stable comparisons": row.get("stable_round_count")} for row in rounds], hide_index=True, width="stretch")
     if preview:
         st.subheader("Combined compound ranking")
-        if review_key and review_ranking(payload, review_key):
+        if review_key and review_ranking(payload, review_key, peer=peer, inspection=inspection):
             return
         columns = {"rank", "compound_id", "compound_name", "smiles", "score", "score_units", "first_round", "best_round"}
         st.dataframe([{k: v for k, v in row.items() if k in columns} for row in payload.get("rows", [])],

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path
 import time
 from typing import Annotated, Literal
@@ -10,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from . import result_registration as reg
+from .bulk_screening_results import REVIEW_ROWS
 from .cluster import config, transport
 from .result_evaluation_store import digest
 
@@ -18,13 +20,25 @@ Hash = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 class Query(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["pose", "candidate", "prediction"]
-    selections: list[Hash] = Field(min_length=1, max_length=1000)
+    kind: Literal["pose", "candidate", "prediction", "page", "ranking"]
+    start: int | None = Field(default=None, ge=0)
+    total: int | None = Field(default=None, gt=0, le=2**53 - 1)
+    selections: list[Hash] = Field(default_factory=list, max_length=1000)
     revision: Hash | None = None
     inputs: bool = False
 
     @model_validator(mode="after")
-    def unique(self):
+    def validate_request(self):
+        if self.kind in ("page", "ranking"):
+            if self.start is None or not self.total or self.start >= self.total or self.start % REVIEW_ROWS:
+                raise ValueError("Choose a valid ranking range.")
+        elif self.start is not None or self.total is not None:
+            raise ValueError("Only a ranking has ranges.")
+        if self.kind == "page":
+            if self.selections or self.inputs or self.revision:
+                raise ValueError("A ranking preview has no selected inputs.")
+        elif not self.selections:
+            raise ValueError("Select one or more records.")
         if self.inputs and not self.revision:
             raise ValueError("Review the records before requesting files.")
         if len(set(self.selections)) != len(self.selections):
@@ -54,6 +68,8 @@ def origin(row):
 
 
 def _key(kind, row):
+    if kind == "ranking":
+        return digest(row)  # includes the absolute position and total size
     if kind == "pose":
         # _pose_file is an owner-side path locally and a relative artifact on a peer.
         return digest([row["_score_row_index"], {k: v for k, v in row.items() if not k.startswith("_")}])
@@ -61,8 +77,13 @@ def _key(kind, row):
         "complex_pdb", "binder_pdb", "binder_sequence", "sequence", "metrics"))])
 
 
-def _rows(root, query):
-    if query.kind == "pose":
+def _rows(root, query, user):
+    if query.kind == "ranking":
+        from .bulk_screening_results import review_window
+
+        rows = (dict(row, _position=i, _total=query.total)
+                for i, row in enumerate(review_window(root, user, query.start, query.total), query.start + 1))
+    elif query.kind == "pose":
         from . import docking_results as docking
 
         table = reg._check_file(root, root / "artifacts/docking_scores.csv")
@@ -104,7 +125,16 @@ def execute(command):
     if (command["node_id"] != config.identity() or project != (command["project_id"] or "")
             or reference != f"{root.parent.name}/{root.name}"):
         raise PermissionError("The source job has moved. Reopen it from My Results.")
-    plan = reg.review(reg.Source(root, query.kind, _rows(root, query)), user)
+    origin_info = {"job": command["job_id"], "node": command["node_id"], "project": project, "owner": owner}
+    if query.kind == "page":
+        from .bulk_screening_results import review_window
+
+        rows = review_window(root, user, query.start, query.total)
+        page = json.dumps(rows, allow_nan=False, separators=(",", ":")).encode()
+        if len(page) > MAX_PAGE:
+            raise ValueError("The ranking range exceeds the transfer limit.")
+        return {**origin_info, "start": query.start, "total": query.total, **_upload(page)}
+    plan = reg.review(reg.Source(root, query.kind, _rows(root, query, user)), user)
     revision = digest([command["node_id"], command["job_id"], plan.revision, query.selections])
     if query.revision and query.revision != revision:
         raise ValueError("A selected result changed. Reload the source job.")
@@ -112,8 +142,7 @@ def execute(command):
                 "components": e.record["components"], "name": e.record["name"],
                 "primary": e.record["files"][0]["validated_content_sha256"] if e.record.get("files") else ""}
                for e in plan.entries]
-    result = {"job": command["job_id"], "node": command["node_id"], "project": project,
-              "owner": owner, "revision": revision, "keys": query.selections, "entries": records,
+    result = {**origin_info, "revision": revision, "keys": query.selections, "entries": records,
               "structures": plan.structures, "receptor": plan.receptor_digest}
     if query.inputs:
         return {**result, **_transfer(plan)}
@@ -145,7 +174,11 @@ def _request(job, query, token):
         while time.monotonic() < deadline:
             reply = transport.request(base + "/commands/" + operation["command_id"], token=token)
             if reply["status"] == "completed":
-                return {**reply["response"], "operation": operation["command_id"]}
+                result = reply["response"]
+                if (result.get("node") != job.node or result.get("job") != job.jid
+                        or result.get("owner") != job.owner or result.get("project") != job.project):
+                    raise ValueError("The source job changed. Refresh My Results.")
+                return {**result, "operation": operation["command_id"]}
             if reply["status"] in {"failed", "cancelled"}:
                 raise ValueError("The workstation could not verify the selection. Reload the results and check access.")
             time.sleep(0.35)
@@ -168,17 +201,40 @@ class Review:
     receptor: None = None
 
 
-def review(source, user, token, revision=None, *, inputs=False):
-    job = source.peer
+MAX_PAGE = 32 * 1024**2
+
+
+def _check_actor(job, user):
     if not user.get("id") or user.get("disabled") or (job.owner != user["id"] and user.get("role") != "admin"):
         raise PermissionError("Only the owner or an administrator can continue with this selection.")
+
+
+def ranking_page(job, user, token, start, total):
+    """Fetch one projected range, never the Parquet file or retained poses."""
+    _check_actor(job, user)
+    result = _request(job, Query(kind="page", start=start, total=total), token)
+    if result.get("start") != start or result.get("total") != total:
+        raise ValueError("The ranking changed. Refresh My Results.")
+    rows = json.loads(_receive(result, token, MAX_PAGE))
+    if (not isinstance(rows, list) or len(rows) != min(REVIEW_ROWS, total - start)
+            or not all(isinstance(row, dict) and "compound_id" in row for row in rows)):
+        raise ValueError("The workstation returned an incomplete ranking.")
+    return rows
+
+
+def review(source, user, token, revision=None, *, inputs=False):
+    job = source.peer
+    _check_actor(job, user)
     if not 0 < len(source.rows) <= 1000:
         raise ValueError("Choose between 1 and 1,000 records to continue from this workstation.")
-    query = Query(kind=source.kind, selections=[_key(source.kind, row) for row in source.rows],
+    window = {}
+    if source.kind == "ranking":
+        row = source.rows[0]
+        window = {"start": (row["_position"] - 1) // REVIEW_ROWS * REVIEW_ROWS, "total": row["_total"]}
+    query = Query(kind=source.kind, **window, selections=[_key(source.kind, row) for row in source.rows],
                   revision=revision, inputs=inputs)
     result = _request(job, query, token)
-    if (result.get("node") != job.node or result.get("job") != job.jid or result.get("owner") != job.owner
-            or result.get("project") != job.project or result.get("keys") != query.selections
+    if (result.get("keys") != query.selections
             or len(result.get("entries", [])) != len(query.selections)
             or not result.get("revision") or revision and result["revision"] != revision):
         raise ValueError("The response does not match the reviewed selection. Refresh My Results.")
@@ -221,10 +277,28 @@ def _transfer(plan):
             raise ValueError("The selection changed during transfer.")
         content.extend(data)
         manifest.append([checksum, path.suffix.lower(), size])
-    uploaded = transport.node_request("/blobs", binary=bytes(content), method="POST", timeout=90)
+    return {**_upload(bytes(content)), "files": manifest}
+
+
+def _upload(content):
+    uploaded = transport.node_request("/blobs", binary=content, method="POST", timeout=90)
     if uploaded.get("blob_id") != hashlib.sha256(content).hexdigest():
         raise ValueError("The input transfer could not be verified.")
-    return {"blob_id": uploaded["blob_id"], "size_bytes": len(content), "files": manifest}
+    return {"blob_id": uploaded["blob_id"], "size_bytes": len(content)}
+
+
+def _receive(response, token, limit):
+    size = response.get("size_bytes")
+    if type(size) is not int or not 0 < size <= limit:
+        raise ValueError("The selected files exceed the transfer limit or are unavailable.")
+    try:
+        data = transport.request("/api/v1/cluster/commands/" + response["operation"] + "/file",
+                                 raw=True, token=token, timeout=90)
+    except (transport.ClusterUnavailable, PermissionError, LookupError) as exc:
+        raise ValueError("The transfer was interrupted. Check access and reopen the selection.") from exc
+    if len(data) != size or hashlib.sha256(data).hexdigest() != response.get("blob_id"):
+        raise ValueError("The received files do not match the reviewed selection.")
+    return data
 
 
 def _download(plan, response, token):
@@ -236,13 +310,7 @@ def _download(plan, response, token):
         wanted.update(f["validated_content_sha256"] for entry in plan.entries for f in entry.record["files"])
     if not wanted:
         return {}
-    size = response.get("size_bytes")
-    if type(size) is not int or not 0 < size <= MAX_BYTES:
-        raise ValueError("The selected files exceed the transfer limit or are unavailable.")
-    data = transport.request("/api/v1/cluster/commands/" + response["operation"] + "/file",
-                             raw=True, token=token, timeout=90)
-    if len(data) != size or hashlib.sha256(data).hexdigest() != response["blob_id"]:
-        raise ValueError("The received files do not match the reviewed selection.")
+    data = _receive(response, token, MAX_BYTES)
     offset, files = 0, {}
     for checksum, suffix, length in response.get("files", []):
         if (type(length) is not int or not 0 < length <= MAX_STRUCTURE or checksum not in wanted
@@ -254,6 +322,6 @@ def _download(plan, response, token):
         files[checksum] = (suffix, content)
         wanted.remove(checksum)
         offset += length
-    if wanted or offset != size:
+    if wanted or offset != len(data):
         raise ValueError("The workstation returned an incomplete selection.")
     return files

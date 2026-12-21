@@ -201,3 +201,52 @@ def test_peer_run_input_keeps_the_qualified_reference_and_cannot_switch_workstat
     row["cluster_job_id"] = "replacement"
     with pytest.raises(ValueError):
         cont.pose_inputs(plan, USER, "session")
+
+
+def test_remote_ranking_pages_recheck_exact_ids_and_ranks_before_transfer(database, channel, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from mn_molecular_design_studio import bulk_screening_results as bulk, result_input_dataset as inputs
+    from test_molecular_database_policy import _make_run
+
+    monkeypatch.setattr(peer, "REVIEW_ROWS", 2)
+    monkeypatch.setattr(bulk, "REVIEW_ROWS", 2)
+    root = _make_run(database, "campaign", "ranks", tool="pipeline", workflow="active_learning")
+    path = root / bulk.RESULT_DIRECTORY / "docking_scores.parquet"
+    path.parent.mkdir()
+    rows = [dict(compound_id=str(i), score=-9 + i, smiles=s, extra="not projected")
+            for i, s in enumerate(("CCO", "CC", "CCN", "CCCC", "CCC"))]
+    pq.write_table(pa.Table.from_pylist(rows), path, row_group_size=3)
+    connect, store, clock = channel
+    job = connect(reg.Source(root, "ranking", [])).peer
+    with pytest.raises(PermissionError):
+        peer.ranking_page(job, B, "session", 2, 5)
+    page = peer.ranking_page(job, USER, "session", 2, 5)
+    assert [r["compound_id"] for r in page] == ["2", "3"]
+    assert all("extra" not in r for r in page)
+    assert len(peer.ranking_page(job, USER, "session", 4, 5)) == 1
+    source = reg.Source(None, "ranking", [dict(r, _position=i, _total=5)
+                                           for i, r in enumerate(page, 3)], job)
+    plan = peer.review(source.subset([1, 0]), A, "session")
+    assert [e.identity for e in plan.entries] == [("3", 4), ("2", 3)]
+    assert not plan.methods
+    receipt = inputs.create(database, A, plan, "Ranked subset", token="session")
+    group, picked = inputs.inputs(database, A, plan.project, plan, receipt)
+    assert group["visibility"] == "personal" and len(picked["small_molecule"]) == 2
+    pq.write_table(pa.Table.from_pylist(rows[::-1]), path)
+    with pytest.raises(ValueError):
+        inputs.create(database, A, plan, "Reordered", token="session")
+    assert len(database.groups(A)) == 1
+
+
+@pytest.mark.parametrize("query", [
+    {"kind": "page", "total": 5, "start": -1},
+    {"kind": "page", "total": 5, "start": 2},
+    {"kind": "page", "total": 5, "start": 0, "inputs": True, "revision": "4" * 64},
+    {"kind": "ranking", "selections": ["4" * 64]},
+    {"kind": "candidate", "total": 5, "start": 0, "selections": ["4" * 64]},
+    {"kind": "pose", "selections": []},
+])
+def test_query_rejects_mixed_and_unbounded_requests(query):
+    with pytest.raises(ValueError):
+        peer.Query.model_validate(query)
