@@ -3617,7 +3617,8 @@ def _navigate_to_local_job_details(reference: str) -> None:
 
 def _render_runs() -> None:
     from mn_molecular_design_studio.run_listing_ui import (
-        clear_filters, clear_selection, local_job_table, review_selection, status_summary,
+        active_filters, clear_selection, group_statuses, listing_controls, local_job_table,
+        review_selection, status_filters,
     )
 
     if cluster_config.enabled():
@@ -3631,30 +3632,28 @@ def _render_runs() -> None:
             submit=_post_local_api,
         )
         return
-    st.title("My results")
+    title, switch, refresh = st.columns([0.60, 0.32, 0.08], vertical_alignment="center")
+    title.title("My results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
     for error in st.session_state.pop("results-action-errors", []):
         st.error(error)
-    view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                key="results-view", persist_state="session")
+    view = switch.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
+                                    key="results-view", label_visibility="collapsed", persist_state="session")
     try:
         facets = job_list_facets()
     except Exception as exc:
         st.error(f"Could not load jobs: {exc}")
         return
 
-    refresh_col, search_col, project_col, status_col, filter_col = st.columns([0.06, 0.34, 0.22, 0.2, 0.18], vertical_alignment="bottom")
-    if refresh_col.button("", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
+    if refresh.button("", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
         st.session_state.pop("results-export-data", None)
         st.session_state.pop("results-export-count", None)
-    query = search_col.text_input(
-        "Search jobs",
-        placeholder="Search job name, workflow, or job ID…",
-        label_visibility="collapsed",
-        key="results-search",
-        persist_state="session",
-    ).strip().casefold()
+    query, project_col, filters, chosen_tools, exact, _, sort_by = listing_controls(
+        "results", facets["statuses"], facets["tools"],
+    )
+    group = st.session_state.get("results-group", "All")
+    chosen_statuses = exact or group_statuses(group, facets["statuses"])
     projects = _studio_projects()
     project_options = ["", "__none__", *[str(project["id"]) for project in projects]]
     if st.session_state.get("results-project-filter") not in project_options:
@@ -3671,20 +3670,8 @@ def _render_runs() -> None:
         label_visibility="collapsed",
         persist_state="session",
     )
-    if not set(st.session_state.get("results-status-filter", [])).issubset(facets["statuses"]):
-        st.session_state["results-status-filter"] = []
-    chosen_statuses = status_col.multiselect(
-        "Status", facets["statuses"], key="results-status-filter", placeholder="All statuses",
-        label_visibility="collapsed", persist_state="session",
-    )
-    if not set(st.session_state.get("results-tool-filter", [])).issubset(facets["tools"]):
-        st.session_state["results-tool-filter"] = []
-    tool_count = len(st.session_state.get("results-tool-filter", []))
-    with filter_col.popover(f"Tools ({tool_count})" if tool_count else "Tools", icon=":material/filter_alt:", width="stretch"):
-        chosen_tools = st.multiselect("Tool", facets["tools"], key="results-tool-filter", persist_state="session")
     selected_project_id = selected_project if selected_project else None
-    if query or chosen_tools or chosen_statuses or selected_project_id:
-        st.button("Clear filters", key="results-clear-filters", on_click=clear_filters)
+    active_filters("results", query, selected_project_id, chosen_tools, exact)
 
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
@@ -3693,7 +3680,10 @@ def _render_runs() -> None:
         try:
             while True:
                 page = search_jobs(query=query, statuses=chosen_statuses, tools=chosen_tools,
-                                   project_id=selected_project_id, limit=1000, offset=len(rows))
+                                   project_id=selected_project_id, limit=1000, offset=len(rows),
+                                   include_status_counts=not rows, count_before_status_filter=True)
+                if not rows and not exact:
+                    status_filters("results", page["status_counts"])
                 rows.extend(page["items"])
                 if not page["items"] or len(rows) >= page["total"]:
                     break
@@ -3713,21 +3703,7 @@ def _render_runs() -> None:
             st.rerun()
         return
 
-    sort_col, page_size_col = st.columns([0.58, 0.42])
-    sort_by = sort_col.selectbox(
-        "Sort jobs",
-        ["active_desc", "finished_desc", "name_asc", "status_asc"],
-        format_func=lambda value: {
-            "active_desc": "Newest",
-            "finished_desc": "Finished (newest first)",
-            "name_asc": "Name (A–Z)",
-            "status_asc": "Status (A–Z)",
-        }[value],
-        key="results-sort-by-v2",
-        persist_state="session",
-    )
-    page_size = page_size_col.selectbox("Rows per page", [10, 25, 50], index=0, key="results-page-size",
-                                       persist_state="session")
+    page_size = filters.selectbox("Rows per page", [10, 25, 50], key="results-page-size", persist_state="session")
     filters_key = (CURRENT_USER["id"], CURRENT_USER.get("role"), tuple(sorted(accessible_project_ids(CURRENT_USER))),
                    query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), selected_project_id, page_size)
     if st.session_state.get("results-filter-state") != filters_key:
@@ -3743,38 +3719,27 @@ def _render_runs() -> None:
         st.session_state.pop("results-export-count", None)
     page_number = max(0, int(st.session_state.get("results-page", 0)))
     offset = page_number * page_size
+
+    def fetch_page(start):
+        return search_jobs(query=query, statuses=chosen_statuses, tools=chosen_tools, project_id=selected_project_id,
+                           limit=page_size, offset=start, sort_by=sort_by, include_status_counts=True,
+                           count_before_status_filter=True)
+
     try:
-        result_page = search_jobs(
-            query=query,
-            statuses=chosen_statuses,
-            tools=chosen_tools,
-            project_id=selected_project_id,
-            limit=page_size,
-            offset=offset,
-            sort_by=sort_by,
-            include_status_counts=True,
-        )
+        result_page = fetch_page(offset)
+        total_jobs = result_page["total"]
+        page_count = max(1, (total_jobs + page_size - 1) // page_size)
+        if page_number >= page_count:
+            page_number = page_count - 1
+            st.session_state["results-page"] = page_number
+            offset = page_number * page_size
+            result_page = fetch_page(offset)
     except Exception as exc:
         st.error(f"Could not search jobs: {exc}")
         return
     page_rows = result_page["items"]
-    total_jobs = result_page["total"]
-    page_count = max(1, (total_jobs + page_size - 1) // page_size)
-    if page_number >= page_count:
-        page_number = page_count - 1
-        st.session_state["results-page"] = page_number
-        offset = page_number * page_size
-        result_page = search_jobs(
-            query=query,
-            statuses=chosen_statuses,
-            tools=chosen_tools,
-            project_id=selected_project_id,
-            limit=page_size,
-            offset=offset,
-            sort_by=sort_by,
-            include_status_counts=True,
-        )
-        page_rows = result_page["items"]
+    if not exact:
+        status_filters("results", result_page["status_counts"])
 
     action_col, columns_col, count_col = st.columns([0.25, 0.25, 0.5], vertical_alignment="center")
     if action_col.button(
@@ -3830,7 +3795,6 @@ def _render_runs() -> None:
             label_visibility="collapsed",
         )
     count_col.caption(f"{total_jobs:,} job{'s' if total_jobs != 1 else ''} · Page {page_number + 1:,} of {page_count:,}")
-    status_summary(result_page.get("status_counts"))
 
     if not total_jobs:
         if facets["tools"]:

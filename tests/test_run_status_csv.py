@@ -23,6 +23,11 @@ def test_catalog_status_totals_use_same_permissions_filters_and_hidden_rows_as_p
     assert page["status_counts"] == {"completed": 1, "failed": 2}
     assert job_catalog.search_jobs(**filters, statuses=["failed"], include_status_counts=True)["status_counts"] == {"failed": 2}
     assert "status_counts" not in job_catalog.search_jobs(**filters)
+    filtered = job_catalog.search_jobs(**filters, statuses=["Failed", "Lost"], include_status_counts=True,
+                                       count_before_status_filter=True)
+    assert filtered["total"] == 2 and filtered["next_cursor"] == "1"
+    assert filtered["status_counts"] == page["status_counts"]
+    assert [r["status"] for r in filtered["items"]] == ["failed"]
 
 
 def test_campaign_export_preserves_member_identity_and_escapes_spreadsheet_text():

@@ -811,6 +811,7 @@ def search_jobs(
     cursor: str | None = None,
     include_hidden: bool = False,
     include_status_counts: bool = False,
+    count_before_status_filter: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(query, str):
         raise ValueError("query must be a string")
@@ -831,7 +832,7 @@ def search_jobs(
         project_id=project_id, access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids,
         access_admin=access_admin, upstream_task_group=upstream_task_group, upstream_run_id=upstream_run_id,
         sort_by=sort_by, include_hidden=include_hidden, include_status_counts=include_status_counts,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, count_before_status_filter=count_before_status_filter,
     ) as (root, selected, total, counts):
         rows = selected.fetchall()
     items = [_catalog_item(row, root) for row in rows]
@@ -860,7 +861,7 @@ def iter_jobs_for_export(
 def _job_selection(
     *, query, statuses, tools, project_id, sort_by, access_owner_id, accessible_project_ids, access_admin,
     task_group=None, owner_id=None, upstream_task_group=None, upstream_run_id=None,
-    include_hidden=False, include_status_counts=False, limit=None, offset=0,
+    include_hidden=False, include_status_counts=False, limit=None, offset=0, count_before_status_filter=False,
 ):
     order_by = {
         "created_desc": "j.created_at DESC, j.run_id DESC",
@@ -909,9 +910,12 @@ def _job_selection(
     elif project_id:
         clauses.append("j.project_id=?")
         params.append(project_id)
-    if statuses:
-        clauses.append("lower(j.status) IN (" + ",".join("?" for _ in statuses) + ")")
-        params.extend(value.casefold() for value in statuses)
+    count_all_states = include_status_counts and count_before_status_filter
+    status_values = [value.casefold() for value in statuses or ()]
+    status_clause = "lower(j.status) IN (" + ",".join("?" for _ in status_values) + ")"
+    if status_values and not count_all_states:
+        clauses.append(status_clause)
+        params.extend(status_values)
     if tools:
         placeholders = ",".join("?" for _ in tools)
         clauses.append(f"(j.tool IN ({placeholders}) OR (j.tool='' AND j.job_type IN ({placeholders})))")
@@ -930,6 +934,12 @@ def _job_selection(
                 "SELECT coalesce(nullif(lower(j.status),''),'unknown') AS state, count(*) FROM jobs j WHERE "
                 + condition + " GROUP BY state", parameters))
             total = sum(counts.values())
+            if status_values and count_all_states:
+                # The quick filters share the same access scope, search and
+                # SQLite snapshot as the page, including during FTS fallback.
+                total = sum(counts.get(state, 0) for state in set(status_values))
+                condition += " AND " + status_clause
+                parameters = [*parameters, *status_values]
         elif limit is not None:
             total = int(connection.execute("SELECT count(*) FROM jobs j WHERE " + condition, parameters).fetchone()[0])
         sql = "SELECT j.* FROM jobs j WHERE " + condition + " ORDER BY " + order_by + ", j.id DESC"

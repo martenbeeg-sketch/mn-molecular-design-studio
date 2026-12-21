@@ -83,6 +83,34 @@ def test_execution_selector_without_cached_nodes_stays_available_without_network
     assert any("No saved workstation list yet" in item.value for item in at.caption)
 
 
+def test_quick_filters_count_matching_runs_once_and_use_the_root_status(isolated, monkeypatch):
+    from mn_molecular_design_studio import workspace
+
+    root = {"cluster_job_id": "root", "run_id": "parent", "node_id": "remote", "tool": "visual_pipeline",
+            "campaign_name": "Experiment", "status": "failed", "project_id": "p"}
+    rows = [root, *[{**root, "cluster_job_id": str(i), "run_id": str(i), "tool": "pose_redocking",
+                    "status": "completed", "campaign_step": "Check", "campaign_id": "parent"} for i in range(2)],
+            {**root, "cluster_job_id": "other", "run_id": "other", "tool": "md", "status": "completed"}]
+    monkeypatch.setattr(ui, "catalog", lambda *a, **kw: ({"items": rows}, False))
+    monkeypatch.setattr(workspace, "load_organization", lambda: {"projects": []})
+    app = AppTest.from_string(
+        'from mn_molecular_design_studio.cluster.ui import render_runs\n'
+        'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})'
+    ).run()
+    assert not app.exception
+    assert app.button(key="cluster-results-quick-All").label == "All · 2"
+    assert app.button(key="cluster-results-quick-Completed").label == "Completed · 1"
+    app.multiselect(key="cluster-results-tool-filter").set_value(["pose_redocking"]).run()
+    assert app.button(key="cluster-results-quick-All").label == "All · 1"
+    assert app.button(key="cluster-results-quick-Needs-attention").label == "Needs attention · 1"
+    app.button(key="cluster-results-quick-Needs-attention").click().run()
+    assert app.session_state["cluster-results-group"] == "Needs attention"
+    app.button(key="cluster-results-clear-filters").click().run()
+    assert not app.exception
+    assert app.button(key="cluster-results-quick-All").label == "All · 2"
+    assert app.session_state["cluster-results-group"] == "All"
+
+
 def test_shared_results_can_page_beyond_first_hundred_jobs(isolated, monkeypatch):
     rows = [{"cluster_job_id": f"job-{i}", "node_id": "remote", "node_name": "4032", "project_id": "p", "campaign_name": f"Design {i}",
              "status": "completed", "availability": "offline", "created_at": f"{i:05d}"} for i in range(121)]

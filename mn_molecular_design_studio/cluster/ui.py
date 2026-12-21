@@ -2396,7 +2396,9 @@ def _rerun_results_app():
 
 def _render_runs_content(user, token, local_search, *, elapsed_label=None, elapsed_since=None, submit=None):
     from collections import Counter
-    from mn_molecular_design_studio.run_listing_ui import clear_filters, status_summary
+    from mn_molecular_design_studio.run_listing_ui import (
+        ACTIVE, active_filters, listing_controls, status_filters, status_group,
+    )
 
     if st.session_state.pop("cluster-results-reset-selection", False):
         for key in list(st.session_state):
@@ -2480,12 +2482,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("The current job list could not be saved for offline use.")
     show_removed = st.toggle("Show removed jobs", key="cluster-results-show-removed")
     old_has_active = bool(st.session_state.get("cluster-results-has-active-jobs", False))
-    active_statuses = {
-        "queued", "pending", "starting", "preparing", "running", "cancelling",
-        "cancel_requested", "submitted", "scheduled", "staging", "waiting", "waiting_for_workstation",
-        "paused", "holding",
-    }
-    has_active_jobs = any(str(row.get("status") or "").casefold() in active_statuses for row in rows)
+    has_active_jobs = any(str(row.get("status") or "").casefold() in ACTIVE for row in rows)
     st.session_state["cluster-results-has-active-jobs"] = has_active_jobs
     if purge_poll_finished or (live_updates and old_has_active != has_active_jobs):
         st.rerun(scope="app")
@@ -2496,9 +2493,6 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         age_label = "just now" if age_seconds < 5 else f"{age_seconds}s ago" if age_seconds < 60 else f"{age_seconds // 60}m ago"
         st.caption(f"Job list refreshed {age_label}.")
     status_options = sorted({str(r.get("status") or "unknown").replace("_", " ").title() for r in rows}, key=str.casefold)
-    status_key = "cluster-results-status-filter"
-    if not set(st.session_state.get(status_key, [])).issubset(status_options):
-        st.session_state[status_key] = []
     record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
     history_view = record_kind != "Current"
     targets = result_history.replacements(rows) if history_view and not stale else {}
@@ -2506,28 +2500,14 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     group_campaign_batches = not history_view
     view = "Table"
     if not history_view:
-        st.caption("One Run contains its distributed jobs and named result outputs. Individual jobs are available under Execution details.")
         view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                    key="cluster-results-view", persist_state="session")
-    controls = st.columns([0.38, 0.21, 0.21] if view == "Calendar" else [0.38, 0.21, 0.21, 0.20])
-    search_col, machine_col, status_col = controls[:3]
-    query = search_col.text_input("Search runs", placeholder="Name, engine, or run ID", key="cluster-results-query",
-                                 persist_state="session").strip().casefold()
+                                    key="cluster-results-view", label_visibility="collapsed", persist_state="session")
     names = {r.get("node_id"): config.display_name(r.get("node_name") or "Not assigned") for r in rows if r.get("node_id")}
-    machine = machine_col.selectbox("Workstation", ["", *names], format_func=lambda v: names.get(v, "All workstations"),
-                                  key="cluster-results-machine", persist_state="session")
-    statuses = status_col.multiselect("Status", status_options, key=status_key, placeholder="All statuses", persist_state="session")
-    sort_by = "active_desc" if view == "Calendar" else controls[-1].selectbox(
-        "Sort runs",
-        ["active_desc", "finished_desc", "name_asc", "status_asc"],
-        format_func=lambda value: {
-            "active_desc": "Newest",
-            "finished_desc": "Finished (newest first)",
-            "name_asc": "Name (A–Z)",
-            "status_asc": "Status (A–Z)",
-        }[value],
-        key="cluster-results-sort-by-v2",
+    tools = sorted({str(r.get("tool") or r.get("job_type") or "Unknown") for r in rows})
+    query, project_col, filters, selected_tools, statuses, machine, sort_by = listing_controls(
+        "cluster-results", status_options, tools, machines=names,
     )
+    group = "All" if history_view else st.session_state.get("cluster-results-group", "All")
     from mn_molecular_design_studio.workspace import load_organization
     project_records = [p for p in load_organization().get("projects", []) if isinstance(p, dict) and p.get("id")]
     known_project_ids = {str(p["id"]) for p in project_records}
@@ -2543,8 +2523,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         updated_at = str(row.get("updated_at") or row.get("completed_at") or row.get("created_at") or "")
         if project_id and updated_at > project_activity.get(project_id, ""):
             project_activity[project_id] = updated_at
-    project_col, project_order_col = st.columns([0.72, 0.28])
-    project_order = project_order_col.selectbox(
+    project_order = filters.selectbox(
         "Project order",
         ["modified_desc", "created_desc", "name_asc"],
         format_func=lambda value: {
@@ -2552,7 +2531,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             "created_desc": "Created (newest first)",
             "name_asc": "Name (A–Z)",
         }[value],
-        key="cluster-results-project-order",
+        key="cluster-results-project-order", persist_state="session",
         help="Last modified is based on the newest updated job in each project; projects without jobs fall back to their creation date.",
     )
     if project_order == "name_asc":
@@ -2571,17 +2550,18 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             reverse=True,
         )
     project_options = ["", *[str(p["id"]) for p in project_records]]
+    if st.session_state.get("cluster-results-project", "") not in project_options:
+        st.session_state["cluster-results-project"] = ""
     project = project_col.selectbox(
         "Project",
         project_options,
         format_func=lambda value: project_names.get(value, "All projects"),
-        key="cluster-results-project",
+        key="cluster-results-project", label_visibility="collapsed",
         persist_state="session",
     )
-    if query or project or machine or statuses:
-        st.button("Clear filters", key="cluster-results-clear-filters", on_click=clear_filters, kwargs={"cluster": True})
-    filters_key = (query, machine, project, tuple(sorted(statuses)), sort_by, show_removed,
-                   record_kind)
+    active_filters("cluster-results", query, project, selected_tools, statuses, names.get(machine))
+    filters_key = (query, machine, project, tuple(sorted(statuses)), tuple(sorted(selected_tools)), group,
+                   sort_by, show_removed, record_kind)
     if st.session_state.get("cluster-results-filter-state") != filters_key:
         st.session_state["cluster-results-filter-state"] = filters_key
         st.session_state["cluster-results-page"] = 1
@@ -2597,6 +2577,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         values = [group_label, *(str(row.get(k) or "") for k in ("campaign_name", "pipeline_name", "run_id", "tool", "job_code"))]
         if history_view and (target := result_history.replacement(row, targets)):
             values.extend(str(target.get(key) or "") for key in ("campaign_name", "run_id"))
+        values.append(display_tool_label(row))
         text = " ".join(values)
         return query in (text + " " + config.display_text(text)).casefold()
 
@@ -2605,6 +2586,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                   and (not project or r.get("project_id") == project)]
     chosen = [r for r in scope_rows
               if (not statuses or str(r.get("status") or "unknown").replace("_", " ").title() in statuses)
+              and (not selected_tools or (r.get("tool") or r.get("job_type") or "Unknown") in selected_tools)
               and (not query or matches_run_search(r))]
     page_sort_key = "cluster-results-last-sort"
     if st.session_state.get(page_sort_key) != sort_by:
@@ -2719,6 +2701,11 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             else:
                 display_entries.append({"kind": "job", "row": row})
 
+    if not statuses:
+        status_filters("cluster-results", Counter(_entry_status(entry) for entry in display_entries))
+    if group != "All":
+        display_entries = [entry for entry in display_entries if status_group(_entry_status(entry)) == group]
+
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
 
@@ -2752,13 +2739,11 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     campaign_count = sum(entry["kind"] == "campaign" for entry in display_entries)
     if campaign_count:
         caption += f" {campaign_count} result collection{'s' if campaign_count != 1 else ''}."
-    if statuses or machine or query:
+    if statuses or machine or query or selected_tools:
         caption += " A matching job includes its whole run. Counts show the run status."
-    st.caption(caption)
+    summary, download = st.columns([3, 1], vertical_alignment="center")
+    summary.caption(caption)
     if display_entries:
-        summary, download = st.columns([3, 1], vertical_alignment="center")
-        with summary:
-            status_summary(Counter(_entry_status(entry) for entry in display_entries))
         download.download_button("Run summary CSV", lambda: _run_summary_csv(display_entries, project_names, stale=stale),
                                  file_name="run-summary.csv", mime="text/csv", key="cluster-results-summary-csv",
                                  on_click="ignore", help="Download all matching runs across pages, including job references.")
