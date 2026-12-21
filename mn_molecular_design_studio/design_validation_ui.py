@@ -365,11 +365,13 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
         from mn_molecular_design_studio.cofolding_input import model_to_payload
         allowed = {"protein", *[kind for kind, field in (("dna", "dna_sequences"), ("rna", "rna_sequences"), ("small_molecule", "ligand_smiles")) if field in profile.get("molecule_inputs", ())]}
         selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True, project_id=project_id,
-                                          max_items=batching.MAX_PREDICTION_ITEMS)
+                                          max_items=batching.MAX_PREDICTION_ITEMS, consume=False)
+        # Picker rows are resolved with current access on every rerun. A direct Data Browser
+        # handoff is a separate initial selection until replaced or cleared.
         if selected:
-            st.session_state[prefix + "-molecules"] = selected
-        records = st.session_state.get(prefix + "-molecules") or []
-        if records:
+            st.session_state.pop(prefix + "-molecules", None)
+        records = selected or st.session_state.get(prefix + "-molecules") or []
+        if records and not selected:
             st.caption(" · ".join(row["name"] for row in records[:3]))
             st.button("Clear molecules", key=prefix+"-clear-molecules", on_click=st.session_state.pop,
                       args=(prefix+"-molecules", None))

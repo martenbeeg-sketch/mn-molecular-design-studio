@@ -31,6 +31,7 @@ def test_selection_counts_and_review_survive_search_and_keep_confirmation_order(
     app.button(key="demo-review").click()
     _open(app, "demo")
     assert app.dataframe[0].value["Name"].tolist() == ["Second", "First", "Third"]
+    assert any("Every row is included" in c.value for c in app.caption)
     app.session_state["demo-datasets"] = True
     _select_rows(app, "demo-review-table-", [1])
     app.button(key="demo-exclude").click()
@@ -112,3 +113,112 @@ def test_confirmed_summary_keeps_record_count_separate_from_chains():
     title, details = picker._selection_summary("protein", rows)
     assert title == "2 sequences selected · 3 chains · 2 datasets"
     assert details == ["First", "Second"]
+
+
+def _compounds(database, monkeypatch, tmp_path):
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    return AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_picker import choose_compounds
+st.session_state.setdefault("_molecular_database_user", {A!r})
+st.session_state["picked"] = choose_compounds(key="demo", project_id=st.session_state.get("project", "project-1"),
+                                             state_key="saved-selection")
+""", default_timeout=10).run()
+
+
+def test_frozen_selection_reopens_across_datasets_and_only_changes_on_confirm(database, monkeypatch, tmp_path):
+    database.import_records(A, [_compound("First", "1")], name="One")
+    database.import_records(A, [dict(name="Second", components=[dict(chain="L", type="small_molecule", smiles="CCN")])],
+                            name="Two")
+    app = _compounds(database, monkeypatch, tmp_path)
+    _open(app, "demo")
+    _pick(app, "demo", 0, 1)
+    _use(app, "demo")
+    original = app.session_state["picked"]
+    assert original["compound_count"] == 2
+
+    _open(app, "demo")
+    assert app.dataframe[0].value["Name"].tolist() == ["First", "Second"]
+    assert app.button(key="demo-use").label == "Use selection (2)"
+    _pick(app, "demo", 1)
+    app.button(key="demo-back").click().run()
+    assert app.session_state["picked"] == original
+    _open(app, "demo")
+    assert app.button(key="demo-use").label == "Use selection (2)"
+    _pick(app, "demo", 1)
+    _use(app, "demo")
+    assert app.session_state["picked"]["molecule_ids"] == original["molecule_ids"][1:]
+    app.session_state["project"] = "project-2"
+    app.run()
+    assert app.session_state["picked"] is None
+    assert app.session_state["saved-selection"] is None
+
+
+def test_reopen_whole_dataset_keeps_snapshot_and_rechecks_access(database, monkeypatch, tmp_path):
+    group = database.import_records(A, [_compound("One", "1")], name="One dataset")
+    app = _compounds(database, monkeypatch, tmp_path)
+    _open(app, "demo")
+    whole = "demo-whole-" + group["group_id"]
+    app.checkbox(key=whole).check()
+    _open(app, "demo")
+    _use(app, "demo")
+    original = app.session_state["picked"]
+    assert original["compound_count"] == 1
+    _open(app, "demo")
+    assert app.checkbox(key=whole).value
+    app.button(key="demo-back").click().run()
+    assert app.session_state["picked"] == original
+    monkeypatch.setattr(picker.dataset_access, "available_inputs", lambda *args: [])
+    app.run()
+    assert not app.exception
+    assert app.session_state["picked"] is None
+    assert any("no longer available" in w.value for w in app.warning)
+
+
+def test_missing_snapshot_is_not_used_and_can_be_reselected(database, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    database.import_records(A, [_compound("First", "1")], name="One")
+    app = _compounds(database, monkeypatch, tmp_path)
+    _open(app, "demo")
+    _pick(app, "demo")
+    _use(app, "demo")
+    path = Path(app.session_state["picked"]["path"])
+    assert path.is_relative_to(tmp_path)
+    path.unlink()
+    app.run()
+    assert app.session_state["picked"] is None
+    assert any("unavailable" in w.value for w in app.warning)
+    _open(app, "demo")
+    assert app.button(key="demo-use").label == "Use selection (1)"
+    _use(app, "demo")
+    assert path.is_file()
+
+
+def test_explicit_browser_handoff_replaces_earlier_picker_choice(database, monkeypatch):
+    group = database.import_records(A, [_protein("First", "ACDE"), _protein("Second", "ASDF")], name="Two")
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_picker import library
+from mn_molecular_design_studio.database_selections import open_in_tool
+from mn_molecular_design_studio.database_ui import render_molecule_picker
+
+prefix = "design-validation-boltz2-project-1-collection"
+if st.button("Open from Data Browser"):
+    open_in_tool(library(), {A!r}, {group["molecule_ids"]!r}, "boltz2", "project-1")
+st.session_state["picked"] = render_molecule_picker({A!r}, key=prefix, project_id="project-1",
+                                                     multiple=True, consume=False)
+""", default_timeout=10).run()
+    prefix = "design-validation-boltz2-project-1-collection"
+    key = prefix + "-library"
+    _open(app, key)
+    _pick(app, key)
+    _use(app, key)
+    app.run()
+    assert len(app.session_state["picked"]) == 1
+    app.button[0].click().run()
+    assert not app.exception
+    assert not app.session_state["picked"]
+    assert len(app.session_state[prefix + "-molecules"]) == 2

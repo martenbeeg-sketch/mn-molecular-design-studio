@@ -1806,10 +1806,11 @@ def render_use_selection(database, user, projects, ids, project_id="", *, struct
                 st.rerun()
 
 
-def render_molecule_picker(user, *, key, allowed_types=None, multiple=False, project_id=None, max_items=None):
+def render_molecule_picker(user, *, key, allowed_types=None, multiple=False, project_id=None, max_items=None,
+                           consume=True):
     from mn_molecular_design_studio.dataset_picker import choose
 
     allowed = tuple(sorted(allowed_types or {"protein", "dna", "rna", "small_molecule"}))
     rows = choose(allowed, "Molecules" if multiple else "Molecule", key=key+"-library",
-                  project_id=project_id, multiple=multiple, user=user, consume=True, max_items=max_items)
+                  project_id=project_id, multiple=multiple, user=user, consume=consume, max_items=max_items)
     return rows if multiple else next(iter(rows), None)

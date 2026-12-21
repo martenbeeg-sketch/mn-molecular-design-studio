@@ -27,6 +27,20 @@ Choose the project that should own the job or select **New** beside the project
 selector. For tools that use existing results, the project determines which
 completed results are available. Opening the guide does not submit a job.
 
+For dataset inputs, check the accepted formats and number of items beside the
+field. Open **Choose from datasets** and select rows using the checkboxes.
+**Preview only** means the item is visible but has not been selected. Sequence
+fields show the chains they will receive from a saved complex.
+
+Selections carry across searches and pages. Use **Review selection** to inspect
+the full list in order or remove individual entries. **Select page** adds the
+visible rows. **Use whole dataset** includes every compound in the dataset,
+even when a search narrows the preview. Choose **Use selection** to confirm.
+
+To edit a collection, reopen the picker. **Cancel** keeps your last confirmed
+inputs. For compounds, the tool uses the copy made when you confirmed. Confirm
+again to pick up later changes to the dataset.
+
 ## Project workspace
 
 Search and order projects, then select one project. The workspace displays:

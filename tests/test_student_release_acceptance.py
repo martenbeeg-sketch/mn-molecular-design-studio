@@ -251,7 +251,9 @@ def test_student_can_import_coordinates_return_to_setup_and_open_results(api_dat
     assert len(next(table for table in app.dataframe if picker+"-members-" in table.proto.id).value) == 1
     _pick(app, picker)
     _use(app, picker)
-    assert any("Student input" in caption.value for caption in app.caption)
+    summaries = [block.proto.body for block in app.main.get("html") if "studio-picked-inputs" in block.proto.body]
+    assert any("Student input" in body and "1 structure selected" in body for body in summaries), summaries
+    assert len(app.session_state[picker + "-dataset-picked"]["ids"]) == 1
     assert app.session_state["page"] == "Workflow setup"
 
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job

@@ -264,7 +264,9 @@ def _review_selection(key, draft, valid, groups):
                       on_click=_change_page, args=(key, -1, "review_page"))
             st.button("Next", key=key+"-review-next", disabled=(page+1)*100 >= len(ids),
                       on_click=_change_page, args=(key, 1, "review_page"))
-    st.caption(f"Showing {page*100+1:,}–{page*100+len(shown):,} of {len(ids):,} in selection order. Choose a row to inspect or remove it.")
+    if len(ids) > 100:
+        st.caption(f"Showing {page*100+1:,}–{page*100+len(shown):,} of {len(ids):,} in selection order.")
+    st.caption("Every row is included. Select one to preview or remove it.")
     picked = member_table(records, [], multiple=False, max_height=340,
                           key=f"{key}-review-table-{page}-{draft['revision']}")
     st.button("Remove from selection", disabled=not picked, key=key+"-exclude",
@@ -443,7 +445,9 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
             draft["ids"] = [i for i in draft["ids"] if i in valid]
             draft["revision"] += 1
         if "node" not in draft and valid:
-            draft["group"] = next(iter(valid.values()))["group_id"]
+            # Do not hide selections from other datasets when reopening the field.
+            folder_ids = {row["group_id"] for row in valid.values()}
+            draft["group"] = folder_ids.pop() if len(folder_ids) == 1 else ""
     all_groups = groups
     from mn_molecular_design_studio.dataset_sharing_ui import visibility_filter, with_owners
 
@@ -521,7 +525,7 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
 
 def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDINATE_FORMATS,
                  user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False, group_only=(),
-                 max_items=None):
+                 max_items=None, restore=None):
     """Return confirmed member records or an entire authorized compound dataset."""
     user = user or st.session_state.get("_molecular_database_user")
     formats = tuple(str(fmt).lower().lstrip(".") for fmt in formats)
@@ -540,6 +544,7 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     scope = (user["id"], project_id, kind, formats, multiple, allow_whole, group_only, max_items)
     if st.session_state.get(key+"-dataset-scope") != scope:
         st.session_state[key+"-dataset-scope"] = scope
+        st.session_state.pop(key+"-query", None)
         st.session_state.pop(key+"-dataset-picked", None)
         st.session_state.pop(key+"-dataset-draft", None)
     initial = {"group": initial_id} if group_only else {"ids": [initial_id]}
@@ -550,8 +555,9 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     cache = st.session_state.setdefault("datasets-summary-cache", {})
     if popup.open:
         with popup:
-            _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache,
-                    group_only, max_items)
+            # A frozen snapshot can seed a fresh draft. Only Use selection replaces the snapshot.
+            _browse(database, user, project_id, kind, label, key, formats, multiple, current or restore or {},
+                    allow_whole, cache, group_only, max_items)
             if st.session_state.get("page") == "Workflow setup":
                 from mn_molecular_design_studio.database_actions_ui import read_only_workspace
 
@@ -633,6 +639,10 @@ def compound_snapshot(*, key, project_id, user, consume=False, max_items=None):
         "small_molecule", "Compounds", key=key, project_id=project_id, multiple=True,
         user=user, database=database, allow_whole=True, consume=consume, max_items=max_items,
     )
+    return _compound_snapshot(database, user, project_id, rows, group_id)
+
+
+def _compound_snapshot(database, user, project_id, rows, group_id):
     if group_id:
         return lambda: database.compound_group_snapshot(user, group_id, project_id=project_id)
     if rows:
@@ -643,26 +653,67 @@ def compound_snapshot(*, key, project_id, user, consume=False, max_items=None):
 
 def choose_compounds(*, key, project_id, current=None, state_key=None, max_items=None):
     """Standalone collection inputs keep the last confirmed snapshot in their own form."""
-    user = st.session_state.get("_molecular_database_user")
-    state_key = state_key or f"{key}-{(user or {}).get('id')}-{project_id}-snapshot"
+    state = st.session_state
+    user = state.get("_molecular_database_user")
+    scope = ((user or {}).get("id"), project_id)
+    state_key = state_key or f"{key}-{scope[0]}-{project_id}-snapshot"
+    # Keep picker state out of durable docking preparations and submission payloads.
+    source_key = "dataset-source-" + state_key
+    selected = state.get(state_key, current)
+    source = state.get(source_key)
+    clear = {state_key: None, source_key: None}
+    if source and source["path"] != (selected or {}).get("path"):
+        # A saved preparation or a Data Browser handoff has replaced the form.
+        state.pop(source_key)
+        source = None
+    if source and source["scope"] != scope:
+        state.update(clear)
+        selected = source = None
     if user and project_id:
         try:
-            snapshot = compound_snapshot(key=key, project_id=project_id, user=user, consume=True, max_items=max_items)
+            database = library()
+            if source:
+                with database.connection() as connection:
+                    available = dataset_access.available_inputs(connection, user, source["groups"], project_id)
+                if set(available) != set(source["groups"]):
+                    state.update(clear)
+                    selected = source = None
+                    st.warning("A selected dataset is no longer available. Choose the compounds again.")
+            rows, group = pick_members(
+                "small_molecule", "Compounds", key=key, project_id=project_id, multiple=True,
+                user=user, database=database, allow_whole=True, consume=True, max_items=max_items,
+                restore=source and source["picked"],
+            )
+            snapshot = _compound_snapshot(database, user, project_id, rows, group)
             if snapshot:
-                selection = snapshot()
-                selection["group_id"] = "selection:" + Path(selection["path"]).stem[:24]
-                selection["source_path"] = selection["path"]
-                st.session_state[state_key] = selection
+                selected = snapshot()
+                selected["group_id"] = "selection:" + Path(selected["path"]).stem[:24]
+                selected["source_path"] = selected["path"]
+                source = {
+                    "path": selected["path"], "scope": scope,
+                    "groups": [group] if group else list(dict.fromkeys(row["group_id"] for row in rows)),
+                    "picked": {"group": group} if group else {"ids": [row["id"] for row in rows]},
+                    "summary": None if group else _selection_summary("small_molecule", rows),
+                }
+                state.update({state_key: selected, source_key: source})
         except (OSError, sqlite3.Error, ValueError) as exc:
             st.error(f"Could not open this compound selection. {exc}")
             return None
     else:
         st.caption("Choose a project to select compounds from Datasets.")
-    selected = st.session_state.get(state_key, current)
-    if selected and Path(selected["path"]).is_file():
-        noun = "compound" if selected["compound_count"] == 1 else "compounds"
-        st.caption(f"{selected['name']} · {selected['compound_count']:,} {noun}")
-        st.button("Remove compounds", key=key+"-remove-compounds",
-                  on_click=st.session_state.update, args=({state_key: None},))
-        return selected
-    return None
+    if not selected:
+        return None
+    with st.container(horizontal=True, vertical_alignment="center"):
+        summary = st.container()
+        st.button("Remove compounds", key=key+"-remove-compounds", type="tertiary",
+                  on_click=state.update, args=(clear,))
+    with summary:
+        if not Path(selected["path"]).is_file():
+            st.warning("The saved compound file is unavailable. Choose the compounds again.")
+            return None
+        if source and source["summary"]:
+            _show_selection(*source["summary"])
+        else:
+            count = selected["compound_count"]
+            _show_selection(f"{count:,} compound{'s' if count != 1 else ''} selected", [selected["name"]])
+    return selected
