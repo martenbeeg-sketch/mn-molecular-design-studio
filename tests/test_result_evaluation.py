@@ -76,3 +76,44 @@ def test_multiple_criteria_remove_and_restore_view():
     app.toggle[0].set_value(True).run()
     assert not app.exception
     assert app.dataframe[0].value.Value.iloc[0] == 1
+
+
+def button(app, name):
+    return next(b for b in app.button if b.label == name)
+
+
+def test_review_does_not_conflate_matches_shortlist_or_tool_acceptance():
+    app = app_with_filter()
+    button(app, "Exclude").click().run()
+    button(app, "Shortlist matches").click().run()
+    app.segmented_control[0].set_value("Shortlist").run()
+    assert app.session_state["picked"] == 106
+    app.selectbox(key="records-page").select(1).run()
+    assert list(app.dataframe[0].value.Value) == list(range(206, 220))
+    app.number_input[0].set_value(219).run()
+    assert list(app.dataframe[0].value.Value) == list(range(206, 220))
+    app.segmented_control[0].set_value("Excluded").run()
+    assert app.session_state["picked"] == 105
+    button(app, "Undo exclusion").click().run()
+    assert not app.exception and app.session_state["picked"] is None
+    app.segmented_control[0].set_value("Matches").run()
+    assert app.session_state["picked"] == 219
+
+
+def test_plot_box_adds_only_plotted_ids_and_checks_update_only_the_current_page(monkeypatch):
+    from mn_molecular_design_studio import result_evaluation_ui as ui
+    state = {"decisions": {9: "Shortlist", 20: "Exclude"},
+             "box": {"selection": {"points": [{"point_index": 0}, {"point_number": 2}]}}}
+    monkeypatch.setattr(ui.st, "session_state", state)
+    review = ui.Review("decisions", state["decisions"], True)
+    ui.pick_records("box", [20, 42, 70], review, "viewer", plot=True)
+    assert state["decisions"] == {9: "Shortlist", 20: "Exclude", 70: "Shortlist"}
+    assert state["viewer"] == 70
+    state["checks"] = {"selection": {"rows": [1]}}
+    review = ui.Review("decisions", state["decisions"], True)
+    ui.pick_records("checks", [20, 42, 70], review, "viewer")
+    assert state["decisions"] == {9: "Shortlist", 20: "Exclude", 42: "Shortlist"}
+    assert state["viewer"] == 42
+    state["checks"] = {"selection": {"rows": [-1]}}
+    ui.pick_records("checks", [20, 42, 70], review, "viewer")
+    assert state["decisions"] == {9: "Shortlist", 20: "Exclude", 42: "Shortlist"}

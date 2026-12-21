@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import hashlib
 import json
 
@@ -109,7 +110,7 @@ def filter_records(rows, labels, measures, *, key, projection=None):
     scope = "evaluate-" + _digest([user, key])[:24]
     if not st.toggle("Evaluate", key=scope, persist_state="session",
                      help="Filter all available records in this view before search and paging."):
-        return range(len(rows))
+        return range(len(rows)), None
     records = projection() if projection else rows
     prefix = scope + "-" + _digest([records, labels])[:24]
     names = dict.fromkeys(k for row in records for k in row if not k.startswith("_"))
@@ -129,7 +130,7 @@ def filter_records(rows, labels, measures, *, key, projection=None):
             result = evaluate(records, rules, numeric, match_any=match_any)
         except ValueError as exc:
             st.info(str(exc))
-            return []
+            return [], None
         for slot, n, gaps in zip(details, result.counts, result.missing):
             slot.caption(f"{n:,} match · {gaps:,} missing")
         order = result.matches
@@ -138,4 +139,78 @@ def filter_records(rows, labels, measures, *, key, projection=None):
             _distribution(records, rules, order, prefix)
         if not order:
             st.info("No records match. Adjust a threshold or clear the filters.")
-        return order
+        return _personal(prefix, order)
+
+
+def _mark(key, indexes, action):
+    """Apply a personal decision. Bulk selection always respects explicit exclusions."""
+    decisions = dict(st.session_state.get(key, {}))
+    for index in indexes:
+        if action == "Clear":
+            decisions.pop(index, None)
+        elif action == "Add":
+            decisions.setdefault(index, "Shortlist")
+        else:
+            decisions[index] = action
+    st.session_state[key] = decisions
+
+
+def pick_records(widget, order, review, destination, *, plot=False):
+    """Map table checks and box selections through the exact page and plotted positions."""
+    selection = (st.session_state.get(widget) or {}).get("selection") or {}
+    if plot:
+        positions = [p.get("point_index", p.get("point_number")) for p in selection.get("points", [])]
+    else:
+        positions = selection.get("rows", [])
+    if not isinstance(positions, list) or any(type(i) is not int or not 0 <= i < len(order) for i in positions):
+        return
+    chosen = [order[i] for i in positions]
+    if not plot:
+        if "rows" not in selection:
+            return
+        removed = set(order).difference(chosen)
+        _mark(review.key, [i for i in removed if review.decisions.get(i) == "Shortlist"], "Clear")
+    _mark(review.key, chosen, "Add")
+    if chosen:
+        st.session_state[destination] = chosen[-1]
+
+
+@dataclass(frozen=True)
+class Review:
+    key: str
+    decisions: dict
+    picking: bool
+
+    def actions(self, index):
+        bar = st.container(horizontal=True, vertical_alignment="center")
+        for action, undo, icon in (("Shortlist", "Remove from shortlist", "star"),
+                                   ("Exclude", "Undo exclusion", "block")):
+            active = self.decisions.get(index) == action
+            bar.button(undo if active else action, key=f"{self.key}-{action}-{index}",
+                       icon=f":material/{icon}:", type="primary" if active else "secondary",
+                       on_click=_mark, args=(self.key, [index], "Clear" if active else action))
+        if self.picking:
+            bar.caption("Check rows or drag a box on the plot to shortlist. Excluded records stay excluded.")
+
+
+def _personal(prefix, matches):
+    key = prefix + "-personal"
+    decisions = st.session_state.get(key, {})
+    groups = {"Matches": matches,
+              "Shortlist": sorted(i for i, status in decisions.items() if status == "Shortlist"),
+              "Excluded": sorted(i for i, status in decisions.items() if status == "Exclude"),
+              "Unreviewed": [i for i in matches if i not in decisions]}
+    bar = st.container(horizontal=True, vertical_alignment="bottom")
+    view = bar.segmented_control("Review", list(groups), default="Matches", required=True, key=key + "-view",
+                                 format_func=lambda v: f"{v} · {len(groups[v]):,}", persist_state="session",
+                                 help="Matches and Unreviewed use your filters. Shortlist and Excluded show all "
+                                      "your decisions in this set, even when you change the filters.")
+    if view == "Matches":
+        bar.button("Shortlist matches", key=key + "-add", disabled=not groups["Unreviewed"],
+                   on_click=_mark, args=(key, matches, "Add"),
+                   help="Add every matching record across all pages except your exclusions.")
+    picking = view == "Matches" and len(matches) > 1 and bar.checkbox("Pick several", key=key + "-pick",
+                                                                     persist_state="session")
+    if view != "Matches" and not groups[view]:
+        st.caption("Nothing here yet. Open Matches to review records.")
+    return groups[view], Review(key, decisions, picking)

@@ -43,7 +43,11 @@ def _choose(widget, order, destination, plot=False):
 
 def sync_table(state, key, position):
     """Update an existing table in place so sorting and scrolling survive a selection."""
-    desired = {"selection": {"rows": [position] if position is not None else []}}
+    return _sync_positions(state, key, [position] if position is not None else [])
+
+
+def _sync_positions(state, key, positions):
+    desired = {"selection": {"rows": positions}}
     if key in state and (state[key].get("selection") or {}).get("rows") != desired["selection"]["rows"]:
         state[key] = desired
     return desired
@@ -90,13 +94,17 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
     if type(current) is not int or not 0 <= current < total:
         st.session_state.pop(key, None)
         current = default
-    from .result_evaluation_ui import filter_records
+    from .result_evaluation_ui import filter_records, pick_records
 
-    order = filter_records(rows, labels, measures, key=key, projection=projection)
+    order, review = filter_records(rows, labels, measures, key=key, projection=projection)
     if not order:
         return None
+    picking = review and review.picking
     if total == 1:
-        return st.selectbox(label, [0], format_func=labels.__getitem__, key=key)
+        selected = st.selectbox(label, [0], format_func=labels.__getitem__, key=key)
+        if review:
+            review.actions(selected)
+        return selected
 
     # A large run sends only one page of labels and values to the browser.
     if total > PAGE_SIZE:
@@ -134,6 +142,8 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
     mode = bar.segmented_control("Show", modes, default=modes[0], required=True, key=key + "-display",
                                  persist_state="session",
                                  help="Focus hides the comparison while keeping the selected record.")
+    if review:
+        review.actions(selected)
     if mode == "Focus":
         return selected
     x_field = y_field = None
@@ -146,12 +156,13 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
                 axis = bar.selectbox("Horizontal axis", x_options, key=key + "-x", persist_state="session")
                 if axis != "Record number":
                     x_field = axis
-    st.caption("Select a row or a point to inspect it. Orange marks the current record."
-               if mode == "Both" else "Select a point to inspect it." if mode == "Plot"
-               else "Select a row to inspect it.")
+    if not picking:
+        st.caption("Select a row or a point to inspect it. Orange marks the current record."
+                   if mode == "Both" else "Select a point to inspect it." if mode == "Plot"
+                   else "Select a row to inspect it.")
     table, chart = st.columns([1.13, 1]) if mode == "Both" else (st, st)
     # The table identity changes only for a new page or projection.
-    context = (list(order), [labels[i] for i in order], y_field)
+    context = (list(order), [labels[i] for i in order], y_field, bool(picking))
     stamp = hashlib.sha256(repr(context).encode()).hexdigest()[:14]
     if mode in {"Table", "Both"}:
         widget = key + "-rows-" + stamp
@@ -163,18 +174,27 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
             names.insert(0 if y_field == first else 1, y_field)
         else:
             names = list(fields)
+        positions = ([j for j, i in enumerate(order) if review.decisions.get(i) == "Shortlist"]
+                     if picking else [order.index(selected)])
         table.dataframe(
             [{field: rows[i].get(field) for field in names} for i in order],
             key=widget, width="stretch", hide_index=True, height=min(214, 38 + 35 * len(order)),
-            selection_mode="single-row-required", on_select=lambda: _choose(widget, order, key),
-            selection_default=sync_table(st.session_state, widget, order.index(selected)),
+            selection_mode="multi-row" if picking else "single-row-required",
+            on_select=lambda: pick_records(widget, order, review, key) if picking else _choose(widget, order, key),
+            selection_default=_sync_positions(st.session_state, widget, positions),
         )
     if y_field:
         figure, ids = _figure(rows, order, labels, selected, x_field, y_field)
         plot_key = f"{key}-points-{stamp}-{x_field}-{selected}"
         if ids:
-            chart.plotly_chart(figure, key=plot_key, width="stretch", selection_mode="points",
-                               on_select=lambda: _choose(plot_key, ids, key, True),
+            if picking:
+                figure.update_layout(dragmode="select")
+                figure.update_traces(marker_symbol=[
+                    {"Shortlist": "diamond", "Exclude": "x"}.get(review.decisions.get(i), "circle") for i in ids])
+            chart.plotly_chart(figure, key=plot_key, width="stretch",
+                               selection_mode=["points", "box"] if picking else "points",
+                               on_select=lambda: (pick_records(plot_key, ids, review, key, plot=True) if picking
+                                                  else _choose(plot_key, ids, key, True)),
                                config={"displayModeBar": False, "scrollZoom": False})
         if len(ids) < len(order):
             chart.caption(f"{len(order) - len(ids):,} records have no plotted value.")
