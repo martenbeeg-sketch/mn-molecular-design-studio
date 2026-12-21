@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,11 @@ import streamlit as st
 from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, DatasetFile
 from mn_molecular_design_studio import dataset_access, dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.datasets import in_scope
+
+
+_COMPOUND_CONDITION = """json_array_length(mm.components)=1
+    AND json_extract(mm.components,'$[0].type')='small_molecule'
+    AND coalesce(json_extract(mm.components,'$[0].smiles'),'')<>''"""
 
 
 def library():
@@ -65,9 +71,7 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
                 SELECT 1 FROM json_each(mm.components) component
                 WHERE json_extract(component.value,'$.type') NOT IN (SELECT value FROM json_each(:kind)))"""
         elif kind == "small_molecule":
-            condition = """json_array_length(mm.components)=1
-                AND json_extract(mm.components,'$[0].type')='small_molecule'
-                AND coalesce(json_extract(mm.components,'$[0].smiles'),'')<>''"""
+            condition = _COMPOUND_CONDITION
         else:
             condition = """EXISTS (SELECT 1 FROM json_each(mm.components) c
                 WHERE json_extract(c.value,'$.type')=:kind
@@ -205,10 +209,12 @@ def _change_page(key, delta, page_key="page"):
     st.session_state[key+"-dataset-draft"][page_key] += delta
 
 
-def _selection_hint(kind, formats, multiple, group_only):
+def _selection_hint(kind, formats, multiple, group_only, max_items=None):
     if group_only:
         return "Choose one dataset"
     how_many = "One or more" if multiple else "One"
+    if multiple and max_items:
+        how_many = f"Up to {max_items:,}"
     if kind == "structure":
         labels = {"pdb": "PDB", "ent": "PDB", "cif": "mmCIF", "mmcif": "mmCIF"}
         accepted = dict.fromkeys(labels.get(fmt, fmt.upper()) for fmt in formats)
@@ -347,12 +353,69 @@ def _preview(database, user, groups, record, key, selected):
     return unavailable
 
 
-def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only):
+def _selection_summary(kind, records):
+    noun = {"structure": "structure", "protein": "sequence", "dna": "sequence", "rna": "sequence",
+            "small_molecule": "compound"}.get(kind, "molecule")
+    if kind == "structure" and any(r["structures"][0]["format"].lower() not in COORDINATE_FORMATS for r in records):
+        noun = "file"
+    count = len(records)
+    folders = len({r["group_id"] for r in records})
+    title = f"{count:,} {noun}{'s' if count != 1 else ''} selected"
+    if noun == "sequence":
+        chains = sum(r["sequence"].count(":") + 1 for r in records)
+        if chains != count:
+            title += f" · {chains:,} chains"
+    if folders > 1:
+        title += f" · {folders:,} datasets"
+    details = [row["label"] for row in records[:2]]
+    if count > 2:
+        details.append(f"+{count - 2:,} more")
+    return title, details
+
+
+def _show_selection(title, details):
+    body = "".join(f"<div>{escape(line)}</div>" for line in details)
+    st.html(f'<div class="studio-picked-inputs"><strong>{escape(title)}</strong>{body}</div>')
+
+
+def _limit_error(count, max_items):
+    if max_items and count > max_items:
+        return f"{count:,} selected. Remove {count - max_items:,} to stay within the limit of {max_items:,}."
+    return ""
+
+
+def _whole_dataset_error(database, user, project_id, group):
+    with database.connection() as connection:
+        connection.execute("BEGIN")
+        if not dataset_access.available_inputs(connection, user, [group["id"]], project_id):
+            return "This dataset is no longer available."
+        count = connection.execute(
+            f"SELECT count(*) FROM molecule_members mm WHERE mm.group_id=? AND ({_COMPOUND_CONDITION})",
+            (group["id"],),
+        ).fetchone()[0]
+    if count != group["molecule_count"]:
+        return "Each member must be a single compound with SMILES. Turn off Use whole dataset and choose individual rows."
+    return ""
+
+
+def _blocked_structures(draft, selected_ids, focus, unavailable):
+    # A prior failed preview still matters after paging away from that file.
+    blocked = draft.setdefault("unavailable", set())
+    blocked.intersection_update(selected_ids)
+    if unavailable and unavailable in selected_ids:
+        blocked.add(unavailable)
+    elif focus:
+        blocked.discard(focus["id"])
+    return blocked
+
+
+def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only,
+            max_items):
     st.html(_BROWSER_STYLE)
     with st.container(horizontal=True, vertical_alignment="center"):
         title = st.container(gap=None)
         title.subheader(label, anchor=False)
-        title.caption(_selection_hint(kind, formats, multiple, group_only))
+        title.caption(_selection_hint(kind, formats, multiple, group_only, max_items))
         use = st.container(width="content")
         st.button("Cancel", key=key+"-back", on_click=_finish, args=(key,))
     groups = _datasets(database, user, project_id, cache=cache) if database.path.is_file() else {}
@@ -424,10 +487,7 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
             elif whole:
                 count = group["molecule_count"]
                 selection = {"group": group["id"]}
-                if count > 100_000:
-                    st.warning("Choose up to 100,000 compounds at a time.")
-                    selection = {}
-                st.caption(f"All {count:,} compounds in this dataset will be used.")
+                st.caption(f"Whole dataset · {count:,} compounds. Search filters only affect the preview.")
             else:
                 count = len(draft["ids"])
                 selection = {"ids": draft["ids"]} if count else {}
@@ -444,20 +504,32 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
     with right:
         selected = focus and (focus["id"] in selection.get("ids", ()) or selection.get("group") == focus["group_id"])
         unavailable = _preview(database, user, all_groups, focus, key, selected)
+    blocked = _blocked_structures(draft, selection.get("ids", ()), focus, unavailable)
+    error = "" if group_only else _limit_error(count, max_items)
+    if whole and not error:
+        error = _whole_dataset_error(database, user, project_id, group)
+    if error:
+        title.warning(error)
+    if blocked:
+        noun = "file is" if len(blocked) == 1 else "files are"
+        middle.warning(f"{len(blocked):,} selected {noun} unavailable. Retry the preview or remove the affected inputs.")
     action = "Use dataset" if group_only else (f"Use selection ({count:,})" if multiple else "Use selection")
     use.button(action, type="primary",
-               key=key+"-use", disabled=not selection or unavailable in selection.get("ids", ()),
+               key=key+"-use", disabled=not selection or bool(blocked or error),
                on_click=_finish, args=(key, selection))
 
 
 def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDINATE_FORMATS,
-                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False, group_only=()):
+                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False, group_only=(),
+                 max_items=None):
     """Return confirmed member records or an entire authorized compound dataset."""
     user = user or st.session_state.get("_molecular_database_user")
     formats = tuple(str(fmt).lower().lstrip(".") for fmt in formats)
+    if kind == "small_molecule" and allow_whole and not group_only:
+        max_items = min(max_items or 100_000, 100_000)
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         st.markdown(f"**{label}**", width="content")
-        st.caption(_selection_hint(kind, formats, multiple, group_only), width="content")
+        st.caption(_selection_hint(kind, formats, multiple, group_only, max_items), width="content")
     popup = st.popover("Choose from datasets", icon=":material/folder_open:", key=key+"-datasets",
                        on_change="rerun", width="stretch", disabled=not user, help=help)
     if not popup.open:
@@ -465,7 +537,7 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     if not user:
         st.caption("Sign in to choose from Datasets.")
         return [], None
-    scope = (user["id"], project_id, kind, formats, multiple)
+    scope = (user["id"], project_id, kind, formats, multiple, allow_whole, group_only, max_items)
     if st.session_state.get(key+"-dataset-scope") != scope:
         st.session_state[key+"-dataset-scope"] = scope
         st.session_state.pop(key+"-dataset-picked", None)
@@ -478,7 +550,8 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     cache = st.session_state.setdefault("datasets-summary-cache", {})
     if popup.open:
         with popup:
-            _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only)
+            _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache,
+                    group_only, max_items)
             if st.session_state.get("page") == "Workflow setup":
                 from mn_molecular_design_studio.database_actions_ui import read_only_workspace
 
@@ -489,29 +562,42 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
         # Editable forms take a copy once. Later reruns must not reset the user's edits.
         st.session_state.pop(key+"-dataset-picked", None)
     elif current:
-        st.button("Remove selection", key=key+"-remove", on_click=_finish, args=(key, {}))
+        with st.container(horizontal=True, vertical_alignment="center"):
+            summary = st.container()
+            st.button("Remove selection", key=key+"-remove", on_click=_finish, args=(key, {}), type="tertiary")
     if group_id := current.get("group"):
         group = _datasets(database, user, project_id, cache=cache).get(group_id)
         if group and group["category"] in group_only:
             noun = "member" if group["molecule_count"] == 1 else "members"
-            st.caption(f"{group['name']} · {group['molecule_count']:,} {noun}")
+            if not consume:
+                with summary:
+                    _show_selection(group["name"], [f"{group['molecule_count']:,} {noun}"])
             return [], group_id
         if allow_whole and group and group["category"] == "Small-molecule libraries":
+            if error := _limit_error(group["molecule_count"], max_items):
+                st.warning(error)
+                return [], None
             if not consume:
-                st.caption(f"{group['name']} · {group['molecule_count']:,} compounds")
+                with summary:
+                    _show_selection(group["name"], [f"Whole dataset · {group['molecule_count']:,} compounds"])
             return [], group_id
         st.warning("This dataset is no longer available. Choose another dataset.")
         return [], None
     ids = current.get("ids", [])
     if not ids:
         return [], None
+    if error := _limit_error(len(ids), max_items if multiple else 1):
+        st.warning(error)
+        return [], None
     records = options(database, user, project_id, kind, selected=ids, formats=formats, only_selected=True, cache=cache)
     if set(ids).difference(records):
         st.warning("A selected member is no longer available. Choose the inputs again.")
         return [], None
+    ordered = [records[i] for i in ids]
     if not consume:
-        st.caption(" · ".join(records[i]["label"] for i in ids[:2]) + (f" · +{len(ids)-2:,} more" if len(ids) > 2 else ""))
-    return [records[i] for i in ids], None
+        with summary:
+            _show_selection(*_selection_summary(kind, ordered))
+    return ordered, None
 
 
 def choose(kind, label, *, user=None, database=None, include_metadata=False, **kwargs):
@@ -540,12 +626,12 @@ def sequence_text(records):
     return "\n".join(">" + " ".join(row["name"].splitlines()) + "\n" + row["sequence"] for row in records)
 
 
-def compound_snapshot(*, key, project_id, user, consume=False):
+def compound_snapshot(*, key, project_id, user, consume=False, max_items=None):
     """Defer snapshot creation to the caller's confirmation step."""
     database = library()
     rows, group_id = pick_members(
         "small_molecule", "Compounds", key=key, project_id=project_id, multiple=True,
-        user=user, database=database, allow_whole=True, consume=consume,
+        user=user, database=database, allow_whole=True, consume=consume, max_items=max_items,
     )
     if group_id:
         return lambda: database.compound_group_snapshot(user, group_id, project_id=project_id)
@@ -555,13 +641,13 @@ def compound_snapshot(*, key, project_id, user, consume=False):
     return None
 
 
-def choose_compounds(*, key, project_id, current=None, state_key=None):
+def choose_compounds(*, key, project_id, current=None, state_key=None, max_items=None):
     """Standalone collection inputs keep the last confirmed snapshot in their own form."""
     user = st.session_state.get("_molecular_database_user")
     state_key = state_key or f"{key}-{(user or {}).get('id')}-{project_id}-snapshot"
     if user and project_id:
         try:
-            snapshot = compound_snapshot(key=key, project_id=project_id, user=user, consume=True)
+            snapshot = compound_snapshot(key=key, project_id=project_id, user=user, consume=True, max_items=max_items)
             if snapshot:
                 selection = snapshot()
                 selection["group_id"] = "selection:" + Path(selection["path"]).stem[:24]

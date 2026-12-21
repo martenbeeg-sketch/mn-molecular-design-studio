@@ -139,3 +139,16 @@
     border-radius: .75rem;
     box-shadow: 0 .5rem 1.5rem rgb(15 31 24 / 14%);
 }
+
+.studio-picked-inputs {
+    border-left: .2rem solid var(--st-primary-color, #2d7053);
+    padding: .1rem .75rem;
+    font-size: .9rem;
+    overflow-wrap: anywhere;
+}
+
+.studio-picked-inputs div {
+    color: color-mix(in srgb, currentColor 77%, transparent);
+    font-size: .86rem;
+    margin-top: .15rem;
+}

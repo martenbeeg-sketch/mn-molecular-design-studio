@@ -63,3 +63,52 @@ def test_picker_hints_distinguish_cardinality_and_accepted_formats():
     assert "PDB or mmCIF" in picker._selection_hint("structure", picker.COORDINATE_FORMATS, True, ())
     assert "SDF" in picker._selection_hint("structure", ("sdf",), False, ())
     assert "RNA" in picker._selection_hint(("protein", "rna"), (), True, ())
+
+
+def test_limit_checked_before_confirmation_for_rows_and_whole_dataset(database, monkeypatch):
+    group = database.import_records(A, [
+        _compound("A", "A"),
+        dict(name="B", components=[dict(chain="L", type="small_molecule", smiles="CCN")]),
+        dict(name="C", components=[dict(chain="L", type="small_molecule", smiles="CCC")]),
+    ], name="Three compounds")
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.dataset_picker import pick_members
+st.session_state["picked"] = pick_members("small_molecule", "Compounds", key="demo", user={A!r},
+                                          project_id="project-1", multiple=True, allow_whole=True, max_items=2)
+""").run()
+    _open(app, "demo")
+    _pick(app, "demo", 0, 1, 2)
+    assert app.button(key="demo-use").disabled
+    assert any("Remove 1" in w.value for w in app.warning)
+    _pick(app, "demo", 0, 1)
+    assert not app.button(key="demo-use").disabled
+    whole_key = "demo-whole-" + group["group_id"]
+    app.checkbox(key=whole_key).check()
+    _open(app, "demo")
+    assert app.button(key="demo-use").disabled
+    assert any("limit of 2" in w.value for w in app.warning)
+    app.checkbox(key=whole_key).uncheck()
+    _open(app, "demo")
+    _use(app, "demo")
+    records, group_id = app.session_state["picked"]
+    assert group_id is None and len(records) == 2
+
+
+def test_known_failed_structure_stays_blocked_until_retry_or_deselection():
+    draft = {}
+    ids = ["file-1", "file-2"]
+    assert picker._blocked_structures(draft, ids, {"id": "file-1"}, "file-1") == {"file-1"}
+    assert picker._blocked_structures(draft, ids, {"id": "file-2"}, None) == {"file-1"}
+    assert not picker._blocked_structures(draft, ids, {"id": "file-1"}, None)
+    picker._blocked_structures(draft, ids, {"id": "file-1"}, "file-1")
+    assert not picker._blocked_structures(draft, ["file-2"], None, None)
+
+
+def test_confirmed_summary_keeps_record_count_separate_from_chains():
+    rows = [dict(group_id="a", sequence="AR:TV", label="First"),
+            dict(group_id="b", sequence="CG", label="Second")]
+    title, details = picker._selection_summary("protein", rows)
+    assert title == "2 sequences selected · 3 chains · 2 datasets"
+    assert details == ["First", "Second"]

@@ -339,13 +339,15 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
     input_parameters, count, tasks = {}, 0, None
     prefix = f"{key}-collection"
     if kind == "Compound collection":
-        selected = choose_compounds(key=prefix+"-compounds", project_id=project_id, state_key=prefix+"-selected")
+        selected = choose_compounds(key=prefix+"-compounds", project_id=project_id, state_key=prefix+"-selected",
+                                    max_items=batching.MAX_PREDICTION_ITEMS)
         if selected:
             input_parameters["compound_set_file"] = selected["path"]
             count = selected["compound_count"]
         st.caption("Enter the shared target below. Every selected compound is predicted independently in one job.")
     elif kind == "Sequence collection":
-        records = choose("protein", "Sequences", key=prefix+"-sequences", project_id=project_id, multiple=True)
+        records = choose("protein", "Sequences", key=prefix+"-sequences", project_id=project_id, multiple=True,
+                         max_items=batching.MAX_PREDICTION_ITEMS)
         text = sequence_text(records)
         if text.strip():
             try:
@@ -362,7 +364,8 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
         from mn_molecular_design_studio.database_selections import editor_model
         from mn_molecular_design_studio.cofolding_input import model_to_payload
         allowed = {"protein", *[kind for kind, field in (("dna", "dna_sequences"), ("rna", "rna_sequences"), ("small_molecule", "ligand_smiles")) if field in profile.get("molecule_inputs", ())]}
-        selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True, project_id=project_id)
+        selected = render_molecule_picker(user, key=prefix, allowed_types=allowed, multiple=True, project_id=project_id,
+                                          max_items=batching.MAX_PREDICTION_ITEMS)
         if selected:
             st.session_state[prefix + "-molecules"] = selected
         records = st.session_state.get(prefix + "-molecules") or []
