@@ -111,3 +111,19 @@ explicit request and checks the retained identities before reuse.
 `dataset_handoff_ui` opens the same editable tools and pipeline inputs as
 Datasets. A destination can accept fewer distinct molecules than there are
 result records. The review shows both counts.
+
+For remote results, `result_peer` sends ordered record fingerprints to the
+workstation that stores the job. The agent checks the account, project,
+job and record version. Analysis keeps the cluster job reference. A saved
+pose pipeline keeps the original Run reference and workstation-specific
+pose IDs. A ranked screen fetches a single projected range on demand.
+Only **Prepare inputs** requests structure files for reuse in a dataset.
+The existing temporary transfer channel verifies each file and the whole
+transfer, with limits of 100 MiB per structure and 512 MiB in total.
+
+`result_selections` stores private **Save for later** selections under
+`result-selections` in the originating workstation's application directory.
+The account, source job, workstation, owner and project determine which
+selections are visible. Reopening resolves the exact source records again.
+A selection carries neither evaluation notes nor file paths. The original
+run stays in place. Saving to the Data Browser is a separate action.

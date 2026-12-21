@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 import socket
+from typing import TYPE_CHECKING
 
 from . import molecular_database_ingest as ingest
 from . import molecular_database_results as results
@@ -12,13 +13,17 @@ from .engine.workflow_engine.core.candidates import candidates_jsonl_path, read_
 from .molecular_database import MolecularDatabase, _id, _json, _now
 from .result_evaluation_store import digest
 
+if TYPE_CHECKING:
+    from .result_peer import Job, Query
+
 
 @dataclass(frozen=True)
 class Source:
     run_dir: Path | None
     kind: str
     rows: list[dict]
-    peer: object | None = None
+    peer: Job | None = None
+    saved_query: Query | None = None
 
     @property
     def location(self):

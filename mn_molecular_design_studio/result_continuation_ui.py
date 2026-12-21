@@ -46,6 +46,7 @@ def dialog(plan, title, labels):
         st.warning("Open your writable Studio workspace to continue.")
         return
     _summary(plan, title, labels)
+    _keep(plan, user)
     options = ["Tool", "Pipeline"]
     if plan.source.kind != "ranking" and plan.project:
         options.insert(0, "Analysis")
@@ -212,3 +213,85 @@ def pose_graph(name, params, label, method):
                        "sourceHandle": "out", "targetHandle": "in"}
                       for i, (start, end) in enumerate([("run_source", method), (method, "results")])]
     return pipeline_graph.clean_graph(graph)
+
+
+def _keep(plan, user):
+    from . import result_selections
+
+    if len(plan.entries) > 1000:
+        return
+    with st.popover("Save for later", icon=":material/bookmark_add:"):
+        st.caption("Only you can reopen these records in Use results → Saved selections. "
+                   "Keep the original workstation online to use them elsewhere. "
+                   "Saving the same selection again updates its name.")
+        with st.form("save-records-" + plan.revision, enter_to_submit=False):
+            name = st.text_input("Selection name", max_chars=80, placeholder="Name these records")
+            save = st.form_submit_button("Save selection", type="primary")
+        if save:
+            if not name.strip():
+                st.info("Enter a name for your selection.")
+                return
+            try:
+                result_selections.save(plan, user, name, st.session_state.get("studio-session-token"))
+            except ERRORS:
+                st.warning("Could not save this selection. Refresh the results and check workstation access.")
+            else:
+                st.session_state.pop("loaded-result-selections", None)
+                st.success("Saved privately. Find it in Use results → Saved selections.")
+
+
+def saved_controls(reference, run_dir=None, *, job=None):
+    """Offer saved records even when the user has not inspected this run in this session."""
+    from . import result_selections
+
+    user = st.session_state.get("_molecular_database_user") or {}
+    if not user.get("id") or not dataset_handoff_ui.writable():
+        return
+    if job and user.get("id") != job.owner and user.get("role") != "admin":
+        return
+    token = st.session_state.get("studio-session-token")
+    scope = (user["id"], reference, job)
+    loaded, items = st.session_state.get("loaded-result-selections", (None, []))
+    if st.button("Saved selections", key="saved-records-" + reference, icon=":material/bookmarks:"):
+        try:
+            with st.spinner("Checking saved selections…"):
+                items = result_selections.access(run_dir, job, user, token)
+        except ERRORS:
+            st.warning("Could not load your selections. Check the original job and workstation access.")
+            st.session_state.pop("loaded-result-selections", None)
+            return
+        loaded = scope
+        st.session_state["loaded-result-selections"] = (scope, items)
+    if loaded != scope:
+        return
+    if not items:
+        st.caption("No saved selections for this job. Choose records and use Continue with… → Save for later.")
+        return
+    with st.container(border=True):
+        by_id = {i["id"]: i for i in items}
+
+        def label(identifier):
+            item = by_id[identifier]
+            noun = "record" if item["count"] == 1 else "records"
+            return f"{item['name']} · {item['count']:,} {noun} · {item['created'][:10]}"
+
+        chosen = st.selectbox("Your saved selections", list(by_id), format_func=label,
+                              key="selected-records-" + reference)
+        st.caption("Private to you · Select Saved selections again to refresh this list.")
+        with st.container(horizontal=True):
+            open_selection = st.button("Open selection", icon=":material/arrow_forward:", type="primary")
+            with st.popover("Forget…"):
+                st.write("Remove this private selection? The job and any prepared datasets stay unchanged.")
+                forget = st.button("Forget selection")
+        if not (open_selection or forget):
+            return
+        try:
+            with st.spinner("Checking the original job…"):
+                plan = result_selections.access(run_dir, job, user, token, revision=chosen, forget=forget)
+        except ERRORS:
+            st.warning("Could not verify this selection. Refresh the list and check the original records and access.")
+            return
+        if forget:
+            st.session_state["loaded-result-selections"] = (scope, [i for i in items if i["id"] != chosen])
+            st.rerun()
+        dialog(plan, "Saved selection", [e.record["name"] for e in plan.entries])

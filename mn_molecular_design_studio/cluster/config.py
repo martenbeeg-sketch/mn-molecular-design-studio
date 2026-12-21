@@ -117,6 +117,13 @@ def job_id(node_id: str, local_reference: str) -> str:
     return str(uuid.uuid5(uuid.UUID(node_id), local_reference))
 
 
+def catalog_job_id(node_id, reference, metadata, marker):
+    """Use the same job identity for publication and local selection lookup."""
+    return (metadata.get("cluster_job_id") or marker.get("cluster_job_id")
+            or metadata.get("cluster_submission_id") or marker.get("cluster_submission_id")
+            or job_id(node_id, reference))
+
+
 def artifact_uri(node_id: str, group: str, run_id: str, relative: str = "") -> str:
     return f"cluster://{node_id}/{group}/{run_id}" + ("/" + relative.lstrip("/") if relative else "")
 

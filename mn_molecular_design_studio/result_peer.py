@@ -1,4 +1,4 @@
-"""Read an exact selection on its owning workstation. No caller-supplied paths."""
+"""Resolve private selections on their owning workstation. No caller-supplied paths."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,12 +20,14 @@ Hash = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
 class Query(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["pose", "candidate", "prediction", "page", "ranking"]
+    kind: Literal["pose", "candidate", "prediction", "page", "ranking", "saved"]
     start: int | None = Field(default=None, ge=0)
     total: int | None = Field(default=None, gt=0, le=2**53 - 1)
     selections: list[Hash] = Field(default_factory=list, max_length=1000)
     revision: Hash | None = None
     inputs: bool = False
+    save_as: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+    forget: bool = False
 
     @model_validator(mode="after")
     def validate_request(self):
@@ -34,9 +36,13 @@ class Query(BaseModel):
                 raise ValueError("Choose a valid ranking range.")
         elif self.start is not None or self.total is not None:
             raise ValueError("Only a ranking has ranges.")
-        if self.kind == "page":
-            if self.selections or self.inputs or self.revision:
-                raise ValueError("A ranking preview has no selected inputs.")
+        if self.forget and (self.kind != "saved" or not self.revision):
+            raise ValueError("Choose a saved selection to forget.")
+        if self.save_as and (self.inputs or not self.revision or not self.save_as.isprintable()):
+            raise ValueError("Name a reviewed selection before saving.")
+        if self.kind in ("page", "saved"):
+            if self.selections or self.inputs or self.save_as or (self.kind == "page" and self.revision):
+                raise ValueError("A preview cannot include selected inputs.")
         elif not self.selections:
             raise ValueError("Select one or more records.")
         if self.inputs and not self.revision:
@@ -108,6 +114,10 @@ def _rows(root, query, user):
     return list(found.values())
 
 
+def selection_revision(origin_info, plan, query):
+    return digest([origin_info["node"], origin_info["job"], plan.revision, query.selections])
+
+
 def execute(command):
     """The agent resolves selection hashes only inside the authorized local job."""
     from .auth import is_development_mode
@@ -126,6 +136,10 @@ def execute(command):
             or reference != f"{root.parent.name}/{root.name}"):
         raise PermissionError("The source job has moved. Reopen it from My Results.")
     origin_info = {"job": command["job_id"], "node": command["node_id"], "project": project, "owner": owner}
+    if query.kind == "saved":
+        from .result_selections import lookup
+
+        return {**origin_info, **lookup(user, origin_info, query)}
     if query.kind == "page":
         from .bulk_screening_results import review_window
 
@@ -135,9 +149,13 @@ def execute(command):
             raise ValueError("The ranking range exceeds the transfer limit.")
         return {**origin_info, "start": query.start, "total": query.total, **_upload(page)}
     plan = reg.review(reg.Source(root, query.kind, _rows(root, query, user)), user)
-    revision = digest([command["node_id"], command["job_id"], plan.revision, query.selections])
+    revision = selection_revision(origin_info, plan, query)
     if query.revision and query.revision != revision:
         raise ValueError("A selected result changed. Reload the source job.")
+    if query.save_as:
+        from .result_selections import remember
+
+        return {**origin_info, **remember(user, origin_info, query)}
     records = [{"identity": list(e.identity), "model": e.context.get("model_id", ""),
                 "components": e.record["components"], "name": e.record["name"],
                 "primary": e.record["files"][0]["validated_content_sha256"] if e.record.get("files") else ""}
@@ -222,17 +240,26 @@ def ranking_page(job, user, token, start, total):
     return rows
 
 
-def review(source, user, token, revision=None, *, inputs=False):
-    job = source.peer
-    _check_actor(job, user)
+def selection_query(source):
+    if source.saved_query:
+        return source.saved_query
     if not 0 < len(source.rows) <= 1000:
         raise ValueError("Choose between 1 and 1,000 records to continue from this workstation.")
     window = {}
     if source.kind == "ranking":
         row = source.rows[0]
         window = {"start": (row["_position"] - 1) // REVIEW_ROWS * REVIEW_ROWS, "total": row["_total"]}
-    query = Query(kind=source.kind, **window, selections=[_key(source.kind, row) for row in source.rows],
-                  revision=revision, inputs=inputs)
+    return Query(kind=source.kind, **window, selections=[_key(source.kind, row) for row in source.rows])
+
+
+def review(source, user, token, revision=None, *, inputs=False):
+    job = source.peer
+    _check_actor(job, user)
+    selected = selection_query(source)
+    if selected.revision and revision and selected.revision != revision:
+        raise ValueError("Reopen the saved selection.")
+    revision = revision or selected.revision
+    query = Query(**selected.model_dump(exclude={"revision", "inputs"}), revision=revision, inputs=inputs)
     result = _request(job, query, token)
     if (result.get("keys") != query.selections
             or len(result.get("entries", [])) != len(query.selections)

@@ -250,3 +250,57 @@ def test_remote_ranking_pages_recheck_exact_ids_and_ranks_before_transfer(databa
 def test_query_rejects_mixed_and_unbounded_requests(query):
     with pytest.raises(ValueError):
         peer.Query.model_validate(query)
+
+
+def test_save_on_owner_reopen_on_viewer_and_forget_without_a_dataset(database, designs, channel):
+    from mn_molecular_design_studio import result_selections as saved, result_input_dataset as inputs
+
+    connect, store, _ = channel
+    job = connect(designs).peer
+    local = reg.review(designs, USER)
+    saved.save(local, USER, "Two models", None)
+    saved.save(local, USER, "Two models", None)
+    remote = (None, job, USER, "session")
+    item, = saved.access(*remote)
+    assert item["count"] == 2 and item["name"] == "Two models"
+    folder = database.root.parent / "result-selections"
+    stored, = folder.glob("*/*.json")
+    assert str(designs.run_dir) not in stored.read_text() and "design-2" not in stored.read_text()
+    assert not stored.stat().st_mode & 0o077
+    with pytest.raises(PermissionError):
+        saved.access(None, job, B, "session", revision=item["id"])
+    assert not saved.access(designs.run_dir, None, {**USER, "id": B["id"], "role": "admin"}, None)
+    resumed = saved.access(*remote, revision=item["id"])
+    assert [entry.identity for entry in resumed.entries] == [entry.identity for entry in local.entries]
+    assert cont.current(resumed.source, resumed.revision, USER, token="session").ids == resumed.ids
+    assert not database.groups(USER)
+    receipt = inputs.create(database, A, resumed, "From a bookmark", token="session")
+    assert receipt[0]
+    saved.access(*remote, revision=item["id"], forget=True)
+    assert not saved.access(designs.run_dir, None, USER, None)
+    assert len(database.groups(USER)) == 1 and designs.run_dir.is_dir()
+
+
+def test_save_on_viewer_reopen_on_owner_blocks_changed_files(database, channel, poses):
+    from mn_molecular_design_studio import result_selections as saved
+
+    connect, store, _ = channel
+    source = connect(poses)
+    reviewed = peer.review(source, USER, "session")
+    saved.save(reviewed, USER, "Selected poses", "session")
+    local = (poses.run_dir, None, USER, None)
+    item, = saved.access(*local)
+    plan = saved.access(*local, revision=item["id"])
+    assert [e.identity for e in plan.entries] == [("a", 2), ("a", 0)]
+    with pytest.raises(ValueError):
+        saved.save(reviewed, USER, "   ", "session")
+    with pytest.raises(ValueError):
+        saved.access(*local, revision="../other")
+    (poses.run_dir / "artifacts/docking_scores.csv").write_text("compound_id,score\n")
+    with pytest.raises(ValueError):
+        saved.access(*local, revision=item["id"])
+    with pytest.raises(ValueError):
+        saved.access(None, source.peer, USER, "session", revision=item["id"])
+    with pytest.raises(ValueError):
+        saved.save(reviewed, USER, "Do not replace", "session")
+    assert saved.access(*local) == [item]

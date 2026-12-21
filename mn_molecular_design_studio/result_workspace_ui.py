@@ -32,8 +32,12 @@ def section(reference, *, pipeline=False, files=True, logs=True, actions=True):
     )
 
 
-def selection_link(reference, run_dir):
-    """Offer the return path only for a specialist view that exposed record selection."""
+def selection_link(reference, run_dir, *, job=None):
+    """Saved selections can be reopened before inspecting the full specialist view."""
+    from .result_continuation_ui import saved_controls
+
+    if job or not str(run_dir).startswith("cluster:"):
+        saved_controls(reference, None if job else run_dir, job=job)
     path, kind = st.session_state.get("result-selection-source", ("", ""))
     if path != str(run_dir):
         return

@@ -562,10 +562,12 @@ bring its whole group into the list. Counts describe the resulting runs.
 
 ## Continue with selected results
 
-1. Open a completed result on its owning workstation. In a supported design,
-   prediction or docking view, choose **Continue with…** on the current
-   record. From **Use results**, choose **Choose records** to return to the
-   selection. For several records, turn on **Evaluate** and open **Shortlist**,
+1. Open a completed result on any connected workstation. If you see a
+   summary, choose **Load full results from workstation**. In a supported
+   design, prediction or docking view, choose **Continue with…** on the
+   current record. For a ranked screen, turn on **Evaluate** first.
+   **Use results → Choose records** returns you to the selection. For
+   several records, turn on **Evaluate** and open **Shortlist**,
    **Saved** or **Compare**. The action uses the entire selection across
    pages. Open **Review selected records** to check the source IDs and
    models, score rows or ranks.
@@ -595,9 +597,31 @@ You can choose a first analysis to open a connected draft. This route uses a
 Run results node and requires no dataset. Opening a tool or pipeline never
 starts a job.
 
-Ranked screens support up to 1,000 selected compounds. A score alone cannot
-be analyzed as a pose. For a remote preview, open the owning workstation to
-verify the files. Use the existing trajectory analysis controls for MD.
+### Pick up a selection on another workstation
+
+In **Continue with…**, choose **Save for later**, give the selection a name
+and choose **Save selection**. On the other workstation, sign in with the
+same account, open the same job and choose **Use results → Saved selections**.
+Pick a name and choose **Open selection**. You can do this before loading the
+full results. Check the records, then choose your next action.
+**Use the whole source job** applies to all records.
+
+The original workstation keeps the selection name and record fingerprints
+privately. Evaluation notes, filter presets and unsaved review decisions stay
+where you reviewed them. Saving the same records in the same order again
+updates the name. **Forget…** removes the selection and leaves the original
+job and any prepared datasets intact.
+
+Both workstations must be updated and online. Studio checks your current
+access and the original records before reuse. If a check fails, reconnect
+and refresh My Results. If the records changed, make a fresh selection.
+Only the job owner or an administrator with access can continue. **Prepare inputs**
+creates a personal dataset on the workstation you are using.
+
+Remote selections and ranked screens support up to 1,000 selected records
+at a time. Larger rankings show ranges of up to 20,000 rows. Filters and
+selections apply to the displayed range. A score alone cannot be analyzed as
+a pose. Use the existing trajectory analysis controls for MD.
 
 ## Save selected results to the Data Browser
 

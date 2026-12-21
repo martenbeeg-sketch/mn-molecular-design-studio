@@ -3293,7 +3293,9 @@ def _remote_job_actions(jid, row, user, token, submit):
 
         accepted_collection_operation()
     if row.get("local_reference"):
-        with st.expander("Continue on the workstation that owns these results"):
+        with st.expander("Use the whole source job"):
+            st.caption("This action uses the full job. For individual records, open a saved selection or "
+                       "choose Continue with… in Results.")
             workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
                                     format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
             if workflow == "analysis.ipsae":
@@ -3310,7 +3312,7 @@ def _remote_job_actions(jid, row, user, token, submit):
                 parameters = {"require_monomer_success": False, "recycling_steps": st.number_input("Recycles", 1, 20, 3, key="cluster-recycles-" + jid),
                               "sampling_steps": st.number_input("Sampling steps", 1, 1000, 200, key="cluster-steps-" + jid),
                               "diffusion_samples": st.number_input("Samples", 1, 20, 1, key="cluster-samples-" + jid)}
-            if st.button("Queue using source data", type="primary", key="cluster-next-" + jid):
+            if st.button("Queue for whole job", key="cluster-next-" + jid):
                 result = submit("/api/v1/workflows", {"schema_version": 1, "workflow": workflow, "parameters": parameters,
                                                      "project_id": row["project_id"], "source_job": "cluster:" + jid,
                                                      "execution": {"placement": "auto", "idempotency_key": str(uuid.uuid4())}})
@@ -3381,7 +3383,7 @@ def render_job(reference, user, token, submit, *, projects=()):
         actions=bool(inspectable or can_register),
     )
     if view == "Use results":
-        workspace_ui.selection_link(reference, reference)
+        workspace_ui.selection_link(reference, reference, job=_selection_origin(row))
         _remote_job_actions(jid, row, user, token, submit)
         return
     if view in {"Files", "Logs"}:

@@ -364,13 +364,7 @@ class Agent:
                 ) if row.get("status") in {"completed", "succeeded"} else None
                 if output_policy == "accepted_candidates_only":
                     metrics = {}
-                jid = (
-                    metadata.get("cluster_job_id")
-                    or marker.get("cluster_job_id")
-                    or metadata.get("cluster_submission_id")
-                    or marker.get("cluster_submission_id")
-                    or config.job_id(self.node_id, reference)
-                )
+                jid = config.catalog_job_id(self.node_id, reference, metadata, marker)
                 if self._artifact_signatures.get(reference) != artifact_signature:
                     manifest = job_catalog.job_artifacts(row["task_group"], row["run_id"])
                     if output_policy == "accepted_candidates_only":
