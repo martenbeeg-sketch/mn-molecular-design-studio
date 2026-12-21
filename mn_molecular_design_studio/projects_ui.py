@@ -24,20 +24,25 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     st.caption("Start with a research project. Browse its runs and saved designs, or review its test data before cleanup.")
     from mn_molecular_design_studio.project_lifecycle_ui import render_pending
     render_pending(user, coordinator, read_only=read_only)
+    viewer = str(user.get("id") or "")
+    if st.session_state.get("projects-viewer") != viewer:
+        for key in ("projects-search", "projects-selected", "projects-show-archived", "projects-order"):
+            st.session_state.pop(key, None)
+        st.session_state["projects-viewer"] = viewer
+    if focus := st.session_state.pop("projects-focus", None):
+        st.session_state["projects-search"] = ""
+        st.session_state["projects-selected"] = focus
     if name := st.session_state.pop("projects-last-created", None):
         st.success("Project created: " + name)
     if notice := st.session_state.pop("projects-cancel-notice", None):
         st.success(notice)
     if preset_selector:
-        archive_col, picker, level_col, browse = st.columns([1.15, 1.35, 1.05, .9], vertical_alignment="bottom")
+        archive_col, picker, level_col = st.columns([1.15, 1.35, 1.05], vertical_alignment="bottom")
         with picker:
             preset_selector(level_column=level_col)
-        if browse.button("Browse tools", icon=":material/apps:", key="projects-browse-tools", width="stretch"):
-            st.session_state["page"] = "All tools"
-            st.rerun()
     else:
         archive_col = st
-    show_archived = archive_col.toggle("Show archived projects", key="projects-show-archived")
+    show_archived = archive_col.toggle("Show archived projects", key="projects-show-archived", persist_state="session")
     projects = [project for project in projects if not project.get("deleted_at")]
     if not projects:
         st.info("No accessible projects. Create a project to group your research.")
@@ -62,8 +67,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         return
     search, order_column = st.columns([0.68, 0.32])
     with search:
-        query = st.text_input("Find a project", placeholder="Name or research question…", key="projects-search").strip().casefold()
-    order = order_column.selectbox("Order", ["Recent activity", "Name", "Most runs"], key="projects-order")
+        query = st.text_input("Find a project", placeholder="Name or research question…", key="projects-search", persist_state="session").strip().casefold()
+    order = order_column.selectbox("Order", ["Recent activity", "Name", "Most runs"], key="projects-order", persist_state="session")
     visible = [item for item in items.values() if (show_archived or not item["project"].get("archived_at")) and (not query or query in (
         str(item["project"].get("name") or "") + " " + str(item["project"].get("description") or "")
         + " " + " ".join(item["project"].get("name_aliases") or [])
@@ -79,7 +84,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     options = [str(item["project"]["id"]) for item in visible]
     if st.session_state.get("projects-selected") not in options:
         st.session_state["projects-selected"] = options[0]
-    selected = st.selectbox("Choose a project", options, key="projects-selected", format_func=lambda value: (
+    selected = st.selectbox("Choose a project", options, key="projects-selected", persist_state="session", format_func=lambda value: (
         f"{items[value]['project']['name']} · {items[value]['runs']} runs"
     ))
     st.caption(f"{len(visible)} projects · only metadata loads here; no structure files or workdir scans.")
@@ -88,7 +93,20 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     with st.container(border=True):
         st.subheader(project["name"])
         from mn_molecular_design_studio.entity_names_ui import render_project_rename
-        render_project_rename(user, project, on_rename, read_only=read_only)
+        with st.container(horizontal=True):
+            render_project_rename(user, project, on_rename, read_only=read_only)
+            if preset_selector:
+                from .navigation import open_project_pipelines, open_tools
+                from .project_lifecycle import project_writable
+
+                if st.button("Browse tools", icon=":material/apps:", key="projects-browse-tools",
+                             disabled=not project_writable(project)):
+                    open_tools(st.session_state)
+                    st.session_state["tools-project"] = (viewer, selected)
+                    st.rerun()
+                if st.button("Pipelines", icon=":material/account_tree:", key="projects-pipelines"):
+                    open_project_pipelines(st.session_state, selected, st.query_params)
+                    st.rerun()
         st.write(project.get("description") or "No research description yet.")
         if (project.get("library_admission_review") or {}).get("status") == "pending":
             st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed. Input targets and reference molecules are separate from admitted results.")
@@ -117,7 +135,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 if st.session_state.get(page_key, 1) > page_count:
                     st.session_state[page_key] = page_count
                 run_page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
-                                              key=page_key)) if page_count > 1 else 1
+                                              key=page_key, persist_state="session")) if page_count > 1 else 1
                 st.caption(f"{len(runs):,} runs · page {run_page} of {page_count}. Open project results for files and individual tool executions.")
                 st.dataframe([{"Run": row["name"], "Status": row["status"], "Executions": row["job_count"],
                                "Workstations": ", ".join(sorted({str(job.get("node_name") or job.get("node_id") or "Not recorded") for job in row["jobs"]})),

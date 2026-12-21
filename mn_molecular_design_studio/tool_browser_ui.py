@@ -96,6 +96,8 @@ def open_tile(state, rows, key):
     if row is None:
         return False
     open_workflow_tool(state, row.get("workflow"))
+    if context := state.get("tools-project"):
+        state["tool-project-default"] = context
     if row["group_id"]:
         state.pop("selected_workflow", None)
         state["selected_workflow_group"] = row["group_id"]

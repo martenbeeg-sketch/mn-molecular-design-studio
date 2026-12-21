@@ -57,6 +57,8 @@ def render_workspace_navigation(user, *, development=False):
             if current == "Datasets" and page != current:
                 st.session_state.pop("dataset-import-return", None)
                 discard_import(st.session_state)
+            st.session_state.pop("tools-project", None)
+            st.session_state.pop("tool-project-default", None)
             st.session_state["page"] = page
             if page == "My runs":
                 st.session_state["cluster-results-force-refresh"] = True
@@ -81,6 +83,18 @@ def open_workflow_tool(state, workflow):
     state.pop("selected_workflow_engine", None)
     state.pop("dataset-import-return", None)
     state.update({"page": "Workflow setup", "selected_workflow": workflow})
+
+
+def open_project_pipelines(state, project_id, query):
+    """Open this project's library, keeping other drafts intact."""
+    for field in ("pipeline", "pipeline_project"):
+        query.pop(field, None)
+    state.pop("pipeline-link-entry", None)
+    state.pop("visual-pipeline-shared-template-open", None)
+    state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
+    prefix = f"visual-pipeline-{project_id}"
+    state.update({"page": "Pipelines", prefix + "-view": "library",
+                  prefix + "-library-next-section": "Saved pipelines"})
 
 
 def open_project_results(state, project_id):

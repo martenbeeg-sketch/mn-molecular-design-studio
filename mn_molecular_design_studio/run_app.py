@@ -353,6 +353,14 @@ if cluster_config.enabled():
 def _render_tool_catalog() -> None:
     from mn_molecular_design_studio.tool_browser_ui import render_catalog
 
+    if context := st.session_state.get("tools-project"):
+        actor, pid = context
+        project = next((p for p in _studio_projects() if p["id"] == pid), None)
+        if actor != CURRENT_USER["id"] or not project:
+            st.session_state.pop("tools-project", None)
+            st.warning("The selected project is no longer available. Choose a project in the tool.")
+        else:
+            st.caption("Project · " + project["name"])
     render_catalog(highlight_days=load_settings(STUDIO_WORKSPACE).get("catalog_highlight_days", 30))
 
 
@@ -400,6 +408,11 @@ def _render_project_selector(
     project_ids = ["", *[str(project["id"]) for project in projects]]
     key = f"{key_prefix}-project-id"
     pending = st.session_state.get("project-pending-selection", {})
+    if st.session_state.get("page") == "Workflow setup" and allow_create:
+        context = st.session_state.pop("tool-project-default", None)
+        if context:
+            actor, pid = context
+            st.session_state[key] = pid if actor == CURRENT_USER["id"] and pid in project_ids else ""
     if isinstance(pending, dict) and key in pending:
         st.session_state[key] = pending.pop(key)
         if not pending:
@@ -470,6 +483,7 @@ def _render_project_dialog(select_key: str | None = None) -> None:
                 st.session_state["project-pending-selection"] = pending
             else:
                 st.session_state["projects-last-created"] = project["name"]
+                st.session_state["projects-focus"] = project["id"]
             st.rerun()
 
     projects = _studio_projects()
@@ -8138,6 +8152,10 @@ def _render_settings() -> None:
 
 
 page = st.session_state["page"]
+if page != "Workflow setup":
+    st.session_state.pop("tool-project-default", None)
+if page not in ("All tools", "Workflow setup"):
+    st.session_state.pop("tools-project", None)
 if page == "Workflow setup":
     render_page_layout("form")
 elif page in {"Database", "Data Browser", "Datasets"}:

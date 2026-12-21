@@ -197,3 +197,60 @@ ui.render_projects({'id': 'scientist'}, ui._test_projects, load_inventory=ui._te
     next(button for button in app.button if button.label == 'Cancel selected job + downstream').click().run()
     assert not app.exception and len(calls) == 1
     assert any('1 recorded downstream' in entry.value for entry in app.success)
+
+def test_return_to_projects_keeps_selection_and_filters_and_new_project_gets_focus(monkeypatch):
+    setup_ui(monkeypatch)
+    app = AppTest.from_string('''
+import streamlit as st
+from mn_molecular_design_studio import projects_ui as ui
+if st.session_state.get("page") == "away":
+    st.button("Return", key="back", on_click=st.session_state.update, args=({"page": "Projects"},))
+else:
+    def leave(project):
+        st.session_state["page"] = "away"
+        st.rerun()
+    ui.render_projects({"id": "scientist"}, ui._test_projects, load_inventory=ui._test_load,
+        on_create=lambda: None, on_results=leave, on_database=leave, read_only=True)
+''').run()
+    app.selectbox(key="projects-order").set_value("Name").run()
+    app.text_input(key="projects-search").set_value("o").run()
+    app.selectbox(key="projects-selected").set_value("q").run()
+    app.button(key="projects-results").click().run()
+    app.button(key="back").click().run()
+    assert not app.exception
+    assert app.selectbox(key="projects-selected").value == "q"
+    assert app.selectbox(key="projects-order").value == "Name"
+    assert app.text_input(key="projects-search").value == "o"
+    app.text_input(key="projects-search").set_value("Smoke").run()
+    app.session_state["projects-focus"] = "p"
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="projects-selected").value == "p"
+    assert app.text_input(key="projects-search").value == ""
+
+
+def test_project_pipeline_link_keeps_drafts_and_clears_previous_deep_link():
+    from mn_molecular_design_studio.navigation import open_project_pipelines
+
+    state = {"visual-pipeline-shared-template-open": {"id": "old"},
+             "visual-pipeline-old-graph": {"draft": True},
+             "project-pending-selection": {"other": "keep"}}
+    params = {"pipeline": "draft", "pipeline_project": "old", "other": "keep"}
+    open_project_pipelines(state, "p", params)
+    assert params == {"other": "keep"}
+    assert "visual-pipeline-shared-template-open" not in state
+    assert state["visual-pipeline-old-graph"] == {"draft": True}
+    assert state["visual-pipeline-p-view"] == "library"
+    assert state["project-pending-selection"] == {"other": "keep", "visual-pipeline-project-id": "p"}
+
+
+def test_project_tool_handoff_uses_the_selected_project_only_on_launch():
+    from mn_molecular_design_studio import tool_browser_ui, tool_presets_ui
+
+    rows, _ = tool_presets_ui.tile_rows(None)
+    state = {"tools-project": ("a", "project1")}
+    assert tool_browser_ui.open_tile(state, rows, rows[0]["key"])
+    assert state.pop("tool-project-default") == ("a", "project1")
+    state.pop("tools-project")
+    assert tool_browser_ui.open_tile(state, rows, rows[0]["key"])
+    assert "tool-project-default" not in state
