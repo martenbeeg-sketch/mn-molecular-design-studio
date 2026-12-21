@@ -1,5 +1,6 @@
 """Project-first research browsing and explicit cleanup review."""
 
+from collections import Counter
 import json
 import math
 import sqlite3
@@ -9,6 +10,46 @@ import streamlit as st
 
 from mn_molecular_design_studio.cluster.ui import display_tool_label
 from mn_molecular_design_studio.projects import cleanup_plan, project_inventory
+from mn_molecular_design_studio.run_listing_ui import status_group
+
+
+def _job_state(job):
+    state = str(job.get("status") or "").casefold().replace(" ", "_")
+    group = status_group(state)
+    if group != "Active":
+        return group
+    if state in {"paused", "holding"}:
+        return "Paused"
+    if state in {"cancelling", "cancel_requested"}:
+        return "Cancelling"
+    if state in {"submitted", "queued", "pending", "scheduled", "waiting", "waiting_for_workstation"}:
+        return "Waiting"
+    return "Running"
+
+
+def _run_state(run):
+    # The shared run grouping calls every non-terminal state "running".
+    if run["status"] != "running":
+        return run["status"].capitalize()
+    states = {_job_state(job) for job in run["jobs"]}
+    return next((state for state in ("Running", "Cancelling", "Waiting", "Paused", "Other", "Needs attention")
+                 if state in states), "Other")
+
+
+def _activity_summary(activity):
+    counts = Counter(map(_job_state, activity["jobs"]))
+    metrics = (("Runs", len(activity["logical_runs"])), ("Jobs", len(activity["jobs"])),
+               ("Completed", counts["Completed"]), ("Needs attention", counts["Needs attention"]))
+    for column, (label, value) in zip(st.columns(len(metrics)), metrics):
+        column.metric(label, value)
+    extra = [f"{counts[state]:,} {state.lower()}" for state in
+             ("Running", "Waiting", "Paused", "Cancelling", "Cancelled", "Other") if counts[state]]
+    if extra:
+        st.caption(" · ".join(extra))
+    if history := activity["history"]:
+        details = " · ".join(f"{count:,} {kind.lower()}" for kind, count in sorted(history.items()))
+        st.caption(f"Excluded from current jobs — {details}. Included in cleanup review.")
+    st.caption("A run can contain several jobs. Completion and attention counts refer to individual jobs.")
 
 
 def render_projects(user, projects, *, load_inventory, on_create, on_results, on_database,
@@ -75,19 +116,21 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     ).casefold())]
     visible.sort(key=lambda item: (str(item["project"]["name"]).casefold(), str(item["project"]["id"])))
     if order == "Recent activity":
-        visible.sort(key=lambda item: item["updated_at"], reverse=True)
+        visible.sort(key=lambda item: item["activity"]["updated_at"], reverse=True)
     elif order == "Most runs":
-        visible.sort(key=lambda item: item["runs"], reverse=True)
+        visible.sort(key=lambda item: len(item["activity"]["logical_runs"]), reverse=True)
     if not visible:
         st.info("No matching projects.")
         return
     options = [str(item["project"]["id"]) for item in visible]
     if st.session_state.get("projects-selected") not in options:
         st.session_state["projects-selected"] = options[0]
-    selected = st.selectbox("Choose a project", options, key="projects-selected", persist_state="session", format_func=lambda value: (
-        f"{items[value]['project']['name']} · {items[value]['runs']} runs"
-    ))
-    st.caption(f"{len(visible)} projects · only metadata loads here; no structure files or workdir scans.")
+    def project_label(value):
+        count = len(items[value]["activity"]["logical_runs"])
+        return f"{items[value]['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}"
+
+    selected = st.selectbox("Choose a project", options, key="projects-selected", persist_state="session",
+                            format_func=project_label)
     item = items[selected]
     project = item["project"]
     with st.container(border=True):
@@ -110,11 +153,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.write(project.get("description") or "No research description yet.")
         if (project.get("library_admission_review") or {}).get("status") == "pending":
             st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed. Input targets and reference molecules are separate from admitted results.")
-        metrics = st.columns(4)
-        for column, label, value in zip(metrics, ("Runs", "Finished jobs", "Active / unclear", "SQL collections"),
-                                        (item["runs"], len(item["finished"]), len(item["blocked"]), len(item["collections"]))):
-            column.metric(label, value)
-        st.caption("A run can contain several tool executions. SQL collections are saved memberships, not a count of unique passing designs.")
+        activity = item["activity"]
+        _activity_summary(activity)
         results, database, datasets = st.columns(3)
         if results.button("Open project results", icon=":material/query_stats:", key="projects-results", use_container_width=True):
             on_results(selected)
@@ -125,11 +165,10 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             on_datasets(selected)
         overview, cleanup = st.tabs(["Runs & data", "Cleanup review"])
         with overview:
-            if item["jobs"]:
-                tools = sorted({display_tool_label(row) for row in item["jobs"]})
+            if activity["jobs"]:
+                tools = sorted({display_tool_label(row) for row in activity["jobs"]})
                 st.caption("Tools: " + ", ".join(tools))
-            if item["logical_runs"]:
-                runs = sorted(item["logical_runs"], key=lambda row: row["updated_at"], reverse=True)
+            if runs := activity["logical_runs"]:
                 page_count = math.ceil(len(runs) / 25)
                 page_key = "projects-runs-page-" + selected
                 if st.session_state.get(page_key, 1) > page_count:
@@ -137,14 +176,14 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 run_page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
                                               key=page_key, persist_state="session")) if page_count > 1 else 1
                 st.caption(f"{len(runs):,} runs · page {run_page} of {page_count}. Open project results for files and individual tool executions.")
-                st.dataframe([{"Run": row["name"], "Status": row["status"], "Executions": row["job_count"],
+                st.dataframe([{"Run": row["name"], "Status": _run_state(row), "Jobs": row["job_count"],
                                "Workstations": ", ".join(sorted({str(job.get("node_name") or job.get("node_id") or "Not recorded") for job in row["jobs"]})),
                                "Updated": row["updated_at"]} for row in runs[(run_page - 1) * 25:run_page * 25]],
                              hide_index=True, height=330, use_container_width=True)
                 with st.expander("Linked executions & cancellation"):
                     render_execution_dependencies(runs, selected, on_cancel=on_cancel, read_only=read_only)
             else:
-                st.info("No indexed runs are assigned to this project.")
+                st.info("No current runs are visible for this project.")
             with st.expander(f"Saved / imported collections · {len(item['protected'])}"):
                 if item["protected"]:
                     st.dataframe([{"Collection": row["name"], "Records": row.get("molecule_count", 0)}
@@ -154,7 +193,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             st.caption("Datasets are reusable inputs; Data browser shows admitted designs and their attached analyses. Automatic run collections stay out of this overview.")
         with cleanup:
             st.markdown("#### Review first — nothing is deleted without confirmation")
-            st.write(f"{len(item['finished'])} finished executions to review; {len(item['blocked'])} active or unresolved executions are blocked.")
+            st.write(f"Includes hidden and historical jobs. {len(item['finished']):,} finished jobs to review · "
+                     f"{len(item['blocked']):,} active or unresolved jobs blocked.")
             with st.expander("Technical inventory & existing Results controls"):
                 st.caption("This inventory may be cached. Confirmed project actions always obtain a fresh, authoritative review. Counts include hidden executions.")
                 st.download_button("Download cleanup review", json.dumps(cleanup_plan(item, catalog_stale=bool(data.get('stale'))), indent=2),

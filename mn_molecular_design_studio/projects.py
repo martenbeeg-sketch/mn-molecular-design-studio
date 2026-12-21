@@ -1,7 +1,9 @@
 """Metadata-only project inventory and non-destructive cleanup plans."""
 
+from collections import Counter
 from datetime import datetime, timezone
 
+from mn_molecular_design_studio.cluster import result_history
 from mn_molecular_design_studio.logical_runs import apply_operation_links, group_runs
 
 
@@ -33,6 +35,25 @@ def execution_identity(row):
             str(row.get("run_id") or row.get("cluster_job_id") or ""))
 
 
+def _activity(project, rows, all_runs):
+    """Match the current Results view without narrowing the cleanup inventory."""
+    history = Counter()
+    current = []
+    for row in rows:
+        kind = "Hidden" if row.get("hidden") else result_history.category(row)
+        if kind != "Current":
+            history[kind] += 1
+        elif not row.get("capacity_parent") and (row.get("run_id") or row.get("cluster_job_id")):
+            current.append(row)
+    runs = all_runs if len(current) == len(rows) else group_runs(current)
+    return {
+        "logical_runs": runs, "jobs": current, "history": history,
+        "updated_at": max([str(project.get("created_at") or ""), str(project.get("updated_at") or ""),
+                           *[str(row.get("updated_at") or row.get("completed_at") or row.get("created_at") or "")
+                             for row in current]]),
+    }
+
+
 def project_inventory(projects, jobs, collections):
     inventory = {}
     for project in projects:
@@ -48,6 +69,7 @@ def project_inventory(projects, jobs, collections):
         runs = group_runs([dict(row, hidden=False) for row in rows])
         inventory[project_id] = {
             "project": dict(project), "jobs": rows, "collections": groups,
+            "activity": _activity(project, rows, runs),
             "runs": len(runs), "logical_runs": runs, "finished": finished,
             "blocked": [row for row in rows if str(row.get("status") or "").casefold() not in TERMINAL_STATUSES], "protected": protected,
             "updated_at": max([str(project.get("created_at") or ""), str(project.get("updated_at") or ""),

@@ -125,3 +125,24 @@ def test_project_database_handoff_discards_previous_collection_preselection():
     assert 'database-results-query-previous' not in state
     assert state['molecular-method-user_uploads'] is True
     assert state['database-browser-cache'] is cache
+
+
+def test_activity_excludes_history_and_hidden_jobs_without_narrowing_cleanup():
+    project = {"id": "p", "name": "Research"}
+    base = {"project_id": "p", "task_group": "design", "status": "completed", "node_id": "lab",
+            "data_state": "not_found", "updated_at": "2026-12-11"}
+    rows = [dict(base, run_id=label, history_label=label) for label in ("Test", "Retired")]
+    rows += [dict(base, run_id="migrated", migration_target="a" * 64), dict(base, run_id="missing"),
+             dict(base, run_id="old", status="paused", hidden=True),
+             dict(base, run_id="hidden", hidden=True, history_label="Test"),
+             dict(base, run_id="parent", capacity_parent=True, data_state="available"),
+             dict(base, run_id="new", data_state="available", updated_at="2026-12-01")]
+    item = project_inventory([project], rows, [])["p"]
+    activity = item["activity"]
+    assert activity["history"] == {"Hidden": 2, "Test": 1, "Retired": 1, "Migrated": 1, "Unavailable": 1}
+    assert [row["run_id"] for row in activity["jobs"]] == ["new"]
+    assert len(activity["logical_runs"]) == 1
+    assert activity["updated_at"] == "2026-12-01"
+    plan = cleanup_plan(item)
+    assert len(plan["finished_executions_to_review"]) == 7
+    assert [job["run_id"] for job in plan["blocked_executions"]] == ["old"]

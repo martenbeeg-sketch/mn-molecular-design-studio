@@ -30,7 +30,8 @@ def test_projects_navigation_cache_and_safe_cleanup_review(monkeypatch):
     app = AppTest.from_string(SCRIPT).run()
     assert not app.exception
     assert next(button for button in app.button if button.label == 'New project').disabled
-    assert [metric.value for metric in app.metric] == ['1', '1', '0', '1']
+    assert [(metric.label, metric.value) for metric in app.metric] == [
+        ('Runs', '1'), ('Jobs', '1'), ('Completed', '1'), ('Needs attention', '0')]
     assert any('nothing is deleted without confirmation' in entry.value for entry in app.markdown)
     assert not any('Confirm' in button.label or 'purge' in button.label for button in app.button)
     app.button(key='projects-results').click().run()
@@ -61,7 +62,7 @@ def test_project_search_and_access_scope_invalidate_inventory(monkeypatch):
     monkeypatch.setattr(projects_ui, '_test_projects', [PROJECTS[0]])
     app.text_input[0].set_value('').run()
     assert not app.exception
-    assert app.selectbox(key='projects-selected').options == ['Important research · 1 runs']
+    assert app.selectbox(key='projects-selected').options == ['Important research · 1 run']
     assert calls.count('load') == 2
 
 
@@ -254,3 +255,20 @@ def test_project_tool_handoff_uses_the_selected_project_only_on_launch():
     state.pop("tools-project")
     assert tool_browser_ui.open_tile(state, rows, rows[0]["key"])
     assert "tool-project-default" not in state
+
+
+def test_current_job_counts_and_run_states_do_not_present_paused_or_waiting_as_running(monkeypatch):
+    setup_ui(monkeypatch)
+    jobs = [{"project_id": "p", "task_group": "design", "run_id": state, "status": state}
+            for state in ("completed", "paused", "queued", "running", "failed", "cancelled", "unknown")]
+    jobs += [dict(jobs[1], run_id="hidden", hidden=True),
+             dict(jobs[0], run_id="old", data_state="not_found", history_label="Retired")]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": jobs})
+    app = AppTest.from_string(SCRIPT).run()
+    assert not app.exception
+    assert [metric.value for metric in app.metric] == ["7", "7", "1", "1"]
+    assert set(app.dataframe[0].value["Status"]) == {
+        "Completed", "Paused", "Waiting", "Running", "Failed", "Cancelled", "Other"}
+    assert any("1 running · 1 waiting · 1 paused · 1 cancelled · 1 other" in c.value for c in app.caption)
+    assert any("1 hidden · 1 retired" in c.value for c in app.caption)
+    assert len(app.selectbox(key="projects-inspect-run-p").options) == 7
