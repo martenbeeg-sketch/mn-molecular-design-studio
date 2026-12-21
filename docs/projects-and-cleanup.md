@@ -41,6 +41,23 @@ To edit a collection, reopen the picker. **Cancel** keeps your last confirmed
 inputs. For compounds, the tool uses the copy made when you confirmed. Confirm
 again to pick up later changes to the dataset.
 
+### Review settings before submitting
+
+**Possible outputs** lists the kinds of results the tool supports. Open **Tool
+guide** for tips on reviewing them in My Results. Individual runs can produce
+fewer items or omit optional reports.
+
+The **Requested** summary updates as you edit the controls on supported forms.
+For example, a collection can request three samples per input. For simulations,
+total production is the duration per replica multiplied by the number of
+replicas. It excludes equilibration. Actual runtime depends on the system
+and hardware.
+
+Open a settings section to review additional options. Closing it retains your
+edits. On analysis forms, choose the source results first. **Structure and
+selection** contains any model, chain and ligand fields. **Compute and
+scheduling** contains resource and queue options.
+
 ## Project workspace
 
 Search and order projects, then select one project. The workspace displays:

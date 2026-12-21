@@ -46,3 +46,48 @@ st.session_state["values"] = render_ligand_generation_settings({}, key="demo", s
     assert app.session_state["values"]["requested_count"] == 42
     assert app.session_state["values"]["batch_size"] == 7
     assert app.session_state["values"]["cpu_cores"] == 8
+
+
+def test_analysis_sections_keep_every_field_once_and_preserve_order_and_defaults():
+    from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
+    from mn_molecular_design_studio.quality_tools import WORKFLOWS
+    from mn_molecular_design_studio.workflow_settings_ui import analysis_sections
+
+    for workflow in WORKFLOWS:
+        params = workflow_schema(workflow)["parameters"]
+        fields = [p for p in params if not p.get("required")]
+        sections = analysis_sections(fields)
+        flat = [item for section in sections.values() for item in section]
+        assert sorted(map(id, flat)) == sorted(map(id, fields))
+        for section in sections.values():
+            assert section == [field for field in fields if field in section]
+    sections = analysis_sections(workflow_schema("analysis.foldseek")["parameters"])
+    assert [f["name"] for f in sections["Compute and scheduling"]] == ["cpu_cores"]
+    assert {"similarity_threshold", "coverage"} <= {f["name"] for f in sections["Analysis settings"]}
+    sections = analysis_sections(workflow_schema("analysis.plip")["parameters"])
+    assert "ligand_selection" in {f["name"] for f in sections["Structure and selection"]}
+    assert "source_workstation_id" in {f["name"] for f in sections["Source details"]}
+
+
+def test_analysis_form_keeps_core_choices_visible_and_compute_separate(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_AUTH_MODE", "development")
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    monkeypatch.setenv("MDS_API_BASE_URL", "http://127.0.0.1:1")
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "mn_molecular_design_studio" / "run_app.py"),
+                            default_timeout=15)
+    app.session_state["page"] = "Workflow setup"
+    app.session_state["selected_workflow"] = "analysis.foldseek"
+    app.run()
+    assert not app.exception
+    compute = next(e for e in app.main.expander if e.label == "Compute and scheduling")
+    assert [w.label for w in compute.number_input] == ["CPU cores"]
+    essential = {"Similarity threshold", "Alignment coverage"}
+    assert {w.label for w in app.main.number_input} >= essential
+    assert essential.isdisjoint(w.label for panel in app.main.expander for w in panel.number_input)
+    assert sum(w.label == "Prioritize in scheduler queue" for w in compute.checkbox) == 1
+    assert next(button for button in app.main.button if button.label == "Run workflow").disabled

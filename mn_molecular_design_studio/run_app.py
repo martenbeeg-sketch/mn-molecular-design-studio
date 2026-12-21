@@ -35,7 +35,7 @@ from mn_molecular_design_studio.result_details_ui import (
     job_failure_reason, render_result_details, result_field_label, result_value_text,
 )
 from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
-from mn_molecular_design_studio.workflow_settings_ui import read_workflow_input, render_workflow_input
+from mn_molecular_design_studio.workflow_settings_ui import analysis_sections, read_workflow_input, render_workflow_input
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
 from mn_molecular_design_studio import cofolding_results
 from mn_molecular_design_studio import ligand_compounds
@@ -1726,6 +1726,29 @@ def _render_parameter_fields(parameters: list[dict], *, workflow_id: str, group:
     return values
 
 
+def _render_analysis_settings(workflow_id, optional):
+    """Keep the original form keys and parse all controls, including closed sections."""
+    sections = analysis_sections(optional)
+    values = {}
+    error = ""
+    if main := sections["Analysis settings"]:
+        st.markdown("**Analysis settings**")
+        if workflow_id == "analysis.docked_pose_assess":
+            from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+
+            values, error = render_assessment_settings(
+                {item["name"]: item.get("default") for item in main}, key=f"setup-{workflow_id}-advanced",
+            )
+        remaining = [item for item in main if item["name"] not in values]
+        if remaining:
+            values.update(_render_parameter_fields(remaining, workflow_id=workflow_id, group="advanced"))
+    for title in ("Structure and selection", "Source details"):
+        if fields := sections[title]:
+            with st.expander(title):
+                values.update(_render_parameter_fields(fields, workflow_id=workflow_id, group="advanced"))
+    return values, sections["Compute and scheduling"], error
+
+
 def _analysis_source_job_options(project_id: str, *, require_complex=True, allow_docking=False) -> list[dict]:
     """Select a whole Run output, independently of native job boundaries."""
     from mn_molecular_design_studio.run_inputs_ui import options_for_user
@@ -2759,7 +2782,7 @@ def _render_workflow_setup() -> None:
             )
             selected_row = (selected_source or {}).get("row") or {}
             if selected_row.get("_run_sources"):
-                st.caption(f"Whole Run output · {len(selected_row['_run_sources'])} source collection(s). Processing uses the saved files on each owning workstation.")
+                st.caption("Each workstation processes the files it owns. The analysis is saved with the run.")
             elif selected_source_job.startswith("cluster:") or str(selected_row.get("run_dir") or "").startswith("cluster://"):
                 owner_name = cluster_config.display_name(
                     selected_row.get("node_name") or selected_row.get("node_id") or "the owning workstation"
@@ -2770,7 +2793,7 @@ def _render_workflow_setup() -> None:
                     "It will wait there if that workstation is offline or busy."
                 )
         elif project_id:
-            st.info("No Run outputs with saved complex structures are available in this project yet.")
+            st.info("This project has no compatible results for this analysis yet.")
 
         if database_source_selection and workflow_id == "analysis.ipsae":
             if not database_source_candidate_map:
@@ -2860,43 +2883,33 @@ def _render_workflow_setup() -> None:
             st.subheader("Required inputs")
             raw_values = _render_parameter_fields(required, workflow_id=workflow_id, group="required")
 
+        raw_options = {}
+        compute = []
         if workflow_id == "analysis.ipsae":
             st.subheader("Measurements")
-            st.caption("This step analyzes saved complexes; it does not launch a predictor or apply acceptance filters. Candidate-level files determine which measurements are available.")
+            st.caption("Available measurements depend on the files saved with each complex.")
             from mn_molecular_design_studio.ipsae_settings_ui import render_analysis_cutoffs
 
             raw_values = render_analysis_cutoffs({item["name"]: item.get("default") for item in optional},
                                                  key="setup-analysis.ipsae-cutoff")
-            raw_options = {}
-        elif optional or options:
-            with st.expander(f"Advanced settings · {len(optional) + len(options)} options"):
-                if optional:
-                    st.markdown("#### Workflow options")
-                    shared_settings = {}
-                    if workflow_id == "analysis.docked_pose_assess":
-                        from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+        elif analysis_source_workflow:
+            analysis_values, compute, settings_error = _render_analysis_settings(workflow_id, optional)
+            raw_values.update(analysis_values)
+        elif optional:
+            with st.expander(f"Advanced settings · {len(optional)} options"):
+                raw_values.update(_render_parameter_fields(optional, workflow_id=workflow_id, group="advanced"))
+        if options:
+            with st.expander("Analysis options"):
+                raw_options = _render_parameter_fields(options, workflow_id=workflow_id, group="options")
 
-                        shared_settings, settings_error = render_assessment_settings(
-                            {item["name"]: item.get("default") for item in optional},
-                            key=f"setup-{workflow_id}-advanced",
-                        )
-                        raw_values.update(shared_settings)
-                    remaining = [parameter for parameter in optional if parameter["name"] not in shared_settings]
-                    if remaining:
-                        raw_values.update(_render_parameter_fields(remaining, workflow_id=workflow_id, group="advanced"))
-                if options:
-                    st.markdown("#### Analysis options")
-                    raw_options = _render_parameter_fields(options, workflow_id=workflow_id, group="options")
-                else:
-                    raw_options = {}
-        else:
-            raw_options = {}
-
-        prioritize_job = st.checkbox(
-            "Prioritize in scheduler queue",
-            key=f"workflow-prioritize-queue-{workflow_id}",
-            help="Moves this job ahead of normal queued work when resources become available. Running jobs are never interrupted.",
-        )
+        with st.expander("Compute and scheduling") if analysis_source_workflow else st.container():
+            if compute:
+                raw_values.update(_render_parameter_fields(compute, workflow_id=workflow_id, group="advanced"))
+            prioritize_job = st.checkbox(
+                "Prioritize in scheduler queue",
+                key=f"workflow-prioritize-queue-{workflow_id}",
+                help="Moves this job ahead of normal queued work when resources become available. Running jobs are never interrupted.",
+            )
 
         if rf3_form:
             settings, submitted = render_prediction_form(
