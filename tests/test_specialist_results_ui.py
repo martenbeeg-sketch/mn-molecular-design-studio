@@ -128,3 +128,37 @@ def test_candidate_selection_does_not_cross_filtered_design_sets():
     assert not app.exception
     app.selectbox(key="pick").select(1).run()
     assert app.session_state["picked"] == 2
+
+
+def test_frame_links_use_analyzed_positions_and_keep_missing_rows():
+    from mn_molecular_design_studio.md_trajectory_plots import _linked_samples, _pick_frame
+
+    archive = {"directory": "frames", "count": 3, "frames_per_chunk": 2}
+    rows = [{"frame_index_after_stride": i, "time_ns": i * 0.02, "distance": d}
+            for i, d in enumerate([0, "", 2])]
+    samples = _linked_samples(rows, archive, {"Distance": ("distance",)}, 3)
+    assert [s["Distance"] for s in samples] == [0, None, 2]
+    state = {"event": {"selection": {"points": [{"curve_number": 1, "point_index": 2}]}}}
+    _pick_frame(state, "event", "test", 3, plot=True)
+    assert state["test-frame-number"] == 3 and state["test-inspect-frame"] is True
+    assert not _linked_samples(rows[::-1], archive, {}, 3)
+    assert not _linked_samples(rows[:2], archive, {}, 3)
+    assert not _linked_samples(rows, archive, {}, 4)
+
+
+def test_wrong_frame_time_cannot_show_a_different_structure():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.md_results_ui import _render_trajectory_frame_view
+        archive = {"directory": "frames", "count": 2, "frames_per_chunk": 2}
+        _render_trajectory_frame_view(
+            st, {"interaction_frames": archive}, None, key_prefix="test",
+            text_loader=lambda path, description: '[{"time_ns": 10}]' if path.endswith(".json") else "test",
+            timeseries=[{"time_ns": 0.02}],
+        )
+
+    app = AppTest.from_function(viewer).run()
+    app.toggle(key="test-inspect-frame").set_value(True).run()
+    assert not app.exception
+    assert any("frame time does not match" in item.value for item in app.warning)
+    assert not app.get("component_instance")
