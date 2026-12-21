@@ -119,6 +119,8 @@ def test_shared_results_can_page_beyond_first_hundred_jobs(isolated, monkeypatch
     monkeypatch.setattr(workspace, "load_organization", lambda: {"projects": [{"id": "p", "name": "Project"}]})
     at = AppTest.from_string('from mn_molecular_design_studio.cluster.ui import render_runs\nrender_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})').run()
     assert not at.exception
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not at.exception
     assert len(at.dataframe) == 1
     table = at.dataframe[0].value
     assert len(table) == 50
@@ -163,6 +165,8 @@ def test_pipeline_results_use_one_table_and_load_only_requested_steps(isolated, 
         'from mn_molecular_design_studio.cluster import ui\n'
         'ui.render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0}, elapsed_label=ui._test_elapsed)'
     ).run()
+    assert not at.exception
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
     assert not at.exception
     assert len(at.dataframe) == 1
     assert not at.expander
@@ -377,6 +381,8 @@ def test_legacy_campaign_batch_results_collapse_into_one_row(isolated, monkeypat
         'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})'
     ).run()
     assert not at.exception
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not at.exception
     table = at.dataframe[0].value
     assert len(table) == 2
     campaign = table[table["Job"] == "PD-L1 · RFD4 10-design · 2026-10-30"].iloc[0]
@@ -448,6 +454,8 @@ def test_selected_pipeline_includes_new_and_hidden_steps_and_blocks_active_purge
         'from mn_molecular_design_studio.cluster.ui import render_runs\n'
         'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})'
     ).run()
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not at.exception
     at.session_state["cluster-results-selected"] = {"parent": parent}
     at.session_state["cluster-results-pending-remove-and-purge"] = [parent]
     at.run()

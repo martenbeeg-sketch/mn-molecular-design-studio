@@ -122,6 +122,8 @@ def test_history_view_checks_access_again_when_opening_replacement(isolated, mon
         'ui.render_runs({"id":"reader"}, "token", lambda **kw: {"items":[], "total":0})'
     ).run()
     assert not app.exception
+    app.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not app.exception
     assert len(app.dataframe[0].value) == 1
     control = app.segmented_control(key="cluster-results-records")
     assert control.options == ["Current · 1", "Migrated · 2", "Retired · 0", "Test · 0", "Unavailable · 0"]

@@ -2394,10 +2394,58 @@ def _rerun_results_app():
     st.rerun(scope="app")
 
 
+def _render_run_overview(entries, projects, *, stale, elapsed_label, user, token, submit):
+    from mn_molecular_design_studio import results_overview
+    from mn_molecular_design_studio.run_listing_ui import overview_pager
+
+    if not entries:
+        st.info("No matching runs. Try another status or clear the filters.")
+        return
+    size = 10
+    key = "cluster-results-page"
+    page = max(1, min(int(st.session_state.get(key, 1)), (len(entries) + size - 1) // size))
+    start = (page - 1) * size
+    visible = entries[start:start + size]
+    items, identities = [], []
+    local_id = config.identity()
+    for entry in visible:
+        row = entry.get("root") or entry["row"]
+        members = entry.get("members") or [row]
+        identities.append((entry["kind"], [_results_job_reference(r) for r in members]))
+        workstation = config.display_name(row.get("node_name") or "")
+        collection = steps = ""
+        if entry["kind"] == "campaign":
+            units = _grouped_pipeline_roots(members) or members
+            _, collection = _campaign_group_status(units)
+            nodes = {r["node_id"] for r in members if r.get("node_id")}
+            if len(nodes) > 1:
+                workstation = f"{len(nodes)} workstations"
+        elif entry["kind"] == "pipeline":
+            steps = _pipeline_step_count_label(row, members[1:])
+        files = _campaign_files_label(members, stale=stale and any(r.get("node_id") != local_id for r in members))
+        items.append(results_overview.overview_item(
+            row, name=config.display_text(entry.get("label") or row.get("campaign_name") or ""),
+            project=projects.get(row.get("project_id"), "No project"), tool=display_tool_label(row),
+            status=_entry_status(entry), workstation=workstation, files="" if files == "Online" else files,
+            steps=steps, collection=collection,
+        ))
+    if choice := results_overview.render(items, identities, key="cluster-results-overview"):
+        index, action = choice
+        entry = visible[index]
+        if entry["kind"] == "campaign":
+            _render_results_campaign_batches(entry["members"], elapsed_label, token)
+        elif action == "steps":
+            _render_results_pipeline_steps(entry["members"], elapsed_label, user, token, submit)
+        else:
+            row = entry.get("root") or entry["row"]
+            _navigate_to_job_details(_job_details_reference(row), final_results=entry["kind"] == "pipeline")
+    overview_pager("cluster-results", start, size, len(entries))
+
+
 def _render_runs_content(user, token, local_search, *, elapsed_label=None, elapsed_since=None, submit=None):
     from collections import Counter
     from mn_molecular_design_studio.run_listing_ui import (
-        ACTIVE, active_filters, listing_controls, status_filters, status_group,
+        ACTIVE, active_filters, listing_controls, results_view, status_filters, status_group,
     )
 
     if st.session_state.pop("cluster-results-reset-selection", False):
@@ -2405,7 +2453,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):
                 st.session_state.pop(key, None)
         st.session_state["cluster-results-selected"] = {}
-    title_col, refresh_col, live_col = st.columns([0.66, 0.17, 0.17], vertical_alignment="center")
+    title_col, switch, refresh_col, live_col = st.columns([0.41, 0.32, 0.13, 0.14], vertical_alignment="center")
     title_col.title("My results")
     live_updates = live_col.toggle(
         "Live updates",
@@ -2476,11 +2524,12 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("No complete workstation report is available. Only local jobs are shown.")
     elif stale:
         st.info("The workstation refresh was incomplete. Remote job statuses are from the last successful refresh.")
+    history = live_col.popover("History", icon=":material/history:", width="stretch")
     if synced := snapshot.get("synchronized_at"):
-        st.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
+        history.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
     if snapshot.get("cache_write_failed"):
         st.warning("The current job list could not be saved for offline use.")
-    show_removed = st.toggle("Show removed jobs", key="cluster-results-show-removed")
+    show_removed = history.toggle("Show removed jobs", key="cluster-results-show-removed")
     old_has_active = bool(st.session_state.get("cluster-results-has-active-jobs", False))
     has_active_jobs = any(str(row.get("status") or "").casefold() in ACTIVE for row in rows)
     st.session_state["cluster-results-has-active-jobs"] = has_active_jobs
@@ -2491,17 +2540,21 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if snapshot:
         age_seconds = max(0, int(time.monotonic() - float(snapshot.get("refreshed_at") or time.monotonic())))
         age_label = "just now" if age_seconds < 5 else f"{age_seconds}s ago" if age_seconds < 60 else f"{age_seconds // 60}m ago"
-        st.caption(f"Job list refreshed {age_label}.")
+        history.caption(f"Job list refreshed {age_label}.")
     status_options = sorted({str(r.get("status") or "unknown").replace("_", " ").title() for r in rows}, key=str.casefold)
-    record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
+    with history:
+        record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
     history_view = record_kind != "Current"
     targets = result_history.replacements(rows) if history_view and not stale else {}
     group_pipeline_runs = not history_view
     group_campaign_batches = not history_view
     view = "Table"
-    if not history_view:
-        view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                    key="cluster-results-view", label_visibility="collapsed", persist_state="session")
+    if history_view:
+        switch.subheader(record_kind + " jobs")
+    else:
+        view = results_view(switch, "cluster-results")
+    if show_removed:
+        st.caption("Includes removed jobs. Change this in History.")
     names = {r.get("node_id"): config.display_name(r.get("node_name") or "Not assigned") for r in rows if r.get("node_id")}
     tools = sorted({str(r.get("tool") or r.get("job_type") or "Unknown") for r in rows})
     query, project_col, filters, selected_tools, statuses, machine, sort_by = listing_controls(
@@ -2730,6 +2783,11 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 _render_results_campaign_batches(target, elapsed_label, token)
             else:
                 _navigate_to_job_details(target)
+        return
+
+    if view == "Overview":
+        _render_run_overview(display_entries, project_names, stale=stale, elapsed_label=elapsed_label,
+                             user=user, token=token, submit=submit)
         return
 
     grouped_count = sum(entry["kind"] == "pipeline" for entry in display_entries)

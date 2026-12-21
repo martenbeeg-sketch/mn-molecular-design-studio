@@ -43,6 +43,31 @@ QUICK_FILTERS = {
 }
 
 
+def results_view(container, prefix):
+    return container.segmented_control(
+        "Results view", ["Overview", "Table", "Calendar"], default="Overview", required=True,
+        key=prefix + "-view", label_visibility="collapsed", persist_state="session",
+        help="Open a run in Overview. Use Table for bulk actions and exports, or Calendar for submission dates.",
+    )
+
+
+def _move_page(key, target):
+    st.session_state[key] = target
+
+
+def overview_pager(prefix, start, size, total):
+    if total <= size:
+        return
+    key = prefix + "-page"
+    current = start // size + int(prefix == "cluster-results")
+    with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="center"):
+        st.button("Previous", key=prefix + "-back", icon=":material/chevron_left:", disabled=not start,
+                  on_click=_move_page, args=(key, current - 1))
+        st.caption(f"{start + 1:,}–{min(start + size, total):,} of {total:,}")
+        st.button("Next", key=prefix + "-forward", icon=":material/chevron_right:", disabled=start + size >= total,
+                  on_click=_move_page, args=(key, current + 1))
+
+
 def status_group(status):
     key = str(status or "").casefold().replace(" ", "_")
     return next((name for name, states in QUICK_FILTERS.items() if key in states), "Other")

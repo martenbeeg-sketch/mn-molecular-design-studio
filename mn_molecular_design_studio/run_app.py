@@ -3618,7 +3618,7 @@ def _navigate_to_local_job_details(reference: str) -> None:
 def _render_runs() -> None:
     from mn_molecular_design_studio.run_listing_ui import (
         active_filters, clear_selection, group_statuses, listing_controls, local_job_table,
-        review_selection, status_filters,
+        overview_pager, results_view, review_selection, status_filters,
     )
 
     if cluster_config.enabled():
@@ -3632,14 +3632,13 @@ def _render_runs() -> None:
             submit=_post_local_api,
         )
         return
-    title, switch, refresh = st.columns([0.60, 0.32, 0.08], vertical_alignment="center")
+    title, switch, refresh = st.columns([0.53, 0.39, 0.08], vertical_alignment="center")
     title.title("My results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
     for error in st.session_state.pop("results-action-errors", []):
         st.error(error)
-    view = switch.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                    key="results-view", label_visibility="collapsed", persist_state="session")
+    view = results_view(switch, "results")
     try:
         facets = job_list_facets()
     except Exception as exc:
@@ -3741,6 +3740,35 @@ def _render_runs() -> None:
     if not exact:
         status_filters("results", result_page["status_counts"])
 
+    if not total_jobs:
+        if facets["tools"]:
+            st.info("No matching runs. Try another status or clear the filters.")
+        else:
+            st.info("No jobs yet. Choose a workflow from All tools to get started.")
+        return
+
+    project_names = {str(project["id"]): str(project["name"]) for project in projects}
+    if view == "Overview":
+        from mn_molecular_design_studio import results_overview
+        from mn_molecular_design_studio.runtime import runs_root
+
+        root = runs_root().expanduser().resolve()
+        items = [results_overview.overview_item(
+            row, tool=display_tool_label(row), project=project_names.get(row.get("project_id"), "No project"),
+            local_root=root,
+        ) for row in page_rows]
+        references = [f"{row['task_group']}/{row['run_id']}" for row in page_rows]
+        if choice := results_overview.render(items, references, key="results-overview"):
+            index, _ = choice
+            reference = references[index]
+            st.session_state["pipeline-final-results-reference"] = (
+                reference if page_rows[index].get("tool") == "visual_pipeline" else None
+            )
+            _navigate_to_local_job_details(reference)
+            st.rerun()
+        overview_pager("results", offset, page_size, total_jobs)
+        return
+
     action_col, columns_col, count_col = st.columns([0.25, 0.25, 0.5], vertical_alignment="center")
     if action_col.button(
         "Prepare CSV export",
@@ -3796,18 +3824,11 @@ def _render_runs() -> None:
         )
     count_col.caption(f"{total_jobs:,} job{'s' if total_jobs != 1 else ''} · Page {page_number + 1:,} of {page_count:,}")
 
-    if not total_jobs:
-        if facets["tools"]:
-            st.info("No jobs match your search and filters.")
-        else:
-            st.info("No jobs yet. Choose a workflow from All tools to get started.")
-        return
     if not visible_columns:
         st.warning("Choose at least one column to display jobs.")
         return
 
     start_index = offset
-    project_names = {str(project["id"]): str(project["name"]) for project in projects}
     display_rows = [
         {
             "Job name": row.get("campaign_name") or row.get("tool") or row.get("job_type") or "Job",
