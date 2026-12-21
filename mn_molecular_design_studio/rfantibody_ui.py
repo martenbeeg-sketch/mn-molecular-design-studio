@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
@@ -691,7 +691,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         )
     else:
         st.button("Load example inputs", icon=":material/science:", key="rfab-example", on_click=_load_example_inputs, args=(owner_id,))
-    can_submit = bool(project and target_file and not error and regions)
+    can_submit = render_submission_checks(
+        project, ("target structure", target_file), ("design regions", regions or not target_file),
+        ("valid settings", not error or not target_file), parameters=settings, priority=prioritize,
+    )
     if st.button("Submit design", type="primary", use_container_width=True, disabled=not can_submit, key="rfab-submit"):
         try:
             inputs.validate_request(settings, require_files=True)
@@ -699,8 +702,6 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
             submit(schema, selected_workflow, settings, project, {"prioritize": prioritize}, page_title)
         except (TypeError, ValueError, OSError) as exc:
             st.error(str(exc))
-    if not project:
-        st.caption("Select a project to submit.")
 
 
 def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameters: dict, result: dict) -> None:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.quality_tools import default_cpu_workers
@@ -385,12 +385,15 @@ def _render_native_setup(schema, *, project_selector, submit):
     parameters = {name: value for name, value in render_native_settings({}, key="binderscope", pipeline_project=project_id).items()
                   if value is not None}
     st.caption("The runtime is offline. Specificity requires supplied/cached records. ConSurf is not enabled.")
-    ready = bool(project_id and parameters["native_run_dirs"] and parameters.get("target_pdb"))
     st.warning("These are computational screens, not experimental binding or developability verdicts. "
                "This action does not admit, reject, delete or rename designs.")
     repeat = st.checkbox("Create a new assessment instead of reusing this submission", key="binderscope-repeat",
         help="Use this to retry a failed job or assess changed native campaign/reference files. Each assessment keeps its own provenance.")
-    if st.button("Queue campaign assessment", type="primary", disabled=not ready or _read_only_preview(), key="binderscope-submit"):
+    ready = render_submission_checks(
+        project_id, ("native run", parameters["native_run_dirs"]), ("target structure", parameters.get("target_pdb")),
+        ("write access", not _read_only_preview()), parameters={**parameters, "gpu_device": "none"},
+    )
+    if st.button("Queue campaign assessment", type="primary", disabled=not ready, key="binderscope-submit"):
         selection = parameters.get("binderscope_collection") or parameters.get("native_run_dirs")
         identity = uuid4().hex if repeat else settings_key(selection, parameters)
         submit(schema, "analysis.binderscope", parameters, project_id, {

@@ -437,23 +437,27 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
     prioritize = st.checkbox("Prioritize in scheduler queue", key="bioemu2-prioritize", help="The scheduler places this GPU job on an available workstation/GPU.")
     has_input = (has_structures if mode == "propagate" else bool(sequences)) and valid_ligand_input
     guide.caption("Runtime depends on the assigned workstation and GPU, input length, sample count and current queue.")
+    request = []
     if has_input:
         samples = sampling["num_samples"]
         per_complex = f"{samples:,} sample{'s' if samples != 1 else ''} per complex"
         if uploads:
             count = len(uploads)
-            render_request_summary(f"{count:,} starting complex{'es' if count > 1 else ''}", per_complex,
-                                   f"{count * samples:,} samples total" if count > 1 else "")
+            request = [f"{count:,} starting complex{'es' if count > 1 else ''}", per_complex,
+                       f"{count * samples:,} samples total" if count > 1 else ""]
         else:
-            render_request_summary("All complexes in the selected run" if source_run_reference else "", per_complex)
-    run_columns = st.columns([1, 1, 1])
-    with run_columns[1]:
-        run = st.button("Submit", type="primary", disabled=not project_id or not has_input, key="bioemu2-run")
+            request = ["All complexes in the selected run" if source_run_reference else "", per_complex]
+    missing = []
     if not project_id:
-        st.markdown('<div style="text-align:center;color:#748087;font-size:.82rem;font-style:italic">Select a project to submit.</div>', unsafe_allow_html=True)
-    elif not has_input and valid_ligand_input:
-        missing_text = "Select at least one starting structure." if mode == "propagate" else "Enter at least one protein sequence."
-        st.markdown(f'<div style="text-align:center;color:#748087;font-size:.82rem;font-style:italic">{missing_text}</div>', unsafe_allow_html=True)
+        missing.append("project")
+    if not valid_ligand_input:
+        missing.append("valid ligand selection")
+    elif not has_input:
+        missing.append("starting structure" if mode == "propagate" else "protein sequence")
+    gpu_device = "auto" if cuda else "all"
+    render_request_summary(*request, parameters={"gpu_device": gpu_device}, priority=prioritize, missing=missing)
+    with st.columns([1, 1, 1])[1]:
+        run = st.button("Submit", type="primary", disabled=bool(missing), key="bioemu2-run")
     if run:
         try:
             structure_paths = (
@@ -468,7 +472,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                 "lag_time_ns": 1.0,
                 **sampling,
                 "job_name": job_name or default_job_name,
-                "gpu_device": "auto" if cuda else "all",
+                "gpu_device": gpu_device,
             }
             if ligand_ccd_overrides:
                 parameters["ligand_ccd_overrides"] = ligand_ccd_overrides

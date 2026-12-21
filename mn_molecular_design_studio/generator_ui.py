@@ -10,7 +10,7 @@ import shutil
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import generator_input as inputs
@@ -349,15 +349,19 @@ def render_setup(schema,*,owner_id,project_selector,submit):
             ready=inputs.readiness(engine,parameters)
             if ready['ready']:st.success('Generator reference files are available.')
             else:st.warning('Missing reference files: '+', '.join(ready['missing']))
-        if error:st.caption(error)
+        if error:
+            st.caption(error)
+        can_submit = render_submission_checks(
+            project, ("valid inputs", not error), ("reference files", ready["ready"]),
+            parameters=parameters, priority=priority,
+        )
         if st.button('Submit '+str(jobs)+' job'+('s' if jobs!=1 else ''),key=prefix+'-submit',type='primary',use_container_width=True,
-            disabled=not project or bool(error) or not ready['ready']):
+            disabled=not can_submit):
             for index in range(jobs):
                 p=copy.deepcopy(parameters)
                 if jobs>1:p['campaign_name']+=f'-{index+1:03d}'
                 if p.get('seed'):p['seed']=(p['seed']+index)%2147483647 or 1
                 submit(schema,schema['workflow'],p,project,{'prioritize':priority},spec['title'])
-        if not project:st.caption('Select a project to submit.')
 
 
 def render_results(run_id,run_dir,candidates,parameters,result):

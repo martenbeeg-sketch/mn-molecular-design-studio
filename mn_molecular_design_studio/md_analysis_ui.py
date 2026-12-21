@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.md_sources import source_options_for_job
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -544,6 +544,7 @@ def render_md_analysis_setup(
     if opengbsa:
         key = f"opengbsa-{selected['option_id']}"
         settings, ready = render_opengbsa_options({}, key=key)
+        ready = render_submission_checks(project_id, ("valid settings", ready), parameters=settings)
         if st.button("Run OpenGBSA", type="primary", disabled=not ready, key=key + "-run"):
             try:
                 parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
@@ -570,7 +571,8 @@ def render_md_analysis_setup(
     except (ImportError, OSError, ValueError):
         pass
 
-    if st.button("Run MD analysis", type="primary", disabled=analysis is None or not project_id, key=key + "-run"):
+    ready = render_submission_checks(project_id, ("valid analysis settings", analysis is not None), parameters=analysis)
+    if st.button("Run MD analysis", type="primary", disabled=not ready, key=key + "-run"):
         try:
             parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
                                             relative_topology, relative_trajectory, is_remote=is_remote)

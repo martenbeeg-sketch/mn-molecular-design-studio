@@ -91,3 +91,46 @@ def test_analysis_form_keeps_core_choices_visible_and_compute_separate(tmp_path,
     assert essential.isdisjoint(w.label for panel in app.main.expander for w in panel.number_input)
     assert sum(w.label == "Prioritize in scheduler queue" for w in compute.checkbox) == 1
     assert next(button for button in app.main.button if button.label == "Run workflow").disabled
+
+
+def test_compute_summary_uses_only_requested_values_and_never_promises_allocation():
+    from mn_molecular_design_studio.studio_layout import compute_summary
+
+    assert compute_summary({}) == ""
+    assert compute_summary({"cpu_cores": 1, "gpu_device": "none"}) == "1 CPU core · CPU only"
+    assert compute_summary({"gpu_device": "auto"}) == "Automatic GPU selection"
+    assert compute_summary({"gpu_device": 0}) == "GPU 0"
+    assert compute_summary({"gpu_device": "all"}) == "GPU selector set to all"
+    assert compute_summary({"gpu_device": "device=0,1"}) == "GPUs 0, 1"
+    assert compute_summary({"gpu_device": "auto", "gpu_count": 2}) == "2 GPUs · automatic"
+    assert compute_summary({"gpu_device": "invalid"}) == ""
+    params = {"cpu_threads": 6, "gpu_device": "1"}
+    assert compute_summary(params, priority=True) == "6 CPU cores · GPU 1 · Priority requested"
+    assert params == {"cpu_threads": 6, "gpu_device": "1"}
+
+
+def test_missing_requirements_and_compute_follow_changes_before_submission():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.studio_layout import render_submission_checks
+project = st.checkbox("Project")
+source = st.checkbox("Source")
+with st.expander("Compute"):
+    cpu = st.number_input("CPU cores", value=4)
+    priority = st.checkbox("Priority")
+ready = render_submission_checks(project, ("structure", source), parameters={"cpu_cores": cpu}, priority=priority)
+st.button("Run", disabled=not ready)
+""").run()
+    assert not app.exception
+    assert app.button[0].disabled
+    assert app.caption[0].value == "Still needed · project · structure"
+    app.checkbox[0].check().run()
+    assert app.caption[0].value == "Still needed · structure"
+    app.number_input[0].set_value(3).run()
+    app.checkbox[2].check().run()
+    assert app.button[0].disabled
+    assert "3 CPU cores · Priority requested" in app.get("html")[0].proto.body
+    app.checkbox[1].check().run()
+    assert not app.button[0].disabled and not app.caption

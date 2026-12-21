@@ -248,7 +248,17 @@ def _render_complex_preparation_setup(
 
     pdb_data = source_content.decode("utf-8", errors="replace") if source_content is not None else ""
     parameters, ready = render_preparation_settings(pdb_data, {}, key=f"ligand-complex-{workflow_id}")
-    disabled = not project_id or not pdb_data or not readiness["ready"] or not ready
+    missing = []
+    if not project_id:
+        missing.append("project")
+    if not pdb_data:
+        missing.append("complex structure")
+    elif not ready:
+        missing.append("valid preparation settings")
+    if not readiness["ready"]:
+        missing.append("available preparation runtime")
+    render_request_summary(parameters=parameters, missing=missing)
+    disabled = bool(missing)
     if st.button(
         "Prepare complex",
         type="primary",
@@ -508,6 +518,7 @@ def render_setup(
     parameters: dict[str, Any] = {}
     settings: dict[str, Any] = {}
     alignment_ligand_upload = None
+    request = ()
     if is_rosetta:
         st.subheader("RosettaLigand placement")
         reference_mode = st.selectbox(
@@ -686,15 +697,15 @@ def render_setup(
             engine = render_engine_options({}, workflow=workflow_id, replicas=simulation["replica_count"],
                                            protocol=protocol)
         parameters = {**simulation, **engine, "ligand_key": selected_ligand_key}
-        render_request_summary(*_simulation_request(parameters))
+        request = _simulation_request(parameters)
     elif is_nesso:
         parameters = render_nesso_settings({}, key="ligand-nesso", standalone=True)
         parameters["gpu_device"] = "0"
         if selected_set:
             available = selected_set["compound_count"]
             count = min(available, parameters["compound_limit"] or available)
-            render_request_summary(f"{count:,} of {available:,} compounds" if count < available
-                                   else f"{count:,} compound{'s' if count != 1 else ''}", "Affinity scores")
+            request = (f"{count:,} of {available:,} compounds" if count < available
+                       else f"{count:,} compound{'s' if count != 1 else ''}", "Affinity scores")
     else:
         from mn_molecular_design_studio import ligand_generation_settings
 
@@ -704,7 +715,7 @@ def render_setup(
         with advanced:
             parameters.update(ligand_generation_settings.render(generator_engine, {}, key=f"ligand-{generator_engine}"))
         count = parameters["requested_count"]
-        render_request_summary(f"{count:,} molecule{'s' if count != 1 else ''}", f"Batch size {parameters['batch_size']:,}")
+        request = (f"{count:,} molecule{'s' if count != 1 else ''}", f"Batch size {parameters['batch_size']:,}")
     # The docking workflows have already returned through their shared page.
     missing = []
     if not project_id:
@@ -730,8 +741,7 @@ def render_setup(
             missing.append(f"available {engine_label} runtime")
     if is_nesso and not readiness["ready"]:
         missing.append("reference resources")
-    if missing:
-        st.caption("Still needed · " + " · ".join(missing))
+    render_request_summary(*request, parameters=parameters, missing=missing)
     disabled = bool(missing)
     if st.button("Run tool", type="primary", disabled=disabled, key=f"ligand-tool-run-{workflow_id}"):
         try:

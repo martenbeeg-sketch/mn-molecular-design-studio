@@ -12,7 +12,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
@@ -236,7 +236,10 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
             help="Moves this run ahead of normal queued work when resources become available.",
         )
 
-        ready = bool(target_path and selected_chains and project_id)
+        ready = render_submission_checks(
+            project_id, ("target structure", target_path), ("target chain", selected_chains or not target_path),
+            priority=prioritize,
+        )
         submitted = st.button(
             f"Run {config['title']}",
             type="primary",

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
@@ -98,7 +98,10 @@ def render_setup(schema, *, owner_id, project_selector, submit, source_job_optio
                 )
             else:
                 st.info("This project has no saved structure collections.")
-        ready = bool(project_id and (parameters.get("structure_paths") or parameters.get("source_job")))
+        ready = render_submission_checks(
+            project_id, ("structures from Datasets" if source_mode == "Datasets" else "saved results",
+                         parameters.get("structure_paths") or parameters.get("source_job")), parameters=parameters,
+        )
     except (OSError, RuntimeError, ValueError) as exc:
         st.error(str(exc))
         return

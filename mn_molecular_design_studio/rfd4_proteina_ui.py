@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
@@ -783,9 +783,13 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
                 p['distributed_campaign'] = campaign
     if not folding and not cuda:
         st.button('Load example inputs',on_click=_load_example_inputs,args=('pd_l1_binder',owner_id),key='rfd4-load-example')
+    can_submit = render_submission_checks(
+        project_id, ("valid task inputs", ready), ("valid campaign objective", campaign_ready),
+        parameters=p, priority=prioritize,
+    )
     validate_clicked, submit_column, _ = st.columns([1.25,1,1])
     validate_clicked=validate_clicked.button('Validate / Prepare',disabled=not ready,key='rfd4-validate-prepare')
-    clicked=submit_column.button('Submit',type='primary',disabled=not ready or not campaign_ready or not project_id,key='rfd4-submit')
+    clicked=submit_column.button('Submit',type='primary',disabled=not can_submit,key='rfd4-submit')
     st.caption('Validate / Prepare checks the inputs in the RFD4 container. It does not create a job or run inference.')
     if validate_clicked:
         try:
@@ -814,7 +818,6 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
                     workflow = inputs.GENERATION_ONLY_WORKFLOW if generation_only else inputs.CUDA_WORKFLOW
                 submit(schema,workflow,p,project_id,{'prioritize':prioritize},title)
         except (ValueError,OSError) as exc:st.error(str(exc))
-    if not project_id:st.caption('Select a project to submit.')
 
 
 def render_folding_setup(schema,**kwargs):render_setup(schema,folding=True,**kwargs)

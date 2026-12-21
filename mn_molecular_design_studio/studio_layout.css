@@ -21,14 +21,24 @@
 }
 
 .studio-request-preview {
-    display: flex;
-    flex-wrap: wrap;
-    gap: .25rem .75rem;
-    align-items: baseline;
+    display: grid;
+    gap: .25rem;
     padding: .65rem .85rem;
     border-left: .2rem solid var(--st-primary-color, #2d7053);
     background: color-mix(in srgb, var(--st-primary-color, #2d7053) 7%, transparent);
     font-size: .9rem;
+}
+
+.studio-request-preview > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .1rem .75rem;
+    align-items: baseline;
+    overflow-wrap: anywhere;
+}
+
+.studio-request-preview strong {
+    min-width: 5rem;
 }
 
 .studio-output-preview {

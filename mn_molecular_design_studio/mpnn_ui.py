@@ -8,7 +8,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
@@ -336,10 +336,13 @@ def render_setup(schema, *, owner_id, project_selector, submit, search_jobs, abm
         error = source_error or error
         if error:
             st.caption(error)
+        can_submit = render_submission_checks(
+            project, ("valid inputs", not error), ("reference files", readiness["ready"]),
+            parameters=parameters, priority=priority,
+        )
         with st.columns([1, 1, 1])[1]:
-            clicked = st.button("Submit", type="primary", key=prefix + "-submit", use_container_width=True, disabled=not project or bool(error) or not readiness["ready"])
-        if not project:
-            st.caption("Select a project to submit.")
+            clicked = st.button("Submit", type="primary", key=prefix + "-submit",
+                                use_container_width=True, disabled=not can_submit)
         if clicked:
             allowed = {f["name"] for f in schema["parameters"]}
             submit(schema, schema["workflow"], {k: v for k, v in parameters.items() if k in allowed or k == "source_job"}, project, {"prioritize": priority}, name or ("AbMPNN" if abmpnn_only else "ProteinMPNN"))

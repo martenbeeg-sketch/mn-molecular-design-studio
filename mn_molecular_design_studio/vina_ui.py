@@ -1177,10 +1177,8 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             missing.append("reference ligand" if unidock_reference_required else "alignment ligand")
         if is_rosetta and not rosetta_readiness["ready"]:
             missing.append("available RosettaLigand runner")
-        if compounds:
-            render_request_summary(*_docking_request(compounds["compound_count"], parameters))
-        if missing:
-            st.caption("Still needed · " + " · ".join(missing))
+        request = _docking_request(compounds["compound_count"], parameters) if compounds else ()
+        render_request_summary(*request, parameters=parameters, missing=missing)
         with st.container(key="vina-submit"):
             run = st.button("Submit", type="primary", disabled=bool(missing),
                             key=f"ligand-{tool_key}-run", use_container_width=True)

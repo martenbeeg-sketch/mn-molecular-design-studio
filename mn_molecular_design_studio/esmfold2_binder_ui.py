@@ -5,7 +5,7 @@ import re
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.esmfold2_binder_frameworks import (
     get_vhh_framework,
@@ -192,7 +192,10 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
 
     if input_error:
         st.error(input_error)
-    can_submit = bool(project_id and target_sequence and not input_error)
+    can_submit = render_submission_checks(
+        project_id, ("target sequence", target_sequence), ("valid inputs", not input_error or not target_sequence),
+        parameters=sampling, priority=prioritize,
+    )
     if st.button("Submit", type="primary", use_container_width=True, disabled=not can_submit, key="esm2bd-submit"):
         parameters = {
             "target_sequence": target_sequence,
@@ -211,5 +214,3 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
             {"prioritize": prioritize},
             "ESMFold2 Binder Design",
         )
-    elif not project_id:
-        st.caption("Select a project to submit.")

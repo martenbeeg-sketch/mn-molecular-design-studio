@@ -35,7 +35,9 @@ from mn_molecular_design_studio.result_details_ui import (
     job_failure_reason, render_result_details, result_field_label, result_value_text,
 )
 from mn_molecular_design_studio.tool_submission_ui import submit_request
-from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
+from mn_molecular_design_studio.studio_layout import (
+    render_page_layout, render_request_summary, render_studio_style, render_submission_checks, render_tool_header,
+)
 from mn_molecular_design_studio.workflow_settings_ui import analysis_sections, read_workflow_input, render_workflow_input
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
 from mn_molecular_design_studio import cofolding_results
@@ -866,17 +868,22 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             else:
                 st.caption(f"Choose valid target inputs to preview the {title} settings.")
 
-        ready = target_is_ready and bool(job_name) and bool(project_id) and not settings_error
-        if target_type == "structure" and not target_path:
-            st.info("Choose a PDB or mmCIF target from Datasets to continue.")
-            if target_type == "structure" and target_path and not target_chains:
-                st.info("Select at least one target chain to continue.")
-        if target_type == "sequence" and not target_sequence and not target_error:
-            st.info("Choose a target sequence from Datasets to continue.")
-        if not job_name:
-            st.caption("Add a job name before submitting.")
+        missing = []
         if not project_id:
-            st.info("Select or create a project before submitting this design.")
+            missing.append("project")
+        if not job_name:
+            missing.append("job name")
+        if target_type == "structure":
+            if not target_path:
+                missing.append("target structure from Datasets")
+            elif not target_chains:
+                missing.append("target chain")
+            elif not target_is_ready:
+                missing.append("valid target trim")
+        elif not target_sequence:
+            missing.append("target sequence from Datasets")
+        if settings_error:
+            missing.append("valid settings")
 
         prioritize_job = st.checkbox(
             "Prioritize in scheduler queue",
@@ -884,7 +891,9 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             help="Moves this design ahead of normal queued work when resources become available. Running jobs are never interrupted.",
         )
 
-        if st.button("Submit trajectories" if generator_only else "Submit design", type="primary", use_container_width=True, disabled=not ready, key=f"bindcraft2-submit-{int(generator_only)}"):
+        render_request_summary(parameters={"cpu_cores": cpu_cores, "gpu_device": gpu_device.strip() or "0"},
+                               priority=prioritize_job, missing=missing)
+        if st.button("Submit trajectories" if generator_only else "Submit design", type="primary", use_container_width=True, disabled=bool(missing), key=f"bindcraft2-submit-{int(generator_only)}"):
             parameters = {
                 "target_type": target_type,
                 "target_fasta": None,
@@ -1451,31 +1460,29 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     ):
         settings_error = "A residue cannot be selected as both binding and non-binding."
 
-    target_ready = bool(ligand_value) if selected_task == "small_molecule" else target_input.ready
-    if selected_task == "redesign" and not target_input.hotspots:
-        target_ready = False
-    if selected_task == "yaml" and not design_yaml.strip():
-        target_ready = False
-    ready = (
-        target_ready
-        and bool(job_name)
-        and bool(project_id)
-        and not settings_error
-    )
-    if selected_task == "small_molecule" and not ligand_value:
-        st.info("Enter a CCD code or SMILES string to continue.")
-    elif selected_task != "small_molecule" and target_source.path is None:
-        st.info("Choose a target structure from Datasets to continue.")
-    elif selected_task != "small_molecule" and not target_input.chains:
-        st.info("Select at least one target chain to continue.")
-    if selected_task == "redesign" and not target_input.hotspots:
-        st.info("Select at least one residue to redesign.")
-    if selected_task == "yaml" and not design_yaml.strip():
-        st.info("Enter a BoltzGen YAML design specification to continue.")
+    missing = []
     if not project_id:
-        st.info("Select or create a project before submitting this design.")
+        missing.append("project")
+    if not job_name:
+        missing.append("job name")
+    if selected_task == "small_molecule":
+        if not ligand_value:
+            missing.append("CCD code or SMILES")
+    elif not target_input.ready:
+        if target_source.path is None:
+            missing.append("target structure from Datasets")
+        elif not target_input.chains:
+            missing.append("target chain")
+        else:
+            missing.append("valid target selection")
+    if selected_task == "redesign" and not target_input.hotspots:
+        missing.append("residues to redesign")
+    if selected_task == "yaml" and not design_yaml.strip():
+        missing.append("YAML design specification")
     if settings_error:
+        missing.append("valid settings")
         st.error(settings_error)
+    ready = not missing
 
     try:
         from mn_molecular_design_studio.engine.workflow_engine.core.runtime_estimator import estimate_job_runtime
@@ -1572,6 +1579,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             "Fig. 2 offers contiguous single-loop examples (2FLU, 3PB1); Fig. 3 offers scattered IL-8 motifs from CXCR1 (8IC0) or LY3041658 heavy and light chains (6WZM). "
             "The loader fills the target, source chains, motif residues, target contact hotspots, and MolView structure."
         )
+    render_request_summary(parameters={"gpu_device": gpu_device}, priority=prioritize_job, missing=missing)
     if st.button("Submit generator job" if generator_only else "Submit pipeline job", type="primary", use_container_width=True, disabled=not ready, key=f"boltzgen-submit-{int(generator_only)}"):
         payload = {
             "schema_version": schema["schema_version"],
@@ -2073,10 +2081,15 @@ def _render_af2_initial_guess_setup(schema: dict) -> None:
         )
 
     st.caption("AF2 initial guess supports protein chains only. Ligands, DNA, RNA, and affinity scoring are not part of this workflow.")
+    ready = render_submission_checks(
+        project_id, ("structure and chains for every input", all(input_validity)),
+        ("consistent partner selection", not mixed_monomer_complex),
+        parameters={**prediction_settings, "gpu_device": "0"},
+    )
     submitted = st.button(
         "Run AlphaFold2 prediction",
         type="primary",
-        disabled=not bool(project_id) or not all(input_validity) or mixed_monomer_complex,
+        disabled=not ready,
         key="af2-ig-submit",
     )
     if not submitted:
@@ -2844,9 +2857,10 @@ def _render_workflow_setup() -> None:
         rendered_parameters = {field["name"] for field in rf3_form[1].values()}
         optional = [parameter for parameter in optional if parameter["name"] not in rendered_parameters]
 
-    # The prediction editor sends the settings and Run action together. Keep
-    # the legacy file inputs outside a Streamlit form so their state is available.
-    with st.container() if rf3_form else st.form(key=f"workflow-setup-form-{workflow_id}"):
+    # The prediction editor sends its own Run event. Analysis controls update
+    # the submission summary immediately, including when compute is collapsed.
+    interactive = rf3_form or analysis_source_workflow
+    with st.container() if interactive else st.form(key=f"workflow-setup-form-{workflow_id}"):
         raw_values = {}
         if required:
             st.subheader("Required inputs")
@@ -2886,14 +2900,26 @@ def _render_workflow_setup() -> None:
             )
             raw_values.update(settings)
         else:
-            submitted = st.form_submit_button(
-                "Run workflow",
-                type="primary",
-                use_container_width=True,
-                disabled=not project_id
-                or (analysis_source_workflow and not selected_source_job)
-                or database_source_selection_invalid,
-            )
+            missing = []
+            if not project_id:
+                missing.append("project")
+            elif analysis_source_workflow and not selected_source_job:
+                missing.append("compatible results to analyze")
+            if database_source_selection_invalid:
+                missing.append("compatible Data Browser selection")
+            if analysis_source_workflow:
+                if settings_error:
+                    st.error(settings_error)
+                    missing.append("valid analysis settings")
+                if workflow_id == "analysis.pharmit_pose_match" and raw_values.get("pharmacophore_query") is None:
+                    missing.append("Pharmit query")
+                render_request_summary(parameters=raw_values, priority=prioritize_job, missing=missing)
+                submitted = st.button("Run workflow", type="primary", key=f"workflow-run-{workflow_id}",
+                                      use_container_width=True, disabled=bool(missing))
+            else:
+                render_request_summary(missing=missing)
+                submitted = st.form_submit_button("Run workflow", type="primary", use_container_width=True,
+                                                  disabled=bool(missing))
 
     if submitted:
         try:

@@ -9,7 +9,7 @@ from mn_molecular_design_studio.dataset_structure_input import register_example
 
 from mn_molecular_design_studio import mpnn_input
 from mn_molecular_design_studio.auth import user_input_root
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 from mn_molecular_design_studio.target_editor import TargetSource, render_target_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
     StructureVisualization,
@@ -116,7 +116,8 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, searc
         parameters["job_name"] = name
         if error:
             st.caption(error)
-        if st.button("Number and identify CDRs", type="primary", key="sabr-submit", disabled=not project or bool(error)):
+        ready = render_submission_checks(project, ("valid inputs", not error), parameters=parameters)
+        if st.button("Number and identify CDRs", type="primary", key="sabr-submit", disabled=not ready):
             allowed = {row["name"] for row in schema["parameters"]}
             submit(schema, schema["workflow"], {key: value for key, value in parameters.items() if key in allowed},
                    project, {"gpu_device": "none"}, name)

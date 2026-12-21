@@ -5,7 +5,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import peptide_trap_input as inputs
@@ -85,15 +85,15 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
     with st.expander("Optional settings"):
         options = render_options({}, key="peptide-trap")
     parameters = dict(target_sequence=target, scaffold_ids=selected, job_name=job_name or "peptide-trap", **options)
-    a, b = st.columns(2)
-    if a.button("Generate peptide traps", type="primary", disabled=bool(error) or not project, key="peptide-trap-submit"):
-        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
-    if b.button("Open full pipeline", disabled=bool(error) or not project, key="peptide-trap-pipeline"):
-        _open_pipeline(parameters, project)
     if error:
         st.caption(error)
-    if not project:
-        st.caption("Select a project to submit or open a pipeline.")
+    ready = render_submission_checks(project, ("valid inputs", not error),
+                                     parameters={**parameters, "gpu_device": "none"})
+    a, b = st.columns(2)
+    if a.button("Generate peptide traps", type="primary", disabled=not ready, key="peptide-trap-submit"):
+        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
+    if b.button("Open full pipeline", disabled=not ready, key="peptide-trap-pipeline"):
+        _open_pipeline(parameters, project)
 
 
 def render_results(run_id, run_dir, candidates, parameters, result):

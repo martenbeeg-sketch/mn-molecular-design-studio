@@ -7,7 +7,7 @@ import shutil
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
@@ -165,15 +165,15 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
         inputs.prepare_request(parameters)
     except (TypeError, ValueError, OSError) as exc:
         error = str(exc)
-    a, b = st.columns(2)
-    if a.button("Run template threading", type="primary", disabled=bool(error) or not project, key="kejia-submit"):
-        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
-    if b.button("Open full pipeline", disabled=bool(error) or not project, key="kejia-open-pipeline"):
-        _open_pipeline(parameters, project)
     if error:
         st.caption(error)
-    if not project:
-        st.caption("Select a project to submit or open a pipeline.")
+    ready = render_submission_checks(project, ("valid inputs", not error),
+                                     parameters={**parameters, "gpu_device": "none"})
+    a, b = st.columns(2)
+    if a.button("Run template threading", type="primary", disabled=not ready, key="kejia-submit"):
+        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
+    if b.button("Open full pipeline", disabled=not ready, key="kejia-open-pipeline"):
+        _open_pipeline(parameters, project)
 
 
 def render_results(run_id, run_dir, candidates, parameters, result):

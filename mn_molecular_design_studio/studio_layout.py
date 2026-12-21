@@ -26,12 +26,50 @@ def render_page_layout(layout="workspace"):
     """)
 
 
-def render_request_summary(*details):
-    """Show quantities requested by the current controls without estimating successful outputs."""
+def compute_summary(parameters, *, priority=False):
+    """Describe explicit settings only. Queue availability and assignment are checked later."""
+    parts = []
+    cores = parameters.get("cpu_cores") or parameters.get("cpu_threads")
+    if cores and str(cores).isdigit():
+        parts.append(f"{cores} CPU core{'s' if str(cores) != '1' else ''}")
+    device = parameters.get("gpu_device")
+    device = str(device).lower().strip().removeprefix("device=") if device is not None else ""
+    if device in {"cpu", "none", "off", "false", "0-gpu"}:
+        parts.append("CPU only")
+    elif device in {"auto", "any"}:
+        count = parameters.get("gpu_count")
+        parts.append(f"{count} GPUs · automatic" if type(count) is int and count > 1 else "Automatic GPU selection")
+    elif device == "all":
+        parts.append("GPU selector set to all")
+    elif device and all(item.strip().isdigit() for item in device.split(",")):
+        ids = [item.strip() for item in device.split(",")]
+        parts.append(f"GPU{'s' if len(ids) > 1 else ''} {', '.join(ids)}")
+    if priority:
+        parts.append("Priority requested")
+    return " · ".join(parts)
+
+
+def render_request_summary(*details, parameters=None, priority=False, missing=()):
+    """Show the current request and the same blockers that disable the Run action."""
     text = " · ".join(detail for detail in details if detail)
-    if text:
-        st.html(f'<div class="studio-request-preview" role="status"><strong>Requested</strong>'
-                f'<span>{escape(text)}</span></div>')
+    compute = compute_summary(parameters or {}, priority=priority)
+    lines = "".join(
+        f'<div><strong>{label}</strong><span>{escape(value)}</span></div>'
+        for label, value in (("Requested", text), ("Compute", compute)) if value
+    )
+    if lines:
+        st.html(f'<div class="studio-request-preview" role="status">{lines}</div>')
+    reasons = list(dict.fromkeys(item for item in missing if item))
+    if reasons:
+        st.caption("Still needed · " + " · ".join(reasons))
+
+
+def render_submission_checks(project_id, *requirements, parameters=None, priority=False):
+    """Use one set of requirements for the visible checklist and button state."""
+    missing = [] if project_id else ["project"]
+    missing.extend(label for label, satisfied in requirements if not satisfied)
+    render_request_summary(parameters=parameters, priority=priority, missing=missing)
+    return not missing
 
 
 def _result_preview(workflow):
@@ -93,6 +131,10 @@ def render_tool_header(title, description, *, eyebrow="", metadata="", links=(),
             if values:
                 parts.append(f'<dt>{label}</dt><dd>{escape(" · ".join(values))}</dd>')
         parts.append("</dl>")
+    if setup:
+        parts.append("<strong>When you submit</strong><p>Studio checks your inputs first. "
+                     "The scheduler assigns available resources. A job may wait for a compatible workstation. "
+                     "Open My Results to follow its progress.</p>")
     if review:
         parts.append(f'<strong>In My Results</strong><p>{escape(review)}</p>')
     version = item.get("version") if item else None

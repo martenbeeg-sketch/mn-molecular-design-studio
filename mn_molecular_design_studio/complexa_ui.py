@@ -8,7 +8,7 @@ import shutil
 import pandas as pd
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import readable_input_path, register_example
 
@@ -222,12 +222,16 @@ def render_setup(schema, *, owner_id, project_selector, submit):
             readiness=inputs.readiness(p["pipeline_task"],generator_only=generation_only)
             if readiness["ready"]:st.success("Generator and autoencoder checkpoints are available." if generation_only else "Reference checkpoints and native folding/sequence-design weights are available.")
             else:st.warning("Missing reference files: "+", ".join(readiness["missing"]))
-        if error:st.caption(error)
-        if st.button(f"Submit {jobs} job"+("s" if jobs!=1 else ""),type="primary",disabled=not project or bool(error) or not readiness["ready"],use_container_width=True,key=prefix+"-submit"):
+        if error:
+            st.caption(error)
+        can_submit = render_submission_checks(
+            project, ("valid inputs", not error), ("reference files", readiness["ready"]),
+            parameters=p, priority=prioritize,
+        )
+        if st.button(f"Submit {jobs} job"+("s" if jobs!=1 else ""),type="primary",disabled=not can_submit,use_container_width=True,key=prefix+"-submit"):
             try:
                 for parameters in job_parameters(p,jobs):submit(schema,schema["workflow"],parameters,project,{"prioritize":prioritize},title)
             except (ValueError,TypeError,OSError) as exc:st.error(str(exc))
-        if not project:st.caption("Select a project to submit.")
 
 
 def render_results(run_id,run_dir,candidates,parameters,result):
