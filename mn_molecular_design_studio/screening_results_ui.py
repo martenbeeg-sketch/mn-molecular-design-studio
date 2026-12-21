@@ -124,10 +124,14 @@ def render_saturation(payload, metrics):
             hide_index=True, width="stretch")
 
 
-def render_summary(payload, metrics, *, name, status, preview=True):
+def render_summary(payload, metrics, *, name, status, preview=True, embedded=False):
     terminal = str(status).casefold() in {"completed", "succeeded"}
-    st.title("Final screening results" if terminal else "Screening results so far")
-    st.caption(name)
+    heading = "Final screening results" if terminal else "Screening results so far"
+    if embedded:
+        st.subheader(heading)
+    else:
+        st.title(heading)
+        st.caption(name)
     st.caption("Combined cumulative ranking across all iterations and all computers.")
     columns = st.columns(4)
     columns[0].metric("Iterations", metrics.get("round_count") or len((payload or {}).get("rounds", [])))
@@ -198,11 +202,11 @@ def render_shortlist_preview(run_dir, user):
                          hide_index=True, width="stretch")
 
 
-def render_local_results(run_dir, user, result, *, name, status):
+def render_local_results(run_dir, user, result, *, name, status, embedded=False):
     from mn_molecular_design_studio.bulk_screening_results import external_results
     from mn_molecular_design_studio.molecular_database_results_ui import _render_external_screening_results
     payload = external_results(run_dir, user)
-    render_summary(payload, result.get("metrics") or {}, name=name, status=status, preview=False)
+    render_summary(payload, result.get("metrics") or {}, name=name, status=status, preview=False, embedded=embedded)
     if payload:
         _render_external_screening_results(run_dir, user)
         if status == "completed":

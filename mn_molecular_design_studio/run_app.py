@@ -259,7 +259,8 @@ def _inspect_current_user_job(
             raise AutomationError("No accessible job matches that reference.") from exc
         raise
     _require_current_user_job_access(row)
-    tab = st.session_state.get(f"job-detail-tabs-{row['run_id']}", "Results")
+    from mn_molecular_design_studio.result_workspace_ui import section_key
+    tab = st.session_state.get(section_key(reference), "Results")
     load_candidates = inspect_results and tab == "Results"
     defer_candidates = False
     if inspect_results and row.get("tool") == "visual_pipeline":
@@ -5327,31 +5328,6 @@ def _bindcraft2_trajectory_table(
     return table
 
 
-def _format_bytes(size: int) -> str:
-    value = max(0, int(size))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if value < 1024 or unit == "TB":
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TB"
-
-
-def _citation_values(value: object, path: str = "") -> list[tuple[str, object]]:
-    found: list[tuple[str, object]] = []
-    if isinstance(value, dict):
-        for key, nested in value.items():
-            key_text = str(key)
-            key_path = f"{path}.{key_text}" if path else key_text
-            if any(marker in key_text.casefold() for marker in ("citation", "doi", "paper", "publication", "reference")):
-                if nested not in (None, "", [], {}):
-                    found.append((key_path, nested))
-            else:
-                found.extend(_citation_values(nested, key_path))
-    elif isinstance(value, list):
-        for index, nested in enumerate(value):
-            found.extend(_citation_values(nested, f"{path}[{index}]"))
-    return found
-
 
 def _af3_local_artifact(run_dir: Path, raw_path: object) -> Path | None:
     """Resolve an AF3 artifact path without allowing it to escape the job folder."""
@@ -6213,13 +6189,6 @@ def _render_job_details() -> None:
     result = details.get("result") or {}
     run_id = str(job.get("run_id") or "job")
     run_dir = Path(job["run_dir"]).expanduser().resolve()
-    if (st.session_state.get("pipeline-final-results-reference") == reference
-            and str(job.get("tool")) == "visual_pipeline"
-            and (metadata.get("active_learning") or (input_payload.get("params") or {}).get("active_learning"))):
-        from mn_molecular_design_studio.screening_results_ui import render_local_results
-        render_local_results(run_dir, CURRENT_USER, result, name=str(job.get("campaign_name") or "Pipeline"),
-                             status=str(job.get("status") or "unknown"))
-        return
     surface_titles = {"pesto": "PeSTo", "scannet": "ScanNet", "masif_seed": "MaSIF-seed", "surf2spot": "Surf2Spot", "surface_analysis": "Protein Surface Analysis"}
     raw_title = str(job.get("tool") or job.get("job_type") or run_id)
     title = str(job.get("campaign_name") or surface_titles.get(raw_title.casefold()) or raw_title)
@@ -6229,9 +6198,6 @@ def _render_job_details() -> None:
     run_summary = summarize(job, details)
     if metadata.get("demo_fixture"):
         st.info("Imported demo fixture · These results were copied from an existing ZIP and were not run by Molecular Design Studio.")
-    if run_dir.parent.name == "campaign" and job.get("status") == "completed":
-        from mn_molecular_design_studio.screening_registration import render_registration
-        render_registration(run_id, CURRENT_USER)
     submitted = _job_submitted_label(job.get("created_at"))
     project_id = job.get("project_id") or metadata.get("project_id")
     if not project_id:
@@ -6254,15 +6220,116 @@ def _render_job_details() -> None:
                             ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)
     tool_presets_ui.result_guide(job.get("status"), failure)
-    from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
+    from mn_molecular_design_studio import result_workspace_ui as workspace_ui
     campaign_context = details.get("distributed_campaign_context")
-    render_campaign_context(st, campaign_context)
     from mn_molecular_design_studio.distributed_campaign_controls_ui import render_campaign_lifecycle_controls
     render_campaign_lifecycle_controls(
         st, reference=reference, run_dir=run_dir, status=str(job.get("status") or ""),
         context=campaign_context, user_id=CURRENT_USER["id"], owner_id=job.get("owner_id"),
         cancel=lambda value: _cancel_current_user_job(value, reason="Campaign cancelled from Results"),
     )
+    resubmit_notice = st.session_state.pop("job-resubmit-notice", None)
+    if resubmit_notice:
+        st.success(resubmit_notice)
+    view = workspace_ui.section(reference, pipeline=is_pipeline)
+    if view in {"Files", "Logs"}:
+        if view == "Files":
+            archive_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._-") or "job"
+            st.download_button(
+                "Download job ZIP",
+                data=lambda: build_run_zip(run_dir, user=CURRENT_USER),
+                file_name=f"{archive_stem}_{run_id}.zip",
+                mime="application/zip",
+                key=f"job-download-zip-{run_id}",
+            )
+        workspace_ui.local_files(reference, _job_artifact_paths(details), run_dir, details,
+                                 logs=view == "Logs", failure=failure)
+        return
+    if view == "Run details":
+        workspace_ui.run_details(reference, input_payload, metadata, result, campaign=campaign_context)
+        return
+    job_type = str(job.get("job_type") or input_payload.get("job_type") or "")
+    is_bindcraft2 = job_type.startswith(("bindcraft2", "turbocraft2")) or bool(metadata.get("demo_fixture"))
+    if view == "Use results":
+        from mn_molecular_design_studio.molecular_database_results_ui import (
+            render_run_comparison, render_run_database_actions,
+        )
+        if not project_id:
+            st.warning("This existing job has no project assignment. Assign it before resubmitting or analyzing it.")
+            assignment_project_id = _render_project_selector(f"job-details-{run_id}", label="Assign project")
+            if st.button(
+                "Assign job to project",
+                type="primary",
+                disabled=not assignment_project_id,
+                key=f"job-assign-project-{run_id}",
+            ):
+                try:
+                    mark_studio_job(
+                        {"run_dir": str(job.get("run_dir") or "")},
+                        project_id=assignment_project_id,
+                        owner_id=str(CURRENT_USER["id"]),
+                    )
+                except (OSError, TypeError, ValueError) as exc:
+                    st.error(f"Could not assign this job to a project: {exc}")
+                else:
+                    st.success("Job assigned to the selected project.")
+                    st.rerun()
+        if run_dir.parent.name == "campaign" and job.get("status") == "completed":
+            from mn_molecular_design_studio.screening_registration import render_registration
+            render_registration(run_id, CURRENT_USER)
+        if is_bindcraft2:
+            standalone_engine = "TurboCraft2" if job_type == "turbocraft2_design" else "BindCraft2"
+            resubmit_parameters, resubmit_reason = _bindcraft2_resubmit_parameters(details)
+            if not project_id:
+                resubmit_reason = "Assign this job to a project before resubmitting it."
+            if st.button(
+                "Resubmit",
+                type="secondary",
+                disabled=resubmit_reason is not None,
+                help=resubmit_reason or f"Queue another {standalone_engine} run with the saved inputs and settings.",
+                key=f"job-resubmit-{run_id}",
+            ):
+                request_payload = {
+                    "schema_version": 1,
+                    "workflow": "design.turbocraft2" if job_type == "turbocraft2_design" else
+                                "design.bindcraft2_generator" if resubmit_parameters.get("trajectory_only") else "design.bindcraft2",
+                    "parameters": {key: value for key, value in resubmit_parameters.items() if key != "trajectory_only"},
+                    "project_id": project_id,
+                    "priority": 0,
+                }
+                try:
+                    validation = _post_local_api("/api/v1/workflows/validate", request_payload)
+                    if not validation.get("valid"):
+                        st.error(f"The saved {standalone_engine} inputs did not pass validation.")
+                    else:
+                        submission_result = _post_local_api("/api/v1/workflows", request_payload)
+                        submitted_job = submission_result.get("job", {})
+                        mark_studio_job(submission_result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
+                        new_group = str(submitted_job.get("task_group") or "design")
+                        new_run_id = str(submitted_job.get("run_id") or "")
+                        if new_run_id:
+                            st.session_state["selected-job-reference"] = f"{new_group}/{new_run_id}"
+                            st.session_state["job-resubmit-notice"] = f"Resubmitted as job {submitted_job.get('job_code') or new_run_id}."
+                            st.rerun()
+                        st.success(f"Resubmitted job {submitted_job.get('job_code') or 'successfully'}.")
+                except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                    st.error(f"Could not resubmit {standalone_engine}: {exc}")
+            if resubmit_reason:
+                st.caption(resubmit_reason)
+        st.subheader("Compare or save results")
+        st.caption("Review available records before choosing what to add to the Data Browser.")
+        render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
+        render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
+        return
+
+    if (view == "Results" and st.session_state.get("pipeline-final-results-reference") == reference
+            and str(job.get("tool")) == "visual_pipeline"
+            and (metadata.get("active_learning") or (input_payload.get("params") or {}).get("active_learning"))):
+        from mn_molecular_design_studio.screening_results_ui import render_local_results
+        render_local_results(run_dir, CURRENT_USER, result, name=str(job.get("campaign_name") or "Pipeline"),
+                             status=str(job.get("status") or "unknown"), embedded=True)
+        return
+
     execution = {}
     saved_inputs = []
     if is_pipeline:
@@ -6274,9 +6341,9 @@ def _render_job_details() -> None:
         saved_graph = foldseek_summary["graph"] if foldseek_summary else read_json_raw(run_dir / "graph_snapshot.json")
         execution = foldseek_summary["execution"] if foldseek_summary else read_json_raw(run_dir / "graph_execution.json")
         origin_links(reference, saved_graph, project_id, CURRENT_USER["id"])
-        recovery_controls(job, saved_graph, execution, CURRENT_USER["id"], _post_local_api)
         saved_inputs = pipeline_run_results.saved_input_steps(saved_graph, execution)
-        with st.expander("Pipeline steps & saved graph", expanded=True):
+        if view == "Steps":
+            recovery_controls(job, saved_graph, execution, CURRENT_USER["id"], _post_local_api)
             states = execution.get("nodes") or {}
             cached_workers = st.session_state.get("job-linked-workers") or {}
             linked = cached_workers.get("jobs", []) if cached_workers.get("reference") == reference else []
@@ -6308,41 +6375,8 @@ def _render_job_details() -> None:
                 st.session_state["pipeline-workspace-view"] = "Node canvas"
                 st.session_state["page"] = "Pipelines"
                 st.rerun()
-    if not project_id:
-        st.warning("This existing job has no project assignment. Assign it before resubmitting or analyzing it.")
-        assignment_project_id = _render_project_selector(f"job-details-{run_id}", label="Assign project")
-        if st.button(
-            "Assign job to project",
-            type="primary",
-            disabled=not assignment_project_id,
-            key=f"job-assign-project-{run_id}",
-        ):
-            try:
-                mark_studio_job(
-                    {"run_dir": str(job.get("run_dir") or "")},
-                    project_id=assignment_project_id,
-                    owner_id=str(CURRENT_USER["id"]),
-                )
-            except (OSError, TypeError, ValueError) as exc:
-                st.error(f"Could not assign this job to a project: {exc}")
-            else:
-                st.success("Job assigned to the selected project.")
-                st.rerun()
-    resubmit_notice = st.session_state.pop("job-resubmit-notice", None)
-    if resubmit_notice:
-        st.success(resubmit_notice)
-    action_cols = st.columns([1.35, 1, 4.65], vertical_alignment="center")
-    archive_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._-") or "job"
-    action_cols[0].download_button(
-        "Download job ZIP",
-        data=lambda: build_run_zip(run_dir, user=CURRENT_USER),
-        file_name=f"{archive_stem}_{run_id}.zip",
-        mime="application/zip",
-        use_container_width=True,
-        key=f"job-download-zip-{run_id}",
-    )
-    job_type = str(job.get("job_type") or input_payload.get("job_type") or "")
-    is_bindcraft2 = job_type.startswith(("bindcraft2", "turbocraft2")) or bool(metadata.get("demo_fixture"))
+            return
+
     analysis_tool = str(metadata.get("tool") or job.get("tool") or input_payload.get("tool") or "").casefold()
     workflow_identity = " ".join(
         str(value or "")
@@ -6387,132 +6421,7 @@ def _render_job_details() -> None:
     md_batch_analyses = [report for report in result.get("outputs", {}).get("md_analyses", [])
                          if report.get("pipeline_batch_id")]
     is_ipsae = analysis_tool in {"ipsae", "analysis.ipsae"} or analysis_tool.endswith(".ipsae")
-    if is_bindcraft2:
-        standalone_engine = "TurboCraft2" if job_type == "turbocraft2_design" else "BindCraft2"
-        resubmit_parameters, resubmit_reason = _bindcraft2_resubmit_parameters(details)
-        if not project_id:
-            resubmit_reason = "Assign this job to a project before resubmitting it."
-        if action_cols[1].button(
-            "Resubmit",
-            type="secondary",
-            disabled=resubmit_reason is not None,
-            help=resubmit_reason or f"Queue another {standalone_engine} run with the saved inputs and settings.",
-            use_container_width=True,
-            key=f"job-resubmit-{run_id}",
-        ):
-            request_payload = {
-                "schema_version": 1,
-                "workflow": "design.turbocraft2" if job_type == "turbocraft2_design" else
-                            "design.bindcraft2_generator" if resubmit_parameters.get("trajectory_only") else "design.bindcraft2",
-                "parameters": {key: value for key, value in resubmit_parameters.items() if key != "trajectory_only"},
-                "project_id": project_id,
-                "priority": 0,
-            }
-            try:
-                validation = _post_local_api("/api/v1/workflows/validate", request_payload)
-                if not validation.get("valid"):
-                    st.error(f"The saved {standalone_engine} inputs did not pass validation.")
-                else:
-                    submission_result = _post_local_api("/api/v1/workflows", request_payload)
-                    submitted_job = submission_result.get("job", {})
-                    mark_studio_job(submission_result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                    new_group = str(submitted_job.get("task_group") or "design")
-                    new_run_id = str(submitted_job.get("run_id") or "")
-                    if new_run_id:
-                        st.session_state["selected-job-reference"] = f"{new_group}/{new_run_id}"
-                        st.session_state["job-resubmit-notice"] = f"Resubmitted as job {submitted_job.get('job_code') or new_run_id}."
-                        st.rerun()
-                    st.success(f"Resubmitted job {submitted_job.get('job_code') or 'successfully'}.")
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                st.error(f"Could not resubmit {standalone_engine}: {exc}")
-        if resubmit_reason:
-            action_cols[2].caption(resubmit_reason)
-
-    st.divider()
-    results_tab, files_tab, settings_tab, logs_tab, citations_tab = st.tabs(
-        ["Results", "Files", "Job settings", "Logs", "Citations"],
-        key=f"job-detail-tabs-{run_id}", on_change="rerun",
-    )
-    if files_tab.open or logs_tab.open:
-        artifact_paths = _job_artifact_paths(details)
-
-    if files_tab.open:
-        with files_tab:
-            st.subheader("Job files")
-            if not artifact_paths:
-                st.info("No files are indexed for this job yet.")
-            else:
-                file_rows = [
-                    {
-                        "File": str(item.get("relative_path", path.name)),
-                        "Type": str(item.get("kind") or path.suffix.lstrip(".") or "file"),
-                        "Size": _format_bytes(int(item.get("size_bytes") or path.stat().st_size)),
-                        "Modified": str(item.get("modified_at") or "—"),
-                    }
-                    for item, path in artifact_paths
-                ]
-                st.dataframe(file_rows, hide_index=True, width="stretch")
-                file_index = st.selectbox(
-                    "Choose a file to download",
-                    range(len(artifact_paths)),
-                    format_func=lambda index: str(artifact_paths[index][0].get("relative_path", artifact_paths[index][1].name)),
-                    key=f"job-file-{run_id}",
-                )
-                _, path = artifact_paths[file_index]
-                st.download_button(
-                    f"Download {path.name}",
-                    data=path.read_bytes,
-                    file_name=path.name,
-                    mime="application/octet-stream",
-                    key=f"job-artifact-download-{run_id}",
-                )
-
-    if settings_tab.open:
-        with settings_tab:
-            st.subheader("Inputs and recorded settings")
-            render_result_details(st, {"input": input_payload, "metadata": metadata})
-
-    if logs_tab.open:
-        with logs_tab:
-            logs = [(item, path) for item, path in artifact_paths if path.suffix.casefold() in {".log", ".out", ".err"} or "log" in path.name.casefold()]
-            if not logs:
-                st.info("No log files are indexed for this job.")
-            else:
-                if failure:
-                    logs.sort(key=lambda pair: (
-                        not bool(pair[0].get("size_bytes")), "stderr" not in pair[1].name.casefold(),
-                        pair[1].parent != run_dir, pair[1].name,
-                    ))
-                log_index = st.selectbox(
-                    "Log file",
-                    range(len(logs)),
-                    format_func=lambda index: str(logs[index][0].get("relative_path", logs[index][1].name)),
-                    key=f"job-log-{run_id}",
-                )
-                log_path = logs[log_index][1]
-                try:
-                    with log_path.open("rb") as log_file:
-                        file_size = log_file.seek(0, io.SEEK_END)
-                        log_file.seek(max(0, file_size - 200_000))
-                        content = log_file.read(200_000).decode("utf-8", errors="replace")
-                    st.code(content, language="text")
-                    if file_size > 200_000:
-                        st.caption("Showing the last 200 KB.")
-                except OSError as exc:
-                    st.error(f"Could not read this log: {exc}")
-
-    if citations_tab.open:
-        with citations_tab:
-            citation_rows = _citation_values({"input": input_payload, "metadata": metadata, "result": result})
-            if citation_rows:
-                for label, citation in citation_rows:
-                    st.markdown(f"**{label}**")
-                    st.write(citation)
-            else:
-                st.info("This job does not have citation details recorded in its metadata or result files.")
-
-    if results_tab.open is False:
-        return
+    results_tab = st.container()
     from mn_molecular_design_studio.pipeline_run_results import docked_pose_shortlist_path
 
     shortlist_csv = docked_pose_shortlist_path(run_dir) if is_pipeline else None
@@ -7105,32 +7014,6 @@ def _render_job_details() -> None:
         if is_bindcraft2:
             _render_bindcraft2_campaign_report(run_dir, input_payload, result)
 
-        result_files = []
-        for raw_path in (details.get("campaign_result_path"), str(Path(job["run_dir"]) / "result.json")):
-            if raw_path:
-                path = Path(raw_path)
-                if path.is_file() and path not in result_files:
-                    result_files.append(path)
-        if result_files:
-            st.markdown("**Download result data**")
-            download_cols = st.columns(min(len(result_files), 3))
-            for index, path in enumerate(result_files):
-                try:
-                    download_cols[index % len(download_cols)].download_button(
-                        "Download run record (JSON)" if path.name == "result.json" else f"Download {path.name}",
-                        data=path.read_bytes,
-                        file_name=path.name,
-                        mime="application/json" if path.suffix.lower() == ".json" else "application/octet-stream",
-                        key=f"job-result-download-{run_id}-{index}",
-                    )
-                except OSError as exc:
-                    st.caption(f"Could not read {path.name}: {exc}")
-
-        if st.toggle("Show Database actions and comparisons", key=f"job-database-actions-{run_id}"):
-            from mn_molecular_design_studio.molecular_database_results_ui import render_run_database_actions, render_run_comparison
-
-            render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
-            render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
 
 
 def _database_groups_file() -> Path:
