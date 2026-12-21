@@ -32,6 +32,24 @@ def section(reference, *, pipeline=False, files=True, logs=True, actions=True):
     )
 
 
+def selection_link(reference, run_dir):
+    """Offer the return path only for a specialist view that exposed record selection."""
+    path, kind = st.session_state.get("result-selection-source", ("", ""))
+    if path != str(run_dir):
+        return
+
+    def choose():
+        st.session_state[section_key(reference)] = "Results"
+
+    with st.container(border=True):
+        st.markdown("**Continue with selected records**")
+        start = "Open a shortlist or saved evaluation." if kind == "ranking" else (
+            "Select one record or turn on **Evaluate** and open your shortlist.")
+        st.caption(start + " Choose **Continue with…** for compatible analyses, tools and pipelines.")
+        st.button("Choose records", icon=":material/checklist:", on_click=choose,
+                  key="choose-records-" + reference)
+
+
 def is_log(name):
     path = Path(name)
     return path.suffix.casefold() in {".log", ".out", ".err"} or bool(

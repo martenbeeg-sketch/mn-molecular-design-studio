@@ -193,3 +193,56 @@ def test_dataset_pipeline_keeps_source_order_and_all_files(database, designs):
     assert "ACD" in data["sequence_set_input"]["sequences"]
     assert [Path(file).read_bytes() for file in data["structure_set_input"]["structure_paths"]] == [
         (designs.run_dir / f"complex-{i}.pdb").read_bytes() for i in [2, 0]]
+
+
+def test_use_results_returns_to_the_matching_selection_only():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio import result_workspace_ui as ui
+if ui.section("local/job") == "Use results":
+    ui.selection_link("local/job", "/local/job")
+""")
+    app.session_state["result-selection-source"] = ("/other/job", "pose")
+    app.run()
+    app.segmented_control[0].set_value("Use results").run()
+    assert not app.button
+    app.session_state["result-selection-source"] = ("/local/job", "pose")
+    app.run()
+    app.button[0].click().run()
+    assert not app.exception and app.segmented_control[0].value == "Results"
+
+
+def test_submit_preflight_preserves_order_and_refuses_a_later_replacement(designs):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from unittest.mock import patch
+from mn_molecular_design_studio import result_continuation_ui as ui, results_followup_ui as follow
+from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automation import workflow_schema
+def submit(schema, workflow, params, project, settings, label):
+    st.session_state.setdefault("sent", []).append((workflow, params, project, settings))
+    return {"job":{"task_group":"analysis","run_id":"test"}}
+with patch.object(ui.tool_presets_ui,"current_preset",return_value=None), patch.object(
+    ui.tool_presets_ui, "tile_rows", return_value=([{"workflow_ids":["analysis.biotite_interface"]}], [])):
+    follow.render_followup(st.session_state["actor"], workflow_schema=workflow_schema, project_selector=None, submit=submit)
+""")
+    plan = reg.review(designs, A)
+    app.session_state["actor"] = A
+    app.session_state["results-followup"] = {"kind": "selection", "selection": {
+        "source": designs, "revision": plan.revision, "workflow": "analysis.biotite_interface",
+        "title": "Shortlist", "labels": ["Two", "Zero"]}}
+    app.run(timeout=10)
+    assert not app.exception and "sent" not in app.session_state
+    next(b for b in app.button if b.label == "Queue analysis").click().run()
+    assert not app.exception
+    (workflow, params, project, settings), = app.session_state["sent"]
+    assert project == plan.project and workflow == "analysis.biotite_interface"
+    assert params["candidate_ids"] == ["design-2", "design-0"]
+    assert params["selected_model_ids"]["design-0"] == "0" and settings["_execution"]["idempotency_key"]
+    app.button(key="followup-repeat-analysis").click().run()
+    (designs.run_dir / "complex-0.pdb").write_text(_pdb_efg_acd_complex() + "REMARK changed\n")
+    next(b for b in app.button if b.label == "Queue analysis").click().run()
+    assert not app.exception and app.warning and len(app.session_state["sent"]) == 1

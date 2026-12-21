@@ -139,6 +139,8 @@ def evaluation_controls(key):
 
 def filter_records(rows, labels, measures, *, key, projection=None, controls=None, registration=None):
     """Filter before pagination. Keep additional source fields off the default table."""
+    if registration:
+        st.session_state["result-selection-source"] = (str(registration.run_dir), registration.kind)
     controls = controls or evaluation_controls(key)
     if not controls:
         return range(len(rows)), None

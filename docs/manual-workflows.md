@@ -564,7 +564,8 @@ bring its whole group into the list. Counts describe the resulting runs.
 
 1. Open a completed result on its owning workstation. In a supported design,
    prediction or docking view, choose **Continue with…** on the current
-   record. For several records, turn on **Evaluate** and open **Shortlist**,
+   record. From **Use results**, choose **Choose records** to return to the
+   selection. For several records, turn on **Evaluate** and open **Shortlist**,
    **Saved** or **Compare**. The action uses the entire selection across
    pages. Open **Review selected records** to check the source IDs and
    models, score rows or ranks.

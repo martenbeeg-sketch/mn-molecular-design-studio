@@ -6254,6 +6254,7 @@ def _render_job_details() -> None:
     job_type = str(job.get("job_type") or input_payload.get("job_type") or "")
     is_bindcraft2 = job_type.startswith(("bindcraft2", "turbocraft2")) or bool(metadata.get("demo_fixture"))
     if view == "Use results":
+        workspace_ui.selection_link(reference, run_dir)
         from mn_molecular_design_studio.molecular_database_results_ui import (
             render_run_comparison, render_run_database_actions,
         )
