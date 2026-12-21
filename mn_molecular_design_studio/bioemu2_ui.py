@@ -287,7 +287,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         )
     name_col, project_col = st.columns([1.2, 1.2])
     with name_col:
-        job_name = st.text_input("Job Name", value=default_job_name,
+        job_name = st.text_input("Job name", value=default_job_name,
                                  key="bioemu2-cuda-job-name" if cuda else "bioemu2-job-name").strip()
     with project_col:
         project_id = project_selector("bioemu2-project")

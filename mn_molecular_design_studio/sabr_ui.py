@@ -64,7 +64,10 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, searc
         with guide:
             st.write("SAbR uses the antibody backbone to assign residue numbering. CDR selections are mapped back to the input residue IDs, so downstream design tools can keep the framework fixed and act only on chosen loops. The numbering pass does not change the source file.")
 
-        project = project_selector("sabr")
+        name_col, project_col = st.columns(2)
+        name = name_col.text_input("Job name", "sabr-antibody-numbering", key="sabr-job-name").strip() or "sabr-antibody-numbering"
+        with project_col:
+            project = project_selector("sabr")
         mode = st.segmented_control("Input source", ["Structure", "Existing results"], default="Structure", key="sabr-input-mode") or "Structure"
         parameters: dict = {
             "chain_type": "auto", "scheme": "imgt", "mode": "sabr",
@@ -110,7 +113,6 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, searc
 
         st.markdown("### Numbering and loop settings")
         parameters.update(render_numbering_settings(parameters, key="sabr", standalone=True))
-        name = st.text_input("Job name", "sabr-antibody-numbering", key="sabr-job-name").strip() or "sabr-antibody-numbering"
         parameters["job_name"] = name
         if error:
             st.caption(error)

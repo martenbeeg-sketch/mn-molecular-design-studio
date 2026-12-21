@@ -405,7 +405,11 @@ def _render_project_selector(
     if st.session_state.get(key) not in project_ids:
         st.session_state[key] = ""
 
-    if allow_create:
+    if allow_create and st.session_state.get("page") == "Workflow setup":
+        # Let New keep its natural width even in a half-width setup column.
+        project_col = add_col = st.container(horizontal=True, vertical_alignment="bottom",
+                                             gap="xsmall", key=f"setup-project-row-{key_prefix}")
+    elif allow_create:
         project_col, add_col = st.columns([0.76, 0.24], vertical_alignment="bottom")
     else:
         project_col = st.container()
@@ -2714,7 +2718,7 @@ def _render_workflow_setup() -> None:
     if analysis_source_workflow:
         st.subheader("Existing results")
         if not project_id:
-            st.info("Select a project first. Only completed results from that project will be available here.")
+            st.info("Select a project to see its completed results.")
         else:
             try:
                 source_jobs = _analysis_source_job_options(project_id, require_complex=workflow_id not in QUALITY_WORKFLOWS,
@@ -2851,12 +2855,10 @@ def _render_workflow_setup() -> None:
     # The prediction editor sends the settings and Run action together. Keep
     # the legacy file inputs outside a Streamlit form so their state is available.
     with st.container() if rf3_form else st.form(key=f"workflow-setup-form-{workflow_id}"):
-        st.subheader("Required inputs" if required else "Workflow setup")
+        raw_values = {}
         if required:
+            st.subheader("Required inputs")
             raw_values = _render_parameter_fields(required, workflow_id=workflow_id, group="required")
-        else:
-            st.caption("This workflow can start with its default settings.")
-            raw_values = {}
 
         if workflow_id == "analysis.ipsae":
             st.subheader("Measurements")

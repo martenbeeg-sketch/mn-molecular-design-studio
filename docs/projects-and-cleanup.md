@@ -17,6 +17,16 @@ to the selected card with the search and filters restored. Changing the tool
 preset or switching between Compact and Full starts a fresh search within the
 account's assigned menu.
 
+## Set up a tool
+
+The setup heading matches the card you opened. Open **Tool guide** beside it
+to check accepted inputs, find the corresponding steps in Pipelines and read
+the available documentation. You can close the guide and keep editing the form.
+
+Choose the project that should own the job or select **New** beside the project
+selector. For tools that use existing results, the project determines which
+completed results are available. Opening the guide does not submit a job.
+
 ## Project workspace
 
 Search and order projects, then select one project. The workspace displays:

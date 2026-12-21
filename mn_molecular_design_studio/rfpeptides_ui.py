@@ -76,7 +76,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
 
     job_col, project_col = st.columns([1.35, 1], vertical_alignment="bottom")
     with job_col:
-        job_name = st.text_input("Job Name", "rfpeptides-design", key="rfpeptides-job-name").strip() or "rfpeptides-design"
+        job_name = st.text_input("Job name", "rfpeptides-design", key="rfpeptides-job-name").strip() or "rfpeptides-design"
     with project_col:
         project = project_selector("rfpeptides")
 

@@ -676,7 +676,7 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
                  "Select a separate folding engine for independent checks.")
     if notice:=st.session_state.pop('rfd4-example-loaded-notice',None):st.success(notice)
     a,b=st.columns([1.1,1])
-    job_name=a.text_input('Job Name',value='rfd4-structure-prediction' if folding else 'rfd4-proteina-design',key='rfd4-job-name')
+    job_name=a.text_input('Job name',value='rfd4-structure-prediction' if folding else 'rfd4-proteina-design',key='rfd4-job-name')
     with b:project_id=project_selector('rfd4-fold' if folding else 'rfd4-proteina')
     task_labels={**inputs.TASKS,**{key:value['label'] for key,value in PREVIEW_TASKS.items()}}
     if cuda:

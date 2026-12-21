@@ -916,7 +916,7 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
         _render_preparation_picker(owner_id, project_id, workflow_id)
         for chain, text in st.session_state.pop("vina-pending-residue-text", {}).items():
             st.session_state[f"vina-residue-text-{chain}"] = text
-        job_name = name_col.text_input("Job Name", value=default_job_name, key=job_name_key,
+        job_name = name_col.text_input("Job name", value=default_job_name, key=job_name_key,
                                       persist_state="session").strip() or default_job_name
         source_path = _render_target_input(owner_id, project_id or "")
         target_path = None

@@ -30,6 +30,11 @@ def _tile_form(tile, mode):
     assert f"<h1>{escape(tile['display_title'])}</h1>" in headers[0], (tile["key"], headers)
     assert sum(p.proto.popover.label == "Tool guide" for p in app.main.get("popover")) == 1
     assert not any(e.label.startswith("About this") for e in app.main.expander)
+    for field in app.main.text_input:
+        if field.label.casefold() == "job name":
+            assert field.label == "Job name"
+    assert not any("structure structure" in e.value.lower() for e in app.main.markdown)
+    assert not any("can start with its default settings" in e.value for e in app.main.caption)
     shortcuts = [button.label for button in app.main.button]
     shortcuts.extend(p.proto.popover.label for p in app.main.get("popover"))
     assert not any(re.search("show outputs|show settings|api docs", label, re.I) for label in shortcuts)

@@ -28,6 +28,10 @@
     flex-basis: 20rem;
 }
 
+[class*="st-key-setup-project-row-"] > [data-testid="stElementContainer"]:has([data-testid="stSelectbox"]) {
+    flex-basis: 8rem;
+}
+
 .studio-tool-guide {
     font-size: .92rem;
     line-height: 1.4;
