@@ -1549,3 +1549,35 @@ def test_result_labels_wait_for_peer_upgrade_without_blocking_ordinary_records(p
         sync_peer(nodes[1], SNAPSHOT)
     with on(1):
         assert history.load_labels() == {history.identity(row): "Retired"}
+
+
+def test_peer_scheduler_queue_only_shares_aggregates_with_trusted_nodes(peers, monkeypatch):
+    from unittest.mock import Mock
+
+    from mn_molecular_design_studio import api
+    from mn_molecular_design_studio.engine.workflow_engine.core import central_scheduler as scheduler
+
+    nodes, on = peers
+    source, target = nodes[:2]
+    endpoint = "/api/v1/cluster/node/peer/scheduler-queue"
+    client = Mock()
+    client.status.return_value = {"job_counts": {"queued": 1}, "workers": []}
+    client.list_jobs.return_value = [{"status": "queued", "app_id": "mn-benchmark", "campaign_id": "private",
+                                      "job_id": "private", "payload": {"name": "private"}}]
+    client.campaign_status.return_value = {"app_id": "mn-benchmark", "campaign_id": "private", "paused": True}
+    monkeypatch.setattr(scheduler, "_client", lambda **kw: client)
+
+    with on(1), TestClient(api.app) as http:
+        assert http.get(endpoint).status_code == 401
+        assert http.get(endpoint, headers={"Authorization": "Bearer " + target["token"]}).status_code == 403
+        client.status.assert_not_called()
+        headers = {"Authorization": "Bearer " + source["token"]}
+        result = http.get(endpoint, headers=headers)
+        assert result.status_code == 200
+        assert result.json() == {"node_id": target["id"], "queue": [
+            {"app_id": "mn-benchmark", "waiting": 0, "paused": 1, "paused_campaigns": 1,
+             "running": 0, "unverified": 0},
+        ]}
+        client.status.side_effect = RuntimeError("private scheduler details")
+        error = http.get(endpoint, headers=headers)
+        assert error.status_code == 503 and "private" not in error.text

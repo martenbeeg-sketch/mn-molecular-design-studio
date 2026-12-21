@@ -86,6 +86,28 @@ not under Results, so changing Results does not create a second bridge or leave
 the active lock behind in the old Results directory. The bridge reloads saved
 workspace paths at startup and before each new scheduler claim.
 
+## Check the shared queue
+
+As an administrator, open **Settings → Workstations → Check queues** for a
+snapshot by workstation and app. In independent workstation mode, this also
+checks configured peers. Only the app IDs and counts travel between workstations.
+Use **Settings → General → Check scheduler connection** to check this computer
+alone and see how many Studio workers are online.
+
+The scheduler includes paused work in its raw queued count. Studio separates it
+into **Waiting to run** and **Paused jobs**. Waiting jobs may still need a
+compatible worker or free resources. A campaign pause prevents new claims, so
+jobs already running stay under **Running**. The paused campaign count includes
+campaigns with jobs on hold. The separate workstation activity table counts
+active Studio jobs and shows GPU pauses independently.
+
+Check again for a fresh snapshot. Each check reads up to 1,000 jobs per state
+in the shared queue. For larger queues it also checks a Studio-only page and
+uses campaign totals to cover large batches where possible. It checks the
+largest campaigns first, starting at most 16 lookups within five seconds per
+workstation. Entries that cannot be classified appear under **Unverified**.
+Missing reports, including from older peers, are flagged and excluded from totals.
+
 ## Read-only diagnosis
 
 Check Studio jobs and scheduler jobs before taking recovery action:
