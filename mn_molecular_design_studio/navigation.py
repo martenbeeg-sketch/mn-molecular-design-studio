@@ -77,6 +77,7 @@ def open_project_results(state, project_id):
         "results-status-filter": [], "results-tool-filter": [],
         "cluster-results-query": "", "cluster-results-machine": "",
         "results-group": "All", "cluster-results-group": "All", "cluster-results-records": "Current",
+        "results-family": "", "cluster-results-family": "", "cluster-results-overview-page": 1,
         "cluster-results-tool-filter": [], "cluster-results-status-filter": [], "results-page": 0,
         "cluster-results-show-removed": False,
         "cluster-results-page": 1, "cluster-results-force-refresh": True, "results-selected-jobs": {},

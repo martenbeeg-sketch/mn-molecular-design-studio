@@ -393,12 +393,29 @@ are specific to its ID. A new copy starts with its own reporting setup.
 
 ## Investigate a run
 
-In **My results**, set a project or status filter and check the status counts.
-Use **View** to open a job. Returning to the list retains the page. A selection
-can span several pages, so review the listed job references before confirming
-a bulk action.
+Start in **My results → Overview**. Search by name or run ID, or select a
+project and **Result type**. Use **Filters** for a specific tool, job status,
+workstation or sort order. Select **Needs attention** to find failed, lost
+or partially completed runs. **All** clears the quick status choice.
+**Clear filters** also clears your search, project and result type.
 
-When a workstation reports missing job folders, **Job records** separates
+Open a row to inspect the run. Highlights show up to two recorded measurements
+or a progress summary. A completed run can include failed items. Check its
+details before interpreting the results. **Last known** identifies cached
+information when a workstation could not be reached.
+
+On shared workstations, a match in a child job includes its whole run. The
+status buttons count runs and use the overall status. **Steps** opens linked
+pipeline jobs, while **Jobs** opens a collection. Returning to the overview
+keeps your filters and page. For large lists you can enter a page number.
+
+Choose **Calendar** to browse submission dates or **Table** to export or
+manage the matching runs. A selection can span several pages, so review
+the listed job references before confirming a bulk action.
+
+On shared workstations, open **History** to see removed jobs or check when
+the list was last refreshed. When a workstation reports missing job folders,
+**Job records** separates
 historical entries from **Current** runs. The counts are individual jobs before
 filters. Search by original run ID or narrow the list by workstation or project.
 The original execution status stays visible.

@@ -3,9 +3,9 @@ import json
 
 from streamlit.testing.v1 import AppTest
 
-from mn_molecular_design_studio import results_overview as overview, workspace
+from mn_molecular_design_studio import job_catalog, results_overview as overview, workspace
 from mn_molecular_design_studio.cluster import ui
-from mn_molecular_design_studio.run_listing_ui import group_statuses, status_group
+from mn_molecular_design_studio.run_listing_ui import group_statuses, result_types, status_group
 
 
 def test_local_overview_uses_only_small_current_results_in_the_expected_directory(tmp_path):
@@ -64,10 +64,52 @@ def test_overview_rejects_stale_pages_invalid_indexes_and_unavailable_actions():
 def test_quick_statuses_keep_unknowns_and_empty_selections_distinct():
     assert status_group("Waiting For Workstation") == "Active"
     assert status_group("Partial") == "Needs attention"
+    for state, label in (("lost", "failed"), ("partial", "partial"), ("cancelled", "cancelled")):
+        assert ui._campaign_group_status([{"status": "completed"}, {"status": state}]) == (
+            "Partial", f"1/2 complete · 1 {label}",
+        )
+    assert ui._campaign_group_status([{"status": "unknown"}])[0] == "Unknown"
     assert status_group("Canceled") == "Cancelled"
     assert group_statuses("Other", ["custom", "Failed"]) == ["custom"]
     assert group_statuses("Active", ["Failed"])
     assert group_statuses("All", ["Failed"]) == []
+
+
+def test_result_types_keep_shared_tool_names_separate_in_counts_pages_and_exports(tmp_path, monkeypatch):
+    for setting in ("HOME", "APP_HOME", "RUN_DIR"):
+        path = tmp_path / ("runs" if setting == "RUN_DIR" else "workspace")
+        monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_" + setting, str(path))
+    for group, owner in (("design", "me"), ("refolding", "me"), ("docking", "another")):
+        run = tmp_path / "runs" / group / "one"
+        run.mkdir(parents=True)
+        (run / "metadata.json").write_text(json.dumps({
+            "task_group": group, "tool": "gnina" if group == "docking" else "rfd4_proteina",
+            "campaign_name": "Shared name", "status": "completed", "studio_owner_id": owner,
+        }))
+        job_catalog.update_job_project(run)
+    families = result_types(job_catalog.job_list_facets(access_owner_id="me")["producers"])
+    assert set(families) == {"Protein design", "Structure prediction"}
+    for family, group in (("Protein design", "design"), ("Structure prediction", "refolding")):
+        selection = dict(producers=families[family], access_owner_id="me", query="Shared")
+        page = job_catalog.search_jobs(**selection, include_status_counts=True)
+        assert page["total"] == 1 and page["status_counts"] == {"completed": 1}
+        assert page["items"][0]["task_group"] == group
+        assert [job["task_group"] for job in job_catalog.iter_jobs_for_export(**selection)] == [group]
+    assert job_catalog.search_jobs(access_owner_id="me", producers=frozenset())["total"] == 0
+
+
+def test_overview_jump_and_previous_follow_local_and_workstation_page_numbers():
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.run_listing_ui import overview_pager
+overview_pager("results", st.session_state.get("results-page", 0) * 10, 10, 150)
+overview_pager("cluster-results", (st.session_state.get("cluster-results-overview-page", 1) - 1) * 10, 10, 150)
+""").run()
+    for prefix, key, initial in (("results", "results-page", 0), ("cluster-results", "cluster-results-overview-page", 1)):
+        app.number_input(key=prefix + "-jump").set_value(12).run()
+        assert not app.exception and app.session_state[key] == initial + 11
+        app.button(key=prefix + "-back").click().run()
+        assert app.number_input(key=prefix + "-jump").value == 11
 
 
 def test_workstation_overview_opens_results_and_steps_by_visible_identity(tmp_path, monkeypatch):
@@ -85,7 +127,7 @@ def test_workstation_overview_opens_results_and_steps_by_visible_identity(tmp_pa
     def render(items, identities, **kw):
         assert len(items) == 2 and items[0]["steps"]
         assert items[0]["files"] == "Last known · Offline"
-        assert items[0]["facts"][0] == "1/1 finished"
+        assert items[0]["facts"][0] == "1/1 jobs finished"
         return events.pop() if events else None
 
     monkeypatch.setattr(overview, "render", render)

@@ -72,7 +72,7 @@ def _highlights(summary):
 
 
 def overview_item(row, *, project, tool, name="", status="", files="", workstation="",
-                  steps="", collection="", local_root=None):
+                  steps="", collection="", matched_tool="", local_root=None):
     """Only display fields go to the component. References stay on the server."""
     title = str(name or row.get("campaign_name") or tool or "Run")
     state = status or str(row.get("status") or "unknown").replace("_", " ").capitalize()
@@ -100,6 +100,7 @@ def overview_item(row, *, project, tool, name="", status="", files="", workstati
                 facts = ["Open for details"]
     return {
         "title": title, "tool": tool, "project": project, "date": date, "status": state,
+        "matched_tool": matched_tool,
         "group": group, "facts": facts, "files": files, "workstation": workstation,
         "steps": bool(steps), "action": "Jobs" if collection else "Open",
     }
@@ -196,6 +197,7 @@ export default function({data,parentElement,setTriggerValue}) {
     const run=add(row,'cell run')
     add(run,'name',v.title)
     if(v.tool!==v.title) add(run,'sub',v.tool)
+    if(v.matched_tool) add(run,'sub','Matching step · '+v.matched_tool)
     const project=add(row,'cell project')
     add(project,'',v.project)
     if(v.date) add(project,'sub',v.date)

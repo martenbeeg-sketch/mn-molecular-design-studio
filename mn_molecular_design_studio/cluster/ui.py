@@ -307,29 +307,39 @@ def _campaign_batch_groups(rows, *, excluded_references=()):
     return groups, row_to_group, labels
 
 
+def _campaign_counts(members):
+    from collections import Counter
+    from mn_molecular_design_studio.run_listing_ui import status_group
+
+    def category(row):
+        state = str(row.get("status") or "unknown").casefold()
+        if state in {"partial", "mixed"}:
+            return "Partial"
+        return status_group(state)
+
+    return Counter(category(row) for row in members)
+
+
 def _campaign_group_status(members):
-    statuses = [str(row.get("status") or "unknown").casefold() for row in members]
-    active = sum(status not in _RESULTS_TERMINAL_STATUSES for status in statuses)
-    completed = sum(status in {"completed", "succeeded"} for status in statuses)
-    failed = sum(status in {"failed", "lost"} for status in statuses)
-    cancelled = sum(status in {"cancelled", "canceled"} for status in statuses)
-    if active:
+    counts = _campaign_counts(members)
+    completed = counts["Completed"]
+    if counts["Active"]:
         status = "Running"
-    elif failed:
-        status = "Partial" if completed or cancelled else "Failed"
-    elif cancelled:
-        status = "Partial" if completed else "Cancelled"
-    elif completed == len(members):
-        status = "Completed"
+    elif counts["Other"]:
+        status = "Mixed" if len(counts) > 1 else "Unknown"
+    elif counts["Partial"] or len(counts) > 1:
+        status = "Partial"
+    elif counts["Needs attention"]:
+        status = "Failed"
+    elif counts["Cancelled"]:
+        status = "Cancelled"
     else:
-        status = "Mixed"
+        status = "Completed"
     progress = f"{completed}/{len(members)} complete"
-    if active:
-        progress += f" · {active} active"
-    if failed:
-        progress += f" · {failed} failed"
-    if cancelled:
-        progress += f" · {cancelled} cancelled"
+    for group, label in (("Active", "active"), ("Needs attention", "failed"), ("Partial", "partial"),
+                         ("Cancelled", "cancelled"), ("Other", "unknown")):
+        if counts[group]:
+            progress += f" · {counts[group]} {label}"
     return status, progress
 
 
@@ -454,7 +464,7 @@ def _pipeline_iteration_status(root, number, children, highest):
     return "Completed"
 
 
-def _pipeline_step_count_label(root, children):
+def _pipeline_step_count_label(root, children, *, overview=False):
     iterations = _pipeline_iterations(children)
     if iterations:
         if str(root.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES:
@@ -463,7 +473,9 @@ def _pipeline_step_count_label(root, children):
     if not children:
         return "No jobs created yet" if str(root.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES else "No linked jobs"
     finished = sum(str(child.get("status") or "unknown").casefold() in _RESULTS_TERMINAL_STATUSES for child in children)
-    qualifier = " finished" if str(root.get("status") or "").casefold() in _RESULTS_TERMINAL_STATUSES else " created jobs finished"
+    qualifier = " jobs finished" if overview else " finished"
+    if str(root.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES:
+        qualifier = " created jobs finished"
     return f"{finished}/{len(children)}{qualifier}"
 
 
@@ -1039,18 +1051,16 @@ def _render_results_campaign_batches(members, elapsed_label=None, token=None):
     label = str(first.get("studio_run_name") or first.get("campaign_group_name") or (_campaign_batch_name(first) or {}).get("label")
                 or first.get("campaign_name") or "Campaign")
     status, progress = _campaign_group_status(progress_members)
-    completed = sum(str(row.get("status") or "").casefold() in {"completed", "succeeded"} for row in progress_members)
-    active = sum(str(row.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES for row in progress_members)
-    failed = sum(str(row.get("status") or "").casefold() in {"failed", "lost"} for row in progress_members)
+    counts = _campaign_counts(progress_members)
     st.markdown(f"**{config.display_text(label)}**")
     wall_elapsed = _campaign_wall_elapsed(members)
     job_label = "pipelines" if pipelines else "jobs"
     st.caption(f"{status} · {len(progress_members)} {job_label} · {len({row.get('node_id') for row in members if row.get('node_id')})} computers · {progress} · {wall_elapsed}")
     metric_columns = st.columns(4)
     metric_columns[0].metric("Pipelines" if pipelines else "Batch jobs", len(progress_members))
-    metric_columns[1].metric("Completed", completed)
-    metric_columns[2].metric("Active", active)
-    metric_columns[3].metric("Failed", failed)
+    metric_columns[1].metric("Completed", counts["Completed"])
+    metric_columns[2].metric("Active", counts["Active"])
+    metric_columns[3].metric("Needs attention", counts["Needs attention"] + counts["Partial"])
 
     from mn_molecular_design_studio.logical_runs import group_runs, apply_operation_links
     logical = group_runs(apply_operation_links(members))
@@ -2402,7 +2412,7 @@ def _render_run_overview(entries, projects, *, stale, elapsed_label, user, token
         st.info("No matching runs. Try another status or clear the filters.")
         return
     size = 10
-    key = "cluster-results-page"
+    key = "cluster-results-overview-page"
     page = max(1, min(int(st.session_state.get(key, 1)), (len(entries) + size - 1) // size))
     start = (page - 1) * size
     visible = entries[start:start + size]
@@ -2420,14 +2430,14 @@ def _render_run_overview(entries, projects, *, stale, elapsed_label, user, token
             nodes = {r["node_id"] for r in members if r.get("node_id")}
             if len(nodes) > 1:
                 workstation = f"{len(nodes)} workstations"
-        elif entry["kind"] == "pipeline":
-            steps = _pipeline_step_count_label(row, members[1:])
+        elif entry["kind"] == "pipeline" and len(members) > 1:
+            steps = _pipeline_step_count_label(row, members[1:], overview=True)
         files = _campaign_files_label(members, stale=stale and any(r.get("node_id") != local_id for r in members))
         items.append(results_overview.overview_item(
             row, name=config.display_text(entry.get("label") or row.get("campaign_name") or ""),
             project=projects.get(row.get("project_id"), "No project"), tool=display_tool_label(row),
             status=_entry_status(entry), workstation=workstation, files="" if files == "Online" else files,
-            steps=steps, collection=collection,
+            steps=steps, collection=collection, matched_tool=entry.get("matched_tool", ""),
         ))
     if choice := results_overview.render(items, identities, key="cluster-results-overview"):
         index, action = choice
@@ -2445,7 +2455,7 @@ def _render_run_overview(entries, projects, *, stale, elapsed_label, user, token
 def _render_runs_content(user, token, local_search, *, elapsed_label=None, elapsed_since=None, submit=None):
     from collections import Counter
     from mn_molecular_design_studio.run_listing_ui import (
-        ACTIVE, active_filters, listing_controls, results_view, status_filters, status_group,
+        ACTIVE, active_filters, listing_controls, producer, results_view, status_group,
     )
 
     if st.session_state.pop("cluster-results-reset-selection", False):
@@ -2453,15 +2463,17 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):
                 st.session_state.pop(key, None)
         st.session_state["cluster-results-selected"] = {}
-    title_col, switch, refresh_col, live_col = st.columns([0.41, 0.32, 0.13, 0.14], vertical_alignment="center")
-    title_col.title("My results")
-    live_updates = live_col.toggle(
+    header = st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
+    header.title("My results", width="content")
+    switch = header.container(width="content")
+    actions = header.container(horizontal=True, vertical_alignment="center", width="content")
+    live_updates = actions.toggle(
         "Live updates",
         key="cluster-results-live-updates",
         help="Refresh the job list every 15 seconds while jobs are active.",
         on_change=_rerun_results_app,
     )
-    refresh_requested = refresh_col.button("Refresh", icon=":material/refresh:", key="cluster-results-refresh")
+    refresh_requested = actions.button("Refresh", icon=":material/refresh:", key="cluster-results-refresh")
     if message := st.session_state.pop("cluster-results-flash", None):
         st.success(message)
     if failures := st.session_state.pop("cluster-results-purge-errors", None):
@@ -2524,7 +2536,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("No complete workstation report is available. Only local jobs are shown.")
     elif stale:
         st.info("The workstation refresh was incomplete. Remote job statuses are from the last successful refresh.")
-    history = live_col.popover("History", icon=":material/history:", width="stretch")
+    history = actions.popover("History", icon=":material/history:")
     if synced := snapshot.get("synchronized_at"):
         history.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
     if snapshot.get("cache_write_failed"):
@@ -2557,8 +2569,8 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.caption("Includes removed jobs. Change this in History.")
     names = {r.get("node_id"): config.display_name(r.get("node_name") or "Not assigned") for r in rows if r.get("node_id")}
     tools = sorted({str(r.get("tool") or r.get("job_type") or "Unknown") for r in rows})
-    query, project_col, filters, selected_tools, statuses, machine, sort_by = listing_controls(
-        "cluster-results", status_options, tools, machines=names,
+    query, project_col, filters, selected_tools, statuses, machine, sort_by, producers = listing_controls(
+        "cluster-results", status_options, tools, {producer(r) for r in rows}, machines=names,
     )
     group = "All" if history_view else st.session_state.get("cluster-results-group", "All")
     from mn_molecular_design_studio.workspace import load_organization
@@ -2612,13 +2624,17 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         key="cluster-results-project", label_visibility="collapsed",
         persist_state="session",
     )
-    active_filters("cluster-results", query, project, selected_tools, statuses, names.get(machine))
+    if history_view:
+        active_filters("cluster-results", query, project, selected_tools, statuses, names.get(machine))
     filters_key = (query, machine, project, tuple(sorted(statuses)), tuple(sorted(selected_tools)), group,
-                   sort_by, show_removed, record_kind)
+                   producers, sort_by, show_removed, record_kind)
     if st.session_state.get("cluster-results-filter-state") != filters_key:
         st.session_state["cluster-results-filter-state"] = filters_key
         st.session_state["cluster-results-page"] = 1
         st.session_state["cluster-results-history-page"] = 1
+        st.session_state["cluster-results-overview-page"] = 1
+        st.session_state["cluster-results-selected"] = {}
+        st.session_state.pop("cluster-results-pending-remove-and-purge", None)
     rows = record_rows
     pipeline_groups, row_to_group = _visual_pipeline_groups(rows) if group_pipeline_runs else ({}, {})
     campaign_groups, row_to_campaign, campaign_labels = _logical_run_groups(
@@ -2639,6 +2655,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                   and (not project or r.get("project_id") == project)]
     chosen = [r for r in scope_rows
               if (not statuses or str(r.get("status") or "unknown").replace("_", " ").title() in statuses)
+              and (producers is None or producer(r) in producers)
               and (not selected_tools or (r.get("tool") or r.get("job_type") or "Unknown") in selected_tools)
               and (not query or matches_run_search(r))]
     page_sort_key = "cluster-results-last-sort"
@@ -2722,6 +2739,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         for root_ref, members in pipeline_groups.items():
             if root_ref in selected_jobs:
                 selected_jobs.update((_results_job_reference(member), member) for member in members)
+    matched = {_results_job_reference(row) for row in chosen}
     display_entries = []
     seen_groups = set()
     seen_campaigns = set()
@@ -2735,6 +2753,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             members = pipeline_groups[group_ref]
             display_entries.append({
                 "kind": "pipeline",
+                "matched_tool": display_tool_label(row) if group_ref not in matched else "",
                 "root": members[0],
                 "members": members,
             })
@@ -2754,8 +2773,8 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             else:
                 display_entries.append({"kind": "job", "row": row})
 
-    if not statuses:
-        status_filters("cluster-results", Counter(_entry_status(entry) for entry in display_entries))
+    active_filters("cluster-results", query, project, selected_tools, statuses, names.get(machine),
+                   counts=Counter(_entry_status(entry) for entry in display_entries))
     if group != "All":
         display_entries = [entry for entry in display_entries if status_group(_entry_status(entry)) == group]
 
@@ -2797,7 +2816,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     campaign_count = sum(entry["kind"] == "campaign" for entry in display_entries)
     if campaign_count:
         caption += f" {campaign_count} result collection{'s' if campaign_count != 1 else ''}."
-    if statuses or machine or query or selected_tools:
+    if statuses or machine or query or selected_tools or producers:
         caption += " A matching job includes its whole run. Counts show the run status."
     summary, download = st.columns([3, 1], vertical_alignment="center")
     summary.caption(caption)

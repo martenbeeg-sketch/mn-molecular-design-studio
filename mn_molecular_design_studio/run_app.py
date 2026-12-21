@@ -234,7 +234,7 @@ def search_jobs(**kwargs):
     return _catalog_search_jobs(**_job_access_scope(), **kwargs)
 
 
-def job_list_facets() -> dict[str, list[str]]:
+def job_list_facets() -> dict[str, list]:
     return _catalog_job_list_facets(
         access_owner_id=str(CURRENT_USER["id"]),
         accessible_project_ids=accessible_project_ids(CURRENT_USER),
@@ -3618,7 +3618,7 @@ def _navigate_to_local_job_details(reference: str) -> None:
 def _render_runs() -> None:
     from mn_molecular_design_studio.run_listing_ui import (
         active_filters, clear_selection, group_statuses, listing_controls, local_job_table,
-        overview_pager, results_view, review_selection, status_filters,
+        overview_pager, results_view, review_selection,
     )
 
     if cluster_config.enabled():
@@ -3632,24 +3632,24 @@ def _render_runs() -> None:
             submit=_post_local_api,
         )
         return
-    title, switch, refresh = st.columns([0.53, 0.39, 0.08], vertical_alignment="center")
-    title.title("My results")
+    header = st.container(horizontal=True, vertical_alignment="center")
+    header.title("My results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
     for error in st.session_state.pop("results-action-errors", []):
         st.error(error)
-    view = results_view(switch, "results")
+    view = results_view(header, "results")
     try:
         facets = job_list_facets()
     except Exception as exc:
         st.error(f"Could not load jobs: {exc}")
         return
 
-    if refresh.button("", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
+    if header.button("Refresh", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
         st.session_state.pop("results-export-data", None)
         st.session_state.pop("results-export-count", None)
-    query, project_col, filters, chosen_tools, exact, _, sort_by = listing_controls(
-        "results", facets["statuses"], facets["tools"],
+    query, project_col, filters, chosen_tools, exact, _, sort_by, producers = listing_controls(
+        "results", facets["statuses"], facets["tools"], facets["producers"],
     )
     group = st.session_state.get("results-group", "All")
     chosen_statuses = exact or group_statuses(group, facets["statuses"])
@@ -3670,19 +3670,22 @@ def _render_runs() -> None:
         persist_state="session",
     )
     selected_project_id = selected_project if selected_project else None
-    active_filters("results", query, selected_project_id, chosen_tools, exact)
 
+    def show_status(counts):
+        active_filters("results", query, selected_project_id, chosen_tools, exact, counts=counts)
+
+    selection = dict(query=query, statuses=chosen_statuses, tools=chosen_tools, producers=producers,
+                     project_id=selected_project_id)
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
 
         rows = []
         try:
             while True:
-                page = search_jobs(query=query, statuses=chosen_statuses, tools=chosen_tools,
-                                   project_id=selected_project_id, limit=1000, offset=len(rows),
+                page = search_jobs(**selection, limit=1000, offset=len(rows),
                                    include_status_counts=not rows, count_before_status_filter=True)
-                if not rows and not exact:
-                    status_filters("results", page["status_counts"])
+                if not rows:
+                    show_status(page["status_counts"])
                 rows.extend(page["items"])
                 if not page["items"] or len(rows) >= page["total"]:
                     break
@@ -3704,7 +3707,7 @@ def _render_runs() -> None:
 
     page_size = filters.selectbox("Rows per page", [10, 25, 50], key="results-page-size", persist_state="session")
     filters_key = (CURRENT_USER["id"], CURRENT_USER.get("role"), tuple(sorted(accessible_project_ids(CURRENT_USER))),
-                   query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), selected_project_id, page_size)
+                   query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), producers, selected_project_id, page_size)
     if st.session_state.get("results-filter-state") != filters_key:
         st.session_state["results-filter-state"] = filters_key
         st.session_state["results-page"] = 0
@@ -3720,8 +3723,7 @@ def _render_runs() -> None:
     offset = page_number * page_size
 
     def fetch_page(start):
-        return search_jobs(query=query, statuses=chosen_statuses, tools=chosen_tools, project_id=selected_project_id,
-                           limit=page_size, offset=start, sort_by=sort_by, include_status_counts=True,
+        return search_jobs(**selection, limit=page_size, offset=start, sort_by=sort_by, include_status_counts=True,
                            count_before_status_filter=True)
 
     try:
@@ -3737,8 +3739,7 @@ def _render_runs() -> None:
         st.error(f"Could not search jobs: {exc}")
         return
     page_rows = result_page["items"]
-    if not exact:
-        status_filters("results", result_page["status_counts"])
+    show_status(result_page["status_counts"])
 
     if not total_jobs:
         if facets["tools"]:
@@ -3783,8 +3784,7 @@ def _render_runs() -> None:
         try:
             with st.spinner("Preparing all matching jobs…"):
                 data, count = _jobs_csv(iter_jobs_for_export(
-                    query=query, statuses=chosen_statuses, tools=chosen_tools, project_id=selected_project_id,
-                    sort_by=sort_by, **_job_access_scope(),
+                    **selection, sort_by=sort_by, **_job_access_scope(),
                 ))
             st.session_state["results-export-data"] = data
             st.session_state["results-export-count"] = count

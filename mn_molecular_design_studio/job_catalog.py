@@ -797,6 +797,7 @@ def search_jobs(
     query: str = "",
     statuses: list[str] | None = None,
     tools: list[str] | None = None,
+    producers: frozenset[tuple[str, str]] | None = None,
     task_group: str | None = None,
     owner_id: str | None = None,
     project_id: str | None = None,
@@ -828,7 +829,7 @@ def search_jobs(
             raise ValueError("cursor must be a non-negative offset returned by this endpoint")
         offset = cursor_offset
     with _job_selection(
-        query=query, statuses=statuses, tools=tools, task_group=task_group, owner_id=owner_id,
+        query=query, statuses=statuses, tools=tools, producers=producers, task_group=task_group, owner_id=owner_id,
         project_id=project_id, access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids,
         access_admin=access_admin, upstream_task_group=upstream_task_group, upstream_run_id=upstream_run_id,
         sort_by=sort_by, include_hidden=include_hidden, include_status_counts=include_status_counts,
@@ -845,12 +846,12 @@ def search_jobs(
 
 
 def iter_jobs_for_export(
-    *, query="", statuses=None, tools=None, project_id=None, sort_by="created_desc",
+    *, query="", statuses=None, tools=None, producers=None, project_id=None, sort_by="created_desc",
     access_owner_id=None, accessible_project_ids=None, access_admin=False,
 ) -> Iterator[dict[str, Any]]:
     """Stream matching jobs in one SQLite snapshot, even during concurrent updates."""
     with _job_selection(
-        query=query, statuses=statuses, tools=tools, project_id=project_id, sort_by=sort_by,
+        query=query, statuses=statuses, tools=tools, producers=producers, project_id=project_id, sort_by=sort_by,
         access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids, access_admin=access_admin,
     ) as (root, selected, _, _):
         for row in selected:
@@ -860,7 +861,7 @@ def iter_jobs_for_export(
 @contextmanager
 def _job_selection(
     *, query, statuses, tools, project_id, sort_by, access_owner_id, accessible_project_ids, access_admin,
-    task_group=None, owner_id=None, upstream_task_group=None, upstream_run_id=None,
+    task_group=None, owner_id=None, producers=None, upstream_task_group=None, upstream_run_id=None,
     include_hidden=False, include_status_counts=False, limit=None, offset=0, count_before_status_filter=False,
 ):
     order_by = {
@@ -921,6 +922,14 @@ def _job_selection(
         clauses.append(f"(j.tool IN ({placeholders}) OR (j.tool='' AND j.job_type IN ({placeholders})))")
         params.extend(tools)
         params.extend(tools)
+    if producers is not None:
+        # Keep the group and producer paired. One tool can generate different
+        # result types in different workflows. Apply before counts and paging.
+        clauses.append(
+            "(j.task_group, coalesce(nullif(j.tool,''), j.job_type)) IN "
+            "(SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?))"
+        )
+        params.append(json.dumps(sorted(producers)))
     expression = _search_expression(query)
     if expression:
         clauses.append("j.id IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)")
@@ -997,7 +1006,7 @@ def job_list_facets(
     access_owner_id: str | None = None,
     accessible_project_ids: list[str] | None = None,
     access_admin: bool = False,
-) -> dict[str, list[str]]:
+) -> dict[str, list]:
     root = _results_root()
     _reconcile_for_read(root)
     params: list[Any] = [_root_id(root)]
@@ -1008,10 +1017,12 @@ def job_list_facets(
         params.extend(values)
     with _connection() as connection:
         rows = connection.execute(
-            "SELECT DISTINCT status, tool, job_type FROM jobs j WHERE " + " AND ".join(clauses),
+            "SELECT DISTINCT status, task_group, tool, job_type FROM jobs j WHERE " + " AND ".join(clauses),
             params,
         ).fetchall()
     return {
+        "producers": sorted({(str(row["task_group"] or ""), str(row["tool"] or row["job_type"] or ""))
+                             for row in rows}),
         "statuses": sorted({str(row["status"] or "unknown").title() for row in rows}),
         "tools": sorted({str(row["tool"] or row["job_type"] or "Unknown") for row in rows}),
     }

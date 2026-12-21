@@ -7,7 +7,9 @@ import streamlit as st
 
 
 def clear_filters(*, cluster=False):
-    st.session_state["cluster-results-group" if cluster else "results-group"] = "All"
+    prefix = "cluster-results" if cluster else "results"
+    st.session_state[prefix + "-group"] = "All"
+    st.session_state[prefix + "-family"] = ""
     if cluster:
         st.session_state.update({"cluster-results-query": "", "cluster-results-machine": "",
                                  "cluster-results-tool-filter": [],
@@ -55,15 +57,25 @@ def _move_page(key, target):
     st.session_state[key] = target
 
 
+def _jump_page(key, widget, offset):
+    st.session_state[key] = st.session_state[widget] - offset
+
+
 def overview_pager(prefix, start, size, total):
     if total <= size:
         return
-    key = prefix + "-page"
+    key = "cluster-results-overview-page" if prefix == "cluster-results" else "results-page"
     current = start // size + int(prefix == "cluster-results")
     with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="center"):
         st.button("Previous", key=prefix + "-back", icon=":material/chevron_left:", disabled=not start,
                   on_click=_move_page, args=(key, current - 1))
-        st.caption(f"{start + 1:,}–{min(start + size, total):,} of {total:,}")
+        if total > 5 * size:
+            widget = prefix + "-jump"
+            st.session_state[widget] = start // size + 1
+            st.number_input("Go to page", min_value=1, max_value=(total + size - 1) // size,
+                            key=widget, width=125, label_visibility="collapsed",
+                            on_change=_jump_page, args=(key, widget, int(prefix == "results")))
+        st.caption(f"{start + 1:,}–{min(start + size, total):,} of {total:,}", width="content")
         st.button("Next", key=prefix + "-forward", icon=":material/chevron_right:", disabled=start + size >= total,
                   on_click=_move_page, args=(key, current + 1))
 
@@ -84,13 +96,12 @@ def status_filters(prefix, counts):
     for status, count in counts.items():
         totals[status_group(status)] += count
     selected = st.session_state.get(prefix + "-group", "All")
-    with st.container(horizontal=True, gap="small"):
-        for group, total in totals.items():
-            if not total and group not in ("All", selected):
-                continue
-            st.button(f"{group} · {total:,}", key=prefix + "-quick-" + group.replace(" ", "-"),
-                      on_click=_choose_group, args=(prefix, group),
-                      type="primary" if group == selected else "secondary")
+    for group, total in totals.items():
+        if not total and group not in ("All", selected):
+            continue
+        st.button(f"{group} · {total:,}", key=prefix + "-quick-" + group.replace(" ", "-"),
+                  on_click=_choose_group, args=(prefix, group),
+                  type="primary" if group == selected else "secondary")
 
 
 def group_statuses(group, options):
@@ -100,7 +111,22 @@ def group_statuses(group, options):
     return [s for s in options if status_group(s) == group] or ["__no_matching_status__"]
 
 
-def listing_controls(prefix, status_options, tools, *, machines=None):
+def producer(row):
+    return str(row.get("task_group") or ""), str(row.get("tool") or row.get("job_type") or "")
+
+
+def result_types(producers):
+    """Use catalog identities, including the task group, without inspecting jobs."""
+    from .result_profiles import for_job
+
+    families = {}
+    for task_group, tool in producers:
+        label = for_job({"task_group": task_group, "tool": tool}).label
+        families.setdefault(label, set()).add((task_group, tool))
+    return {name: frozenset(pairs) for name, pairs in families.items()}
+
+
+def listing_controls(prefix, status_options, tools, producers, *, machines=None):
     """Keep the same search and project controls in every view."""
     from .cluster.ui import display_tool_label
 
@@ -112,15 +138,24 @@ def listing_controls(prefix, status_options, tools, *, machines=None):
     machine_key = prefix + "-machine"
     if cluster and st.session_state.get(machine_key, "") not in machines:
         st.session_state[machine_key] = ""
-    search, project, more = st.columns([0.48, 0.30, 0.22], vertical_alignment="center")
-    query = search.text_input(
-        "Search runs" if cluster else "Search jobs", placeholder="Search by name, tool or run ID",
+    families = result_types(producers)
+    family_key = prefix + "-family"
+    if st.session_state.get(family_key) and st.session_state[family_key] not in families:
+        st.session_state[family_key] = ""
+    bar = st.container(horizontal=True, vertical_alignment="center")
+    query = bar.text_input(
+        "Search runs" if cluster else "Search jobs", placeholder="Name, tool or ID",
         key=prefix + ("-query" if cluster else "-search"), label_visibility="collapsed",
         persist_state="session", icon=":material/search:",
     ).strip().casefold()
+    project = bar.container()
+    family = bar.selectbox(
+        "Result type", ["", *sorted(families)], format_func=lambda label: label or "All result types",
+        key=family_key, label_visibility="collapsed", persist_state="session",
+    )
     number = sum(bool(st.session_state.get(k)) for k in (status_key, tool_key, machine_key))
     label = f"Filters ({number})" if number else "Filters"
-    filters = more.popover(label, icon=":material/tune:", width="stretch")
+    filters = bar.popover(label, icon=":material/tune:")
     labels = {key: display_tool_label({"tool": key}) for key in tools}
     selected_tools = filters.multiselect("Tool", sorted(tools, key=lambda t: labels[t].casefold()),
                                          format_func=labels.get, key=tool_key, placeholder="All tools",
@@ -141,20 +176,25 @@ def listing_controls(prefix, status_options, tools, *, machines=None):
                    "name_asc": "Name (A–Z)", "status_asc": "Status (A–Z)"}
     sort_by = filters.selectbox("Sort runs", list(labels_sort), format_func=labels_sort.get,
                                 key=prefix + "-sort-by-v2", persist_state="session")
-    return query, project, filters, selected_tools, statuses, machine, sort_by
+    return query, project, filters, selected_tools, statuses, machine, sort_by, families.get(family)
 
 
-def active_filters(prefix, query, project, tools, statuses, workstation=""):
+def active_filters(prefix, query, project, tools, statuses, workstation="", *, counts=None):
     from .cluster.ui import display_tool_label
 
     details = [display_tool_label({"tool": key}) for key in tools]
     details.extend(value.replace("_", " ") for value in statuses)
     if workstation:
         details.append(workstation)
-    if query or project or details:
-        with st.container(horizontal=True, vertical_alignment="center"):
-            if details:
-                st.text(" · ".join(details))
+    filtered = query or project or details or st.session_state.get(prefix + "-family")
+    if not filtered and not counts:
+        return
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if counts is not None and not statuses:
+            status_filters(prefix, counts)
+        if details:
+            st.text(" · ".join(details), width="content")
+        if filtered:
             st.button("Clear filters", key=prefix + "-clear-filters", on_click=clear_filters,
                       kwargs={"cluster": prefix == "cluster-results"}, type="tertiary",
                       icon=":material/close:")
