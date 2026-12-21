@@ -560,6 +560,44 @@ Refresh and prepare again to include later changes. On a cluster, **Run
 summary CSV** includes job references and workstation IDs. A matching job can
 bring its whole group into the list. Counts describe the resulting runs.
 
+## Continue with selected results
+
+1. Open a completed result on its owning workstation. In a supported design,
+   prediction or docking view, choose **Continue with…** on the current
+   record. For several records, turn on **Evaluate** and open **Shortlist**,
+   **Saved** or **Compare**. The action uses the entire selection across
+   pages. Open **Review selected records** to check the source IDs and
+   models, score rows or ranks.
+2. Choose a destination. **Analysis** keeps individual candidates or poses
+   in the source project. Choose a method and **Review analysis**. Check
+   the selection before **Queue analysis**. The shortcut uses the method's
+   standard settings. Methods requiring the whole run are omitted. Use
+   **Back to Results** to change the selection.
+3. For **Tool** or **Pipeline**, check the input counts and destination
+   project. Name a private dataset and choose **Prepare inputs**. Switching
+   between these destinations reuses the same dataset during the session.
+   Find it later in **Datasets → From results**. The source measurements
+   and private evaluation notes stay in Results.
+4. In **Tool**, choose a compatible input and tool. For a tool that takes a
+   single receptor, select its exact structure. Review the tool settings
+   before submitting. In **Pipeline**, choose input types. Add steps with
+   **+** and connect Results. If another canvas is open, you can add inputs
+   to a copy with its connections intact. Save any changes to the original
+   first.
+
+Two models of one molecule give two files and one molecular input. For
+designs, the sequence may describe the designed chains while the primary
+structure includes the target. For repeated docking poses, new calculations
+use distinct compounds and the saved receptor when available. Choose
+**Pipeline → Saved poses** to keep the exact positions in the original project.
+You can choose a first analysis to open a connected draft. This route uses a
+Run results node and requires no dataset. Opening a tool or pipeline never
+starts a job.
+
+Ranked screens support up to 1,000 selected compounds. A score alone cannot
+be analyzed as a pose. For a remote preview, open the owning workstation to
+verify the files. Use the existing trajectory analysis controls for MD.
+
 ## Save selected results to the Data Browser
 
 1. Open a completed result on its owning workstation. In a supported design,

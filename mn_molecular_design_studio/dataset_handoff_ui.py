@@ -70,40 +70,84 @@ def _node(database, user, project, kind, records):
 
 
 def pipeline_inputs(database, user, project, name, chosen):
+    return input_graph(name, [(*_node(database, user, project, kind, records), None)
+                              for kind, records in chosen.items()])
+
+
+def input_graph(name, sources):
     from . import pipeline_graph
 
     nodes = []
-    for kind, records in chosen.items():
-        node, params = _node(database, user, project, kind, records)
+    for node, params, label in sources:
+        data = {"kind": node, "label": label or pipeline_graph.NODE_CATALOG[node]["label"], "params": params}
         nodes.append({"id": node, "type": "studio", "position": {"x": 80 + 320*len(nodes), "y": 80},
-                      "data": {"kind": node, "label": pipeline_graph.NODE_CATALOG[node]["label"], "params": params}})
+                      "data": data})
     return pipeline_graph.clean_graph({"schema_version": pipeline_graph.SCHEMA, "id": uuid.uuid4().hex,
         "name": name[:80], "nodes": nodes, "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}})
 
 
-def _pipeline(database, user, project, group, choices, preset):
+def with_inputs(canvas, inputs):
+    """Fork the open draft and keep every existing node, edge and setting."""
+    from . import pipeline_graph
+
+    copy = pipeline_graph.clean_graph(canvas)
+    copy.update(id=inputs["id"], name=("Copy of " + copy["name"])[:160])
+    top = max((n["position"]["y"] for n in copy["nodes"]), default=0) + 360
+    ids = {node["id"]: node["id"] + "_" + uuid.uuid4().hex[:8] for node in inputs["nodes"]}
+    for node in inputs["nodes"]:
+        position = node["position"]
+        copy["nodes"].append({**node, "id": ids[node["id"]],
+                              "position": {**position, "y": top + position["y"]}})
+    for edge in inputs["edges"]:
+        copy["edges"].append({**edge, "id": uuid.uuid4().hex, "source": ids[edge["source"]],
+                              "target": ids[edge["target"]]})
+    return pipeline_graph.clean_graph(copy)
+
+
+def open_pipeline_button(project, *, ready):
+    canvas = st.session_state.get(f"visual-pipeline-{project}-graph")
+    if canvas or st.session_state.get("pipeline-pending-draft"):
+        if canvas:
+            st.radio("Open inputs in", ["Copy of current canvas", "New canvas"], horizontal=True,
+                     key="reuse-pipeline-mode-" + project)
+        ready = st.checkbox("Leave the current canvas. Save any changes you want to keep first.") and ready
+    return st.button("Open pipeline", type="primary", key="reuse-pipeline", disabled=not ready)
+
+
+def open_pipeline(project, graph):
+    canvas = st.session_state.get(f"visual-pipeline-{project}-graph")
+    if canvas and st.session_state.get("reuse-pipeline-mode-" + project) == "Copy of current canvas":
+        graph = with_inputs(canvas, graph)
+    st.session_state.pop("visual-pipeline-shared-template-open", None)
+    st.session_state["pipeline-pending-draft"] = {"project_id": project, "graph": graph}
+    st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project
+    st.session_state.update({"pipeline-workspace-view": "Node canvas", "page": "Pipelines"})
+    st.rerun(scope="app")
+
+
+def _pipeline(database, user, project, group, choices, preset, *, from_results=False):
     allowed = []
     for kind, rows in choices.items():
         node = "target" if kind == "structure" and len(rows) == 1 else _NODES[kind]
         if preset is None or node in preset["nodes"]:
             allowed.append(kind)
-    if not allowed:
-        st.info("Your current menu has no compatible input nodes.")
+    if not allowed or ("small_molecule" in choices and "small_molecule" not in allowed and from_results):
+        st.info("Your current menu has no compatible input nodes for this selection.")
         return
-    selected = st.multiselect("Inputs to add", allowed, default=[allowed[0]] if len(allowed) == 1 else [],
+    default = allowed if len(allowed) == 1 else []
+    if from_results and len(allowed) > 1:
+        default = allowed if "small_molecule" in allowed else ["structure"]
+    selected = st.multiselect("Inputs to add", allowed, default=default,
         format_func=lambda k: f"{_LABELS[k]} ({len(choices[k]):,})")
-    st.caption("Each choice adds one source node to a new canvas. Connect these inputs to steps and add Results "
-               "to resolve the canvas warnings before Run.")
+    st.caption("Each choice adds one input node. Use + on the canvas to connect a step, "
+               "then add Results. The canvas flags unconnected inputs until then.")
     ready = bool(selected)
-    if st.session_state.get(f"visual-pipeline-{project}-graph") or st.session_state.get("pipeline-pending-draft"):
-        ready = st.checkbox("Replace the open canvas. Unsaved changes will be lost.") and ready
-    if st.button("Open pipeline", type="primary", key="reuse-pipeline", disabled=not ready):
+    if from_results and "small_molecule" in choices and "small_molecule" not in selected:
+        st.info("Include compounds to carry your selected records into the pipeline.")
+        ready = False
+    if open_pipeline_button(project, ready=ready):
         graph = pipeline_inputs(database, user, project, group["name"], {k: choices[k] for k in selected})
-        st.session_state.pop("visual-pipeline-shared-template-open", None)
-        st.session_state["pipeline-pending-draft"] = {"project_id": project, "graph": graph}
-        st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project
-        st.session_state.update({"pipeline-workspace-view": "Node canvas", "page": "Pipelines"})
-        st.rerun(scope="app")
+        open_pipeline(project, graph)
 
 
 def _tool(database, user, project, group, choices, preset, *, source_receptor=False):

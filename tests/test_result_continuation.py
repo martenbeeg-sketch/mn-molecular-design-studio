@@ -136,3 +136,60 @@ def test_refuse_changed_read_only_and_wrong_dataset(database, designs, monkeypat
     with pytest.raises(ValueError, match="changed"):
         inputs.create(database, A, plan, "Changed")
     assert len(database.groups(A)) == 1
+
+
+def test_pose_pipeline_resolves_only_the_exact_rows_on_the_owning_node(poses, monkeypatch):
+    from mn_molecular_design_studio import logical_runs, pipeline_graph, result_continuation_ui as ui
+    from mn_molecular_design_studio.cluster import config
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import docking_pose_options
+
+    plan = reg.review(poses, A)
+    row = {"node_id": config.identity(), "project_id": plan.project, "task_group": poses.run_dir.parent.name,
+           "run_id": poses.run_dir.name, "has_docking_results": True, "status": "completed"}
+    outputs = [{"reference": "run:example~results", "sources": [row, {**row, "node_id": "elsewhere"}]}]
+    monkeypatch.setattr(logical_runs, "catalog", lambda *a, **k: [{"outputs": outputs}])
+    params = cont.pose_inputs(plan, A, "")
+    reference = logical_runs.reference(row)
+    expected = docking_pose_options(poses.run_dir, source_job_reference=reference, source_node_id=row["node_id"])
+    assert params["selected_docking_poses"] == [{"source_job_reference": reference, "pose_id": item["pose_id"]}
+                                                for item in reversed(expected) if item["available"]]
+    graph = ui.pose_graph("Selected", params, "2 poses", "posebusters")
+    assert pipeline_graph.validate_graph(graph, require_files=False)["order"] == [
+        "run_source", "posebusters", "results"]
+    assert graph["nodes"][0]["data"]["params"] == params
+    with pytest.raises(ValueError):
+        ui.pose_graph("Incompatible", params, "2 poses", "sequence_qc")
+    outputs.append(outputs[0])
+    with pytest.raises(ValueError):
+        cont.pose_inputs(plan, A, "")
+
+
+def test_canvas_copy_keeps_both_wired_branches_and_does_not_change_original():
+    from copy import deepcopy
+    from mn_molecular_design_studio import dataset_handoff_ui as handoff, result_continuation_ui as ui
+
+    params = {"run_reference": "run:example~results",
+              "selected_docking_poses": [{"source_job_reference": "source", "pose_id": "selected"}]}
+    original = ui.pose_graph("Before", params, "Source", "plip")
+    before = deepcopy(original)
+    added = ui.pose_graph("More", params, "Inputs", "plip")
+    after = handoff.with_inputs(original, added)
+    assert original == before and after["id"] != original["id"]
+    assert after["nodes"][:3] == before["nodes"] and after["edges"][:2] == before["edges"]
+    assert len({n["id"] for n in after["nodes"]}) == 6 and len(after["edges"]) == 4
+    ids = [node["id"] for node in after["nodes"][3:]]
+    assert [(e["source"], e["target"]) for e in after["edges"][2:]] == list(zip(ids, ids[1:]))
+
+
+def test_dataset_pipeline_keeps_source_order_and_all_files(database, designs):
+    from mn_molecular_design_studio import dataset_handoff_ui as handoff, result_input_dataset as inputs
+    from pathlib import Path
+
+    plan = reg.review(designs, A)
+    receipt = inputs.create(database, A, plan, "Models")
+    _, choices = inputs.inputs(database, A, plan.project, plan, receipt)
+    graph = handoff.pipeline_inputs(database, A, plan.project, "Selected", choices)
+    data = {n["data"]["kind"]: n["data"]["params"] for n in graph["nodes"]}
+    assert "ACD" in data["sequence_set_input"]["sequences"]
+    assert [Path(file).read_bytes() for file in data["structure_set_input"]["structure_paths"]] == [
+        (designs.run_dir / f"complex-{i}.pdb").read_bytes() for i in [2, 0]]

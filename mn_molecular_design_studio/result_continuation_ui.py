@@ -45,14 +45,16 @@ def dialog(plan, title, labels):
         st.warning("Open your writable Studio workspace to continue.")
         return
     _summary(plan, title, labels)
-    options = ["Analysis", "Tool"] if plan.source.kind != "ranking" and plan.project else ["Tool"]
+    options = ["Tool", "Pipeline"]
+    if plan.source.kind != "ranking" and plan.project:
+        options.insert(0, "Analysis")
     destination = st.segmented_control("Continue in", options, default=options[0], required=True,
                                        key="continue-destination-" + plan.revision)
     try:
         if destination == "Analysis":
             _analysis(plan, user, title, labels)
         else:
-            _prepare(plan, user)
+            _prepare(plan, user, pipeline=destination == "Pipeline")
     except ERRORS as exc:
         st.info(str(exc))
 
@@ -103,9 +105,16 @@ def _project(plan, user):
     return workspace.validate_project_id(project)
 
 
-def _prepare(plan, user):
+def _prepare(plan, user, *, pipeline):
     from . import dataset_picker, navigation, result_input_dataset as inputs
 
+    preset = tool_presets_ui.current_preset(user)
+    if (pipeline and plan.source.kind == "pose" and plan.project
+            and (preset is None or "run_source" in preset["nodes"])):
+        mode = st.radio("Start from", ["Compounds and receptor", "Saved poses"], horizontal=True)
+        if mode == "Saved poses":
+            _pose_pipeline(plan, user, preset)
+            return
     project = _project(plan, user)
     if not project:
         return
@@ -147,5 +156,51 @@ def _prepare(plan, user):
         if st.button("View dataset", icon=":material/folder_open:"):
             navigation.open_datasets(st.session_state, project_id=project, group_id=group["id"])
             st.rerun(scope="app")
-    preset = tool_presets_ui.current_preset(user)
-    dataset_handoff_ui._tool(database, user, project, group, choices, preset, source_receptor=source_receptor)
+    if pipeline:
+        dataset_handoff_ui._pipeline(database, user, project, group, choices, preset, from_results=True)
+    else:
+        dataset_handoff_ui._tool(database, user, project, group, choices, preset, source_receptor=source_receptor)
+
+
+def _pose_pipeline(plan, user, preset):
+    from . import pipeline_graph, run_graph
+
+    count = len(plan.entries)
+    st.caption("Keep the saved positions in the source project. No dataset is created.")
+    nodes = pipeline_graph.NODE_CATALOG
+    visible = preset["nodes"] if preset else nodes
+    methods = [kind for kind in nodes if kind in visible and run_graph.compatible_docking_pose_analysis(kind)]
+    if not methods:
+        st.info("Your tool menu has no analysis steps for saved poses.")
+        return
+    method = None
+    if "results" in visible:
+        method = st.selectbox("First analysis (optional)", methods, index=None, placeholder="Start with the input only",
+                              format_func=lambda k: nodes[k]["label"], key="pose-step-" + plan.revision)
+    if method:
+        st.caption("Opens an editable pipeline with the poses, analysis and Results already connected.")
+    else:
+        st.caption("Use + on the Run results node to add a pose analysis, then connect Results.")
+    name = f"{plan.source.run_dir.name} · {count} selected"
+    if dataset_handoff_ui.open_pipeline_button(plan.project, ready=True):
+        params = continuation.pose_inputs(plan, user, st.session_state.get("studio-session-token", ""))
+        label = f"{count:,} saved {'pose' if count == 1 else 'poses'}"
+        graph = pose_graph(name, params, label, method)
+        dataset_handoff_ui.open_pipeline(plan.project, graph)
+
+
+def pose_graph(name, params, label, method):
+    from . import pipeline_graph, run_graph
+
+    sources = [("run_source", params, label)]
+    if not method:
+        return dataset_handoff_ui.input_graph(name, sources)
+    if not run_graph.compatible_docking_pose_analysis(method):
+        raise ValueError("Choose a compatible pose analysis.")
+    graph = dataset_handoff_ui.input_graph(name, sources + [(method, {}, None), ("results", {}, None)])
+    for i, node in enumerate(graph["nodes"]):
+        node["position"] = {"x": 80, "y": 60 + i * 265}
+    graph["edges"] = [{"id": f"link-{i}", "source": start, "target": end,
+                       "sourceHandle": "out", "targetHandle": "in"}
+                      for i, (start, end) in enumerate([("run_source", method), (method, "results")])]
+    return pipeline_graph.clean_graph(graph)

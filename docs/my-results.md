@@ -99,3 +99,15 @@ Use a private, authenticated test root. Verify that home, database, Results, clu
 | Pipeline and analysis | Keep steps, reports and child measurements separate. Offline sources retain catalog facts without remote actions. |
 
 Remove private samples after the test and confirm the regular preview opens again.
+
+## Selection handoff
+
+The [continuation controls](manual-workflows.md#continue-with-selected-results)
+use the same source rows and access checks as the Data Browser save dialog.
+`result_registration.review` verifies the original records without collecting
+them. `result_continuation` resolves native analysis IDs and workstation-specific
+Run references. `result_input_dataset` creates a personal input dataset on
+explicit request and checks the retained identities before reuse.
+`dataset_handoff_ui` opens the same editable tools and pipeline inputs as
+Datasets. A destination can accept fewer distinct molecules than there are
+result records. The review shows both counts.

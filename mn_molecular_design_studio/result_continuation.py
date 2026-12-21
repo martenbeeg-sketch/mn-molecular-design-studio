@@ -13,12 +13,12 @@ def current(source, revision, user):
     return plan
 
 
-def _poses(plan):
+def _poses(plan, **reference):
     from .engine.workflow_engine.workflows.quality_ligands import docking_pose_options
     from .results_followup_ui import selected_docking_option
 
     root = plan.source.run_dir.resolve()
-    options = docking_pose_options(root)
+    options = docking_pose_options(root, **reference)
     ids = []
     for entry in plan.entries:
         compound, index = entry.identity
@@ -89,3 +89,25 @@ def parameters(plan, params, schema):
     if models and len(plan.entries) == 1 and "selected_model_id" in keys:
         return {**params, "selected_model_id": next(iter(models.values()))}
     return params
+
+
+def pose_inputs(plan, user, token):
+    """Match the native Run input's workstation-qualified identities within the source project."""
+    from . import logical_runs
+    from .cluster import config
+
+    plan = current(plan.source, plan.revision, user)
+    if plan.source.kind != "pose" or not plan.project:
+        raise ValueError("Choose saved poses from a project docking job.")
+    root = plan.source.run_dir
+    node = config.identity()
+    reference = logical_runs.reference({"node_id": node, "task_group": root.parent.name, "run_id": root.name})
+    runs = logical_runs.catalog(user, project_id=plan.project, token=token)
+    matches = [output["reference"] for run in runs for output in run["outputs"] for row in output["sources"]
+               if logical_runs.reference(row) == reference and row.get("has_docking_results")
+               and row.get("project_id") == plan.project and row.get("status") in {"completed", "succeeded"}]
+    if len(matches) != 1:
+        raise ValueError("This job does not have a unique saved Run output. Check the original docking job.")
+    ids = _poses(plan, source_job_reference=reference, source_node_id=node)
+    return {"run_reference": matches[0], "selected_docking_poses": [
+        {"source_job_reference": reference, "pose_id": pose_id} for pose_id in ids]}
