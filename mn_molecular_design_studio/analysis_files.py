@@ -114,15 +114,19 @@ def write(path, files, *, access=None):
         install(path, temporary, facts)
 
 
-def read(path, name):
+def read_many(path, names):
+    """Open the bundle directory once for a selection of authorized members."""
     if not receipt(path):
-        return None
+        return {}
     try:
         with zipfile.ZipFile(path) as bundle:
-            if name in bundle.NameToInfo:
-                return member(bundle, name)
+            return {name: member(bundle, name) for name in set(names) if name in bundle.NameToInfo}
     except zipfile.BadZipFile as exc:
         raise ValueError("Invalid analysis bundle") from exc
+
+
+def read(path, name):
+    return read_many(path, [name]).get(name)
 
 
 def md_key(group, run, manifest):

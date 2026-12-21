@@ -6,9 +6,9 @@ import re
 import streamlit as st
 
 from mn_molecular_design_studio.browser_home import (
-    FOLDERS, VIEWS, directory, favourite_keys, set_favourite, snapshot, view_scope,
+    FOLDERS, VIEWS, directory, favourite_keys, search_sections, set_favourite, view_scope,
 )
-from mn_molecular_design_studio.browser_home_style import home_style
+from . import browser_home_style
 from mn_molecular_design_studio.data_browser import scope_path
 
 
@@ -25,8 +25,8 @@ def _plain(value):
 def _reset_explorer():
     state = st.session_state
     for key in list(state):
-        if str(key).startswith(("screen-", "ensemble-", "data-browser-activity-", "data-browser-construct-")) or key in {
-            "data-browser-ensemble",
+        if str(key).startswith(("screen-", "scope-join-", "ensemble-", "data-browser-activity-", "data-browser-construct-")) or key in {
+            "data-browser-ensemble", "data-browser-requested-model", "browser-shortlist-return",
             "data-browser-folder", "data-browser-scope", "data-browser-entry-v2", "data-browser-scope-path",
             "data-browser-expanded", "data-browser-source-group", "data-browser-foldseek-selection",
             "data-browser-protein-filter", "data-browser-protein-charts",
@@ -68,6 +68,7 @@ def home_filters(projects, home, project_control):
     options.update({"project:" + p["id"]: p["name"] for p in projects})
     if home.get("project", "") not in options:
         home["project"] = ""
+        home.pop("connections", None)
         _reset_explorer()
     if project_control is not None:
         state.setdefault("home-project", home.get("project", ""))
@@ -75,6 +76,7 @@ def home_filters(projects, home, project_control):
                                             label_visibility="collapsed", key="home-project")
         if selected != home.get("project", ""):
             _reset_explorer()
+            home.pop("connections", None)
             home["page"] = 0
         home["project"] = selected
     project = home.get("project", "")
@@ -95,10 +97,23 @@ def _change_page(page):
     st.session_state["data-browser-home"]["page"] = page
 
 
-def render_home(database, user, home, items, counts, groups=None, *, has_docking=False):
+def _open_match(key, sid, views):
+    _launch("protein" if sid and "protein" in views else key)
+    if sid:
+        st.session_state["data-browser-requested-model"] = (key, sid)
+        st.session_state["data-browser-layout"] = "Split"
+
+
+def render_home(database, user, home, items, counts, groups=None, *, has_docking=False, projects=None):
+    from . import browser_connections_ui
     from .screening_browser_ui import launch, shortcuts
 
-    st.html(home_style())
+    st.html(browser_home_style.home_style())
+    if pose := home.pop("pose", None):
+        browser_connections_ui.resolve_pose(home, items, pose)
+    if home.get("connections"):
+        browser_connections_ui.render(home, items, groups)
+        return
     for col, (key, (name, description)) in zip(st.columns(3), VIEWS.items()):
         n = counts[key]
         total = f"{n:,} result" + ("s" if n != 1 else "")
@@ -120,28 +135,33 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
         st.warning("Could not save this favourite on this workstation.")
     st.session_state.setdefault("home-search", home.get("query", ""))
     query = st.text_input("Search saved data", icon=":material/search:",
-        placeholder="Search by name, PDB ID, sequence, compound or run…",
+        placeholder="Search names, projects, compounds, sequences, PDB or structure IDs…",
         label_visibility="collapsed", key="home-search").strip()
     if query != home.get("query", ""):
         home.update(query=query, category="all" if query else "results", page=0)
         st.session_state.pop("home-category", None)
     recent = [key for key in home.get("recent", []) if key in items]
-    options = {"all": "All matches"} if query else {"results": "Latest results", "recent": "Recent"}
-    options.update({"favourites": "★ Favourites", **FOLDERS})
+    options = {"results": "Latest results", "recent": "Recent", "favourites": "★ Favourites", **FOLDERS}
     if query:
-        options["results"] = "Results"
+        sections = search_sections(items, query, pins)
+        labels = {"all": "All matches", "results": "Results", "protein": "ProteinScope", "small": "Small molecules",
+                  "ensemble": "Ensembles", "structures": "With structures", **FOLDERS, "favourites": "★ Favourites"}
+        options = {k: (f"{label} · {len(sections[k]):,}" if k != "all" else label)
+                   for k, label in labels.items() if k == "all" or sections[k]}
     current = home.get("category")
     if current not in options:
         current = next(iter(options))
+    if st.session_state.get("home-category") not in options:
+        st.session_state.pop("home-category", None)
     st.session_state.setdefault("home-category", current)
     category = st.pills("Browse by", list(options), format_func=options.get,
                         key="home-category", required=True, label_visibility="collapsed")
     if category != current:
         home["page"] = 0
     home["category"] = category
-    rows = directory(items, category, query, recent, pins)
-    if groups and category in {"all", "results", "campaigns", "ligands"}:
-        if shortcuts(groups, query) and not rows:
+    rows = sections[category] if query else directory(items, category, query, recent, pins)
+    if groups and category in {"all", "results", "campaigns", "ligands", "small"}:
+        if shortcuts(groups, query, projects=projects) and not rows:
             return
     if not rows:
         if category == "recent":
@@ -155,7 +175,7 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
         return
     page = home["page"] = min(home.get("page", 0), (len(rows) - 1) // _PAGE)
     start = page * _PAGE
-    heading = "Recently opened" if category == "recent" else options[category]
+    heading = labels[category] if query else "Recently opened" if category == "recent" else options[category]
     with st.container(horizontal=True, vertical_alignment="center"):
         st.caption(f"{heading}  ·  {start+1}–{min(start+_PAGE, len(rows))} of {len(rows):,}", width="stretch")
         if len(rows) > _PAGE:
@@ -163,37 +183,47 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
             st.button("Next", key="home-next", disabled=start+_PAGE >= len(rows), on_click=_change_page, args=(page+1,))
     with st.container(key="home-directory"):
         for item in rows[start:start+_PAGE]:
-            name, detail, star = st.columns([5, 5, .65], vertical_alignment="center", gap="small")
+            name, detail, related, star = st.columns([4.3, 4.2, 1.65, .55], vertical_alignment="center", gap="small")
             pinned = item.key in pins
             label = _plain(item.label)
+            sid = next((s for s in item.evidence.structures if s in query.split()), "") if item.evidence else ""
             name.button(label, type="tertiary", width="stretch", key="home-open-" + item.key,
-                        icon=f":material/{_ICONS[item.category]}:", on_click=_launch, args=(item.key,),
+                        icon=f":material/{_ICONS[item.category]}:", on_click=_open_match, args=(item.key, sid, item.views),
                         help=label + " · " + _plain(item.detail))
             kind = FOLDERS.get(item.category, "")
-            detail.caption(" · ".join(filter(None, [kind if category != item.category else "", _plain(item.detail)])))
+            count = len(item.evidence.structures) if item.evidence else 0
+            models = f"{count:,} structure" + ("s" if count != 1 else "") if count else ""
+            detail.caption(" · ".join(filter(None, [kind if category != item.category else "",
+                                                    _plain(item.detail), models])))
+            related.button("Connections", type="tertiary", key="home-links-" + item.key,
+                           icon=":material/hub:", on_click=browser_connections_ui.show, args=(item.key,),
+                           help="See the related datasets, results and runs")
             star.button("★" if pinned else "☆", type="tertiary", key="home-star-" + item.key,
                         help="Remove from favourites" if pinned else "Add to favourites on this workstation",
                         on_click=_pin, args=(database, user, item.key, not pinned))
 
 
-def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, groups=None):
+def resolve_home(database, user, home, show, cache, index, scopes, scopes_key, groups=None, *, shortlist=False):
     state = st.session_state
     request = state.pop("data-browser-home-request", "")
     root = request or state.get("data-browser-home-root", "")
-    if not show and not root:
+    if not show and not root and not shortlist:
         return
     cached = state.get("data-browser-home-catalogue")
     subject = scopes["projects"]["subject"]
     if not cached or cached[0] != scopes_key:
         with st.spinner("Finding saved data…"):
-            items, counts = snapshot(database, cache, index, scopes)
+            items, counts = cache.home_catalogue(database, index, scopes)
             state["data-browser-home-catalogue"] = (scopes_key, items, counts)
     else:
         _, items, counts = cached
+    if shortlist:
+        return items
     if show:
         has_docking = any(row.get("task_group") == "docking" and str(row.get("run_id")).startswith("mnligand-")
                           for row in index["runs"].values())
-        render_home(database, user, home, items, counts, groups, has_docking=has_docking)
+        render_home(database, user, home, items, counts, groups, has_docking=has_docking,
+                    projects=index.get("project_names", {}))
         return
     if root not in VIEWS and root not in items:
         _reset_explorer()

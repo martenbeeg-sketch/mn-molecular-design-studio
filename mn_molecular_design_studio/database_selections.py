@@ -233,7 +233,7 @@ def _analysis_candidate_map(database, user, ids):
     }
 
 
-def open_in_tool(database, user, ids, workflow, project_id, *, structures=None):
+def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, receptor_id=None):
     import streamlit as st
     from mn_molecular_design_studio.auth import require_project_access
     require_project_access(user, project_id)
@@ -284,6 +284,7 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None):
             st.session_state[key + "-kind"] = "Compound collection"
             st.session_state[key + "-collection-selected"] = database.compound_snapshot(user, ids, name="Database selection", project_id=project_id)
         elif len(rows) == 1:
+            st.session_state[f"design-validation-boltz2-{project_id}-kind"] = "New molecular inputs"
             set_editor_selection("optimized-boltz2-1", rows[0])
         else:
             key = f"design-validation-boltz2-{project_id}"
@@ -301,8 +302,10 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None):
             structure = next((row for row in record["structures"] if row["format"] in {"pdb", "ent", "cif", "mmcif"}), None)
             if structure is None:
                 raise ValueError("This molecule has no receptor structure usable by the selected tool.")
-            state["vina-target-path"] = str(database.structure_file(user, structure["id"], materialize=True))
-        else:
+            receptor_id = structure["id"]
+        if receptor_id:
+            state["vina-target-path"] = str(database.structure_file(user, receptor_id, materialize=True))
+        if not receptor:
             selection = database.compound_snapshot(user, ids, name="Database selection", project_id=project_id)
             selection["group_id"] = "selection:" + hashlib.sha256(selection["path"].encode()).hexdigest()[:24]
             selection["source_path"] = selection["path"]

@@ -163,6 +163,9 @@ def _list(state, available):
         if any(filters.values()):
             st.button("Reset filters", key="ensemble-reset", on_click=_reset_filters)
         if checked:
+            from . import browser_shortlist, browser_shortlist_ui
+
+            browser_shortlist_ui.add_checked(st, [browser_shortlist.result(key) for key in checked])
             st.button("Uncheck all", key="ensemble-clear", on_click=_clear, help="Clear checked studies")
         st.button(f"Compare ({len(checked)})", key="ensemble-compare", icon=":material/compare_arrows:",
                   type="primary", on_click=_mode, args=("compare",), disabled=len(checked) < 2)
@@ -251,6 +254,10 @@ def switch_layout():
 
 def back():
     state = st.session_state.get(_STATE, {})
+    if state.get("from_shortlist") and not state.get("focus"):
+        return False
+    if state.get("from_connections") and state.get("focus") == state["from_connections"]:
+        return False
     for field in ("focus", "compare", "folders"):
         if state.pop(field, None):
             return True
@@ -261,6 +268,10 @@ def render(database, user, index, inventory, toolbar):
     st.html(_STYLE)
     state = st.session_state.setdefault(_STATE, {})
     outcomes = {r["id"]: r for r in inventory}
+    if state.get("focus") in outcomes:
+        from .browser_connections_ui import result_button
+
+        result_button(toolbar, state["focus"])
     available = studies(inventory)
     bioemu = [r for r in inventory if r["outcome_kind"] == "BioEmu ensemble"]
     if bioemu and not state.get("compare"):
@@ -282,6 +293,10 @@ def render(database, user, index, inventory, toolbar):
             bioemu_ensemble_ui.detail(database, user, index, outcomes[selected])
             return
     if reconcile(state, available):
+        if state.get("from_shortlist"):
+            state.pop("compare", None)
+            st.warning("The selected studies changed. Return to your shortlist to choose the studies again.")
+            return
         st.info("A study is no longer available in this view. The selection has been updated.")
     if not available:
         st.info("No saved studies in this project. Choose another project on Home or register a saved analysis from Results.")

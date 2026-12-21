@@ -385,25 +385,44 @@ def _retained_campaigns(root, user, filters):
 
 def registered_pose(user, run, candidate, locator):
     """Authorize a current registration and exact row before reading a local copy."""
+    return registered_poses(user, [(run, candidate, locator)])[0]
+
+
+def registered_poses(user, requests):
+    """Authorize a batch in one catalog pass and read each pose archive once."""
+    from collections import defaultdict
     from . import analysis_files
 
+    requested = defaultdict(lambda: defaultdict(list))
+    for i, (run, candidate, locator) in enumerate(requests):
+        requested[run][candidate].append((i, locator))
+    files = defaultdict(dict)
     root = app_home() / "database"
     ready, _, evidence = campaigns(root, user, {})
     for item, facts in ready + evidence:
-        if item.run != run:
+        wanted = requested.get(item.run)
+        if not wanted:
             continue
         with _open(item) as db:
             _check(db, item)
-            row = db.execute("SELECT pose FROM candidates WHERE candidate=?", (candidate,)).fetchone()
-            if not row or json.loads(row[0]) != locator:
-                continue
-        node, _, _, _ = analysis_files.pose_info(locator)
-        path = analysis_files.location(root, node, analysis_files.screen_key(item, facts))
-        data = analysis_files.read(path, locator["sha256"])
-        if data is not None and analysis_files.sha(data) != locator["sha256"]:
-            raise ValueError("Saved pose digest mismatch")
-        return data
-    raise PermissionError("Screening row is no longer available")
+            for candidate, raw in db.execute("SELECT candidate, pose FROM candidates "
+                    "WHERE candidate IN (SELECT value FROM json_each(?))", (json.dumps(list(wanted)),)):
+                for i, locator in wanted[candidate]:
+                    if json.loads(raw) != locator:
+                        continue
+                    node, _, _, _ = analysis_files.pose_info(locator)
+                    path = analysis_files.location(root, node, analysis_files.screen_key(item, facts))
+                    files[path][i] = locator["sha256"]
+    result = {}
+    for path, keys in files.items():
+        data = analysis_files.read_many(path, keys.values())
+        for i, digest in keys.items():
+            if digest in data and analysis_files.sha(data[digest]) != digest:
+                raise ValueError("Saved pose digest mismatch")
+            result[i] = data.get(digest)
+    if len(result) != len(requests):
+        raise PermissionError("Screening row is no longer available")
+    return [result[i] for i in range(len(requests))]
 
 
 def register_campaign(path, *, database_root=None, automatic=False, identities=None):

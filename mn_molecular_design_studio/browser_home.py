@@ -11,6 +11,7 @@ from mn_molecular_design_studio.data_browser import matches_type, result_label, 
 from mn_molecular_design_studio.database_browser import subject_results
 from mn_molecular_design_studio.database_browser_labels import tool_label
 from mn_molecular_design_studio.database_design_evaluations import _design_identity
+from . import browser_connections as connections
 
 
 VIEWS = {
@@ -43,8 +44,9 @@ class Shortcut:
     search: str
     date: str = ""
     views: tuple[str, ...] = ()
-    cohort: set[str] | None = None
+    cohort: frozenset[str] | None = None
     linked: int = 0
+    evidence: connections.Evidence | None = None
 
     def rank(self, terms):
         title = self.label.casefold()
@@ -72,6 +74,11 @@ def _cohorts(index, ids):
             members.update(other)
             for member in other:
                 groups[member] = members
+    frozen = {}
+    for mid, members in groups.items():
+        if id(members) not in frozen:
+            frozen[id(members)] = frozenset(members)
+        groups[mid] = frozen[id(members)]
     return groups
 
 
@@ -94,7 +101,7 @@ def _subset(subject, ids):
     return {**subject, "molecule_ids": ids, "direct_molecule_ids": ids}
 
 
-def snapshot(database, cache, index, scopes, batch_size=2000):
+def snapshot(database, cache, index, scopes, batch_size=2000, *, blocks=None):
     """Project large libraries in batches without filling the explorer cache with raw evidence."""
     from .database_browser_cache import MAX_SAVED_ROWS
 
@@ -106,21 +113,31 @@ def snapshot(database, cache, index, scopes, batch_size=2000):
     proteins = []
     weight = 0
 
-    def outcomes():
-        nonlocal weight
-        for ids in _batches(cohorts, batch_size):
-            raw = subject_results(database, index, _subset(subject, ids))
-            for row in scientific_inventory(saved_results(index, raw)):
-                if weight <= MAX_SAVED_ROWS and "protein" in views_for(index, row):
-                    weight += max(1, len(row["originals"]))
-                    if weight <= MAX_SAVED_ROWS:
-                        proteins.append(row)
-                    else:
-                        proteins.clear()
-                yield row
-
-    items, counts = catalogue(index, scopes, outcomes(), cohorts=cohorts)
-    if proteins:
+    items = {}
+    reused = False
+    batches = blocks.batches(cohorts, batch_size) if blocks else _batches(cohorts, batch_size)
+    for ids in batches:
+        prior = blocks.lookup(ids) if blocks else None
+        if prior is not None:
+            items.update(prior)
+            reused = True
+            continue
+        raw = subject_results(database, index, _subset(subject, ids))
+        rows = scientific_inventory(saved_results(index, raw))
+        projected = _shortcuts(index, rows, cohorts)
+        if blocks:
+            blocks.remember(ids, projected, rows)
+        items.update(projected)
+        for row in rows:
+            if not reused and weight <= MAX_SAVED_ROWS and "protein" in views_for(index, row):
+                weight += max(1, len(row["originals"]))
+                if weight <= MAX_SAVED_ROWS:
+                    proteins.append(row)
+                else:
+                    proteins.clear()
+        del raw, rows
+    items, counts = _with_folders(index, scopes, items)
+    if proteins and not reused:
         # Match the saved-results sort after joining batches. The list belongs to
         # this session's bounded cache, never to the shared index or shortcuts.
         proteins.sort(key=lambda row: (row["activity"], row["name"].casefold(), row["id"]))
@@ -131,19 +148,13 @@ def snapshot(database, cache, index, scopes, batch_size=2000):
 
 def catalogue(index, scopes, inventory, *, cohorts=None):
     """No coordinates, measurements or permissions are stored in shortcuts."""
+    return _with_folders(index, scopes, _shortcuts(index, inventory, cohorts))
+
+
+def _shortcuts(index, inventory, cohorts):
     items = {}
-    counts = dict.fromkeys(VIEWS, 0)
-    by_group, by_run, by_molecule = defaultdict(set), defaultdict(set), defaultdict(set)
     for row in inventory:
-        for original in row["originals"]:
-            by_group[original["group_id"]].add(row["id"])
-            by_run[original["run_key"]].add(row["id"])
-            by_molecule[original["molecule_id"]].add(row["id"])
-        if row.get("target_id"):
-            by_molecule[row["target_id"]].add(row["id"])
         views = tuple(sorted(views_for(index, row)))
-        for view in views:
-            counts[view] += 1
         key = "result:" + row["id"]
         primary = row["primary"]
         tools = sorted({tool_label(tool) for tool in row["origin_tools"] if tool})
@@ -152,10 +163,36 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
         detail = " · ".join(dict.fromkeys(filter(None, [row["activity"], *tools[:2], *sorted(projects - {None})])))
         components = index["molecules"][row["molecule_id"]]["components"]
         identifiers = [c.get("sequence") or c.get("smiles") or c.get("ccd") or "" for c in components]
-        search = " ".join([result_search_text(row), detail, row.get("target_reference_label") or "", *identifiers]).casefold()
+        evidence = connections.result_evidence(index, row)
+        terms = {result_search_text(row), detail, row.get("target_reference_label") or "",
+                 *identifiers, *evidence.structures, *evidence.reports, *(VIEWS[v][0] for v in views)}
+        for original in row["originals"]:
+            terms.update(original.get("model_labels", {}).values())
+            terms.update(str(original.get(field) or "") for field in ("model", "native_candidate_id"))
+            md = original.get("md") or {}
+            terms.update(str(md.get(field) or "") for field in (
+                "dataset_name", "target_receptor", "md_engine", "experiment_label", "source_production_run_id",
+                "selected_complex_run_id", "analysis_run_id", "endpoint_run_id"))
+        search = " ".join(sorted(terms)).casefold()
         cohort = cohorts[row["molecule_id"]] if cohorts else None
         items[key] = Shortcut(key, "results", result_label(row), detail, search, primary.get("created_at") or "",
-                              views, cohort)
+                              views, cohort, evidence=evidence)
+    return items
+
+
+def _with_folders(index, scopes, items):
+    counts = dict.fromkeys(VIEWS, 0)
+    by_group, by_run, by_molecule = defaultdict(set), defaultdict(set), defaultdict(set)
+    for key, item in items.items():
+        for view in item.views:
+            counts[view] += 1
+        evidence = item.evidence
+        for group in evidence.groups:
+            by_group[group].add(key)
+        for run in evidence.runs:
+            by_run[run].add(key)
+        for mid in evidence.molecules | evidence.targets:
+            by_molecule[mid].add(key)
     links = {"projects": (by_group, "group_ids"), "campaigns": (by_run, "run_keys"),
              "collections": (by_molecule, "molecule_ids")}
     for key, scope in scopes.items():
@@ -168,7 +205,10 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
         if category == "targets" and subject.get("type") == "protein" and subject.get("sequence"):
             detail = f"{len(subject['sequence']):,} aa · {detail}"
         title = scope["label"]
-        search = " ".join((title, scope.get("search", ""), subject.get("smiles") or "")).casefold()
+        projects = {index["project_names"].get(index["groups"][gid].get("project_id"))
+                    for gid in subject.get("group_ids", ()) if gid in index["groups"]}
+        search = " ".join((title, scope.get("search", ""), subject.get("smiles") or "",
+                           *sorted(projects - {None}))).casefold()
         # Only count explicit links. Project folders use collection membership,
         # experiments use run identity, datasets can have outcomes in other groups.
         linked = set()
@@ -177,7 +217,8 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
             for identifier in subject[field]:
                 linked.update(lookup.get(identifier, ()))
             detail += f" · {len(linked):,} linked result" + ("s" if len(linked) != 1 else "")
-        items[key] = Shortcut(key, category, title, detail, search, linked=len(linked))
+        items[key] = Shortcut(key, category, title, detail, search, linked=len(linked),
+                              evidence=connections.folder_evidence(category, subject))
     return items, counts
 
 
@@ -194,6 +235,22 @@ def directory(items, category, query, recent, favourites):
         return sorted((item for item in rows if all(term in item.search for term in terms)),
                       key=lambda item: item.rank(terms))
     return sorted(rows, key=lambda item: (not item.linked, item.label.casefold()))
+
+
+def search_sections(items, query, pins):
+    """Partition a single ranked search without double-counting cofolds in All."""
+    matches = directory(items, "all", query, [], pins)
+    sections = defaultdict(list)
+    sections["all"] = matches
+    for item in matches:
+        sections[item.category].append(item)
+        if item.key in pins:
+            sections["favourites"].append(item)
+        if item.evidence and item.evidence.structures:
+            sections["structures"].append(item)
+        for key in item.views:
+            sections[key].append(item)
+    return sections
 
 
 def view_scope(key, items, subject):

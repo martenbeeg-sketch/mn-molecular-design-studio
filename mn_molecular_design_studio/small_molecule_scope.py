@@ -85,7 +85,7 @@ def earlier_flags(campaign, evidence):
     return dict(flags)
 
 
-def library_rows(database, user, filters, *, observation=None):
+def library_rows(database, user, filters, *, observation=None, observations=None):
     """Match the legacy docking admission in data_browser.saved_results. Never expose raw history."""
     if not database.path.is_file():
         return
@@ -116,6 +116,9 @@ def library_rows(database, user, filters, *, observation=None):
     if observation is not None:
         sql += " AND o.id=?"
         args.append(observation)
+    if observations is not None:
+        sql += " AND o.id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(observations))
     with database.connection() as db:
         for row in db.execute(sql, args):
             ligands = [c.get("smiles") for c in json.loads(row["components"]) if c.get("type") == "small_molecule"]

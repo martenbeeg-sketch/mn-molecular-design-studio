@@ -8,6 +8,7 @@ from html import escape
 
 import streamlit as st
 
+from . import browser_charts
 from .browser_home_ui import _plain
 from .binderscope_table import DEFAULT_FIELDS, PREFIX
 from .data_browser_table import column_label
@@ -104,12 +105,9 @@ def _hover(entry, runs):
 def _plot(entries, x, y, labels, positions, runs):
     import plotly.graph_objects as go
 
-    selected = dict(marker=dict(color="#bf6527", opacity=1))
-    unselected = dict(marker=dict(opacity=0.25))
     if y is None:
         summary, intervals, groups = histogram_groups(x, positions)
         trace = go.Bar(x=intervals, y=[len(group) for group in groups],
-                       marker_color="#28745d", selected=selected, unselected=unselected,
                        hovertemplate="%{x}<br>%{y} rows<extra></extra>")
         y_label = "Rows"
         st.caption(" · ".join(f"{key} {value}" for key, value in zip(("Min", "Median", "Max"), summary)))
@@ -118,18 +116,10 @@ def _plot(entries, x, y, labels, positions, runs):
         scatter = go.Scattergl if len(groups) > 2500 else go.Scatter
         trace = scatter(x=[x[i] for i in positions], y=[y[i] for i in positions], mode="markers",
                         text=[_hover(entries[i], runs) for i in positions],
-                        marker=dict(color="#18755e", size=9 if len(groups) < 500 else 6, opacity=.76),
-                        selected=selected, unselected=unselected,
+                        marker=dict(size=9 if len(groups) < 500 else 6, opacity=.76),
                         hovertemplate="%{text}<br>%{x:.5g} · %{y:.5g}<extra></extra>")
         y_label = labels[1]
-    figure = go.Figure(trace)
-    # Streamlit disables individual clicks when Plotly starts in box/lasso mode.
-    figure.update_layout(height=275, margin=dict(t=30, l=8, r=14, b=4), dragmode="pan",
-                         clickmode="event+select", bargap=.09, showlegend=False,
-                         xaxis_title=escape(labels[0]), yaxis_title=escape(y_label),
-                         plot_bgcolor="#f6faf8", font=dict(color="#31524c", size=12))
-    figure.update_xaxes(automargin=True, gridcolor="#dceae6", zeroline=False)
-    figure.update_yaxes(automargin=True, gridcolor="#dceae6", zeroline=False)
+    figure = browser_charts.selection_plot(trace, labels[0], y_label)
     if y is None:
         figure.update_xaxes(type="category", nticks=5, tickangle=0, tickfont_size=10)
         figure.update_yaxes(rangemode="tozero")
@@ -152,12 +142,8 @@ def _selection(entries, x, y, labels, positions, runs, key):
     plotted = [(entries[i]["id"], entries[i].get("structure_id"), entries[i]["result"].get("evaluation_id"),
                 x[i], y[i] if y is not None else None) for i in positions]
     fig, groups = _plot(entries, x, y, labels, positions, runs)
-    event = st.plotly_chart(fig, width="stretch", on_select="rerun",
-        key="protein-plot-" + _token((key, plotted, st.session_state.get(key + "-revision", 0))),
-        selection_mode=("points", "box", "lasso"),
-        config={"displaylogo": False, "scrollZoom": False, "displayModeBar": True,
-                "modeBarButtonsToRemove": ["zoomIn2d", "zoomOut2d", "zoom2d", "autoScale2d", "toImage"]})
-    points = event.selection.point_indices
+    points = browser_charts.selected_points(fig,
+        "protein-plot-" + _token((key, plotted, st.session_state.get(key + "-revision", 0))))
     return point_rows(points, groups) if points else None
 
 

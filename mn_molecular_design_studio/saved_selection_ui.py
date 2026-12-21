@@ -148,6 +148,9 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if not matches:
         return
     group = lookup[group_id]
+    from . import dataset_handoff_ui
+    with st.container(horizontal=True, vertical_alignment="center"):
+        dataset_handoff_ui.buttons(database, user, projects, group_id, whole_dataset=True)
     _organisation(database, user, projects, group, names, read_only_workspace())
     _source_results(database, user, projects, group)
     view = datasets.DatasetView(database, group_id, saved_results=True)

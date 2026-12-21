@@ -55,16 +55,23 @@ def _label(group):
     return info.get("set_name") or item.title
 
 
-def shortcuts(groups, query, *, latest_only=True):
+def shortcuts(groups, query, *, latest_only=True, projects=None):
     found = False
     for group in groups.values():
         item, info = group[0]
-        names = [_label(group)] + [text for c, i in group for text in
+        names = [_label(group), (projects or {}).get(item.project, "")] + [text for c, i in group for text in
             (c.run, c.title, i["target"], *i["engines"], *(_ENGINES.get(e, e) for e in i["engines"]))]
         narrowed = query if query and not any(query.casefold() in n.casefold() for n in names) else ""
         if narrowed:
             try:
                 count, _ = screening.compounds(item, narrowed, limit=1)
+                if not count:
+                    # Strip only collection keywords when the full identity did not match.
+                    terms = [t for t in query.split() if not any(t.casefold() in n.casefold() for n in names)]
+                    rest = " ".join(terms)
+                    if rest != narrowed:
+                        narrowed = rest
+                        count, _ = screening.compounds(item, narrowed, limit=1)
             except (OSError, ValueError, sqlite3.Error):
                 st.warning("Screening results changed. Refresh Home to search again.")
                 continue
@@ -293,13 +300,30 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
             project = names.get(cohort[1], "Project") if cohort[1] else "Personal"
             key = "library-" + scope.digest(cohort)
             library = scope.by_compound(rows)
-            labels[key] = f"{project} · {rows[0]['target']} · {len(library):,} compounds"
+            unit = "compound" if len(library) == 1 else "compounds"
+            labels[key] = f"{project} · {rows[0]['target']} · {len(library):,} {unit}"
             sources[key] = (None, cohort, library)
     except (OSError, ValueError, sqlite3.Error):
         st.warning("The imported docking library could not be checked.")
     if not labels:
         st.info("No indexed redocking sets or imported docking runs are available for this account and project.")
         return
+    linked = None
+    registered = st.session_state.get("screen-registered-link")
+    if registered or st.session_state.get("screen-link"):
+        from .browser_connections import linked_pose
+        from .browser_screen_links import registered_pose
+
+        try:
+            match = registered_pose(sources, registered) if registered else linked_pose(sources, st.session_state["screen-link"])
+        except (OSError, sqlite3.Error, ValueError, KeyError):
+            match = None
+        if not match:
+            st.warning("The linked pose is no longer available here. Return to connections to choose another.")
+            return
+        requested, linked = match
+        st.session_state["data-browser-screening"] = requested
+        st.session_state.pop("screen-registered-link" if registered else "screen-link")
     if requested is not True and requested not in sources:
         st.warning("That set is no longer available. Return to Home to choose another.")
         return
@@ -369,6 +393,6 @@ def render_screening(groups, evidence, user, projects, database, filters, workfl
         render(database, user, compounds, cohort, flags, group, workflow_schema, submit,
                original=lambda chosen, prefix: _original(database, user, group, chosen, prefix),
                inspect=lambda chosen: _inspect(database, user, group, chosen, workflow_schema, submit),
-               history=history)
+               history=history, linked=linked)
     except (ValueError, StopIteration, sqlite3.Error, OSError):
         st.warning("The selected results or files could not be verified. Return to Home to refresh.")

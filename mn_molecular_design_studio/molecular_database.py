@@ -559,7 +559,7 @@ class MolecularDatabase:
             raise PermissionError("Some selected structures are missing or inaccessible. Refresh the selection.")
         return found
 
-    def _stage_selection(self, user, selected, source_structures, *, linked_results=False):
+    def _stage_selection(self, user, selected, source_structures, *, linked_results=False, expected_digests=None):
         # Fetch verified bytes before taking the write lock. Group membership,
         # permissions and file references are checked again inside the transaction.
         with self.connection() as connection:
@@ -572,6 +572,8 @@ class MolecularDatabase:
             if sid in files:
                 continue
             content, _ = self._read_authorized_structure(row, user)
+            if expected_digests is not None and hashlib.sha256(content).hexdigest() != expected_digests.get(sid):
+                raise ValueError("This file no longer matches the selected version. Reopen the result.")
             path = self._store_file("selection." + row["format"], content)
             source = json.loads(row["context"])
             # Retain coordinate provenance, never replica pointers or result admission flags.
@@ -593,7 +595,7 @@ class MolecularDatabase:
         return rows, files
 
     def create_group_with_members(self, user, name, ids, *, project_id="", origin=None, source_groups=None,
-                                  source_structures=(), member_origins=None):
+                                  source_structures=(), member_origins=None, extra_records=(), expected_digests=None):
         """Create a collection from the selected memberships in a single database snapshot."""
         selected = list(dict.fromkeys(ids))
         if source_groups is not None and (set(source_groups) != set(selected) or
@@ -603,7 +605,8 @@ class MolecularDatabase:
 
         if source_structures:
             linked = ((origin or {}).get("dataset_registration") or {}).get("result_sources")
-            originals, files = self._stage_selection(user, set(selected), source_structures, linked_results=bool(linked))
+            originals, files = self._stage_selection(user, set(selected), source_structures,
+                                                    linked_results=bool(linked), expected_digests=expected_digests)
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if source_structures and self.selection_structures(connection, user, originals) != originals:
@@ -623,7 +626,7 @@ class MolecularDatabase:
                     LIMIT 1""", (user["id"], release["sha256"])).fetchone():
                     raise ValueError("You already submitted these exact coordinates.")
             group_id = self._create_group(connection, user, name, project_id=project_id, origin=origin)
-            if not selected:
+            if not selected and not extra_records:
                 return group_id
             # One identity can have different names and metadata in several
             # collections. Never substitute a newer row for an explicit source.
@@ -658,6 +661,14 @@ class MolecularDatabase:
                     connection.execute("INSERT INTO molecule_structures VALUES (?,?,?,?,?,?,?,?)", (
                         _id("structure-", _json([group_id, sid])), row["molecule_id"], group_id,
                         path, row["label"], row["format"], context, stamp))
+            # Registered screens and MD snapshots have no corresponding input
+            # membership. Commit their verified bytes with the SQL selections.
+            for record in extra_records:
+                validate_record(record, {})
+                if any("path" in item or not isinstance(item.get("content"), bytes)
+                       for item in record.get("files", ())):
+                    raise ValueError("Provide the original file contents for each imported structure.")
+                self._put(connection, group_id, record, preserve_existing=True)
             return group_id
 
     def _create_group(self, connection, user: dict, name: str, *, project_id="", import_method="user_uploads", origin=None, group_id=None, schema=None) -> str:

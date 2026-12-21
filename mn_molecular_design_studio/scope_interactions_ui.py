@@ -20,6 +20,7 @@ class ContactView:
     filter_key: str = ""
     other_site: tuple | None = None
     contact_group: str = ""
+    matching_poses: set | None = None
 
 
 def _fingerprint_grid(**kwargs):
@@ -280,6 +281,13 @@ def filter_contacts(rows, lanes, names, primary, other, saved, new, key, *, work
         if len(lanes) > 1:
             matches = _compare_site(rows, lanes, names, primary, other, reports_by_pose, profile, residue,
                                     kind, region, matches, key + scope.digest(residue), workspace)
+    if workspace is not None and (residue or kind or region):
+        workspace.matching_poses = selected
+        if residue and workspace.contact_group not in {"", "Focus hits"}:
+            # Paired groups can explicitly request absences or mixed replicates.
+            # Include only assessable focus poses for the selected compounds.
+            workspace.matching_poses = {interactions.row_id(r) for r in available if r["identity"] in matches
+                                        and interactions.states([r], fingerprints, residue, reports_by_pose)}
     matched = [r for r in available if r["identity"] in matches]
     if counts and matched:
         with st.expander("Compound × residue heatmap", expanded=bool(residue) and workspace is None):

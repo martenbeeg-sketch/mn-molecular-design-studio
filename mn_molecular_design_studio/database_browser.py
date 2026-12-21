@@ -302,6 +302,13 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
         if tool := str(provenance.get("tool") or provenance.get("source_tool") or ""):
             run["tools"].add(tool)
         run["workstations"].add(workstation or node)
+        if task_group == "analysis" and table == "molecule_observations":
+            # A single imported evaluation may contain observations from several workers.
+            directory = str(provenance.get("run_dir") or "")
+            station = provenance.get("workstation") or provenance.get("source_workstation")
+            receipt = (_reference_key((str(station), directory)) if station and directory
+                       and _directory_reference(directory)[1] == run_id else None)
+            run.setdefault("analysis_receipts", set()).add(receipt)
         lineage_sources = [provenance]
         if origin_reference == (task_group, run_id):
             lineage_sources.append(origin)
@@ -310,6 +317,8 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
         for source in lineage_sources:
             if campaign := _campaign_reference(source, node, group["owner_id"], group["project_id"]):
                 run["campaign_references"].add(campaign)
+                if source.get("organizer_node_id") or source.get("pipeline_parent_node_id"):
+                    run["explicit_organizer"] = True
                 if name := str(source.get("campaign_name") or ""):
                     run["campaign_names"].add(name)
         molecules[molecule_id]["run_keys"].add(run_key)
@@ -538,8 +547,69 @@ def component_subjects(index, *, role="all"):
     return result
 
 
+def _folder_aliases(index, references):
+    """Unify display folders only. Keep the original run keys and evidence intact."""
+    host = socket.gethostname().split(".")[0].casefold()
+    local = index.get("local_node")
+    aliases = {}
+    analyses = {}
+    campaigns = {}
+    participants = {}
+    for key, run in index["runs"].items():
+        node, task, identifier, owner, project = run["reference"]
+        if not task:
+            continue
+        receipts = run.get("analysis_receipts", ())
+        if (len(receipts) == 1 and None not in receipts and not run["campaign_references"]
+                and len(run["group_ids"]) == 1):
+            receipt = (owner, project, task, identifier, next(iter(run["group_ids"])), next(iter(receipts)),
+                       frozenset(run.get("logical_run_ids", ())))
+            analyses.setdefault(receipt, []).append(key)
+        # Older local reports use our hostname in place of our node UUID.
+        if local and str(node).casefold() == host:
+            actual = references.get((local, task, identifier, owner, project))
+            if actual and actual != key:
+                other = index["runs"][actual]
+                if all(run.get(field) == other.get(field) for field in
+                       ("group_ids", "molecule_ids", "campaign_references", "logical_run_ids")):
+                    aliases[key] = actual
+        logical = run.get("logical_run_ids", ())
+        if len(logical) != 1 or len(run["campaign_references"]) > 1:
+            continue
+        # An organizer's receipt and a worker's evaluation can record the same
+        # child. Require the exact scope, collection and membership as well.
+        studio_id = next(iter(logical))
+        child = (studio_id, owner, project, task, identifier, frozenset(run["group_ids"]),
+                 frozenset(run["molecule_ids"]))
+        participants.setdefault(child, []).append(key)
+        if run["campaign_references"]:
+            parent = next(iter(run["campaign_references"]))
+            if parent not in references:
+                campaigns.setdefault((studio_id, *parent[1:]), []).append(key)
+    for keys in analyses.values():
+        if len(keys) > 1:
+            representative = min(keys, key=lambda k: (index["runs"][k]["node"] != local, k))
+            aliases.update(dict.fromkeys(keys, representative))
+    for keys in campaigns.values():
+        explicit = {next(iter(index["runs"][k]["campaign_references"])) for k in keys
+                    if index["runs"][k].get("explicit_organizer")}
+        if len(explicit) > 1:
+            continue
+        # The worker is only a fallback when an organizer is absent.
+        representative = min(keys, key=lambda k: (not index["runs"][k].get("explicit_organizer"), k))
+        for key in keys:
+            aliases[key] = representative
+    for keys in participants.values():
+        parents = {aliases.get(k, k) for k in keys if index["runs"][k]["campaign_references"]}
+        if len(parents) == 1:
+            for key in keys:
+                aliases[key] = next(iter(parents))
+    return aliases
+
+
 def run_subjects(index, *, combine_campaigns=True):
     references = {tuple(run["reference"]): key for key, run in index["runs"].items() if run["task_group"]}
+    aliases = _folder_aliases(index, references) if combine_campaigns else {}
 
     def campaign_root(run_key):
         visited = set()
@@ -561,7 +631,7 @@ def run_subjects(index, *, combine_campaigns=True):
 
     subjects = {}
     for run_key, run in index["runs"].items():
-        key = campaign_root(run_key) if combine_campaigns else run_key
+        key = campaign_root(aliases.get(run_key, run_key)) if combine_campaigns else run_key
         subject = subjects.setdefault(key, {
             "id": key, "name": run["name"], "names": set(), "molecule_ids": set(),
             "group_ids": set(), "run_keys": set(), "updated_at": "", "tools": set(),
@@ -668,6 +738,8 @@ def _attach_model_metadata(results, structures, groups=None):
                     continue
                 identifier = result["source_structure_id"] = row["id"]
             models[identifier] = digest
+            if row.get("label"):
+                result.setdefault("model_labels", {})[identifier] = row["label"]
             # MN-Ligand kept the ligand as the sole component of older cofolds.
             # Require the saved prediction to match the evaluated coordinates.
             if (digest and digest == str(result.get("structure_digest")).lower()
@@ -722,9 +794,11 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
         ).fetchall()
     evidence_runs = index["evidence_runs"]
     source_contexts = {}
+    source_metadata = {}
     for row in sources:
+        source_metadata[row["source_key"]] = json.loads(row["provenance"])
         source_contexts.setdefault((row["molecule_id"], row["group_id"],
-            evidence_runs.get(("molecule_sources", row["source_key"]))), []).append(json.loads(row["provenance"]))
+            evidence_runs.get(("molecule_sources", row["source_key"]))), []).append(source_metadata[row["source_key"]])
     direct = subject.get("direct_molecule_ids", subject["molecule_ids"])
     targets = subject.get("target_record_ids", set())
     pipeline_batch_keys = index.get("pipeline_batch_run_keys", set())
@@ -768,6 +842,8 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
                 "collection": index["groups"][group_id]["name"], "group_ids": {group_id}, "created_at": created_at,
                 "evaluation_id": "", "observation_id": "", "structure_ids": [],
                 "evaluation": {}, "metrics": {},
+                "compound_code": (context.get("row") or {}).get("compound_id")
+                    if isinstance(context.get("row"), dict) else None,
                 "receipt": receipt,
                 "md": _expanded_projection(MD_FIELDS, [context.get(field) if "." not in field else
                     context.get("settings", {}).get("md_engine") for field in MD_FIELDS]),
@@ -891,7 +967,7 @@ def subject_results(database, index, subject, *, run_view=False, include_inputs=
                                  model=str(row["context"].get("model_id", "")),
                                  **({"bioemu_ensemble": ensemble} if ensemble else {})))
     for row in sources:
-        context = json.loads(row["provenance"])
+        context = source_metadata[row["source_key"]]
         is_input = (("molecule_sources", row["source_key"]) in index.get("evidence_inputs", set())
                     or _is_input(index, row["molecule_id"], row["group_id"], context, "molecule_sources"))
         if is_input and not include_inputs:
