@@ -6181,23 +6181,24 @@ def _render_job_details() -> None:
 
     return_link = st.session_state.get("pipeline-step-return") or {}
     parent_reference = return_link.get("parent") if return_link.get("child") == reference else None
-    back_col, refresh_col = st.columns([4, 1], vertical_alignment="center")
+    navigation = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
     back_label = "← Back to pipeline run" if parent_reference else "← Back to My results"
-    if back_col.button(back_label, key="job-details-back"):
+    if navigation.button(back_label, key="job-details-back", type="tertiary"):
         if parent_reference:
             st.session_state["selected-job-reference"] = parent_reference
             st.session_state.pop("pipeline-step-return", None)
         else:
             st.session_state["page"] = "My runs"
         st.rerun()
-    refresh_workers = refresh_col.button("Refresh", icon=":material/refresh:", key="job-details-refresh",
+    refresh_workers = navigation.button("Refresh", icon=":material/refresh:", key="job-details-refresh",
                                          help="Refresh this run and check its linked workers.")
     if parent_reference and return_link.get("step"):
         st.caption(f"Pipeline step · {return_link['step']}")
 
     if reference.startswith("cluster:"):
         from mn_molecular_design_studio.cluster.ui import render_job
-        render_job(reference, CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"), _post_local_api)
+        render_job(reference, CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"),
+                   _post_local_api, projects=_studio_projects(include_archived=True))
         return
 
     try:
@@ -6232,7 +6233,6 @@ def _render_job_details() -> None:
         from mn_molecular_design_studio.screening_registration import render_registration
         render_registration(run_id, CURRENT_USER)
     submitted = _job_submitted_label(job.get("created_at"))
-    st.caption(f"{submitted} · Run ID: `{run_id}`")
     project_id = job.get("project_id") or metadata.get("project_id")
     if not project_id:
         try:
@@ -6242,13 +6242,14 @@ def _render_job_details() -> None:
         if isinstance(studio_marker, dict):
             project_id = studio_marker.get("project_id")
     project_name = next(
-        (str(project.get("name")) for project in _studio_projects() if project.get("id") == project_id),
-        "No project",
+        (str(project.get("name")) for project in _studio_projects(include_archived=True) if project.get("id") == project_id),
+        "Project unavailable" if project_id else "No project",
     )
     is_pipeline = str(job.get("tool")) == "visual_pipeline"
     foldseek_summary = details.get("foldseek_summary")
     ensemble_count = run_summary.trajectory_count
     render_summary(st, run_summary, tool=display_tool_label(job), pipeline=job.get("pipeline_name"),
+                   run_id=run_id, submitted=submitted,
                    context=(("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
                             ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)

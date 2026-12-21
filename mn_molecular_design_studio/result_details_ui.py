@@ -19,30 +19,100 @@ _METRIC_LABELS = {
 }
 
 
-def render_summary(panel, summary, *, tool, pipeline="", context=()):
-    """Same compact, escaped output strip for a catalog preview and a full inspection."""
-    from .result_views import REVIEWS
+def _main_measurements(summary):
+    """Keep prominent exceptions visible alongside outputs, even on a successful run."""
+    def priority(m):
+        if m.value and m.field.startswith(("failed_", "error_", "missing_", "unresolved_")):
+            return 0
+        if not m.value or m.field.startswith(("input_", "requested_")):
+            return 2
+        return 1
 
-    heading = " · ".join(dict.fromkeys(str(s) for s in (summary.profile.label, tool, pipeline) if s))
-    values = [(m.label, m.display) for m in summary.measurements]
-    if not values and summary.profile.key == "preparation" and "study" in summary.outputs:
-        values.append(("Recorded output", "Prepared system"))
-    chips = "".join(
-        f'<span style="display:inline-flex;gap:.45rem;align-items:baseline;'
-        f'padding:.32rem .62rem;background:var(--secondary-background-color,color-mix(in srgb,currentColor 5%,transparent));border-radius:.5rem">'
-        f'<span style="opacity:.8">{escape(label)}</span><strong>{escape(str(value))}</strong></span>'
-        for label, value in [*values, *context] if value != ""
-    )
+    ranked = sorted(summary.measurements, key=priority)
+    # A recorded total supplies context to a completion count, not a second headline.
+    facts = {m.field: m for m in ranked}
+    pairs = {"completed_task_count": "task_count", "successful_tools": "tool_count",
+             "completed_engine_count": "engine_count", "completed_steps": "step_count"}
+    totals = {part: facts[whole] for part, whole in pairs.items() if part in facts and whole in facts}
+    main = []
+    for m in ranked:
+        if m in totals.values():
+            continue
+        total = totals.get(m.field)
+        main.append((m.label, f"{m.display} of {total.display}" if total else m.display))
+        if len(main) == 3:
+            break
+    if not main and summary.profile.key == "preparation" and "study" in summary.outputs:
+        main.append(("Recorded output", "Prepared system"))
+    return main, [(m.label, m.display) for m in summary.measurements] if totals or len(ranked) > 3 else []
+
+
+def render_summary(panel, summary, *, tool, pipeline="", context=(), run_id="", submitted="", location=""):
+    """Render the same compact header before and after a workstation inspection."""
+    from .result_views import REVIEWS
+    from .run_listing_ui import status_group
+
+    def text(value):
+        return escape(str(value))
+
+    def fields(pairs):
+        return "".join(
+            f'<div><span>{text(label)}</span><strong>{text(value)}</strong></div>'
+            for label, value in pairs if value not in ("", None)
+        )
+
+    info = dict(context)
+    status = str(info.get("Status") or "")
+    tone = {"Completed": "ok", "Active": "active", "Needs attention": "issue"}.get(status_group(status), "")
+    heading = " · ".join(dict.fromkeys(str(s) for s in (summary.profile.label, tool) if s))
+    meta = " · ".join(str(info[key]) for key in ("Project", "Workstation", "Time elapsed") if info.get(key))
+    visible, all_values = _main_measurements(summary)
+    hidden = [(key, value) for key, value in context
+              if key not in {"Project", "Workstation", "Time elapsed", "Status"}]
+    hidden.extend([("Submitted", submitted), ("Run ID", run_id), ("Pipeline", pipeline), ("Storage", location)])
     guide = ""
-    if values and summary.profile.key != "generic":
+    if visible and summary.profile.key != "generic":
         question = REVIEWS[summary.profile.key][1]
-        guide = (f'<details style="font-size:.85rem;margin-top:.4rem">'
-                 f'<summary style="cursor:pointer">What to review</summary>{escape(question)}</details>')
-    panel.html(
-        f'<div class="result-summary" style="overflow-wrap:anywhere">'
-        f'<div style="font-size:.9rem;opacity:.85">{escape(heading)}</div>'
-        f'<div style="display:flex;flex-wrap:wrap;gap:.4rem;font-size:.84rem;margin-top:.5rem">{chips}</div>{guide}</div>'
-    )
+        guide = f'<details><summary>What to review</summary><p>{text(question)}</p></details>'
+    extra = fields([*all_values, *hidden])
+    if extra:
+        caption = "All measurements and run info" if all_values else "Run info"
+        extra = (f'<details><summary>{caption}</summary>'
+                 f'<div class="mr-fields">{extra}</div></details>')
+    badge = f'<strong class="mr-state {tone}">{text(status)}</strong>' if status else ""
+    panel.html(f"""
+        <style>
+        .result-summary {{font-size:.92rem;overflow-wrap:anywhere;line-height:1.45}}
+        .result-summary .mr-top,.result-summary .mr-title,.result-summary .mr-facts,
+        .result-summary .mr-more {{display:flex;align-items:center;gap:.55rem 1rem;flex-wrap:wrap}}
+        .result-summary .mr-top {{justify-content:space-between}}
+        .result-summary .mr-state {{border-radius:1rem;padding:.17rem .65rem;font-size:.81rem;
+           background:color-mix(in srgb,currentColor 8%,transparent)}}
+        .result-summary .mr-state:before {{content:"";display:inline-block;width:8px;height:8px;
+           border-radius:50%;background:#92989b;margin-right:.45rem}}
+        .result-summary .mr-state.ok:before {{background:#30916d}}
+        .result-summary .mr-state.active:before {{background:#367fce}}
+        .result-summary .mr-state.issue:before {{background:#d46838}}
+        .result-summary .mr-meta,.result-summary span {{font-size:.82rem;opacity:.78}}
+        .result-summary .mr-meta {{margin-top:.25rem}}
+        .result-summary .mr-facts {{gap:.55rem 1.65rem;align-items:flex-start}}
+        .result-summary .mr-facts strong,.result-summary .mr-fields strong {{display:block}}
+        .result-summary .mr-facts strong {{font-size:1.12rem;font-variant-numeric:tabular-nums}}
+        .result-summary .mr-more {{font-size:.83rem;margin-top:.5rem;align-items:start}}
+        .result-summary details[open] {{flex-basis:100%}}
+        .result-summary summary {{cursor:pointer}}
+        .result-summary .mr-fields {{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(13rem,100%),1fr));
+           gap:.6rem;padding:.75rem;background:color-mix(in srgb,currentColor 4%,transparent);border-radius:.5rem}}
+        </style>
+        <div class="result-summary">
+          <div class="mr-top">
+            <div><div class="mr-title">{badge}<b>{text(heading)}</b></div>
+              <div class="mr-meta">{text(meta)}</div></div>
+            <div class="mr-facts">{fields(visible)}</div>
+          </div>
+          <div class="mr-more">{guide}{extra}</div>
+        </div>
+    """)
 
 
 def render_acceptance(st, run_dir, run_id, metrics):

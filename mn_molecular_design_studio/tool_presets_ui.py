@@ -431,29 +431,22 @@ def category_settings(actor):
 
 
 def result_guide(status, failure=None, *, remote=False):
-    """Keep the original diagnostic available at every level."""
-    level = current_level()
-    if failure:
-        if level == levels.ADVANCED:
-            if remote:
-                st.error(failure)
-            else:
-                st.error("Run failed. Open Logs for the recorded output.")
-                st.code(failure, language="text", wrap_lines=True)
-        else:
-            st.error("This run reported a problem. Review the details before using its results.")
+    """Keep diagnostics available without pushing the saved outputs off screen."""
+    state = str(status or "").casefold()
+    if failure or state in {"failed", "error", "interrupted", "aborted", "lost", "timed_out"}:
+        hint = "Review the recorded error and saved files." if remote else "Open Logs for the recorded output."
+        st.error(f"This run reported a problem. {hint}")
+        if failure:
             with st.expander("Technical details"):
                 st.code(str(failure), language="text", wrap_lines=True)
-    elif level == levels.BASIC:
-        hint = {
-            "completed": "The run finished. Review the saved results and any warnings before drawing conclusions.",
-            "running": "The run is still in progress. Results may change as steps finish.",
-            "queued": "The run is waiting for resources. You can leave this page and return from My results.",
-            "failed": "This run did not finish. Check the recorded output for details.",
-            "cancelled": "This run was stopped. Saved outputs may be incomplete.",
-        }.get(str(status).casefold())
-        if hint:
-            st.caption(hint)
+    elif state in {"cancelled", "canceled", "partial", "mixed"}:
+        st.warning("Some outputs may be incomplete. Check which items finished before using these results.")
+    elif state in {"running", "preparing", "starting", "staging"}:
+        st.caption("Work is in progress. Refresh to see the latest saved outputs.")
+    elif state in {"queued", "pending", "waiting", "waiting_for_workstation"}:
+        st.caption("Waiting for resources. You can leave this page and return from My results.")
+    elif state in {"completed", "succeeded"} and current_level() == levels.BASIC:
+        st.caption("Review the saved results and any warnings before drawing conclusions.")
 
 
 def _student_checklist(options, private, selection, prefix):

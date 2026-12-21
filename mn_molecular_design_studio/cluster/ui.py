@@ -3143,7 +3143,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             st.rerun()
 
 
-def render_job(reference, user, token, submit):
+def render_job(reference, user, token, submit, *, projects=()):
     jid = reference.removeprefix("cluster:")
     try:
         row = _request("/jobs/" + jid, token)
@@ -3161,23 +3161,29 @@ def render_job(reference, user, token, submit):
     st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
     from mn_molecular_design_studio.result_summary import summarize
     from mn_molecular_design_studio.result_details_ui import render_summary
+    from mn_molecular_design_studio.results_calendar_ui import _submission_time
+    project = next((p["name"] for p in projects if p.get("id") == row.get("project_id")),
+                   "Project unavailable" if row.get("project_id") else "No project")
+    submitted = _submission_time(row.get("created_at"))
     output_panel = st.empty()
     output_context = dict(
         tool=display_tool_label(row), pipeline=config.display_text(str(row.get("pipeline_name") or "")),
+        run_id=row.get("run_id") or jid, submitted=submitted.strftime("%d %b %Y · %H:%M") if submitted else "",
+        location=row.get("location") or "",
         context=(("Status", str(row.get("status") or "unknown").replace("_", " ").title()),
+                 ("Project", project),
                  ("Workstation", config.display_name(row.get("node_name") or "Not assigned")),
                  ("Data availability", str(row.get("availability") or "unknown").replace("_", " ").title())),
     )
     run_summary = summarize(row)
     render_summary(output_panel, run_summary, **output_context)
-    st.caption(f"Files stored on {config.display_name(row.get('node_name') or 'Not assigned')} · {row.get('location') or 'Waiting for placement'}")
     if _is_visual_pipeline_row(row) and row.get("status") == "completed" and row.get("node_id"):
         from mn_molecular_design_studio.screening_registration import render_registration
         render_registration(row.get("run_id"), user, node=row["node_id"])
     if _is_bindcraft2_job(row):
         _render_bindcraft2_progress(row, str(row.get("cluster_job_id") or jid), token)
     if row.get("availability") != "online":
-        st.info("The saved job record remains available. Full files and live analysis will be available when the owning workstation reconnects.")
+        st.info("Showing the last workstation report. Refresh after the workstation reconnects to open saved files and full results.")
     if row.get("wait_reason"):
         st.info(row["wait_reason"])
     from mn_molecular_design_studio.tool_presets_ui import result_guide

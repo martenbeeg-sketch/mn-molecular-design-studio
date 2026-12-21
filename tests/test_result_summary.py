@@ -81,6 +81,20 @@ def test_pipeline_reports_preserve_independent_outputs_and_empty_clusters():
     assert "clusters" in summary.outputs
 
 
+def test_header_prioritizes_reported_failures_and_keeps_each_original_measurement():
+    from mn_molecular_design_studio.result_details_ui import _main_measurements
+
+    summary = summarize({"tool": "optimized_prediction_af3_cuda", "task_group": "refolding-validation",
+                         "metrics": {"candidate_count": 64, "task_count": 34, "completed_task_count": 32,
+                                     "failed_task_count": 2, "sample_count": 64}})
+    shown, full = _main_measurements(summary)
+    assert shown == [("Failed tasks", "2"), ("Candidates", "64"), ("Tasks completed", "32 of 34")]
+    assert dict(full)["Tasks completed"] == "32" and dict(full)["Tasks"] == "34"
+    assert len(full) == len(summary.measurements)
+    shown, full = _main_measurements(summarize({"tool": "visual_pipeline", "metrics": {"failed_steps": 0}}))
+    assert shown == [("Failed steps", "0")] and not full
+
+
 def test_common_renderer_escapes_job_labels():
     from mn_molecular_design_studio.result_details_ui import render_summary
     markup = []
@@ -88,7 +102,9 @@ def test_common_renderer_escapes_job_labels():
     class Target:
         html = markup.append
 
-    render_summary(Target, summarize({}), tool="<test>", context=[("Project", "<script>")])
+    render_summary(Target, summarize({}), tool="<test>", context=[("Project", "<script>")],
+                   run_id="<run>", location="<location>")
+    assert "&lt;run&gt;" in markup[0] and "&lt;location&gt;" in markup[0]
     assert "<test>" not in markup[0] and "&lt;script&gt;" in markup[0]
     job = {"workflow": "ligand.md.prepare_amber", "has_candidate_collection": False}
     system = summarize(job, {"result": {"outputs": {"prepared_amber_system": "system.zip"}}, "candidate_count": 0})
