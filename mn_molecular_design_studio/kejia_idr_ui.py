@@ -7,6 +7,8 @@ import shutil
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -87,8 +89,8 @@ def render_options(initial, *, key, library):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    st.title(inputs.TITLE)
-    st.caption("Template threading and flexible peptide docking for intrinsically disordered targets")
+    render_tool_header(inputs.TITLE,
+                       "Template threading and flexible peptide docking for intrinsically disordered targets")
     st.markdown("Enter a sequence fragment and a binder–peptide template. Studio runs native [Kejia threading](https://github.com/drhicks/Kejia_peptide_binders) in a dedicated CPU container. Use the pipeline canvas to add ProteinMPNN and AlphaFold2 Initial Guess.")
     with st.expander("About the method"):
         st.write("The peptide can adopt different conformations across templates and flexible docking. A template is still required; the workflow does not predict an unbound IDR structure. A longer input than the template peptide is evaluated as overlapping fragments, with the matched range recorded for each candidate.")

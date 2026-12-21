@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.md_sources import source_options_for_job
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
@@ -399,11 +401,11 @@ def render_md_analysis_setup(
     opengbsa = workflow_id == "ligand.md.opengbsa"
     source_job = source["job"] if source else {}
     source_selection = source["selection"] if source else None
+    if not source:
+        render_tool_header(title, "Select a saved production segment for analysis.")
     project_id = str(source_job.get("project_id") or "") if source else project_selector("md-analysis")
-    if opengbsa:
+    if opengbsa and source:
         st.caption("Select a saved production segment for MM/GBSA binding enthalpy, or connect an MD node to OpenGBSA in Pipeline Builder.")
-    elif not source:
-        st.caption("This executable MD Analysis tool is also available as a visual pipeline step: Saved MD run → MD Analysis → Results.")
     pipeline_button = "opengbsa-create-pipeline" if opengbsa else "md-analysis-create-pipeline"
     if not source and project_id and st.button(f"Use {title} in a pipeline", key=pipeline_button):
         from mn_molecular_design_studio.pipeline_graph import new_graph

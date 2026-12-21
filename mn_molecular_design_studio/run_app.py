@@ -2445,7 +2445,7 @@ def _render_validation_acceptance_setup() -> None:
 
 
 def _render_workflow_setup() -> None:
-    if st.button("Back to Tools", icon=":material/arrow_back:", key="back-to-all-tools"):
+    if st.button("Back to Tools", icon=":material/arrow_back:", key="back-to-all-tools", type="tertiary"):
         open_tools(st.session_state)
         st.rerun()
     group_id = st.session_state.get("selected_workflow_group")

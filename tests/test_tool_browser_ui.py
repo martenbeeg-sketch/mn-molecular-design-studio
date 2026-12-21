@@ -38,6 +38,18 @@ def test_card_details_and_launch_use_the_registered_tile_including_modes_and_pro
         assert state.get("selected_workflow_group") == row["group_id"]
 
 
+def test_setup_guide_maps_each_registered_mode_to_one_visible_tile():
+    rows, _ = menus.tile_rows(None)
+    for row in rows:
+        for mode in row["registered_modes"]:
+            state = {"selected_workflow": mode["workflow"], "selected_workflow_group": row["group_id"],
+                     "selected_workflow_engine": mode.get("engine_profile")}
+            item = browser.setup_item(state, rows)
+            assert item["id"] == row["key"]
+            assert item["nodes"] == row["node_labels"]
+            assert browser.setup_item(state, [r for r in rows if r != row]) is None
+
+
 def test_task_groups_and_purposes_ignore_custom_category_titles():
     rows, _ = menus.tile_rows(None)
     items = {r["key"]: browser.catalog_item(dict(r, category="Class practical"), 30) for r in rows}

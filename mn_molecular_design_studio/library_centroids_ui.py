@@ -5,6 +5,8 @@ import secrets
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.external_libraries import LibraryCatalog, FEATURE_SCHEMA
 from mn_molecular_design_studio.cluster import config as cluster_config
@@ -106,8 +108,8 @@ def render_clustering_options(initial, *, key, row_count=None):
 
 
 def render_setup(schema, *, user, project_selector, submit):
-    st.title("Create centroids")
-    st.write("Cluster a prepared fingerprint library in random, balanced chunks. CPU workers on permitted computers select representative compounds; Studio stores the final compressed table externally and registers its metadata.")
+    render_tool_header("Create centroids",
+                       "Cluster a prepared fingerprint library in random, balanced chunks. CPU workers on permitted computers select representative compounds; Studio stores the final compressed table externally and registers its metadata.")
     project_id = project_selector("library-centroids")
     if user.get("role") != "admin":
         st.info("An administrator can select external library paths and create centroid preparations.")

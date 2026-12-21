@@ -1,5 +1,6 @@
 """Exercise every registered launch path without inputs, submissions or lab services."""
 from collections import Counter
+from html import escape
 from pathlib import Path
 import re
 
@@ -24,6 +25,10 @@ def _tile_form(tile, mode):
     assert not app.exception, (tile["key"], mode["label"], app.exception)
     assert state["selected_workflow"] == mode["workflow"]
     assert [b.key for b in app.main.button if b.label == "Back to Tools"] == ["back-to-all-tools"]
+    headers = [h.proto.body for h in app.main.get("html") if "studio-setup-header" in h.proto.body]
+    assert len(headers) == 1, (tile["key"], headers)
+    assert f"<h1>{escape(tile['display_title'])}</h1>" in headers[0], (tile["key"], headers)
+    assert sum(p.proto.popover.label == "Tool guide" for p in app.main.get("popover")) == 1
     return app
 
 
@@ -43,6 +48,7 @@ render_node_form(step, {"nodes": [step], "edges": []}, key="qa-" + kind, owner_i
     assert not app.exception, (kind, app.exception)
     assert "Save step" in [b.label for b in app.button]
     assert "Back to Tools" not in [b.label for b in app.button]
+    assert not any("studio-setup-header" in h.proto.body for h in app.main.get("html"))
     return app
 
 

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
 from mn_molecular_design_studio.engine.workflow_engine.workflows.tmol import FORMATS, MODE_LABELS, WORKFLOW, validate_inputs
@@ -81,8 +83,8 @@ def render_pipeline_inputs(settings, *, connected, owner_id, key):
 
 
 def render_setup(schema, *, owner_id, project_selector, submit, source_job_options):
-    st.title("TMol")
-    st.write("Score a saved geometry, minimize coordinates, or run FastRelax on existing molecular structures.")
+    render_tool_header("TMol",
+                       "Score a saved geometry, minimize coordinates, or run FastRelax on existing molecular structures.")
     project_id = project_selector("tmol")
     source_mode = st.radio("Input source", ["Datasets", "Saved results"], horizontal=True)
     try:

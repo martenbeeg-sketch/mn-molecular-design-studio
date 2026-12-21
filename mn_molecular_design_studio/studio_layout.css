@@ -1,3 +1,59 @@
+.studio-setup-header {
+    overflow-wrap: anywhere;
+    border-left: .22rem solid var(--st-primary-color, #2d7053);
+    padding: 0 .95rem;
+}
+
+.studio-setup-header h1 {
+    font-size: clamp(1.45rem, 3vw, 1.8rem);
+    font-weight: 700;
+    line-height: 1.18;
+    letter-spacing: -.02em;
+    margin: 0;
+    padding: 0;
+}
+
+.studio-setup-header p {
+    margin: .35rem 0 0;
+    font-size: .96rem;
+    color: color-mix(in srgb, currentColor 77%, transparent);
+    line-height: 1.4;
+}
+
+.st-key-tool-setup-heading {
+    margin-bottom: .35rem;
+}
+
+.st-key-tool-setup-heading > [data-testid="stElementContainer"]:has(.studio-setup-header) {
+    flex-basis: 20rem;
+}
+
+.studio-tool-guide {
+    font-size: .92rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.studio-tool-guide h3 {
+    font-size: 1.15rem;
+    padding: 0;
+    margin: 0;
+}
+
+.studio-tool-guide dl {
+    display: grid;
+    grid-template-columns: minmax(5rem, 27%) 1fr;
+    gap: .45rem .85rem;
+    padding-block: .8rem;
+    border-block: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.studio-tool-guide dt { font-weight: 600; }
+.studio-tool-guide dd { margin: 0; }
+.studio-tool-guide p { margin: .55rem 0; font-size: inherit; }
+.studio-tool-guide .studio-tool-meta { font-size: .84rem; }
+.studio-tool-guide a { display: block; margin-top: .25rem; color: var(--st-primary-color, #256347); }
+
 .studio-tool-header {
     margin: 0 auto .65rem;
     padding: .5rem 0 1rem;

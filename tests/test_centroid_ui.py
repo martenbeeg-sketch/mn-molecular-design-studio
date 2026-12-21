@@ -29,7 +29,9 @@ render_setup(None, user={"role": "admin"}, project_selector=lambda key: "project
     if method != "exact":
         assert not any(widget.label == "Worker computers" for widget in app.multiselect)
         assert any("2 available computers" in item.value for item in app.caption)
-        app.radio(key="library-centroid-sizing").set_value("Number of chunks").run()
+        sizing = app.radio(key="library-centroid-sizing")
+        assert sizing.options == ["Target compounds per chunk", "Number of chunks"]
+        sizing.set_value("count").run()
         app.number_input(key="library-centroid-chunk-count").set_value(324).run()
     app.text_input(key="library-centroid-output").set_value("/external/new-run").run()
     app.button(key="library-centroid-submit").click().run()

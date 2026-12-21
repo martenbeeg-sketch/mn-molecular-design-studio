@@ -9,6 +9,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.quality_tools import default_cpu_workers
 from mn_molecular_design_studio.binderscope import (
@@ -334,8 +336,8 @@ def render_browser_action(database, user, index, entries, selected, *, signature
 
 
 def render_setup(schema, *, user, project_selector, submit):
-    st.header("BinderScope")
-    st.caption("Integrated analysis source · revision " + REVISION[:7] + " · " + METHOD_VERSION)
+    render_tool_header("BinderScope", "Assess interfaces, diversity and potential liabilities in saved designs.",
+                       metadata="Integrated analysis source · revision " + REVISION[:7] + " · " + METHOD_VERSION)
     if _read_only_preview():
         st.info("Read-only development preview: configuration is available, but job submission is disabled.")
     st.write("Interface chemistry, liabilities, surface patches, structural diversity, binding modes and tag/fusion assessment. "

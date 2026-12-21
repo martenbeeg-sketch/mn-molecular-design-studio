@@ -45,7 +45,7 @@ def _family(row):
     return "Analysis"
 
 
-def catalog_item(row, highlight_days):
+def catalog_item(row, highlight_days=30):
     tags = row["tags"]
     description = row["description"]
     summary = next((_PURPOSE[k] for k in row["node_ids"] if k in _PURPOSE), description)
@@ -74,6 +74,20 @@ def catalog_item(row, highlight_days):
         "update": tool_discovery_category(row, highlight_days),
         "keywords": keywords,
     }
+
+
+def setup_item(state, rows):
+    """Match the active setup against visible tiles, including grouped and shared routes."""
+    workflow = state.get("selected_workflow")
+    group = state.get("selected_workflow_group")
+    engine = state.get("selected_workflow_engine")
+    for row in rows:
+        if row["group_id"] != group:
+            continue
+        for mode in row["registered_modes"]:
+            if (mode["workflow"], mode.get("engine_profile")) == (workflow, engine):
+                return catalog_item(row)
+    return None
 
 
 def open_tile(state, rows, key):

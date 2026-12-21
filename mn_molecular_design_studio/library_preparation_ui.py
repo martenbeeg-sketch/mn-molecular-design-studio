@@ -6,6 +6,8 @@ import secrets
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_tool_header
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.external_libraries import LibraryCatalog, source_columns
 from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.runtime import cpu_process_limit
@@ -101,8 +103,8 @@ def render_fingerprint_options(initial, *, key, sdf_only=False, dataset=False):
 
 
 def render_setup(schema, *, user, project_selector, submit):
-    st.title("Prepare library")
-    st.write("Register a compound source and prepare Morgan fingerprints for the library. Similarity analysis and centroid generation are a separate tile.")
+    render_tool_header("Prepare library",
+                       "Register a compound source and prepare Morgan fingerprints for the library. Similarity analysis and centroid generation are a separate tile.")
     st.caption("Input: a table with ID and SMILES (Name optional), or SDF. The Studio Database stores library metadata and file locations; compounds and fingerprints stay in external files.")
     project_id = project_selector("library-preparation")
     if user.get("role") != "admin":
