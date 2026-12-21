@@ -35,7 +35,8 @@ def render_simulation_options(initial, *, key, include_solvent=True, widget_keys
         "Timestep (fs)", timesteps, index=timesteps.index(saved_timestep) if saved_timestep in timesteps else None,
         key=keys["timestep_fs"], **widget_options,
     )
-    columns = st.columns(3)
+    environment = st.expander("Environment and solvent") if widget_keys else st
+    columns = environment.columns(3)
     temperature = columns[0].number_input(
         "Temperature (K)", min_value=200.0, max_value=400.0, value=float(initial.get("temperature", 300.0)),
         step=1.0, key=keys["temperature"], **widget_options,
@@ -55,7 +56,7 @@ def render_simulation_options(initial, *, key, include_solvent=True, widget_keys
     values = {"production_ns": duration, "replica_count": count, "timestep_fs": timestep,
               "temperature": temperature, "pressure": pressure, "seed": seed, "hydrogen_mass_repartitioning": hmr}
     if include_solvent:
-        padding, salt = st.columns(2)
+        padding, salt = environment.columns(2)
         values["padding_nm"] = padding.number_input(
             "Solvent padding (nm)", min_value=0.6, max_value=3.0, value=float(initial.get("padding_nm", 1.0)),
             step=0.1, key=keys["padding_nm"], **widget_options,
@@ -69,6 +70,78 @@ def render_simulation_options(initial, *, key, include_solvent=True, widget_keys
     elif timestep == 4.0 and not hmr:
         st.error("A 4 fs timestep requires hydrogen-mass repartitioning.")
     return values, timestep is not None and (timestep != 4.0 or hmr)
+
+
+def render_engine_options(initial, *, workflow, replicas, protocol=None, prepared=False, key=None):
+    """Use one set of engine controls. A wired topology owns preparation choices."""
+    from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
+
+    engine = workflow.rsplit(".", 1)[-1]
+    openmm = workflow in OPENMM_MD_WORKFLOWS
+    roe = protocol == "roe_brooks_2020"
+    multiple = replicas > 1
+    settings = {}
+
+    def widget(name, standalone, suffix=""):
+        if key is None:
+            return {"key": standalone, "persist_state": "session"}
+        return {"key": f"{key}-{name}{suffix}"}
+
+    def choose(container, name, label, options, standalone, suffix="", labels=None):
+        choices = list(options)
+        saved = initial.get(name)
+        # Keep older custom choices visible until the user switches topology.
+        if saved and saved not in choices and not suffix:
+            choices.append(saved)
+        settings[name] = container.selectbox(
+            label, choices, index=choices.index(saved) if saved in choices else 0,
+            format_func=lambda value: (labels or {}).get(value, value),
+            **widget(name, standalone, suffix),
+        )
+
+    def number(name, label, minimum, maximum, default, step, standalone, suffix=""):
+        value = initial.get(name)
+        value = default if value is None else type(default)(value)
+        settings[name] = st.number_input(label, min(minimum, value), max(maximum, value), value, step,
+                                         **widget(name, standalone, suffix))
+
+    amber = not openmm or prepared
+    if openmm:
+        if not prepared:
+            use_amber = initial.get("mmgbsa_backend", "") == "ambertools_mmpbsa" if "mmgbsa_backend" in initial else roe
+            amber = st.checkbox("Use AmberTools topology", value=multiple or use_amber, disabled=multiple,
+                                **widget("amber", f"openmm-amber-{protocol}-{multiple}", f"-{protocol}-{multiple}"))
+            settings["mmgbsa_backend"] = "ambertools_mmpbsa" if amber else "openmm_gbsa"
+        settings["mmgbsa_enabled"] = st.checkbox("Calculate MM/GBSA", value=initial.get("mmgbsa_enabled", False),
+                                                 **widget("mmgbsa_enabled", "openmm-mmgbsa"))
+        number("replica_equilibration_ns", "Independent replica equilibration (ns)", 0., 10., 1. if roe else 0., 0.1,
+               f"openmm-replica-equilibration-{protocol}", f"-{protocol}")
+        number("report_interval_ps", "Save production frames every (ps)", 0.1, 1000., 10., 1.,
+               "openmm-production-report-interval")
+        if not prepared:
+            boxes = ["octahedron", "dodecahedron", "cube"] if roe else ["dodecahedron", "octahedron", "cube"]
+            choose(st, "box_shape", "Solvent box", boxes, f"openmm-box-{protocol}", f"-{protocol}")
+            choose(st, "charge_method", "Ligand partial charges", ["am1bcc", "gasteiger"] if amber else ["gasteiger", "am1bcc"],
+                   f"openmm-charges-{amber}", f"-{amber}")
+    if not prepared:
+        columns = st.columns(3)
+        ligands = (["gaff2"] if amber else ["openff-2.2.0", "gaff2"]) if openmm else ["gaff2", "gaff"]
+        proteins = AMBER_PROTEIN_FORCE_FIELDS if amber else ("amber14-all", "amber19-all")
+        choose(columns[0], "forcefield_method", "Ligand force field", ligands, f"ligand-{engine}-ligand-ff-{amber}", f"-{amber}")
+        choose(columns[1], "protein_forcefield_method", "Protein force field", proteins,
+               f"ligand-{engine}-protein-ff-{amber}", f"-{amber}")
+        choose(columns[2], "water_model", "Water model", WATER_MODELS, f"ligand-{engine}-water", labels=WATER_MODELS)
+
+    settings["use_gpu"] = workflow == OMM_CUDA_WORKFLOW or st.checkbox(
+        "Use GPU acceleration", value=initial.get("use_gpu", True), **widget("use_gpu", f"ligand-{engine}-use-gpu"))
+    device = initial.get("gpu_device")
+    if not device or device == "none":
+        device = "auto" if multiple else "0"
+    settings["gpu_device"] = (st.text_input("GPU device", value=device,
+                                            **widget("gpu_device", f"ligand-{engine}-gpu-{multiple}", f"-{multiple}")).strip()
+                              or "0") if settings["use_gpu"] else "none"
+    number("cpu_cores", "CPU cores", 1, 256, 8, 1, f"ligand-{engine}-cpu")
+    return settings
 
 
 def bound_ligand_label(residue):

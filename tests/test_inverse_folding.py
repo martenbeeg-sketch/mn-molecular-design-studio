@@ -399,7 +399,8 @@ def test_tool_tile_routes_to_its_custom_form(engine, monkeypatch):
     dispatch = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "_render_workflow_setup")
     calls = []
     monkeypatch.setattr(inverse_folding_ui, "render_setup", lambda *args, **kwargs: calls.append((args, kwargs)))
-    namespace = dict(st=SimpleNamespace(session_state=dict(selected_workflow=inputs.WORKFLOWS[engine])),
+    namespace = dict(st=SimpleNamespace(session_state=dict(selected_workflow=inputs.WORKFLOWS[engine]),
+                                        button=lambda *args, **kwargs: False),
         TOOL_CATALOG_GROUPS={}, reload_on_change=lambda module: module, CURRENT_USER=dict(id="test"), workflow_schema=lambda name: dict(workflow=name),
         _render_project_selector=lambda *a: None, _submit_cofolding_job=lambda *a: None, search_jobs=lambda *a: None)
     exec(compile(ast.Module(body=[dispatch], type_ignores=[]), "run_app.py", "exec"), namespace)

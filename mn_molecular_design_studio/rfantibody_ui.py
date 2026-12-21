@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
@@ -239,7 +239,11 @@ def render_mimosa_enabled(initial, *, key):
 def render_mimosa_condition(initial, *, key, allow_unconstrained, labels=None):
     choices = {"geometry_only": "Geometry-only", "sequence_fixed": "Sequence-fixed"}
     if allow_unconstrained:
-        choices["unconstrained"] = "Unconstrained"
+        choices = {
+            "geometry_only": "Geometry-only · guide motif geometry and redesign all CDR identities",
+            "sequence_fixed": "Sequence-fixed · guide geometry and keep placed motif identities",
+            "unconstrained": "Unconstrained · BoltzGen/RFantibody baseline without motif guidance",
+        }
     if st.session_state.get(key) not in choices:
         st.session_state[key] = initial if initial in choices else "sequence_fixed"
     return st.selectbox("MIMOSA condition", list(choices), format_func=(labels or choices).get, key=key)
@@ -271,8 +275,10 @@ def render_mimosa_sampling(initial, *, key, standalone=False):
             # Canvas drafts can contain values outside the standalone picker bounds.
             value = initial.get(name, default)
             allowed = (int,) if type(default) is int else (int, float)
-            options = {"value": type(default)(value) if type(value) in allowed else None,
-                       "step": 1 if type(default) is int else 0.1}
+            saved = type(default)(value) if type(value) in allowed else None
+            options = {"value": saved, "step": step,
+                       "min_value": min(minimum, saved) if saved is not None else minimum,
+                       "max_value": max(maximum, saved) if saved is not None else maximum}
         settings[name] = columns[index % 2].number_input(label, key=f"{key}-{suffix}", **options)
     return settings
 
@@ -359,7 +365,6 @@ def render_gpu_device(initial, *, key, allow_custom=False):
     choices = ["0", "1", "all"]
     if allow_custom:
         initial = str(initial or "")
-        choices.append("")
         if initial not in choices:
             choices.append(initial)
     return st.selectbox(
@@ -375,16 +380,12 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, mimos
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, project_selector, submit, mimosa_only: bool = False) -> None:
-    if st.button("← Back to All tools", key="rfab-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     page_title = "RFantibody · MIMOSA" if mimosa_only else "RFantibody"
-    render_tool_header(
+    guide = render_tool_header(
         page_title, "Design antibody and nanobody binders with RFdiffusion, ProteinMPNN and RF2.",
         metadata=f"{inputs.CODE_VERSION} · GPU required",
     )
-    with st.expander("About this tool", expanded=False):
+    with guide:
         st.write("RFantibody runs backbone generation, CDR sequence design and complex prediction as one standalone design job.")
         st.markdown("[RFantibody source](https://github.com/RosettaCommons/RFantibody) · "
                     "[Tamarind input reference](https://app.tamarind.bio/tools/rfantibody) · "
@@ -476,11 +477,6 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         if mimosa_only:
             condition = render_mimosa_condition(
                 "sequence_fixed", key="rfab-mimosa-condition-only", allow_unconstrained=True,
-                labels={
-                    "geometry_only": "Geometry-only · guide motif geometry; redesign all CDR identities",
-                    "sequence_fixed": "Sequence-fixed · guide geometry; keep placed motif identities",
-                    "unconstrained": "Unconstrained · BoltzGen/RFantibody baseline without motif guidance",
-                },
             )
             settings["mimosa_condition"] = condition
             settings["mimosa_enabled"] = condition != "unconstrained"
@@ -695,7 +691,10 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         )
     else:
         st.button("Load example inputs", icon=":material/science:", key="rfab-example", on_click=_load_example_inputs, args=(owner_id,))
-    can_submit = bool(project and target_file and not error and regions)
+    can_submit = render_submission_checks(
+        project, ("target structure", target_file), ("design regions", regions or not target_file),
+        ("valid settings", not error or not target_file), parameters=settings, priority=prioritize,
+    )
     if st.button("Submit design", type="primary", use_container_width=True, disabled=not can_submit, key="rfab-submit"):
         try:
             inputs.validate_request(settings, require_files=True)
@@ -703,8 +702,6 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
             submit(schema, selected_workflow, settings, project, {"prioritize": prioritize}, page_title)
         except (TypeError, ValueError, OSError) as exc:
             st.error(str(exc))
-    if not project:
-        st.caption("Select a project to submit.")
 
 
 def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameters: dict, result: dict) -> None:

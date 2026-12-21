@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example
 
@@ -61,15 +61,11 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
 
 
 def _render_setup_content(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="rfpeptides-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-    render_tool_header(
+    guide = render_tool_header(
         "RFpeptides", "Design macrocyclic peptide binder backbones for a selected protein surface.",
         metadata=f"{inputs.CODE_VERSION} · GPU required",
     )
-    with st.expander("About RFpeptides", expanded=False):
+    with guide:
         st.write("This standalone tool runs the RFpeptides macrocyclic binder protocol from RFdiffusion.")
         st.markdown(
             "[RFdiffusion source](https://github.com/RosettaCommons/RFdiffusion) · "
@@ -80,7 +76,7 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
 
     job_col, project_col = st.columns([1.35, 1], vertical_alignment="bottom")
     with job_col:
-        job_name = st.text_input("Job Name", "rfpeptides-design", key="rfpeptides-job-name").strip() or "rfpeptides-design"
+        job_name = st.text_input("Job name", "rfpeptides-design", key="rfpeptides-job-name").strip() or "rfpeptides-design"
     with project_col:
         project = project_selector("rfpeptides")
 
@@ -152,15 +148,16 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         st.error(error)
 
     st.button("Load example inputs", icon=":material/science:", key="rfpeptides-example", on_click=_load_example_inputs, args=(owner_id,))
-    can_submit = bool(project and target_file and target_chains and not error)
+    can_submit = render_submission_checks(
+        project, ("target structure", target_file), ("target chains", target_chains or not target_file),
+        ("valid settings", not error or not target_file), parameters=settings, priority=False,
+    )
     if st.button("Submit", type="primary", use_container_width=True, disabled=not can_submit, key="rfpeptides-submit"):
         try:
             inputs.validate_request(settings, require_files=True)
             submit(schema, "design.rfpeptides", settings, project, {"prioritize": False}, "RFpeptides")
         except (TypeError, ValueError, OSError) as exc:
             st.error(str(exc))
-    if not project:
-        st.caption("Select a project to submit.")
 
 
 def _result_path(value: object, run_dir: Path) -> Path | None:

@@ -1037,6 +1037,22 @@ for _engine, _profile in _optimized_prediction.ENGINE_PROFILES.items():
     NODE_CATALOG[_kind]['engine_profile'] = _engine
     OPTIMIZED_PREDICTION_NODE_ENGINES[_kind] = _engine
 
+# One saved RF3 node serves two input modes. Keep the saved candidate
+# field names and project the molecular tile's bounds onto those same keys.
+RF3_MOLECULE_NAMES = {"samples": "diffusion_batch_size", "num_recycles": "n_recycles",
+                      "target_use_msa": "use_target_msa"}
+RF3_MOLECULE_FIELDS = [
+    dict(item, name=RF3_MOLECULE_NAMES.get(item["name"], item["name"]))
+    for item in _prediction_profile_fields("rf3_foundry", _optimized_prediction.ENGINE_PROFILES["rf3_foundry"])
+]
+RF3_MOLECULE_ONLY = frozenset(
+    item["name"] for item in RF3_MOLECULE_FIELDS
+    if item["name"] not in {f["name"] for f in NODE_CATALOG["rf3"]["fields"]}
+)
+NODE_CATALOG["rf3"]["fields"].extend(
+    dict(item, molecular_input_only=True) for item in RF3_MOLECULE_FIELDS if item["name"] in RF3_MOLECULE_ONLY
+)
+
 for _kind in ("boltz2", "af3"):
     _profile = _optimized_prediction.ENGINE_PROFILES["alphafold3" if _kind == "af3" else _kind]
     _fields = NODE_CATALOG[_kind]["fields"]
@@ -1706,7 +1722,7 @@ def _template_graph(template) -> dict[str, Any]:
         positions = [(70, 70), (390, 70), (390, 290), (70, 290), (70, 510)]
         x, y = positions[index] if index<len(positions) else (710,290+220*(index-5))
         nodes.append({"id": f"{kind}-{index}", "type": "studio", "position": {"x": x, "y": y},
-                      "data": {"kind": kind, "label": spec["label"], "params": {f["name"]: f["default"] for f in spec["fields"]}}})
+                      "data": {"kind": kind, "label": spec["label"], "params": {f["name"]: copy.deepcopy(f["default"]) for f in spec["fields"]}}})
     if template == "esmfold2_binder":
         for node, x in zip(nodes, (50, 360, 670, 980, 1290)):
             node["position"] = {"x": x, "y": 180}
@@ -2144,7 +2160,10 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
                     or len({(item["source_job_reference"], item["pose_id"]) for item in selected_docking_poses}) != len(selected_docking_poses)):
                 raise ValueError("Explicit docking selections must contain unique source job and pose identities.")
         for f in NODE_CATALOG[kind]["fields"]:
-            value = params.setdefault(f["name"], f["default"])
+            if f["name"] not in params:
+                # A nested override belongs to this step, never to the catalog.
+                params[f["name"]] = copy.deepcopy(f["default"])
+            value = params[f["name"]]
             if f["type"] == "number":
                 if value is None and f.get("nullable"):
                     continue
@@ -3849,7 +3868,7 @@ SUPPORTED_TEMPLATE_IDS = (set(LEGACY_STARTER_TEMPLATES.values()) | set(STARTER_T
                                                            'protpardelle', 'kejia_idr', 'peptide_trap', 'rfdiffusion_beta_pairing')})
 
 
-from mn_molecular_design_studio import pipeline_tile_workflows as tile_workflows
+from mn_molecular_design_studio import pipeline_tile_workflows as tile_workflows, tool_settings
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_NODES
 
 # These ports are available to both the manual editor and the executable graph.
@@ -3923,6 +3942,8 @@ NODE_CATALOG["ligand_sdf_input"]["modalities"] = ["Ligand"]
 
 # SAbR already runs in the graph executor and annotates the input structures.
 NODE_CATALOG["sabr"]["workflow_aliases"] = ["analysis.sabr"]
+# Saved candidates and standalone template inputs share the AF2 editor.
+NODE_CATALOG["af2"]["workflow_aliases"] = ["refolding.af2_initial_guess_input"]
 _MD_STEP_DESCRIPTIONS = {
     "tile_complex_prepare": "Connect a protein–ligand PDB or select one from Datasets, then repair or trim the protein for simulation.",
     "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
@@ -3936,13 +3957,11 @@ for _kind, _tile in tile_workflows.TILES.items():
         _MD_STEP_DESCRIPTIONS.get(_kind, "Run the registered Studio tool and retain its native Results."),
         output=_tile.output, workflow=_tile.workflow, formats=("pdb", "cif")
         if _tile.output in {"candidates", "prediction"} else (),
-        fields=[field("workflow_parameters", "Tool settings", {}, kind="object", section="basic",
+        fields=[field("workflow_parameters", "Tool settings", tool_settings.initial_settings(_tile.workflow),
+                      kind="object", section="basic",
                       help="Settings from the registered workflow. Connected inputs supply their corresponding fields.")],
     )
     _node["fields"][0]["workflow"] = _tile.workflow
-    if _tile.workflow == "ligand.docking.gnina":
-        # The standalone form starts at one worker for an unbounded selection.
-        _node["fields"][0]["default"] = {"compound_workers": 1}
     if _tile.design_modes:
         _node["fields"].append(field("ligand_design_mode", "Design mode", "", kind="select",
                                      options=["", *_tile.design_modes], section="basic"))

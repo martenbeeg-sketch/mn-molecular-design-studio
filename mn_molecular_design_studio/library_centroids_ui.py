@@ -5,6 +5,8 @@ import secrets
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.external_libraries import LibraryCatalog, FEATURE_SCHEMA
 from mn_molecular_design_studio.cluster import config as cluster_config
@@ -106,8 +108,8 @@ def render_clustering_options(initial, *, key, row_count=None):
 
 
 def render_setup(schema, *, user, project_selector, submit):
-    st.title("Create centroids")
-    st.write("Cluster a prepared fingerprint library in random, balanced chunks. CPU workers on permitted computers select representative compounds; Studio stores the final compressed table externally and registers its metadata.")
+    render_tool_header("Create centroids",
+                       "Cluster a prepared fingerprint library in random, balanced chunks. CPU workers on permitted computers select representative compounds; Studio stores the final compressed table externally and registers its metadata.")
     project_id = project_selector("library-centroids")
     if user.get("role") != "admin":
         st.info("An administrator can select external library paths and create centroid preparations.")
@@ -177,9 +179,12 @@ def render_setup(schema, *, user, project_selector, submit):
             key="library-centroid-organizer-output",
         )
 
-    ready = bool(project_id and output_directory.strip() and selected_manifest.get("path")
-                 and workers_ready and options_ready and ssh_user.strip()
-                 and (not remote_target or organizer_output.strip()))
+    ready = render_submission_checks(
+        project_id, ("output directory", output_directory.strip()), ("fingerprint file", selected_manifest.get("path")),
+        ("available workers", workers_ready and ssh_user.strip()), ("valid settings", options_ready),
+        ("destination directory", not remote_target or organizer_output.strip()),
+        parameters={"cpu_cores": source_cpus, "gpu_device": "none"},
+    )
     if st.button("Queue centroid creation", type="primary", disabled=not ready, key="library-centroid-submit"):
         parameters = {
             "library_id": library_id,

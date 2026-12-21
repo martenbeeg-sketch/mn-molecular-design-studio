@@ -34,8 +34,11 @@ if os.environ.get("MDS_READ_ONLY_PREVIEW") == "1":
 from mn_molecular_design_studio.result_details_ui import (
     job_failure_reason, render_result_details, result_field_label, result_value_text,
 )
-from mn_molecular_design_studio.studio_layout import render_page_layout, render_studio_style, render_tool_header
-from mn_molecular_design_studio.workflow_settings_ui import read_workflow_input, render_workflow_input
+from mn_molecular_design_studio.tool_submission_ui import submit_request
+from mn_molecular_design_studio.studio_layout import (
+    render_page_layout, render_request_summary, render_studio_style, render_submission_checks, render_tool_header,
+)
+from mn_molecular_design_studio.workflow_settings_ui import analysis_sections, read_workflow_input, render_workflow_input
 from mn_molecular_design_studio.cofolding_input import render_molecule_editor, prediction_settings_for
 from mn_molecular_design_studio import cofolding_results
 from mn_molecular_design_studio import ligand_compounds
@@ -46,7 +49,6 @@ reload_on_change(generator_input)
 reload_on_change(pipeline_graph)
 reload_on_change(complexa_input)
 from mn_molecular_design_studio.design_validation_ui import render_batch_controls, render_comparison
-from mn_molecular_design_studio.tool_catalog_history import tool_discovery_category
 from mn_molecular_design_studio.tool_catalog import AF2_TILE_WORKFLOW, TOOL_CATALOG_GROUPS, WORKFLOW_TITLES
 from mn_molecular_design_studio.quality_tools import WORKFLOWS as QUALITY_WORKFLOWS
 
@@ -311,7 +313,7 @@ else:
         st.session_state["page"] = "Pipelines"
         st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = pipeline_link[1]
 
-from mn_molecular_design_studio.navigation import open_workflow_tool, render_workspace_navigation
+from mn_molecular_design_studio.navigation import open_tools, render_workspace_navigation
 from mn_molecular_design_studio import tool_presets_ui
 
 with st.sidebar:
@@ -350,273 +352,9 @@ if cluster_config.enabled():
 
 
 def _render_tool_catalog() -> None:
-    heading, picker, level_col = st.columns([1.3, 1.15, .95], vertical_alignment="center")
-    with picker:
-        preset = tool_presets_ui.selector(level_column=level_col)
-    heading.title("Tools" if preset else "All tools")
-    if preset and preset["level"] == "Beginner":
-        st.caption("Choose a tile to see its setup. To build a draft from several steps, open Pipelines. "
-                   "Switch to Full for more options in your tool view.")
-    if not preset:
-        with st.expander("Design capabilities"):
-            if st.toggle("Show capability matrix", key="show-design-capability-matrix"):
-                from mn_molecular_design_studio.design_capabilities_ui import render_design_tasks
-                from mn_molecular_design_studio.pipeline_graph_ui import open_capability_graph
+    from mn_molecular_design_studio.tool_browser_ui import render_catalog
 
-                render_design_tasks("all-tools-capabilities", open_capability_graph)
-    st.markdown(
-        """
-        <style>
-        [class*="st-key-workflow-card-"] button {
-            box-sizing: border-box;
-            min-height: 236px !important;
-            height: auto !important;
-            padding: 1.05rem 1.15rem;
-            border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-            border-radius: .75rem;
-            background: color-mix(in srgb, currentColor 2%, transparent);
-            box-shadow: 0 2px 8px rgba(26, 52, 39, 0.06);
-            text-align: left;
-            align-items: flex-start;
-            justify-content: flex-start;
-            white-space: pre-wrap !important;
-            transition: border-color 120ms ease, box-shadow 120ms ease;
-        }
-        [class*="st-key-workflow-card-"] button:hover {
-            border-color: #79a58b;
-            box-shadow: 0 4px 12px rgba(26, 52, 39, 0.11);
-        }
-        [class*="st-key-workflow-card-"] button * {
-            width: 100%;
-            text-align: left;
-            white-space: pre-wrap !important;
-        }
-        [class*="st-key-workflow-card-"] button p {
-            margin: 0 0 0.35rem;
-            line-height: 1.4;
-        }
-        [class*="st-key-workflow-card-"] button [data-testid="stMarkdownContainer"] p:first-of-type {
-            color: color-mix(in srgb, currentColor 80%, transparent);
-            font-size: 0.76rem;
-            font-weight: 600;
-            letter-spacing: 0.035em;
-            line-height: 1.2;
-            width: fit-content;
-            padding: 0.18rem 0.42rem;
-            border-radius: 0.3rem;
-            background: color-mix(in srgb, currentColor 6%, transparent);
-        }
-        [class*="st-key-workflow-card-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(2) {
-            font-size: 1.2rem;
-            font-weight: 700;
-            line-height: 1.25;
-        }
-        [class*="st-key-workflow-card-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(n+3) {
-            font-size: 0.9rem;
-        }
-        [class*="st-key-workflow-card-engine-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(3) {
-            color: color-mix(in srgb, currentColor 76%, transparent);
-            font-size: 0.74rem;
-            line-height: 1.2;
-            margin-top: -0.16rem;
-        }
-        [class*="st-key-workflow-card-engine-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(3) em {
-            font-size: 0.62rem;
-            font-style: normal;
-            font-weight: 600;
-        }
-        .tool-paper-links {
-            margin: 0.22rem 0.4rem 0.45rem;
-            font-size: 0.74rem;
-            line-height: 1.4;
-            overflow-wrap: anywhere;
-        }
-        .tool-paper-links a {
-            font-weight: 600;
-            text-decoration: underline;
-            text-underline-offset: 2px;
-        }
-        [class*="st-key-workflow-card-"]:not([class*="st-key-workflow-card-engine-"]) button [data-testid="stMarkdownContainer"] p:nth-of-type(4),
-        [class*="st-key-workflow-card-engine-"] button [data-testid="stMarkdownContainer"] p:nth-of-type(5) {
-            font-size: 0.68rem;
-            font-weight: 600;
-            letter-spacing: 0.02em;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    tool_rows, total = tool_presets_ui.tile_rows(preset)
-    settings = load_settings(STUDIO_WORKSPACE)
-    highlight_days = settings.get("catalog_highlight_days", 30)
-    for row in tool_rows:
-        row["discovery_category"] = tool_discovery_category(row, highlight_days)
-
-    modalities = sorted({tag for row in tool_rows for tag in row["tags"]["modalities"]})
-    functions = sorted({tag for row in tool_rows for tag in row["tags"]["functions"]})
-    input_types = sorted({tag for row in tool_rows for tag in row["tags"]["input_types"]})
-    categories, category_filter, reset = st.columns([2, 1.5, 1], vertical_alignment="center")
-    selected_categories = category_filter.multiselect(
-        "Category", sorted({row["category"] for row in tool_rows}, key=str.casefold),
-        placeholder="All categories", label_visibility="collapsed", key=tool_presets_ui.filter_key("category"),
-    )
-    reset.button("Clear filters", key="tools-clear", on_click=tool_presets_ui.clear_filters,
-                 help="Keep the current preset and clear search and category filters.")
-    discovery_category = categories.radio(
-        "Catalog updates",
-        ["All", "New", "Modified"],
-        horizontal=True,
-        label_visibility="collapsed",
-        key=tool_presets_ui.filter_key("discovery-category"),
-    )
-    search_col, modality_col, function_col, input_col = st.columns([2.2, 1, 1, 1], vertical_alignment="bottom")
-    query = search_col.text_input("Search tools", placeholder="Name, function or input…", key=tool_presets_ui.filter_key("query"))
-    with modality_col.popover("Modality", use_container_width=True):
-        selected_modalities = st.multiselect("Modality", modalities, key=tool_presets_ui.filter_key("modality-filter"), label_visibility="collapsed")
-    with function_col.popover("Function", use_container_width=True):
-        selected_functions = st.multiselect("Function", functions, key=tool_presets_ui.filter_key("function-filter"), label_visibility="collapsed")
-    with input_col.popover("Input type", use_container_width=True):
-        selected_input_types = st.multiselect("Input type", input_types, key=tool_presets_ui.filter_key("input-type-filter"), label_visibility="collapsed")
-
-    rows = tool_rows
-    if selected_categories:
-        rows = [row for row in rows if row["category"] in selected_categories]
-    if discovery_category != "All":
-        rows = [row for row in rows if row["discovery_category"] == discovery_category]
-    if selected_modalities:
-        rows = [row for row in rows if set(row["tags"]["modalities"]) & set(selected_modalities)]
-    if selected_functions:
-        rows = [row for row in rows if set(row["tags"]["functions"]) & set(selected_functions)]
-    if selected_input_types:
-        rows = [row for row in rows if set(row["tags"]["input_types"]) & set(selected_input_types)]
-    if query.strip():
-        normalized_query = query.strip().lower()
-        rows = [
-            row for row in rows
-            if normalized_query in " ".join(
-                [
-                    row["key"],
-                    row["display_title"],
-                    row["description"],
-                    row["category"],
-                    *row["node_labels"],
-                    *row["workflow_ids"],
-                    *(member["description"] for member in row["workflow_rows"]),
-                    *row["tags"]["functions"],
-                    *row["tags"]["modalities"],
-                    *row["tags"]["input_types"],
-                ]
-            ).lower()
-        ]
-
-    summary = f"{len(rows)} of {len(tool_rows)} tools"
-    if preset:
-        summary += f" in this view · {len(preset['nodes'])} pipeline nodes"
-        if CURRENT_USER.get("role") == "admin":
-            summary += f" · {total} tools in the full catalog"
-    if discovery_category != "All":
-        summary += f" · {discovery_category} in the last {highlight_days} days"
-    st.caption(summary)
-    if not tool_rows and preset:
-        st.info("This preset has no tool tiles here. Choose another preset or open Pipelines to see its nodes.")
-    elif not rows:
-        st.info("No tools match. Clear filters or choose a different tool preset.")
-    column_count = 3
-    for row_start in range(0, len(rows), column_count):
-        row_columns = st.columns(column_count, gap="medium")
-        for column, row in zip(row_columns, rows[row_start : row_start + column_count]):
-            title = row["display_title"]
-            description = row["description"]
-            if len(description) > 118:
-                description = description[:115].rsplit(" ", 1)[0] + "…"
-            tags = row["tags"]
-            category = row["category"].upper()
-            node_note = ("Pipeline nodes" if len(row["node_labels"]) > 1 else "Pipeline node") + " · " + " · ".join(row["node_labels"])
-            if not row["node_labels"]:
-                node_note = "Tile only"
-            modality_tags = " · ".join(tags["modalities"]).upper()
-            input_tags = " · ".join(tags["input_types"]).upper()
-            engine_version = row.get("engine_version")
-            if engine_version and row.get("engine_optimized"):
-                engine_version += " *(opt)*"
-            version_line = f"**{engine_version}**\n\n" if engine_version else ""
-            if row.get("optimized_engine"):
-                setup_note = f"{len(optimized_prediction.ENGINE_PROFILES[row['optimized_engine']]['modes'])} validated modes · Set up →"
-            elif row.get("workflow") in {"ligand.docking.vina", "ligand.docking.autodock_gpu", "ligand.docking.gnina", "ligand.docking.unidock_pro", "ligand.docking.rosetta_ligand", "ligand.affinity.nesso"}:
-                setup_note = "Database compound set + target structure · Set up →"
-            elif str(row.get("workflow", "")).startswith("ligand.generation."):
-                setup_note = "Target pocket + generation settings · Set up →"
-            elif str(row.get("workflow", "")).startswith("ligand.md."):
-                setup_note = "Complex + selected ligand + MD settings · Set up →"
-            elif row.get("workflow") in {"design.proteina_complexa", "design.proteina_complexa_generate"}:
-                setup_note = "3 design tasks · Set up →" if row["workflow"].endswith("_generate") else "3 pipeline tasks · Set up →"
-            elif row.get("workflow") == "studio.validation_acceptance":
-                setup_note = "Completed designs + explicit acceptance criteria · Set up →"
-            elif row.get('workflow') in generator_input.WORKFLOWS.values():
-                engine=next(k for k,v in generator_input.WORKFLOWS.items() if v==row['workflow'])
-                count=len(generator_input.ENGINES[engine]['tasks'])
-                setup_note=str(count)+' generation task'+('s' if count!=1 else '')+' · Set up →'
-            elif row["group_id"]:
-                setup_note = f"{row['mode_count']} prediction modes · Set up →"
-            else:
-                workflow_id = row["workflow"]
-                hidden_analysis_inputs = {"source_run_dir", "candidates_jsonl", "tool"}
-                hidden_tool_inputs = (
-                    {"gpu_device"}
-                    if workflow_id in {"refolding.esmfold2_cofolding", "refolding.af3_jax_cofolding"}
-                    else set()
-                )
-                input_count = sum(
-                    1
-                    for parameter in row["workflow_rows"][0]["parameters"]
-                    if parameter["name"] not in hidden_analysis_inputs | hidden_tool_inputs
-                )
-                setup_note = f"{input_count} configurable inputs · Set up →"
-            if preset and preset["level"] == "Beginner":
-                version_line = ""
-                setup_note = "View setup →"
-            label = (
-                f"**{category}**\n\n"
-                f"**{title}**\n\n"
-                f"{version_line}"
-                f"{description}\n\n"
-                f"{modality_tags}  ·  INPUT: {input_tags}\n\n"
-                f"{node_note}\n\n"
-                f"{setup_note}"
-            )
-            with column:
-                card_prefix = "workflow-card-engine-" if engine_version else "workflow-card-"
-                card_key = card_prefix + row["key"].replace(".", "-").replace("_", "-").lower()
-                with st.container(key=card_key):
-                    if st.button(label, key=card_key + "-button", use_container_width=True):
-                        if row.get("optimized_engine"):
-                            st.session_state.pop("selected_workflow_group", None)
-                            st.session_state["selected_workflow"] = row["workflow"]
-                            st.session_state["selected_workflow_engine"] = row["optimized_engine"]
-                        elif row["group_id"]:
-                            st.session_state["selected_workflow_group"] = row["group_id"]
-                            st.session_state.pop("selected_workflow", None)
-                            st.session_state.pop("selected_workflow_engine", None)
-                        else:
-                            open_workflow_tool(st.session_state, row["workflow"])
-                        st.session_state["page"] = "Workflow setup"
-                        st.rerun()
-                    references = row.get("references", [])
-                    if references:
-                        links = " · ".join(
-                            '<a href="{}" target="_blank" rel="noopener noreferrer" title="Open {} paper reference in a new tab">{}</a>'.format(
-                                escape(reference["url"], quote=True),
-                                escape(reference["short"], quote=True),
-                                escape(reference["short"]),
-                            )
-                            for reference in references
-                        )
-                        heading = "Papers" if len(references) > 1 else "Paper"
-                        st.markdown(
-                            f'<div class="tool-paper-links">{heading}: {links}</div>',
-                            unsafe_allow_html=True,
-                        )
+    render_catalog(highlight_days=load_settings(STUDIO_WORKSPACE).get("catalog_highlight_days", 30))
 
 
 def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
@@ -625,7 +363,10 @@ def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
     if workflow_id == "analysis.pharmit_pose_match" and name == "pharmacophore_query":
         return st.file_uploader("Pharmit query", type=["json"], key=widget_key,
                                 help="Use a positional pharmacophore saved in the selected poses’ receptor coordinates.")
-    return render_workflow_input(parameter, parameter.get("default"), key=widget_key, standalone=True)
+    from mn_molecular_design_studio.tool_settings import registered_parameter
+
+    return render_workflow_input(registered_parameter(workflow_id, parameter), parameter.get("default"),
+                                 key=widget_key, standalone=True)
 
 
 def _studio_projects(*, include_archived=False) -> list[dict]:
@@ -667,7 +408,11 @@ def _render_project_selector(
     if st.session_state.get(key) not in project_ids:
         st.session_state[key] = ""
 
-    if allow_create:
+    if allow_create and st.session_state.get("page") == "Workflow setup":
+        # Let New keep its natural width even in a half-width setup column.
+        project_col = add_col = st.container(horizontal=True, vertical_alignment="bottom",
+                                             gap="xsmall", key=f"setup-project-row-{key_prefix}")
+    elif allow_create:
         project_col, add_col = st.columns([0.76, 0.24], vertical_alignment="bottom")
     else:
         project_col = st.container()
@@ -752,19 +497,14 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
 
     turbo = schema.get("workflow") == "design.turbocraft2"
     title = "TurboCraft2" if turbo else "BindCraft2 Generator" if generator_only else "BindCraft2"
-    if st.button("← Back to All tools", key=f"back-from-bindcraft2-{int(generator_only)}"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
     with st.container():
-        render_tool_header(
+        guide = render_tool_header(
             title,
             "Design binders for your target as miniproteins, antibodies, peptides or scaffolds.",
             metadata=("Gradient generation only · ProteinMPNN sequence redesign is a separate step"
                       if generator_only else "Full design workflow"),
         )
-        with st.expander("About this workflow", expanded=False):
+        with guide:
             st.write(schema["description"])
             if turbo:
                 st.markdown("[TurboCraft2 source code](https://github.com/cytokineking/TurboCraft2)")
@@ -1128,17 +868,22 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             else:
                 st.caption(f"Choose valid target inputs to preview the {title} settings.")
 
-        ready = target_is_ready and bool(job_name) and bool(project_id) and not settings_error
-        if target_type == "structure" and not target_path:
-            st.info("Choose a PDB or mmCIF target from Datasets to continue.")
-            if target_type == "structure" and target_path and not target_chains:
-                st.info("Select at least one target chain to continue.")
-        if target_type == "sequence" and not target_sequence and not target_error:
-            st.info("Choose a target sequence from Datasets to continue.")
-        if not job_name:
-            st.caption("Add a job name before submitting.")
+        missing = []
         if not project_id:
-            st.info("Select or create a project before submitting this design.")
+            missing.append("project")
+        if not job_name:
+            missing.append("job name")
+        if target_type == "structure":
+            if not target_path:
+                missing.append("target structure from Datasets")
+            elif not target_chains:
+                missing.append("target chain")
+            elif not target_is_ready:
+                missing.append("valid target trim")
+        elif not target_sequence:
+            missing.append("target sequence from Datasets")
+        if settings_error:
+            missing.append("valid settings")
 
         prioritize_job = st.checkbox(
             "Prioritize in scheduler queue",
@@ -1146,7 +891,9 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
             help="Moves this design ahead of normal queued work when resources become available. Running jobs are never interrupted.",
         )
 
-        if st.button("Submit trajectories" if generator_only else "Submit design", type="primary", use_container_width=True, disabled=not ready, key=f"bindcraft2-submit-{int(generator_only)}"):
+        render_request_summary(parameters={"cpu_cores": cpu_cores, "gpu_device": gpu_device.strip() or "0"},
+                               priority=prioritize_job, missing=missing)
+        if st.button("Submit trajectories" if generator_only else "Submit design", type="primary", use_container_width=True, disabled=bool(missing), key=f"bindcraft2-submit-{int(generator_only)}"):
             parameters = {
                 "target_type": target_type,
                 "target_fasta": None,
@@ -1205,16 +952,7 @@ def _render_bindcraft2_setup(schema: dict, *, generator_only: bool = False) -> N
                         staged_fasta.write(f">{target_name}\n{target_sequence}\n")
                         target_fasta_staging = Path(staged_fasta.name)
                     parameters["target_fasta"] = str(target_fasta_staging)
-                validation = _post_local_api("/api/v1/workflows/validate", payload)
-                if not validation.get("valid"):
-                    st.error("The workflow inputs did not pass validation.")
-                else:
-                    result = _post_local_api("/api/v1/workflows", payload)
-                    mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                    job_reference = result.get("job", {})
-                    queue_label = "Generator queued" if generator_only else "Design queued"
-                    st.success(f"{queue_label} · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
-                    st.session_state["last_submitted_job"] = result["job"]
+                submit_request(payload, title, post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 st.error(f"Could not start {title}: {exc}")
             finally:
@@ -1298,18 +1036,13 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     if st.session_state.pop("boltzgen-example-job-pending", False):
         st.session_state[f"boltzgen-job-name-{int(generator_only)}"] = "boltzgen-7jzu-example"
         st.session_state["boltzgen-task-pills"] = "protein"
-    if st.button("← Back to All tools", key=f"back-from-boltzgen-{int(generator_only)}"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
     title = "MIMOSA · BoltzGen" if mimosa_only else "BoltzGen Generator" if generator_only else "BoltzGen"
     metadata = ("VHH nanobody scaffold design" if mimosa_only else
                 "Backbone generation only · Sequence redesign and evaluation are separate steps" if generator_only
                 else "Full design workflow")
-    render_tool_header(title, "Run BoltzGen protein, nanobody, peptide, small-molecule, and redesign workflows.",
+    guide = render_tool_header(title, "Run BoltzGen protein, nanobody, peptide, small-molecule, and redesign workflows.",
                        metadata=metadata)
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write(schema["description"])
         st.caption("Each task maps to a native BoltzGen protocol or native design YAML feature.")
         if generator_only:
@@ -1455,17 +1188,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     mimosa_resampling_interval = 3
     if mimosa_only:
         st.subheader("MIMOSA condition")
-        st.session_state.setdefault("boltzgen-mimosa-condition", "sequence_fixed")
-        mimosa_condition = st.selectbox(
-            "Condition",
-            ["geometry_only", "sequence_fixed", "unconstrained"],
-            format_func={
-                "geometry_only": "Geometry-only · steer motif geometry; redesign its sequence",
-                "sequence_fixed": "Sequence-fixed · steer geometry; keep placed motif identities",
-                "unconstrained": "Unconstrained · baseline BoltzGen, no MIMOSA guidance",
-            }.get,
-            key="boltzgen-mimosa-condition",
-        )
+        mimosa_condition = settings_ui.render_mimosa_condition(key="boltzgen-mimosa-condition")
         if mimosa_condition != "unconstrained":
             st.subheader("Source interaction motif")
             st.caption("Choose amino acids from any protein partner chain in a source interaction complex. The selected residues form the geometric motif; the other chain is aligned to your design target.")
@@ -1504,12 +1227,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                 Path(mimosa_complex_path).write_bytes(content)
             elif st.session_state.get("boltzgen-mimosa-loaded-source"):
                 mimosa_complex_path = str(st.session_state["boltzgen-mimosa-loaded-source"])
-            st.session_state.setdefault("boltzgen-mimosa-contact-cutoff", 8.0)
-            mimosa_contact_cutoff = st.number_input(
-                "Source interface contact cutoff (Å)", min_value=1.0, max_value=20.0, step=0.5,
-                key="boltzgen-mimosa-contact-cutoff",
-                help="A source partner residue is listed when any heavy atom is within this distance of the other source chain.",
-            )
+            mimosa_contact_cutoff = settings_ui.render_mimosa_cutoff(key="boltzgen-mimosa-contact-cutoff")
             if mimosa_complex_path:
                 from mn_molecular_design_studio.mimosa_ui import contacting_partner_residues, source_complex_chains
 
@@ -1579,43 +1297,14 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                     st.error(f"Could not inspect the source interaction complex: {exc}")
             else:
                 st.info("Choose a source interaction complex from Datasets to choose its interacting amino acids.")
-            design_loop_col, guide_col2, guide_col3 = st.columns(3)
-            with design_loop_col:
-                design_loop_options = ["CDR1", "CDR2", "CDR3", "all_cdrs"]
-                design_loop_key = "boltzgen-mimosa-design-cdr"
-                if st.session_state.get(design_loop_key) not in design_loop_options:
-                    st.session_state[design_loop_key] = "CDR3"
-                mimosa_design_loop = st.selectbox(
-                    "Generated VHH region(s) to guide",
-                    design_loop_options,
-                    format_func=lambda value: {
-                        "CDR1": "CDR1",
-                        "CDR2": "CDR2",
-                        "CDR3": "CDR3",
-                        "all_cdrs": "All three CDRs · scattered motifs",
-                    }.get(value, value),
-                    key=design_loop_key,
-                )
-            defaults = {
-                "boltzgen-mimosa-guidance-v2": 0.3,
-                "boltzgen-mimosa-particles-v2": 4,
-                "boltzgen-mimosa-fk-lambda-v2": 4.0,
-                "boltzgen-mimosa-resampling-interval-v2": 3,
-            }
-            for key, value in defaults.items():
-                st.session_state.setdefault(key, value)
-            if st.button("Restore paper defaults", key="boltzgen-mimosa-restore-defaults"):
-                for key, value in defaults.items():
-                    st.session_state[key] = value
-            with guide_col2:
-                mimosa_guidance_scale = st.number_input("Maximum coordinate guidance", 0.0, 2.0, step=0.05, key="boltzgen-mimosa-guidance-v2")
-            with guide_col3:
-                mimosa_num_particles = int(st.number_input("Particle trajectories", 1, 64, step=1, key="boltzgen-mimosa-particles-v2"))
-            guide_col4, guide_col5 = st.columns(2)
-            with guide_col4:
-                mimosa_fk_lambda = st.number_input("Feynman–Kac lambda", 0.0, 20.0, step=0.25, key="boltzgen-mimosa-fk-lambda-v2")
-            with guide_col5:
-                mimosa_resampling_interval = int(st.number_input("Resampling interval (steps)", 1, 50, step=1, key="boltzgen-mimosa-resampling-interval-v2"))
+            mimosa_design_loop = settings_ui.render_mimosa_loop(key="boltzgen-mimosa-design-cdr")
+            from mn_molecular_design_studio.rfantibody_ui import render_mimosa_sampling
+
+            sampling = render_mimosa_sampling({}, key="boltzgen-mimosa", standalone=True)
+            mimosa_guidance_scale = sampling["mimosa_guidance_scale"]
+            mimosa_num_particles = sampling["mimosa_num_particles"]
+            mimosa_fk_lambda = sampling["mimosa_fk_lambda"]
+            mimosa_resampling_interval = sampling["mimosa_resampling_interval"]
             st.caption("The nanobody scaffold above stays selectable. The chosen motif is guided during diffusion; sequence-fixed mode locks only identities whose final Cα placement is within 2 Å.")
     if selected_task == "cyclotide":
         st.subheader("Cyclotide sequence")
@@ -1771,31 +1460,29 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     ):
         settings_error = "A residue cannot be selected as both binding and non-binding."
 
-    target_ready = bool(ligand_value) if selected_task == "small_molecule" else target_input.ready
-    if selected_task == "redesign" and not target_input.hotspots:
-        target_ready = False
-    if selected_task == "yaml" and not design_yaml.strip():
-        target_ready = False
-    ready = (
-        target_ready
-        and bool(job_name)
-        and bool(project_id)
-        and not settings_error
-    )
-    if selected_task == "small_molecule" and not ligand_value:
-        st.info("Enter a CCD code or SMILES string to continue.")
-    elif selected_task != "small_molecule" and target_source.path is None:
-        st.info("Choose a target structure from Datasets to continue.")
-    elif selected_task != "small_molecule" and not target_input.chains:
-        st.info("Select at least one target chain to continue.")
-    if selected_task == "redesign" and not target_input.hotspots:
-        st.info("Select at least one residue to redesign.")
-    if selected_task == "yaml" and not design_yaml.strip():
-        st.info("Enter a BoltzGen YAML design specification to continue.")
+    missing = []
     if not project_id:
-        st.info("Select or create a project before submitting this design.")
+        missing.append("project")
+    if not job_name:
+        missing.append("job name")
+    if selected_task == "small_molecule":
+        if not ligand_value:
+            missing.append("CCD code or SMILES")
+    elif not target_input.ready:
+        if target_source.path is None:
+            missing.append("target structure from Datasets")
+        elif not target_input.chains:
+            missing.append("target chain")
+        else:
+            missing.append("valid target selection")
+    if selected_task == "redesign" and not target_input.hotspots:
+        missing.append("residues to redesign")
+    if selected_task == "yaml" and not design_yaml.strip():
+        missing.append("YAML design specification")
     if settings_error:
+        missing.append("valid settings")
         st.error(settings_error)
+    ready = not missing
 
     try:
         from mn_molecular_design_studio.engine.workflow_engine.core.runtime_estimator import estimate_job_runtime
@@ -1892,6 +1579,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             "Fig. 2 offers contiguous single-loop examples (2FLU, 3PB1); Fig. 3 offers scattered IL-8 motifs from CXCR1 (8IC0) or LY3041658 heavy and light chains (6WZM). "
             "The loader fills the target, source chains, motif residues, target contact hotspots, and MolView structure."
         )
+    render_request_summary(parameters={"gpu_device": gpu_device}, priority=prioritize_job, missing=missing)
     if st.button("Submit generator job" if generator_only else "Submit pipeline job", type="primary", use_container_width=True, disabled=not ready, key=f"boltzgen-submit-{int(generator_only)}"):
         payload = {
             "schema_version": schema["schema_version"],
@@ -1902,16 +1590,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
             "priority": 1000 if prioritize_job else 0,
         }
         try:
-            validation = _post_local_api("/api/v1/workflows/validate", payload)
-            if not validation.get("valid"):
-                st.error("The workflow inputs did not pass validation.")
-            else:
-                result = _post_local_api("/api/v1/workflows", payload)
-                mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                job_reference = result.get("job", {})
-                queue_label = "Generator queued" if generator_only else "Design pipeline queued"
-                st.success(f"{queue_label} · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
-                st.session_state["last_submitted_job"] = result["job"]
+            submit_request(payload, title, post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             st.error(f"Could not start BoltzGen: {exc}")
 
@@ -2036,6 +1715,29 @@ def _render_parameter_fields(parameters: list[dict], *, workflow_id: str, group:
             raw_value = _parameter_widget(parameter, workflow_id=workflow_id, group=group)
         values[parameter["name"]] = raw_value
     return values
+
+
+def _render_analysis_settings(workflow_id, optional):
+    """Keep the original form keys and parse all controls, including closed sections."""
+    sections = analysis_sections(optional)
+    values = {}
+    error = ""
+    if main := sections["Analysis settings"]:
+        st.markdown("**Analysis settings**")
+        if workflow_id == "analysis.docked_pose_assess":
+            from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+
+            values, error = render_assessment_settings(
+                {item["name"]: item.get("default") for item in main}, key=f"setup-{workflow_id}-advanced",
+            )
+        remaining = [item for item in main if item["name"] not in values]
+        if remaining:
+            values.update(_render_parameter_fields(remaining, workflow_id=workflow_id, group="advanced"))
+    for title in ("Structure and selection", "Source details"):
+        if fields := sections[title]:
+            with st.expander(title):
+                values.update(_render_parameter_fields(fields, workflow_id=workflow_id, group="advanced"))
+    return values, sections["Compute and scheduling"], error
 
 
 def _analysis_source_job_options(project_id: str, *, require_complex=True, allow_docking=False) -> list[dict]:
@@ -2172,15 +1874,11 @@ def _render_af2_pdb_chain_selector(
 
 def _render_af2_initial_guess_setup(schema: dict) -> None:
     title = "AlphaFold2 Initial Guess"
-    if st.button("← Back to All tools", key="back-from-af2-initial-guess"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-    _render_cofolding_header(
+    guide = _render_cofolding_header(
         title,
         "Predict protein structures from PDB templates and optional partner sequences.",
     )
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write(
             "Use one target PDB, separate target and partner PDBs, or a complex PDB. "
             "Batch inputs in a job must use the same template type and AF2 parameter family."
@@ -2383,10 +2081,15 @@ def _render_af2_initial_guess_setup(schema: dict) -> None:
         )
 
     st.caption("AF2 initial guess supports protein chains only. Ligands, DNA, RNA, and affinity scoring are not part of this workflow.")
+    ready = render_submission_checks(
+        project_id, ("structure and chains for every input", all(input_validity)),
+        ("consistent partner selection", not mixed_monomer_complex),
+        parameters={**prediction_settings, "gpu_device": "0"},
+    )
     submitted = st.button(
         "Run AlphaFold2 prediction",
         type="primary",
-        disabled=not bool(project_id) or not all(input_validity) or mixed_monomer_complex,
+        disabled=not ready,
         key="af2-ig-submit",
     )
     if not submitted:
@@ -2444,12 +2147,8 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
     is_jax = family == "af3_jax"
     title = "ColabFold 2.0 preview" if is_jax else "ESMFold2 Cofolding"
     workflow_id = "refolding.af3_jax_cofolding" if is_jax else "refolding.esmfold2_cofolding"
-    if st.button("← Back to All tools", key=f"back-from-{family}-cofolding"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-    _render_cofolding_header(title, "Choose a model and enter molecular chains for structure prediction.")
-    with st.expander("About this workflow", expanded=False):
+    guide = _render_cofolding_header(title, "Choose a model and enter molecular chains for structure prediction.")
+    with guide:
         st.write(schema["description"])
     name_col, project_col = st.columns([1.25, 1.25])
     with name_col:
@@ -2517,8 +2216,8 @@ def _render_family_cofolding_setup(schema: dict, *, family: str) -> None:
 
 
 def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, Any]) -> None:
-    _render_cofolding_header("Boltz-2", "Predict protein, nucleic acid, and small molecule complexes · v2.2.1")
-    with st.expander("About this workflow", expanded=False):
+    guide = _render_cofolding_header("Boltz-2", "Predict protein, nucleic acid, and small molecule complexes · v2.2.1")
+    with guide:
         st.write("Runs Boltz-2 locally through the Studio GPU scheduler.")
         st.code(profile["image"], language=None)
         st.caption("Available inference profiles: " + ", ".join(profile["modes"]))
@@ -2548,7 +2247,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
                 settings, submitted = item_settings, item_submitted
     if task_count > 1:
         _, settings, submitted = render_molecule_editor(
-            "optimized-boltz2-batch-settings", (), boltz_settings=True, settings_only=True,
+            "optimized-boltz2-batch-settings", (), boltz_settings=True, settings_only=True, input_count=task_count,
             modes=tuple(profile["modes"]), can_submit=bool(project_id))
     if not submitted:
         return
@@ -2565,21 +2264,13 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
             "parameters": parameters, "project_id": project_id,
             "priority": 1000 if settings.get("prioritize") else 0,
         }
-        validation = _post_local_api("/api/v1/workflows/validate", payload)
-        if not validation.get("valid"):
-            st.error("The Boltz-2 inputs did not pass validation.")
-            return
-        result = _post_local_api("/api/v1/workflows", payload)
-        mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-        st.session_state["last_submitted_job"] = result["job"]
-        job = result.get("job", {})
-        st.success(f"Boltz-2 job queued · Job {job.get('job_code') or job.get('run_id') or 'submitted'}")
+        submit_request(payload, "Boltz-2", post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
     except (ValueError, TypeError, json.JSONDecodeError) as exc:
         st.error(f"Could not start the Boltz-2 prediction: {exc}")
 
 
-def _render_cofolding_header(title: str, description: str) -> None:
-    render_tool_header(title, description)
+def _render_cofolding_header(title: str, description: str):
+    return render_tool_header(title, description)
 
 
 def _submit_cofolding_job(schema: dict, workflow_id: str, parameters: dict, project_id: str, settings: dict, label: str) -> dict | None:
@@ -2613,17 +2304,11 @@ def _submit_cofolding_job(schema: dict, workflow_id: str, parameters: dict, proj
         payload["resources"] = {"gpu_device": "none"}
     if isinstance(settings.get("_execution"), dict):
         payload["execution"] = settings["_execution"]
-    validation = _post_local_api("/api/v1/workflows/validate", payload)
-    if not validation.get("valid"):
-        st.error(f"The {label} inputs did not pass validation.")
-        return
-    result = _post_local_api("/api/v1/workflows", payload)
-    mark_studio_job(result, project_id=project_id or None, owner_id=str(CURRENT_USER["id"]),
-                    allow_private_source=bool((database_source or interface_clustering_collection or foldseek_collection or binderscope_collection) and not project_id))
-    st.session_state["last_submitted_job"] = result["job"]
-    job = result.get("job", {})
-    st.success(f"{label} job queued · Job {job.get('job_code') or job.get('run_id') or 'submitted'}")
-    return result
+    return submit_request(
+        payload, label, post=_post_local_api, owner_id=str(CURRENT_USER["id"]),
+        allow_private_source=bool((database_source or interface_clustering_collection
+                                   or foldseek_collection or binderscope_collection) and not project_id),
+    )
 
 
 @st.fragment
@@ -2632,15 +2317,10 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
     editor_engine_key = engine_id
     workflow_id = "refolding.optimized_prediction"
     schema = workflow_schema(workflow_id)
-    if st.button("← Back to All tools", key="back-to-optimized-images"):
-        st.session_state["page"] = "All tools"
-        for key in ("selected_workflow", "selected_workflow_engine", "selected_workflow_group"):
-            st.session_state.pop(key, None)
-        st.rerun()
     if engine_id == "boltz2":
         _render_boltz_prediction_setup(profile, schema)
         return
-    _render_cofolding_header(profile["label"], profile.get("input_summary", "Predict molecular structures."))
+    guide = _render_cofolding_header(profile["label"], profile.get("input_summary", "Predict molecular structures."))
     if engine_id == "localfold":
         from mn_molecular_design_studio import localfold
         model = str(st.session_state.get("localfold-model", "alphafold3"))
@@ -2657,13 +2337,13 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
         profile = localfold.profile_for(profile, model, ui=True)
         editor_engine_key = "localfold"
         reference = Path(reference_root()).expanduser().resolve()
-        st.caption(f"Shared weights and cache: {localfold.cache_root(reference)}")
+        guide.caption(f"Shared weights and cache: {localfold.cache_root(reference)}")
     submit_prediction = _submit_cofolding_job
     if engine_id == "localfold":
         def submit_prediction(schema, workflow, parameters, project, settings, title):
             parameters.setdefault("engine_options", {}).setdefault('model', model)
             return _submit_cofolding_job(schema, workflow, parameters, project, settings, title)
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write("Predict molecular structures through the Studio GPU scheduler.")
         st.code(profile["image"], language=None)
     name_col, project_col = st.columns([1.25, 1.25])
@@ -2717,7 +2397,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
     if task_count > 1:
         _, settings, submitted = render_molecule_editor(
             f"optimized-{editor_engine_key}-batch-settings", (), modes=tuple(profile["modes"]), can_submit=bool(project_id),
-            prediction_settings=config, settings_only=True, localfold=engine_id == "localfold",
+            prediction_settings=config, settings_only=True, localfold=engine_id == "localfold", input_count=task_count,
         )
     if not submitted:
         return
@@ -2745,10 +2425,6 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
 
 def _render_validation_acceptance_setup() -> None:
     """Standalone filter over saved design evidence; it never predicts."""
-    if st.button("← Back to All tools", key="back-to-validation-acceptance"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
     _render_cofolding_header(
         "Validation & Acceptance",
         "Filter completed designs using recorded measurements and their saved structures. No predictor is launched.",
@@ -2778,6 +2454,9 @@ def _render_validation_acceptance_setup() -> None:
 
 
 def _render_workflow_setup() -> None:
+    if st.button("Back to Tools", icon=":material/arrow_back:", key="back-to-all-tools", type="tertiary"):
+        open_tools(st.session_state)
+        st.rerun()
     group_id = st.session_state.get("selected_workflow_group")
     if group_id in TOOL_CATALOG_GROUPS:
         group = TOOL_CATALOG_GROUPS[group_id]
@@ -2801,7 +2480,7 @@ def _render_workflow_setup() -> None:
         st.session_state["page"] = "All tools"
         st.rerun()
 
-    if workflow_id == "studio.validation_acceptance":
+    if workflow_id in {"studio.validation_acceptance", "analysis.validation_acceptance"}:
         _render_validation_acceptance_setup()
         return
 
@@ -3030,12 +2709,6 @@ def _render_workflow_setup() -> None:
     base_title = workflow_id.split(".", 1)[-1].replace("_", " ").title()
     title = QUALITY_WORKFLOWS.get(workflow_id, {}).get("name") or WORKFLOW_TITLES.get(base_title, base_title)
 
-    if st.button("← Back to All tools", key="back-to-all-tools"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.session_state.pop("selected_workflow_group", None)
-        st.rerun()
-
     render_tool_header(title, schema["description"], eyebrow=schema["category"].replace("_", " "))
     project_id = _render_project_selector(f"workflow-{workflow_id}")
 
@@ -3050,7 +2723,7 @@ def _render_workflow_setup() -> None:
     if analysis_source_workflow:
         st.subheader("Existing results")
         if not project_id:
-            st.info("Select a project first. Only completed results from that project will be available here.")
+            st.info("Select a project to see its completed results.")
         else:
             try:
                 source_jobs = _analysis_source_job_options(project_id, require_complex=workflow_id not in QUALITY_WORKFLOWS,
@@ -3091,7 +2764,7 @@ def _render_workflow_setup() -> None:
             )
             selected_row = (selected_source or {}).get("row") or {}
             if selected_row.get("_run_sources"):
-                st.caption(f"Whole Run output · {len(selected_row['_run_sources'])} source collection(s). Processing uses the saved files on each owning workstation.")
+                st.caption("Each workstation processes the files it owns. The analysis is saved with the run.")
             elif selected_source_job.startswith("cluster:") or str(selected_row.get("run_dir") or "").startswith("cluster://"):
                 owner_name = cluster_config.display_name(
                     selected_row.get("node_name") or selected_row.get("node_id") or "the owning workstation"
@@ -3102,7 +2775,7 @@ def _render_workflow_setup() -> None:
                     "It will wait there if that workstation is offline or busy."
                 )
         elif project_id:
-            st.info("No Run outputs with saved complex structures are available in this project yet.")
+            st.info("This project has no compatible results for this analysis yet.")
 
         if database_source_selection and workflow_id == "analysis.ipsae":
             if not database_source_candidate_map:
@@ -3184,53 +2857,42 @@ def _render_workflow_setup() -> None:
         rendered_parameters = {field["name"] for field in rf3_form[1].values()}
         optional = [parameter for parameter in optional if parameter["name"] not in rendered_parameters]
 
-    # The prediction editor sends the settings and Run action together. Keep
-    # the legacy file inputs outside a Streamlit form so their state is available.
-    with st.container() if rf3_form else st.form(key=f"workflow-setup-form-{workflow_id}"):
-        st.subheader("Required inputs" if required else "Workflow setup")
+    # The prediction editor sends its own Run event. Analysis controls update
+    # the submission summary immediately, including when compute is collapsed.
+    interactive = rf3_form or analysis_source_workflow
+    with st.container() if interactive else st.form(key=f"workflow-setup-form-{workflow_id}"):
+        raw_values = {}
         if required:
+            st.subheader("Required inputs")
             raw_values = _render_parameter_fields(required, workflow_id=workflow_id, group="required")
-        else:
-            st.caption("This workflow can start with its default settings.")
-            raw_values = {}
 
+        raw_options = {}
+        compute = []
         if workflow_id == "analysis.ipsae":
             st.subheader("Measurements")
-            st.caption("This step analyzes saved complexes; it does not launch a predictor or apply acceptance filters. Candidate-level files determine which measurements are available.")
+            st.caption("Available measurements depend on the files saved with each complex.")
             from mn_molecular_design_studio.ipsae_settings_ui import render_analysis_cutoffs
 
             raw_values = render_analysis_cutoffs({item["name"]: item.get("default") for item in optional},
                                                  key="setup-analysis.ipsae-cutoff")
-            raw_options = {}
-        elif optional or options:
-            with st.expander(f"Advanced settings · {len(optional) + len(options)} options"):
-                if optional:
-                    st.markdown("#### Workflow options")
-                    shared_settings = {}
-                    if workflow_id == "analysis.docked_pose_assess":
-                        from mn_molecular_design_studio.docked_pose_shortlist_ui import render_assessment_settings
+        elif analysis_source_workflow:
+            analysis_values, compute, settings_error = _render_analysis_settings(workflow_id, optional)
+            raw_values.update(analysis_values)
+        elif optional:
+            with st.expander(f"Advanced settings · {len(optional)} options"):
+                raw_values.update(_render_parameter_fields(optional, workflow_id=workflow_id, group="advanced"))
+        if options:
+            with st.expander("Analysis options"):
+                raw_options = _render_parameter_fields(options, workflow_id=workflow_id, group="options")
 
-                        shared_settings, settings_error = render_assessment_settings(
-                            {item["name"]: item.get("default") for item in optional},
-                            key=f"setup-{workflow_id}-advanced",
-                        )
-                        raw_values.update(shared_settings)
-                    remaining = [parameter for parameter in optional if parameter["name"] not in shared_settings]
-                    if remaining:
-                        raw_values.update(_render_parameter_fields(remaining, workflow_id=workflow_id, group="advanced"))
-                if options:
-                    st.markdown("#### Analysis options")
-                    raw_options = _render_parameter_fields(options, workflow_id=workflow_id, group="options")
-                else:
-                    raw_options = {}
-        else:
-            raw_options = {}
-
-        prioritize_job = st.checkbox(
-            "Prioritize in scheduler queue",
-            key=f"workflow-prioritize-queue-{workflow_id}",
-            help="Moves this job ahead of normal queued work when resources become available. Running jobs are never interrupted.",
-        )
+        with st.expander("Compute and scheduling") if analysis_source_workflow else st.container():
+            if compute:
+                raw_values.update(_render_parameter_fields(compute, workflow_id=workflow_id, group="advanced"))
+            prioritize_job = st.checkbox(
+                "Prioritize in scheduler queue",
+                key=f"workflow-prioritize-queue-{workflow_id}",
+                help="Moves this job ahead of normal queued work when resources become available. Running jobs are never interrupted.",
+            )
 
         if rf3_form:
             settings, submitted = render_prediction_form(
@@ -3238,14 +2900,26 @@ def _render_workflow_setup() -> None:
             )
             raw_values.update(settings)
         else:
-            submitted = st.form_submit_button(
-                "Run workflow",
-                type="primary",
-                use_container_width=True,
-                disabled=not project_id
-                or (analysis_source_workflow and not selected_source_job)
-                or database_source_selection_invalid,
-            )
+            missing = []
+            if not project_id:
+                missing.append("project")
+            elif analysis_source_workflow and not selected_source_job:
+                missing.append("compatible results to analyze")
+            if database_source_selection_invalid:
+                missing.append("compatible Data Browser selection")
+            if analysis_source_workflow:
+                if settings_error:
+                    st.error(settings_error)
+                    missing.append("valid analysis settings")
+                if workflow_id == "analysis.pharmit_pose_match" and raw_values.get("pharmacophore_query") is None:
+                    missing.append("Pharmit query")
+                render_request_summary(parameters=raw_values, priority=prioritize_job, missing=missing)
+                submitted = st.button("Run workflow", type="primary", key=f"workflow-run-{workflow_id}",
+                                      use_container_width=True, disabled=bool(missing))
+            else:
+                render_request_summary(missing=missing)
+                submitted = st.form_submit_button("Run workflow", type="primary", use_container_width=True,
+                                                  disabled=bool(missing))
 
     if submitted:
         try:
@@ -3279,15 +2953,7 @@ def _render_workflow_setup() -> None:
                 payload["source_job"] = selected_source_job
             if workflow_id == "analysis.ipsae" and selected_source_candidate_ids:
                 payload["parameters"]["candidate_ids"] = selected_source_candidate_ids
-            validation = _post_local_api("/api/v1/workflows/validate", payload)
-            if not validation.get("valid"):
-                st.error("The workflow inputs did not pass validation.")
-            else:
-                result = _post_local_api("/api/v1/workflows", payload)
-                mark_studio_job(result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                job_reference = result.get("job", {})
-                st.success(f"Workflow queued · Job {job_reference.get('job_code') or job_reference.get('run_id') or 'submitted'}")
-                st.session_state["last_submitted_job"] = result["job"]
+            submit_request(payload, title, post=_post_local_api, owner_id=str(CURRENT_USER["id"]))
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             st.error(f"Could not start workflow: {exc}")
 

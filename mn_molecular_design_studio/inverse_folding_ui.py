@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
@@ -164,25 +164,16 @@ def render_inputs(engine, *, owner_id, key_prefix, initial=None, connected=False
 def render_setup(engine, schema, *, owner_id, project_selector, submit, search_jobs):
     meta = inputs.ENGINES[engine]
     prefix = "inverse-" + engine
-    if st.button("← Back to All tools", key=prefix + "-back"):
-        st.session_state["page"] = "All tools"
-        st.rerun()
     with st.container(key="inverse-surface"):
-        render_tool_header(meta["title"], meta["description"])
-        a, b, c, d = st.columns(4)
-        if a.button("Show Outputs", key=prefix + "-outputs", use_container_width=True):
-            st.session_state[prefix + "-show-outputs"] = not st.session_state.get(prefix + "-show-outputs")
-        if b.button("Show Settings", key=prefix + "-settings", use_container_width=True):
-            st.session_state[prefix + "-show-settings"] = not st.session_state.get(prefix + "-show-settings")
-        c.link_button("Source code", meta["source"], use_container_width=True)
-        d.link_button("Input reference", meta["reference"], use_container_width=True)
-        if st.session_state.get(prefix + "-show-outputs"):
-            st.info("FASTA sequences, scores CSV, and matching backbone structures with original chain and residue IDs. Structures retain input geometry; connect a structure-prediction node to evaluate each new sequence.")
-        if st.session_state.get(prefix + "-show-settings"):
-            st.dataframe([dict(parameter=f["name"], default=str(f.get("default", ""))) for f in schema["parameters"]], hide_index=True)
-        with st.expander("About this workflow"):
-            st.write(meta["description"] + " Inputs can come from any generator, structure-prediction engine or uploaded structure. Output sequences connect to the same folding and analysis nodes as ProteinMPNN.")
-            st.caption(meta["version"])
+        guide = render_tool_header(meta["title"], meta["description"], metadata=meta["version"],
+                                   links=(("Source code", meta["source"]), ("Input reference", meta["reference"])))
+        with guide:
+            st.markdown("**Outputs**")
+            st.write("FASTA sequences, scores CSV, and matching backbone structures with original chain and residue IDs. Structures retain input geometry.")
+            st.caption("Output sequences connect to the same folding and analysis nodes as ProteinMPNN.")
+            with st.expander("Default settings"):
+                st.dataframe([dict(parameter=f["name"], default=str(f.get("default", "")))
+                              for f in schema["parameters"]], hide_index=True)
         a, b = st.columns(2)
         name = a.text_input("Job name", engine.replace("_", "-") + "-design", key=prefix + "-name").strip()
         with b:
@@ -205,10 +196,13 @@ def render_setup(engine, schema, *, owner_id, project_selector, submit, search_j
         error = source_error or error
         if error:
             st.caption(error)
-        if not project:
-            st.caption("Select a project to submit.")
+        can_submit = render_submission_checks(
+            project, ("valid inputs", not error), ("reference files", ready["ready"]),
+            parameters=p, priority=priority,
+        )
         with st.columns([1, 1, 1])[1]:
-            clicked = st.button("Submit", type="primary", key=prefix + "-submit", use_container_width=True, disabled=not project or bool(error) or not ready["ready"])
+            clicked = st.button("Submit", type="primary", key=prefix + "-submit",
+                                use_container_width=True, disabled=not can_submit)
         if clicked:
             allowed = {f["name"] for f in schema["parameters"]}
             submit(schema, inputs.WORKFLOWS[engine], {k: v for k, v in p.items() if k in allowed or k == "source_job"}, project, {"prioritize": priority}, name or meta["title"])

@@ -6,6 +6,8 @@ import secrets
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.external_libraries import LibraryCatalog, source_columns
 from mn_molecular_design_studio.engine.workflow_engine.vendor.ligand_runtime.mn_ligand.runtime import cpu_process_limit
@@ -101,8 +103,8 @@ def render_fingerprint_options(initial, *, key, sdf_only=False, dataset=False):
 
 
 def render_setup(schema, *, user, project_selector, submit):
-    st.title("Prepare library")
-    st.write("Register a compound source and prepare Morgan fingerprints for the library. Similarity analysis and centroid generation are a separate tile.")
+    render_tool_header("Prepare library",
+                       "Register a compound source and prepare Morgan fingerprints for the library. Similarity analysis and centroid generation are a separate tile.")
     st.caption("Input: a table with ID and SMILES (Name optional), or SDF. The Studio Database stores library metadata and file locations; compounds and fingerprints stay in external files.")
     project_id = project_selector("library-preparation")
     if user.get("role") != "admin":
@@ -166,8 +168,12 @@ def render_setup(schema, *, user, project_selector, submit):
     st.caption("Valid records are written as Zstandard-compressed Parquet. Fingerprints use feature Morgan radius 2, 1024 bits, feature atom invariants and chirality. CPU processes stream bounded batches; invalid records are written separately. Limited runs retain their selected source rows as Parquet. Random mode makes a reproducible uniform sample across the full source without replacement.")
     st.info("Preparation runs where the source library is stored.")
 
-    ready = bool(project_id and library_name.strip() and paths and (options["id_column"] or sdf_only)
-                 and output.strip() and local_workers and worker_nodes and ssh_user.strip() and options_ready)
+    ready = render_submission_checks(
+        project_id, ("library name", library_name.strip()), ("library source", paths),
+        ("ID column", options["id_column"] or sdf_only), ("project folder", output.strip()),
+        ("available workers", local_workers and worker_nodes and ssh_user.strip()), ("valid settings", options_ready),
+        parameters={"cpu_cores": local_workers, "gpu_device": "none"},
+    )
     if st.button("Queue fingerprint preparation", type="primary", disabled=not ready, key=prefix + "-submit"):
         parameters = {
             **options, "source_files": paths, "library_name": library_name.strip(), "output_directory": output.strip(),

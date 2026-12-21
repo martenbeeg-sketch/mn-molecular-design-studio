@@ -7,6 +7,8 @@ import shutil
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
@@ -87,14 +89,10 @@ def render_options(initial, *, key, library):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="kejia-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-    st.title(inputs.TITLE)
-    st.caption("Template threading and flexible peptide docking for intrinsically disordered targets")
+    guide = render_tool_header(inputs.TITLE,
+                       "Template threading and flexible peptide docking for intrinsically disordered targets")
     st.markdown("Enter a sequence fragment and a binder–peptide template. Studio runs native [Kejia threading](https://github.com/drhicks/Kejia_peptide_binders) in a dedicated CPU container. Use the pipeline canvas to add ProteinMPNN and AlphaFold2 Initial Guess.")
-    with st.expander("About the method"):
+    with guide:
         st.write("The peptide can adopt different conformations across templates and flexible docking. A template is still required; the workflow does not predict an unbound IDR structure. A longer input than the template peptide is evaluated as overlapping fragments, with the matched range recorded for each candidate.")
         st.write("Walle and Walle2 are the authors' recommended starting libraries. Mini and Strand mainly represent strand-pairing geometries. The Studio starter uses existing ProteinMPNN and AF2 adapters; the upstream iterative filtering and modified diffusion branch are not reproduced automatically.")
         st.code(inputs.CODE_VERSION, language=None)
@@ -167,15 +165,15 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
         inputs.prepare_request(parameters)
     except (TypeError, ValueError, OSError) as exc:
         error = str(exc)
-    a, b = st.columns(2)
-    if a.button("Run template threading", type="primary", disabled=bool(error) or not project, key="kejia-submit"):
-        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
-    if b.button("Open full pipeline", disabled=bool(error) or not project, key="kejia-open-pipeline"):
-        _open_pipeline(parameters, project)
     if error:
         st.caption(error)
-    if not project:
-        st.caption("Select a project to submit or open a pipeline.")
+    ready = render_submission_checks(project, ("valid inputs", not error),
+                                     parameters={**parameters, "gpu_device": "none"})
+    a, b = st.columns(2)
+    if a.button("Run template threading", type="primary", disabled=not ready, key="kejia-submit"):
+        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
+    if b.button("Open full pipeline", disabled=not ready, key="kejia-open-pipeline"):
+        _open_pipeline(parameters, project)
 
 
 def render_results(run_id, run_dir, candidates, parameters, result):

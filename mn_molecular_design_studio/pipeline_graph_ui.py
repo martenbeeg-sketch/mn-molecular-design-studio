@@ -153,7 +153,7 @@ def _edit_pipeline_schema(text, graph, *, preset=None):
                 raise ValueError(f"This tool is unavailable in the current canvas view: {kind}.")
             old = {}
         spec = NODE_CATALOG[kind]
-        params = dict(old.get("params", {field["name"]: field["default"] for field in spec["fields"]}))
+        params = copy.deepcopy(old.get("params", {field["name"]: field["default"] for field in spec["fields"]}))
         supplied = data.get("params", {})
         if not isinstance(supplied, dict):
             raise ValueError("Step settings must be an object.")

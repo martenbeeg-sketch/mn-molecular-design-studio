@@ -85,17 +85,39 @@ with st.sidebar:
     render_workspace_navigation({"id": "admin", "role": "admin"})
 ''').run()
     assert [button.label for button in app.sidebar.button] == [
-        'Projects', 'Datasets', 'Pipelines', 'All tools', 'My results', 'Data browser', 'Users & access', 'Account',
+        'Tools', 'Projects', 'Datasets', 'Pipelines', 'My results', 'Data browser', 'Users & access', 'Account',
     ]
     assert len(app.sidebar.get('divider')) == 1
     app.button(key='nav-projects').click().run()
     assert app.session_state['page'] == 'Projects'
     app.session_state['selected_workflow'] = 'previous-tool'
     app.session_state['selected_workflow_group'] = 'previous-group'
+    app.session_state['selected_workflow_engine'] = 'previous-engine'
+    app.session_state['page'] = 'Workflow setup'
+    app.run()
+    assert app.sidebar.button[0].proto.type == 'primary'
     app.button(key='nav-all-tools').click().run()
     assert app.session_state['page'] == 'All tools'
     assert 'selected_workflow' not in app.session_state
     assert 'selected_workflow_group' not in app.session_state
+    assert 'selected_workflow_engine' not in app.session_state
+    assert app.sidebar.button[0].proto.type == 'primary'
+
+
+def test_student_sidebar_starts_with_tools_and_keeps_project_links():
+    app = AppTest.from_string('''
+import streamlit as st
+from mn_molecular_design_studio.navigation import render_workspace_navigation
+with st.sidebar:
+    render_workspace_navigation({"id": "student", "role": "user"})
+''').run()
+    assert not app.exception
+    assert [button.label for button in app.sidebar.button] == [
+        'Tools', 'Projects', 'Datasets', 'Pipelines', 'My results', 'Data browser', 'Account',
+    ]
+    assert app.button(key='nav-projects').proto.type == 'primary'
+    app.sidebar.button[0].click().run()
+    assert app.session_state['page'] == 'All tools'
 
 
 def test_project_run_pagination_and_clamping_after_refresh(monkeypatch):

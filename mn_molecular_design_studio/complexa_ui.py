@@ -8,7 +8,7 @@ import shutil
 import pandas as pd
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import readable_input_path, register_example
 
@@ -67,16 +67,19 @@ def render_sampling_options(initial, *, task, key, generation_only=False, search
             modes = search_options or (["single-pass"] if task == "motif_ligand" else ["best-of-n", "single-pass"])
             labels = {"auto": "Automatic", "best-of-n": "Best of N", "single-pass": "Single Pass"}
             current = initial.get("search_strategy", modes[0])
+            if current == "auto" and current not in modes:
+                modes = [current, *modes]
             settings["search_strategy"] = st.selectbox(
                 "Search strategy", modes, index=modes.index(current) if current in modes else 0,
                 format_func=labels.get, key=key + "-search",
             )
             settings["replicas"] = st.number_input(
-                "Candidates per design", 1, max_replicas, int(initial.get("replicas", 2)),
+                "Candidates per design", 1, max(max_replicas, int(initial.get("replicas", 2))), int(initial.get("replicas", 2)),
                 disabled=settings["search_strategy"] == "single-pass", key=key + "-replicas",
             )
         settings["n_steps"] = st.number_input("Sampling steps", 50, 1000, int(initial.get("n_steps", 400)), key=key + "-steps")
-        settings["batch_size"] = st.number_input("GPU batch size", 1, max_batch_size, int(initial.get("batch_size", 1)), key=key + "-batch")
+        settings["batch_size"] = st.number_input("GPU batch size", 1, max(max_batch_size, int(initial.get("batch_size", 1))),
+                                                 int(initial.get("batch_size", 1)), key=key + "-batch")
     with right:
         settings["guidance_weight"] = st.number_input("Guidance weight", 0., 1., float(initial.get("guidance_weight", 1.)), .1, key=key + "-guidance")
         settings["sampling_noise"] = st.number_input("Sampling noise", 0., 1., float(initial.get("sampling_noise", .1)), .05, key=key + "-noise")
@@ -195,15 +198,13 @@ def render_setup(schema, *, owner_id, project_selector, submit):
     prefix="complexa-generator" if generation_only else "complexa"
     title="Proteina-Complexa Generator" if generation_only else "Proteina-Complexa"
     with st.container(key="complexa-surface"):
-        if st.button("← Back to All tools",key=prefix+"-back"):
-            st.session_state["page"]="All tools";st.session_state.pop("selected_workflow",None);st.rerun()
-        render_tool_header(
+        guide = render_tool_header(
             title, "Design protein binders, ligand-binding proteins, and scaffolds around functional motifs.",
             metadata=inputs.CODE_VERSION,
         )
         steps=["Generate backbone + sequence","Choose downstream tools on canvas"] if generation_only else ["Generate","Filter","Sequence design & refold","Analyze"]
         st.caption(" → ".join(steps))
-        with st.expander("About this workflow"):
+        with guide:
             st.write("Generate structures and sequences with the native design engine. Generated designs can feed sequence design and structure prediction nodes in Pipelines." if generation_only else "Each job runs the installed engine’s complete native pipeline: generation, filtering, refolding, task-specific success analysis, and sequence redesign where configured.")
             st.markdown("[Source code](https://github.com/NVIDIA-BioNeMo/Proteina-Complexa) · [Tamarind input reference](https://app.tamarind.bio/tools/proteina-complexa)")
             if not generation_only:st.caption("Protein binders use AF2 evaluation; ligand-aware pipelines use RF3.")
@@ -221,12 +222,16 @@ def render_setup(schema, *, owner_id, project_selector, submit):
             readiness=inputs.readiness(p["pipeline_task"],generator_only=generation_only)
             if readiness["ready"]:st.success("Generator and autoencoder checkpoints are available." if generation_only else "Reference checkpoints and native folding/sequence-design weights are available.")
             else:st.warning("Missing reference files: "+", ".join(readiness["missing"]))
-        if error:st.caption(error)
-        if st.button(f"Submit {jobs} job"+("s" if jobs!=1 else ""),type="primary",disabled=not project or bool(error) or not readiness["ready"],use_container_width=True,key=prefix+"-submit"):
+        if error:
+            st.caption(error)
+        can_submit = render_submission_checks(
+            project, ("valid inputs", not error), ("reference files", readiness["ready"]),
+            parameters=p, priority=prioritize,
+        )
+        if st.button(f"Submit {jobs} job"+("s" if jobs!=1 else ""),type="primary",disabled=not can_submit,use_container_width=True,key=prefix+"-submit"):
             try:
                 for parameters in job_parameters(p,jobs):submit(schema,schema["workflow"],parameters,project,{"prioritize":prioritize},title)
             except (ValueError,TypeError,OSError) as exc:st.error(str(exc))
-        if not project:st.caption("Select a project to submit.")
 
 
 def render_results(run_id,run_dir,candidates,parameters,result):

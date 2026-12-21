@@ -9,7 +9,7 @@ from mn_molecular_design_studio.dataset_structure_input import register_example
 
 from mn_molecular_design_studio import mpnn_input
 from mn_molecular_design_studio.auth import user_input_root
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 from mn_molecular_design_studio.target_editor import TargetSource, render_target_source
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import (
     StructureVisualization,
@@ -56,20 +56,18 @@ def render_numbering_settings(values, *, key, standalone=False):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit, search_jobs) -> None:
-    if st.button("← Back to All tools", key="sabr-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
     with st.container(key="sabr-surface"):
-        render_tool_header(
+        guide = render_tool_header(
             "SAbR", "Number antibody chains and map IMGT CDR1, CDR2, and CDR3 positions onto the original structure.",
             links=(("SAbR source code", "https://github.com/delalamo/sabr"),),
         )
-        with st.expander("About SAbR"):
+        with guide:
             st.write("SAbR uses the antibody backbone to assign residue numbering. CDR selections are mapped back to the input residue IDs, so downstream design tools can keep the framework fixed and act only on chosen loops. The numbering pass does not change the source file.")
 
-        project = project_selector("sabr")
+        name_col, project_col = st.columns(2)
+        name = name_col.text_input("Job name", "sabr-antibody-numbering", key="sabr-job-name").strip() or "sabr-antibody-numbering"
+        with project_col:
+            project = project_selector("sabr")
         mode = st.segmented_control("Input source", ["Structure", "Existing results"], default="Structure", key="sabr-input-mode") or "Structure"
         parameters: dict = {
             "chain_type": "auto", "scheme": "imgt", "mode": "sabr",
@@ -115,11 +113,11 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit, searc
 
         st.markdown("### Numbering and loop settings")
         parameters.update(render_numbering_settings(parameters, key="sabr", standalone=True))
-        name = st.text_input("Job name", "sabr-antibody-numbering", key="sabr-job-name").strip() or "sabr-antibody-numbering"
         parameters["job_name"] = name
         if error:
             st.caption(error)
-        if st.button("Number and identify CDRs", type="primary", key="sabr-submit", disabled=not project or bool(error)):
+        ready = render_submission_checks(project, ("valid inputs", not error), parameters=parameters)
+        if st.button("Number and identify CDRs", type="primary", key="sabr-submit", disabled=not ready):
             allowed = {row["name"] for row in schema["parameters"]}
             submit(schema, schema["workflow"], {key: value for key, value in parameters.items() if key in allowed},
                    project, {"gpu_device": "none"}, name)

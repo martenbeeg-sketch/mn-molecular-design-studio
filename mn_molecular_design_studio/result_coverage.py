@@ -91,8 +91,7 @@ def report():
         _require(set(row["views"]) <= views.keys() and row["review"], f"missing review for {key}")
     operations = dict(_operations(NODE_CATALOG, tool_connections.canvas_catalog([]), workflows))
     tiles = list(_tool_modes(tool_connections._tiles(), workflows, operations))
-    expected = {tool_catalog.AF2_TILE_WORKFLOW if w == "refolding.af2_initial_guess" else w
-                for w in tool_catalog.TOOL_CATALOG_WORKFLOW_IDS}
+    expected = set(tool_catalog.TOOL_CATALOG_WORKFLOW_IDS)
     _check_keys((tile["workflow"] for tile in tiles), expected, "tile workflows")
     _check_keys((tile["engine"] for tile in tiles if tile["workflow"] == "refolding.optimized_prediction"),
                 ENGINE_PROFILES, "prediction engines")

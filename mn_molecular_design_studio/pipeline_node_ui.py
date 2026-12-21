@@ -13,7 +13,7 @@ import streamlit as st
 from mn_molecular_design_studio.dataset_structure_input import pipeline_dataset_picker, readable_input_path, select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
-from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS
 
 from mn_molecular_design_studio.pipeline_graph import (
     NODE_CATALOG, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES, rfd4_node_options,
@@ -21,12 +21,7 @@ from mn_molecular_design_studio.pipeline_graph import (
 from mn_molecular_design_studio.pipeline_graph import connected_target as _target_connection
 from mn_molecular_design_studio.rfd4_proteina_input import parse_task_options
 from mn_molecular_design_studio.studio_layout import render_tool_header
-
-
-SHARED_SCHEMA_NODE_KINDS = frozenset({
-    "biotite_interface", "sequence_qc", "sequence_clustering", "interface_clustering", "foldseek", "pep_patch",
-    "ligand_pose_assessment", "rosetta_fastrelax", "openfold3_legacy", "protenix", "protenix_cli", "boltzgen_fold_batch",
-})
+from mn_molecular_design_studio.tool_settings import SHARED_SCHEMA_NODE_KINDS, registered_parameter
 
 
 def node_form_defaults(kind):
@@ -392,19 +387,27 @@ def _render_docking_receptor(coordinates, box, *, key):
 
 
 def _render_docking_box(values, defaults, target, *, key, rosetta=False):
-    from mn_molecular_design_studio.docking_settings_ui import render_box_coordinates
+    from mn_molecular_design_studio.docking_settings_ui import EMPTY_BOX, render_box_coordinates
     from mn_molecular_design_studio.vina_ui import default_docking_box
 
     path = readable_input_path(target)
     coordinates = _input_coordinates(path)
-    initial = {**defaults, **values}
+    # Until a receptor is available the empty tile box is a preview. Saving
+    # untouched zeros would prevent later wires from deriving a real center.
+    provisional = not coordinates and not values.keys() & EMPTY_BOX.keys()
+    initial = {**defaults, **(EMPTY_BOX if provisional else {}), **values}
     if coordinates and any(initial.get(f"center_{axis}") is None for axis in "xyz"):
         initial = {**defaults, **default_docking_box(path, coordinates), **values}
     with st.container(border=True):
         st.markdown("**Docking box**")
         box = render_box_coordinates(initial, key=key, include_size=not rosetta)
-        values.update({name: value for name, value in box.items()
-                       if value is not None and (name in values or value != defaults.get(name))})
+        if provisional:
+            edited_center = any(box[f"center_{axis}"] != initial[f"center_{axis}"] for axis in "xyz")
+            values.update({name: value for name, value in box.items()
+                           if value is not None and (edited_center or value != initial[name])})
+        else:
+            values.update({name: value for name, value in box.items()
+                           if value is not None and (name in values or value != defaults.get(name))})
         if rosetta:
             st.caption("RosettaLigand anchors the search at the displayed center. Set search padding in Docking settings.")
         _render_docking_receptor(coordinates, box, key=key)
@@ -726,7 +729,7 @@ def _render_field(field, values, key):
     if name == "template_library" and field["type"] == "select":
         from mn_molecular_design_studio.kejia_idr_ui import render_template_library
 
-        return render_template_library(value, key=kwargs["key"])
+        return render_template_library(value, key=kwargs["key"], show_counts=True)
     if field["type"] in {"json", "object"}:
         text = st.text_area(label, value=json.dumps(value, indent=2), **kwargs)
         try:
@@ -943,16 +946,10 @@ def _render_registered_node_settings(spec, values, key):
     columns = st.columns(2)
     for index, field in enumerate(spec["fields"]):
         name = field["name"]
-        parameter = {**parameters[name], "label": field["label"], "required": False}
-        if "help" in field:
-            parameter["help"] = field["help"]
+        parameter = registered_parameter(spec["workflow"], parameters[name])
         value = values[name]
         if field["type"] == "number":
-            convert = int if type(field["default"]) is int else float
-            value = convert(value)
-            for bound in ("min", "max"):
-                if bound in field:
-                    parameter[bound] = convert(field[bound])
+            value = (int if type(field["default"]) is int else float)(value)
         with columns[index % 2]:
             values[name] = _render_workflow_parameter(parameter, value, key)
 
@@ -1005,9 +1002,12 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             st.caption(f"Connected step · {amber_source}")
             st.caption("OpenMM uses the AmberTools topology and inherits the complex, ligand, bound residue, and preparation settings.")
 
+    # workflow_request uses the step name as the job name. An existing explicit
+    # override must remain editable, but a second name on a fresh step is misleading.
     descriptors = [dict(parameter) for parameter in parameter_descriptors(tile.workflow)
                    if parameter["name"] not in sources and parameter["name"] not in shared_parameters
-                   and parameter["name"] not in local_interface]
+                   and parameter["name"] not in local_interface
+                   and (parameter["name"] != "job_name" or "job_name" in settings or parameter["required"])]
     opengbsa = tile.workflow == "ligand.md.opengbsa"
     if opengbsa:
         source_fields = connected_parameter_names(tile, "trajectory")
@@ -1165,22 +1165,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             managed_fields.update(("preparation_protocol", "preparation_recipe"))
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
     if tile.workflow in {*OPENMM_MD_WORKFLOWS, "ligand.md.gromacs"}:
-        from mn_molecular_design_studio.md_pipeline_inputs_ui import render_simulation_options
+        from mn_molecular_design_studio.md_pipeline_inputs_ui import render_engine_options, render_simulation_options
 
         with st.expander("Simulation settings", expanded=True):
             simulation, simulation_ready = render_simulation_options(values, key=key, include_solvent=not amber_source)
+            simulation.update(render_engine_options(
+                values, workflow=tile.workflow, replicas=simulation["replica_count"], key=key,
+                protocol=values.get("preparation_protocol"), prepared=bool(amber_source),
+            ))
         values.update(simulation)
         ready = ready and simulation_ready
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in simulation]
-        if tile.workflow == OMM_CUDA_WORKFLOW:
-            values["use_gpu"] = True
-            descriptors = [parameter for parameter in descriptors if parameter["name"] != "use_gpu"]
-        if values["replica_count"] > 1:
-            for parameter in descriptors:
-                if parameter["name"] == "gpu_device":
-                    parameter["default"] = "auto"
-            if tile.workflow in OPENMM_MD_WORKFLOWS and not amber_source:
-                st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
     shared = {}
     if tile.workflow == "detection.pesto":
         from mn_molecular_design_studio.surface_ui import render_pesto_interface
@@ -1333,10 +1328,10 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 values.get("mimosa_condition", "sequence_fixed"), key=key + "-guidance", allow_unconstrained=True,
             )
         else:
-            choices = {"sequence_fixed": "Sequence-fixed", "geometry_only": "Geometry-only", "unconstrained": "Unconstrained"}
-            initial = values.get("mimosa_condition", "unconstrained")
-            condition = st.selectbox("Motif guidance", list(choices), index=list(choices).index(initial) if initial in choices else 0,
-                                     format_func=choices.get, key=key + "-guidance")
+            from mn_molecular_design_studio.boltzgen_settings_ui import render_mimosa_condition
+
+            # Saved graphs from before mode registration can omit this field.
+            condition = render_mimosa_condition(values.get("mimosa_condition", "unconstrained"), key=key + "-guidance")
         values["mimosa_condition"] = condition
         values["task"] = "nanobody"
         if tile.workflow == "design.rfantibody_mimosa":
@@ -1344,6 +1339,15 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             values.setdefault("framework", "h-NbBCII10")
         managed = {"task", "mimosa_condition", "mimosa_enabled", "mimosa_complex"}
         if condition != "unconstrained" and tile.workflow == "design.boltzgen_mimosa":
+            from mn_molecular_design_studio.rfantibody_ui import render_mimosa_sampling
+
+            from mn_molecular_design_studio.boltzgen_settings_ui import render_mimosa_cutoff, render_mimosa_loop
+
+            shared.update(render_mimosa_sampling(values, key=key + "-mimosa"))
+            shared["mimosa_contact_cutoff"] = render_mimosa_cutoff(
+                values.get("mimosa_contact_cutoff", 8.0), key=key + "-mimosa-cutoff")
+            shared["mimosa_design_loop"] = render_mimosa_loop(
+                values.get("mimosa_design_loop", "CDR3"), key=key + "-mimosa-loop")
             upload = select_dataset_files('Source interaction complex', formats=['pdb', 'ent', 'cif', 'mmcif'], key=key + '-motif')
             if upload:
                 try:
@@ -1527,7 +1531,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.expander("Sampling settings"):
             shared["sampling_steps"] = settings_ui.render_sampling_steps(
                 values.get("sampling_steps", 500 if tile.workflow == "design.boltzgen_mimosa" else 20),
-                key=key + "-sampling_steps", maximum=None,
+                key=key + "-sampling_steps",
             )
             shared["diffusion_batch_size"], batch_error = settings_ui.render_diffusion_batch_size(
                 values.get("diffusion_batch_size"), key=key + "-diffusion_batch_size",
@@ -1572,10 +1576,14 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 initial.get("import_to_database", False), key=key,
             )
     if tile.workflow.startswith("ligand.generation."):
+        from mn_molecular_design_studio import ligand_generation_settings
         from mn_molecular_design_studio.ligand_tools_ui import render_ligand_generation_settings
 
         with st.expander("Generation settings"):
             shared.update(render_ligand_generation_settings(values, key=key))
+            engine = tile.workflow.removeprefix("ligand.generation.")
+            if engine in ligand_generation_settings.CONTROLS:
+                shared.update(ligand_generation_settings.render(engine, values, key=key))
     for parameter in descriptors:
         name = parameter["name"]
         if name in shared:
@@ -1611,6 +1619,13 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                                 value = str(save(owner_id, upload.name, upload.getvalue()))
                             elif value:
                                 st.caption(Path(value).name)
+                        elif name == "gpu_device" and parameter["type"] == "object" and isinstance(value, str):
+                            value = st.text_input("GPU device", value=value, key=f"{key}-{name}")
+                        elif name == "target_chains" and parameter["type"].startswith("list[str]"):
+                            from mn_molecular_design_studio.workflow_settings_ui import read_workflow_input, render_workflow_input
+
+                            raw = render_workflow_input(parameter, value, key=f"{key}-{name}", standalone=True)
+                            value = read_workflow_input(parameter, raw, standalone=True)
                         else:
                             value = _render_workflow_parameter(parameter, value, key)
                     except (ValueError, OSError) as exc:
@@ -1710,7 +1725,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
     kind = node["data"]["kind"]
     spec = NODE_CATALOG[kind]
     level = pipeline_level(tool_preset)
-    shared_prediction = prediction_form(kind, spec["fields"])
+    molecular_input = False
+    if kind == "rf3":
+        parents, _ = _connected_inputs(graph, node["id"])
+        molecular_input = any(parent["data"]["kind"] == "cofold_input" for parent in parents)
+        if not molecular_input:
+            spec = dict(spec, fields=[f for f in spec["fields"] if not f.get("molecular_input_only")])
+    shared_prediction = prediction_form(kind, spec["fields"], molecular_input=molecular_input)
     prediction_defaults = {field["name"]: field["default"] for field in shared_prediction[1].values()} if shared_prediction else {}
     values = node_form_defaults(kind)
     saved_params = node["data"]["params"]
@@ -2192,7 +2213,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     st.caption("Run outputs can contain a mix of these per-candidate inputs; the execution inspects each candidate rather than assigning one mode to the whole Run.")
                 from mn_molecular_design_studio.ipsae_settings_ui import render_analysis_cutoffs
 
-                values.update(render_analysis_cutoffs(values, key=key, maximum=100.0))
+                values.update(render_analysis_cutoffs(values, key=key))
                 st.caption("For pass/reject decisions, connect Validation & Acceptance after this analysis.")
             else:
                 st.caption("Adds PyRosetta interface energy, shape complementarity, buried surface area, and related metrics to each connected predicted complex.")
@@ -2493,8 +2514,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 )
             with st.expander("Optional settings"):
                 values.update(complexa_ui.render_sampling_options(
-                    values, task="protein_binder", key=key, search_options=fields["search_strategy"]["options"],
-                    max_replicas=fields["replicas"]["max"], max_batch_size=fields["batch_size"]["max"],
+                    values, task="protein_binder", key=key,
                 ))
         elif kind in {"complexa", "complexa_generator"}:
             from mn_molecular_design_studio.complexa_ui import render_inputs
@@ -2538,7 +2558,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 count = int(values["num_designs"])
                 attempts = count if generator_only else int(values["max_trajectories"])
                 final_designs, max_attempts = settings_ui.render_design_goal(
-                    count=count, attempts=attempts, generator_only=generator_only, pipeline=True, key=key,
+                    count=count, attempts=attempts, generator_only=generator_only, key=key,
                 )
                 values["num_designs"] = max_attempts if generator_only else final_designs
             if not generator_only:
@@ -2572,7 +2592,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 values["workers_per_gpu"] = str(settings_ui.render_workers(worker_column, values["workers_per_gpu"], key=key))
                 values["cpu_cores"] = cpu_column.number_input("CPU cores", 1, 256, values["cpu_cores"], key=key + "-cpu")
                 with st.expander(f"Advanced {spec['label']} settings"):
-                    values["engine_overrides_json"] = settings_ui.render_engine_overrides(values["engine_overrides_json"], key=key)
+                    values["engine_overrides_json"] = settings_ui.render_engine_overrides(
+                        values["engine_overrides_json"], key=key,
+                    ).strip() or "{}"
                 if not interface_viewer and not sequence_target:
                     coldspots = next(field for field in spec["fields"] if field["name"] == "coldspots")
                     values["coldspots"] = _render_field(coldspots, values, key)
@@ -2659,7 +2681,7 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 )
             with st.expander("Optional settings"):
                 values["sampling_steps"] = settings_ui.render_sampling_steps(
-                    values["sampling_steps"], key=key + "-sampling_steps", maximum=None,
+                    values["sampling_steps"], key=key + "-sampling_steps",
                 )
                 values["diffusion_batch_size"], error = settings_ui.render_diffusion_batch_size(
                     values["diffusion_batch_size"], key=key + "-diffusion_batch_size",

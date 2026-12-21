@@ -10,14 +10,13 @@ from typing import Any, Callable
 import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_request_summary, render_tool_header
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
-from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_simulation_options
+from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_engine_options, render_simulation_options
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
-from mn_molecular_design_studio.md_settings import AMBER_PROTEIN_FORCE_FIELDS, WATER_MODELS
 from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
 from mn_molecular_design_studio.target_editor import TargetSource
 
@@ -212,15 +211,6 @@ def _render_complex_preparation_setup(
     submit: Callable[..., None],
     title: str,
 ) -> None:
-    st.write(
-        "Import a protein–ligand complex, run Studio's bundled protein-repair workflow, "
-        "and optionally extend or trim the protein before using the result in other tiles."
-    )
-    st.caption(
-        "The original complex is preserved as an input artifact. The prepared outputs "
-        "include a protein-only target for docking and a complex that retains the input "
-        "ligand and non-water cofactors."
-    )
     readiness = ligand_tools.ligand_complex_preparation_readiness()
     if not readiness["ready"]:
         st.warning(
@@ -258,7 +248,17 @@ def _render_complex_preparation_setup(
 
     pdb_data = source_content.decode("utf-8", errors="replace") if source_content is not None else ""
     parameters, ready = render_preparation_settings(pdb_data, {}, key=f"ligand-complex-{workflow_id}")
-    disabled = not project_id or not pdb_data or not readiness["ready"] or not ready
+    missing = []
+    if not project_id:
+        missing.append("project")
+    if not pdb_data:
+        missing.append("complex structure")
+    elif not ready:
+        missing.append("valid preparation settings")
+    if not readiness["ready"]:
+        missing.append("available preparation runtime")
+    render_request_summary(parameters=parameters, missing=missing)
+    disabled = bool(missing)
     if st.button(
         "Prepare complex",
         type="primary",
@@ -278,8 +278,13 @@ def _render_complex_preparation_setup(
             st.error(f"Could not start complex preparation: {exc}")
 
 
-def render_nesso_settings(initial, *, key, max_compounds=None):
-    cycles, seed, limit = st.columns(3)
+def render_nesso_settings(initial, *, key, standalone=False):
+    max_compounds = max(5000, initial.get("compound_limit", 0))
+    if standalone:
+        limit = st.container()
+        cycles, seed = st.expander("Advanced settings").columns(2)
+    else:
+        cycles, seed, limit = st.columns(3)
     return {
         "recycling_steps": cycles.number_input("Recycling steps", 1, 64, initial.get("recycling_steps", 5),
                                                 key=key + "-recycles"),
@@ -289,9 +294,13 @@ def render_nesso_settings(initial, *, key, max_compounds=None):
     }
 
 
-def render_ligand_generation_settings(initial, *, key):
-    count, batch, seed = st.columns(3)
-    gpu, cpu = st.columns(2)
+def render_ligand_generation_settings(initial, *, key, standalone=False):
+    if standalone:
+        count, batch = st.columns(2)
+        seed, gpu, cpu = st.expander("Compute settings and seed").columns(3)
+    else:
+        count, batch, seed = st.columns(3)
+        gpu, cpu = st.columns(2)
     return {
         "requested_count": count.number_input("Molecules to generate", 1, 10000, initial.get("requested_count", 64),
                                                step=8, key=key + "-count"),
@@ -301,6 +310,17 @@ def render_ligand_generation_settings(initial, *, key):
                                      help="Choose the device on the workstation running this job.").strip() or "0",
         "cpu_cores": cpu.number_input("CPU cores", 1, 256, initial.get("cpu_cores", 8), key=key + "-cpu"),
     }
+
+
+def _simulation_request(parameters):
+    count = parameters["replica_count"]
+    duration = parameters["production_ns"]
+    return (
+        f"{count} replica{'s' if count != 1 else ''}",
+        f"{duration:g} ns per replica" if count > 1 else f"{duration:g} ns production",
+        f"{count * duration:g} ns total production" if count > 1 else "",
+        "MM/GBSA" if parameters.get("mmgbsa_enabled") else "",
+    )
 
 
 def render_setup(
@@ -323,7 +343,6 @@ def render_setup(
     is_shared_docking_page = is_vina or is_autodock_gpu or is_gnina or is_unidock or is_rosetta
     is_nesso = workflow_id == "ligand.affinity.nesso"
     is_lddm = workflow_id == "ligand.generation.lddm"
-    is_pocketxmol = workflow_id == "ligand.generation.pocketxmol"
     is_generation = workflow_id.startswith("ligand.generation.")
     generator_engine = workflow_id.removeprefix("ligand.generation.") if is_generation else ""
     needs_pocket = generator_engine in {"pocketxmol", "flowr_root", "conditar", "paopt", "drugrpg", "pfm", "pocketflow"}
@@ -353,7 +372,6 @@ def render_setup(
         "Nesso-1" if is_nesso else
         generation_titles.get(generator_engine, "OpenMM" if is_openmm else "GROMACS")
     )
-    st.button("← Back to All tools", key=f"back-to-ligand-tool-{workflow_id}", on_click=lambda: st.session_state.update({"page": "All tools"}))
     if is_shared_docking_page:
         _render_vina_setup(
             workflow_id,
@@ -366,8 +384,13 @@ def render_setup(
             title=title,
         )
         return
-    render_tool_header("OpenMM (OMM CUDA)" if is_omm_cuda else title, schema.get("description", ""))
+    guide = render_tool_header("OpenMM (OMM CUDA)" if is_omm_cuda else title, schema.get("description", ""))
     if is_complex_prepare:
+        guide.caption(
+            "The original complex is preserved as an input artifact. The prepared outputs "
+            "include a protein-only target for docking and a complex that retains the input "
+            "ligand and non-water cofactors."
+        )
         _render_complex_preparation_setup(
             workflow_id,
             schema,
@@ -378,8 +401,6 @@ def render_setup(
         )
         return
     if is_docking:
-        engine_description = "AutoDock Vina" if is_vina else "AutoDock-GPU with AutoGrid and AutoDock4 scoring" if is_autodock_gpu else "GNINA with CNN pose rescoring" if is_gnina else "GPU-accelerated Uni-Dock Pro" if is_unidock else "RosettaLigand global or reference-guided docking"
-        st.write(f"Dock compounds from a Database set using {engine_description}.")
         if is_rosetta:
             readiness = ligand_tools.rosettaligand_runner_readiness()
             st.caption("This tile uses Studio's bundled RosettaLigand/OpenVS runner. Rosetta energy values are reported in REU and should only be ranked within this protocol.")
@@ -394,7 +415,6 @@ def render_setup(
         elif is_autodock_gpu:
             st.caption("AutoDock-GPU uses AutoGrid affinity maps and AutoDock4 scoring; rank its kcal/mol scores within this scoring protocol.")
     elif is_nesso:
-        st.write("Predict protein–ligand affinity for compounds from a Database set.")
         st.caption("Nesso-1 returns affinity estimates; it does not generate a bound structure or docking pose.")
         readiness = ligand_tools.nesso_readiness()
         if not readiness["ready"]:
@@ -407,19 +427,6 @@ def render_setup(
             ]
             st.warning("This tile needs reference resources before it can run: " + ", ".join(missing) + ".")
     elif is_generation:
-        generation_descriptions = {
-            "lddm": "Generate new ligand structures around a known bound ligand with LDDM.",
-            "pocketxmol": "Generate de novo 3D ligand structures inside a defined protein pocket with PocketXMol.",
-            "omtra": "Generate ligands with OMTRA; an optional pocket, reference ligand, and pharmacophore add structural context.",
-            "flowr_root": "Generate or redesign ligands using a pocket and reference ligand to define the binding frame.",
-            "conditar": "Generate pocket-conditioned ligands with conDitar.",
-            "paopt": "Steer pocket-conditioned conDitar generation toward selected ADMET objectives.",
-            "drugrpg": "Generate pocket-conditioned ligands with the physics-guided DrugRPG model.",
-            "pfm": "Generate pocket-conditioned ligands with perturbed flow matching.",
-            "pocketflow": "Generate chemically constrained molecules autoregressively inside a protein pocket.",
-            "pgmg": "Generate compounds from a pharmacophore hypothesis using PGMG.",
-        }
-        st.write(generation_descriptions[generator_engine])
         if is_lddm:
             st.caption("Uses the MIT-licensed CD+BB checkpoint. Select a coordinate-bearing reference ligand in SDF format.")
         elif is_pgmg:
@@ -432,8 +439,8 @@ def render_setup(
             st.caption("All generated compound tables and coordinates are saved as typed job artifacts for Database import and downstream pipelines.")
     elif is_md:
         engine_label = "OpenMM" if is_openmm else "GROMACS"
-        st.write(f"Prepare a bound protein–ligand complex, run explicit-solvent {engine_label} molecular dynamics, and save its trajectory.")
-        st.caption("The ligand SDF must match the selected bound residue's heavy-atom count and element order. The result includes the prepared system, production trajectory, checkpoint, and run summary.")
+        st.caption("The ligand SDF must match the selected bound residue's heavy-atom count and element order.")
+        guide.write("Results include the prepared system, production trajectory, checkpoint and run summary.")
         readiness = ligand_tools.openmm_md_runner_readiness() if is_openmm else ligand_tools.gromacs_md_runner_readiness()
         if not readiness["ready"]:
             st.warning(f"Studio's bundled {engine_label} runtime is unavailable at {readiness['source']}.")
@@ -511,6 +518,7 @@ def render_setup(
     parameters: dict[str, Any] = {}
     settings: dict[str, Any] = {}
     alignment_ligand_upload = None
+    request = ()
     if is_rosetta:
         st.subheader("RosettaLigand placement")
         reference_mode = st.selectbox(
@@ -676,146 +684,65 @@ def render_setup(
             "seed": f"ligand-{engine_key}-seed", "hydrogen_mass_repartitioning": f"ligand-{engine_key}-hmr",
             "padding_nm": f"ligand-{engine_key}-padding", "ionic_strength": f"ligand-{engine_key}-ionic-strength",
         }
-        with st.expander("Simulation settings", expanded=True):
-            simulation, simulation_ready = render_simulation_options({}, key=f"ligand-{workflow_id}", widget_keys=simulation_keys)
-            replica_count = simulation["replica_count"]
-            md_cols = st.columns(3)
-            openmm_settings = {}
-            amber = not is_openmm
+        st.markdown("**Simulation settings**")
+        simulation, simulation_ready = render_simulation_options({}, key=f"ligand-{workflow_id}", widget_keys=simulation_keys)
+        with st.expander("Preparation, reporting and compute settings"):
+            protocol = None
             if is_openmm:
                 protocol, recipe = render_openmm_protocol("current_staged", key="openmm-preparation-protocol",
-                                                            owner_id=owner_id)
-                amber = st.checkbox("Use AmberTools topology", value=replica_count > 1 or protocol == "roe_brooks_2020",
-                                    disabled=replica_count > 1, key=f"openmm-amber-{protocol}-{replica_count > 1}",
-                                    persist_state="session")
-                openmm_settings = {
-                    "preparation_protocol": protocol,
-                    **({"preparation_recipe": recipe} if recipe is not None else {}),
-                    "mmgbsa_backend": "ambertools_mmpbsa" if amber else "openmm_gbsa",
-                    "mmgbsa_enabled": st.checkbox("Calculate MM/GBSA", key="openmm-mmgbsa", persist_state="session"),
-                    "replica_equilibration_ns": st.number_input(
-                        "Independent replica equilibration (ns)", min_value=0.0, max_value=10.0,
-                        value=1.0 if protocol == "roe_brooks_2020" else 0.0, step=0.1,
-                        key=f"openmm-replica-equilibration-{protocol}", persist_state="session",
-                    ),
-                    "report_interval_ps": st.number_input(
-                        "Save production frames every (ps)", min_value=0.1, max_value=1000.0,
-                        value=10.0, step=1.0, key="openmm-production-report-interval", persist_state="session",
-                    ),
-                    "box_shape": st.selectbox("Solvent box", ["octahedron", "dodecahedron", "cube"]
-                                              if protocol == "roe_brooks_2020" else ["dodecahedron", "octahedron", "cube"],
-                                              key=f"openmm-box-{protocol}", persist_state="session"),
-                    "charge_method": st.selectbox("Ligand partial charges", ["am1bcc", "gasteiger"]
-                                                  if amber else ["gasteiger", "am1bcc"], key=f"openmm-charges-{amber}",
-                                                  persist_state="session"),
-                }
-            ligand_forcefields = (["gaff2"] if amber else ["openff-2.2.0", "gaff2"]) if is_openmm else ["gaff2", "gaff"]
-            protein_forcefields = AMBER_PROTEIN_FORCE_FIELDS if amber else ("amber14-all", "amber19-all")
-            forcefield_method = md_cols[0].selectbox("Ligand force field", ligand_forcefields,
-                key=f"ligand-{engine_key}-ligand-ff-{amber}", persist_state="session")
-            protein_forcefield_method = md_cols[1].selectbox("Protein force field", protein_forcefields,
-                key=f"ligand-{engine_key}-protein-ff-{amber}", persist_state="session")
-            water_model = md_cols[2].selectbox("Water model", list(WATER_MODELS), format_func=WATER_MODELS.get,
-                key=f"ligand-{engine_key}-water", persist_state="session")
-            use_gpu = is_omm_cuda or st.checkbox("Use GPU acceleration", value=True,
-                key=f"ligand-{engine_key}-use-gpu", persist_state="session")
-            gpu_device = st.text_input("GPU device", value="auto" if replica_count > 1 else "0",
-                key=f"ligand-{engine_key}-gpu-{replica_count > 1}", persist_state="session") if use_gpu else "none"
-            cpu_cores = int(st.number_input("CPU cores", min_value=1, max_value=256, value=8, step=1,
-                key=f"ligand-{engine_key}-cpu", persist_state="session"))
-        parameters = {
-            **simulation, **openmm_settings,
-            "ligand_key": selected_ligand_key,
-            "forcefield_method": forcefield_method,
-            "protein_forcefield_method": protein_forcefield_method,
-            "water_model": water_model,
-            "use_gpu": use_gpu,
-            "gpu_device": gpu_device.strip() or "0",
-            "cpu_cores": cpu_cores,
-        }
+                                                          owner_id=owner_id)
+                simulation["preparation_protocol"] = protocol
+                if recipe is not None:
+                    simulation["preparation_recipe"] = recipe
+            engine = render_engine_options({}, workflow=workflow_id, replicas=simulation["replica_count"],
+                                           protocol=protocol)
+        parameters = {**simulation, **engine, "ligand_key": selected_ligand_key}
+        request = _simulation_request(parameters)
     elif is_nesso:
-        with st.expander("Nesso settings", expanded=False):
-            parameters = render_nesso_settings({}, key="ligand-nesso", max_compounds=5000)
+        parameters = render_nesso_settings({}, key="ligand-nesso", standalone=True)
         parameters["gpu_device"] = "0"
+        if selected_set:
+            available = selected_set["compound_count"]
+            count = min(available, parameters["compound_limit"] or available)
+            request = (f"{count:,} of {available:,} compounds" if count < available
+                       else f"{count:,} compound{'s' if count != 1 else ''}", "Affinity scores")
     else:
-        with st.expander("Generation settings", expanded=False):
-            parameters = render_ligand_generation_settings({}, key=f"ligand-{workflow_id}")
-            engine_settings: dict[str, Any] = {}
-            if is_lddm:
-                setting_cols = st.columns(3)
-                n_steps = int(setting_cols[0].number_input("Integration steps", min_value=1, max_value=2000, value=100, step=10, key="ligand-lddm-steps"))
-                sampler = setting_cols[1].selectbox("Sampler", ["ForwardEuler", "HeunSampler"], key="ligand-lddm-sampler")
-                sampling_noise = float(setting_cols[2].number_input("Sampling noise", min_value=0.0, max_value=20.0, value=5.0, step=0.5, key="ligand-lddm-noise"))
-            elif is_pocketxmol:
-                setting_cols = st.columns(3)
-                diffusion_steps = int(setting_cols[0].number_input("Diffusion steps", min_value=1, max_value=2000, value=100, step=10, key="ligand-pocketxmol-steps"))
-                ligand_atoms_mean = float(setting_cols[1].number_input("Mean ligand atom count", min_value=5.0, max_value=100.0, value=28.0, step=1.0, key="ligand-pocketxmol-atoms-mean"))
-                ligand_atoms_std = float(setting_cols[2].number_input("Atom-count deviation", min_value=0.0, max_value=20.0, value=2.0, step=0.5, key="ligand-pocketxmol-atoms-std"))
-            elif generator_engine == "omtra":
-                setting_cols = st.columns(3)
-                engine_settings["integration_steps"] = int(setting_cols[0].number_input("Integration steps", min_value=25, max_value=2000, value=250, step=25, key="ligand-omtra-steps"))
-                engine_settings["noise_scale"] = float(setting_cols[1].number_input("Noise scale", min_value=0.0, max_value=5.0, value=1.0, step=0.1, key="ligand-omtra-noise"))
-                engine_settings["epsilon"] = float(setting_cols[2].number_input("Epsilon", min_value=0.0001, max_value=0.2, value=0.01, step=0.001, format="%.4f", key="ligand-omtra-epsilon"))
-                engine_settings["stochastic_sampling"] = st.checkbox("Use stochastic sampling", value=False, key="ligand-omtra-stochastic")
-            elif generator_engine == "flowr_root":
-                setting_cols = st.columns(3)
-                engine_settings["integration_steps"] = int(setting_cols[0].number_input("Integration steps", min_value=10, max_value=2000, value=100, step=10, key="ligand-flowr-steps"))
-                engine_settings["corrector_steps"] = int(setting_cols[1].number_input("Corrector steps", min_value=0, max_value=100, value=0, step=1, key="ligand-flowr-corrector"))
-                engine_settings["solver"] = setting_cols[2].selectbox("Solver", ["euler", "heun"], key="ligand-flowr-solver")
-                engine_settings["diversity_threshold"] = float(st.number_input("Diversity threshold", min_value=0.0, max_value=1.0, value=0.9, step=0.05, key="ligand-flowr-diversity"))
-                options_cols = st.columns(3)
-                engine_settings["use_sde_simulation"] = options_cols[0].checkbox("Use SDE simulation", value=False, key="ligand-flowr-sde")
-                engine_settings["sample_molecule_sizes"] = options_cols[1].checkbox("Sample molecule sizes", value=False, key="ligand-flowr-size-sampling")
-                engine_settings["filter_diversity"] = options_cols[2].checkbox("Filter for diversity", value=False, key="ligand-flowr-filter-diversity")
-            elif generator_engine in {"conditar", "paopt"}:
-                setting_cols = st.columns(2)
-                engine_settings["diffusion_steps"] = int(setting_cols[0].number_input("Diffusion steps", min_value=100, max_value=5000, value=1000, step=100, key=f"ligand-{generator_engine}-steps"))
-                engine_settings["pocket_radius"] = float(setting_cols[1].number_input("Pocket radius (Å)", min_value=4.0, max_value=24.0, value=10.0, step=0.5, key=f"ligand-{generator_engine}-radius"))
-                if generator_engine == "paopt":
-                    endpoints = ["BBBP", "HIA", "hERG", "Ames", "Carcinogenicity", "CaCo2"]
-                    engine_settings["optimize_properties"] = st.multiselect("ADMET endpoints to steer", endpoints, default=["Carcinogenicity"], key="ligand-paopt-properties")
-                    engine_settings["minimize_properties"] = st.multiselect("Endpoints to minimize", endpoints, default=["Carcinogenicity"], key="ligand-paopt-minimize")
-                    setting_cols = st.columns(3)
-                    engine_settings["optimization_steps"] = int(setting_cols[0].number_input("paOPT steering steps", min_value=1, max_value=10, value=1, step=1, key="ligand-paopt-opt-steps"))
-                    engine_settings["gradient_estimate_pairs"] = int(setting_cols[1].number_input("Gradient estimate pairs", min_value=1, max_value=16, value=4, step=1, key="ligand-paopt-pairs"))
-                    engine_settings["perturbation_size"] = float(setting_cols[2].number_input("Perturbation size", min_value=0.001, max_value=0.2, value=0.03, step=0.005, format="%.3f", key="ligand-paopt-perturbation"))
-            elif generator_engine == "drugrpg":
-                engine_settings["max_atoms"] = int(st.number_input("Maximum ligand atoms", min_value=5, max_value=100, value=30, step=1, key="ligand-drugrpg-max-atoms"))
-            elif generator_engine == "pocketflow":
-                setting_cols = st.columns(3)
-                engine_settings["atom_temperature"] = float(setting_cols[0].number_input("Atom temperature", min_value=0.1, max_value=5.0, value=1.0, step=0.1, key="ligand-pocketflow-atom-temp"))
-                engine_settings["bond_temperature"] = float(setting_cols[1].number_input("Bond temperature", min_value=0.1, max_value=5.0, value=1.0, step=0.1, key="ligand-pocketflow-bond-temp"))
-                engine_settings["max_atoms"] = int(setting_cols[2].number_input("Maximum ligand atoms", min_value=5, max_value=100, value=40, step=1, key="ligand-pocketflow-max-atoms"))
-                setting_cols = st.columns(3)
-                engine_settings["focus_strategy"] = setting_cols[0].selectbox("Pocket focus strategy", ["maximum", "random"], key="ligand-pocketflow-focus")
-                engine_settings["focus_threshold"] = float(setting_cols[1].number_input("Focus threshold", min_value=0.0, max_value=1.0, value=0.5, step=0.05, key="ligand-pocketflow-threshold"))
-                engine_settings["min_protein_distance"] = float(setting_cols[2].number_input("Minimum protein distance (Å)", min_value=0.0, max_value=10.0, value=3.0, step=0.25, key="ligand-pocketflow-distance"))
-        if is_lddm:
-            parameters.update({"n_steps": n_steps, "sampler": sampler, "sampling_noise": sampling_noise})
-        elif is_pocketxmol:
-            parameters.update({
-                "diffusion_steps": diffusion_steps,
-                "ligand_atoms_mean": ligand_atoms_mean,
-                "ligand_atoms_std": ligand_atoms_std,
-            })
-        else:
-            parameters["engine_settings"] = engine_settings
-    disabled = (
-        not project_id
-        or not (uploaded or database_md)
-        or (uses_compound_set and not selected_set)
-        or (needs_pocket and not uploaded_pocket)
-        or (needs_reference and not uploaded_reference)
-        or (is_pgmg and not uploaded_pharmacophore)
-        or (is_md and (not simulation_ready or not (uploaded_md_ligand or database_md) or not selected_ligand_key))
-        or (is_gromacs and ligand_tools.gromacs_md_runner_readiness()["ready"] is False)
-        or (is_openmm and ligand_tools.openmm_md_runner_readiness()["ready"] is False)
-        or (is_rosetta and ligand_tools.rosettaligand_runner_readiness()["ready"] is False)
-        or (is_rosetta and parameters.get("reference_mode") == "reference_guided" and not uploaded_reference)
-        or (is_docking and not is_rosetta and parameters.get("align_longest_axis_to_x") and not alignment_ligand_upload)
-        or (is_unidock and parameters.get("mode") in {"hybrid", "ligand_based"} and not alignment_ligand_upload)
-        or (is_nesso and not ligand_tools.nesso_readiness()["ready"])
-    )
+        from mn_molecular_design_studio import ligand_generation_settings
+
+        st.markdown("**Generation settings**")
+        parameters = render_ligand_generation_settings({}, key=f"ligand-{workflow_id}", standalone=True)
+        advanced = st.expander("Advanced model settings") if ligand_generation_settings.CONTROLS.get(generator_engine) else st.container()
+        with advanced:
+            parameters.update(ligand_generation_settings.render(generator_engine, {}, key=f"ligand-{generator_engine}"))
+        count = parameters["requested_count"]
+        request = (f"{count:,} molecule{'s' if count != 1 else ''}", f"Batch size {parameters['batch_size']:,}")
+    # The docking workflows have already returned through their shared page.
+    missing = []
+    if not project_id:
+        missing.append("project")
+    if not (uploaded or database_md):
+        missing.append("complex structure" if is_md else "target structure")
+    if uses_compound_set and not selected_set:
+        missing.append("compounds")
+    if needs_pocket and not uploaded_pocket:
+        missing.append("pocket structure")
+    if needs_reference and not uploaded_reference:
+        missing.append("reference ligand")
+    if is_pgmg and not uploaded_pharmacophore:
+        missing.append("pharmacophore file")
+    if is_md:
+        if not simulation_ready:
+            missing.append("valid simulation settings")
+        if not (uploaded_md_ligand or database_md):
+            missing.append("ligand coordinates")
+        if not selected_ligand_key and (uploaded or database_md):
+            missing.append("bound ligand selection")
+        if not readiness["ready"]:
+            missing.append(f"available {engine_label} runtime")
+    if is_nesso and not readiness["ready"]:
+        missing.append("reference resources")
+    render_request_summary(*request, parameters=parameters, missing=missing)
+    disabled = bool(missing)
     if st.button("Run tool", type="primary", disabled=disabled, key=f"ligand-tool-run-{workflow_id}"):
         try:
             if is_md:

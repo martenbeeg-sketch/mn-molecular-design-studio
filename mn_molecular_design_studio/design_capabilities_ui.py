@@ -15,7 +15,7 @@ from mn_molecular_design_studio.capability_pipeline import (
     add_followup, build_capability_graph, followup_choices, source_choices,
 )
 from mn_molecular_design_studio.design_capabilities import (
-    ACCESS, NATIVE_VERIFICATION_LABELS, catalogue, native_verification, small_molecule_catalogue,
+    ACCESS, ANALYSIS_TASKS, CANDIDATE_SELECTION_TASK, NATIVE_VERIFICATION_LABELS, catalogue, native_verification, small_molecule_catalogue,
 )
 from mn_molecular_design_studio.native_cuda_prediction import MODELS as _CUDA_PREDICTION_ENGINES
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
@@ -28,7 +28,6 @@ _SMALL_MOLECULE_CATEGORY = "Small-molecule design"
 _SAMPLING_CATEGORY = "Conformational sampling"
 _DOCKING_CATEGORY = "Docking & affinity"
 _ANALYSIS_CATEGORY = "Analysis & validation"
-_CANDIDATE_SELECTION_TASK = "Combine, filter & rank candidates"
 _BOLTZ_AFFINITY_LABEL = "Boltz-2 affinity"
 _PREDICTION_ENGINES = frozenset({
     "af2", "af3", "boltz2", "rf3", "rfd4_fold", "rfd4_fold_cuda", "prediction_chai1", "prediction_colabfold",
@@ -42,55 +41,6 @@ _OPERATION_CATEGORIES = {
     _SAMPLING_CATEGORY: {"Conformational sampling"},
     "Library preparation": {"Ligand library"},
     _ANALYSIS_CATEGORY: {"Analysis", "Antibody analysis", "Collection"},
-}
-_ANALYSIS_TASKS = {
-    "Protein design evaluation": {
-        "tile_binderscope": "Assess binder interfaces, liabilities, and tag placement",
-        "biotite_interface": "Measure residue contacts across a protein interface",
-        "complex_analysis": "Compare saved complexes for downstream analysis",
-        "ipsae": "Measure interface confidence from PAE and compare refolded structures",
-        "rosetta_metrics": "Measure interface packing, buried surface area, and hydrogen bonds",
-        "sabr": "Annotate antibody CDRs",
-        "tile_validation_acceptance": "Apply acceptance criteria to saved design evidence",
-    },
-    "Sequence & protein properties": {
-        "sequence_qc": "Summarize length, composition, isoelectric point, and hydropathy",
-        "proteinsol": "Estimate protein solubility from sequence",
-        "esm1v_score": "Score amino-acid compatibility with sequence context",
-        "esmif_score": "Score sequence compatibility with a backbone structure",
-        "pep_patch": "Measure surface electrostatic patches",
-    },
-    "Similarity & clustering": {
-        "sequence_clustering": "Group candidates by sequence similarity",
-        "interface_clustering": "Group complexes by similar interface contacts",
-        "foldseek": "Compare and cluster structures by shape similarity",
-    },
-    "Protein–ligand pose analysis": {
-        "native_ligand_interactions": "Classify hydrogen bonds, hydrophobic contacts, water bridges, and salt bridges in a pose",
-        "plip": "Identify protein–ligand contacts",
-        "pandamap": "Map contacts between a ligand and binding-site residues",
-        "posebusters": "Check ligand geometry and clashes in a pose",
-        "pharmit_pose_match": "Match 3D pharmacophore positions in the saved receptor frame",
-        "ligand_pose_assessment": "Measure buried unsatisfied polar atoms and optional RDKit torsion penalties",
-    },
-    "Binding-site detection": {
-        "surface_analysis": "Compare surface and interface predictions across methods",
-        "tile_detection_masif_seed": "Find protein surface patches for interaction design",
-        "tile_detection_pesto": "Predict interface residues on a protein structure",
-        "tile_detection_scannet": "Predict protein–protein interaction sites",
-        "tile_detection_surf2spot": "Predict binding-site hotspots on a protein surface",
-    },
-    "MD trajectory analysis": {
-        "md_analysis": "Measure motion, radius of gyration, and protein–ligand interactions across trajectory frames",
-    },
-    _CANDIDATE_SELECTION_TASK: {
-        "refold_select": "Send the best-ranked structure per prediction input to analysis and acceptance.",
-        "candidate_merge": "Combine design lists for the same target and keep each design's source.",
-        "candidate_analyzer": "Put predictions and measurements for the same design variant side by side.",
-        "filter": "Use your own cutoffs to route designs to Pass, Fail, or Unresolved.",
-        "shared_filter": "Apply a binder acceptance profile to a combined list and record each decision.",
-        "candidate_rank": "Shortlist eligible designs within comparable scoring protocols. Optionally keep one per exact sequence.",
-    },
 }
 
 
@@ -357,7 +307,7 @@ def render_capabilities(key, open_pipeline, *, database_user=None, project_id=No
                 "tile_complex_prepare": "Prepare protein–ligand complexes for simulation",
                 "tile_md_amber_prepare": "Build Amber topology and coordinates for OpenMM or GROMACS"}
     if category == _ANALYSIS_CATEGORY:
-        tasks = {label: descriptions for label, descriptions in _ANALYSIS_TASKS.items()
+        tasks = {label: descriptions for label, descriptions in ANALYSIS_TASKS.items()
                  if operations.keys() & descriptions.keys()}
         classified = {kind for descriptions in tasks.values() for kind in descriptions}
         if remaining := operations.keys() - classified:
@@ -366,11 +316,11 @@ def render_capabilities(key, open_pipeline, *, database_user=None, project_id=No
         uses = tasks[task]
         operations = {kind: spec for kind, spec in operations.items() if kind in uses}
         table_key += f"-{task}"
-        if task == _CANDIDATE_SELECTION_TASK:
+        if task == CANDIDATE_SELECTION_TASK:
             st.caption("Connect design or analysis results from earlier in the pipeline. These steps work with the candidates and scores those steps produced.")
     table = ["<table><thead><tr><th scope='col'>Tool or step</th>"
              "<th scope='col'>Pipeline</th></tr></thead><tbody>"]
-    order = ([kind for kind in uses if kind in operations] if task == _CANDIDATE_SELECTION_TASK
+    order = ([kind for kind in uses if kind in operations] if task == CANDIDATE_SELECTION_TASK
              else sorted(operations, key=lambda kind: operations[kind]["label"].casefold()))
     for kind in order:
         spec = operations[kind]

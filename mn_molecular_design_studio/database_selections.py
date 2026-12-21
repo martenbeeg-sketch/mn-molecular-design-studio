@@ -289,6 +289,8 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
         else:
             key = f"design-validation-boltz2-{project_id}"
             st.session_state[key + "-kind"] = "Database molecules"
+            for suffix in ("picked", "draft"):
+                st.session_state.pop(key + "-collection-library-dataset-" + suffix, None)
             st.session_state[key + "-collection-molecules"] = rows
         st.session_state["selected_workflow"] = "refolding.optimized_prediction"
         st.session_state["selected_workflow_engine"] = "boltz2"

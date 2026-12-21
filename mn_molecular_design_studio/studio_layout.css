@@ -1,3 +1,98 @@
+.studio-setup-header {
+    overflow-wrap: anywhere;
+    border-left: .22rem solid var(--st-primary-color, #2d7053);
+    padding: 0 .95rem;
+}
+
+.studio-setup-header h1 {
+    font-size: clamp(1.45rem, 3vw, 1.8rem);
+    font-weight: 700;
+    line-height: 1.18;
+    letter-spacing: -.02em;
+    margin: 0;
+    padding: 0;
+}
+
+.studio-setup-header p {
+    margin: .35rem 0 0;
+    font-size: .96rem;
+    color: color-mix(in srgb, currentColor 77%, transparent);
+    line-height: 1.4;
+}
+
+.studio-request-preview {
+    display: grid;
+    gap: .25rem;
+    padding: .65rem .85rem;
+    border-left: .2rem solid var(--st-primary-color, #2d7053);
+    background: color-mix(in srgb, var(--st-primary-color, #2d7053) 7%, transparent);
+    font-size: .9rem;
+}
+
+.studio-request-preview > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .1rem .75rem;
+    align-items: baseline;
+    overflow-wrap: anywhere;
+}
+
+.studio-request-preview strong {
+    min-width: 5rem;
+}
+
+.studio-output-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .15rem .65rem;
+    align-items: baseline;
+    margin-top: .45rem;
+    font-size: .88rem;
+}
+
+.studio-output-preview strong {
+    color: var(--st-primary-color, #2d7053);
+    font-weight: 600;
+}
+
+.st-key-tool-setup-heading {
+    margin-bottom: .35rem;
+}
+
+.st-key-tool-setup-heading > [data-testid="stElementContainer"]:has(.studio-setup-header) {
+    flex-basis: 20rem;
+}
+
+[class*="st-key-setup-project-row-"] > [data-testid="stElementContainer"]:has([data-testid="stSelectbox"]) {
+    flex-basis: 8rem;
+}
+
+.studio-tool-guide {
+    font-size: .92rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.studio-tool-guide h3 {
+    font-size: 1.15rem;
+    padding: 0;
+    margin: 0;
+}
+
+.studio-tool-guide dl {
+    display: grid;
+    grid-template-columns: minmax(5rem, 27%) 1fr;
+    gap: .45rem .85rem;
+    padding-block: .8rem;
+    border-block: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.studio-tool-guide dt { font-weight: 600; }
+.studio-tool-guide dd { margin: 0; }
+.studio-tool-guide p { margin: .55rem 0; font-size: inherit; }
+.studio-tool-guide .studio-tool-meta { font-size: .84rem; }
+.studio-tool-guide a { display: block; margin-top: .25rem; color: var(--st-primary-color, #256347); }
+
 .studio-tool-header {
     margin: 0 auto .65rem;
     padding: .5rem 0 1rem;
@@ -78,4 +173,34 @@
 [data-testid="stPopoverBody"] {
     border-radius: .75rem;
     box-shadow: 0 .5rem 1.5rem rgb(15 31 24 / 14%);
+}
+
+.studio-picked-inputs {
+    border-left: .2rem solid var(--st-primary-color, #2d7053);
+    padding: .1rem .75rem;
+    font-size: .9rem;
+    overflow-wrap: anywhere;
+}
+
+.studio-picked-inputs div {
+    color: color-mix(in srgb, currentColor 77%, transparent);
+    font-size: .86rem;
+    margin-top: .15rem;
+}
+
+/* Keep the catalog controls on one line below the title in a narrow workspace. */
+.st-key-tools-directory-controls { container-type: inline-size; }
+
+@container (max-width: 38rem) {
+    .st-key-tools-directory-controls [data-testid="stHorizontalBlock"] {
+        display: grid;
+        grid-template-columns: minmax(0, 3fr) minmax(7rem, 2fr);
+        gap: .55rem;
+    }
+    .st-key-tools-directory-controls [data-testid="stColumn"] {
+        min-width: 0;
+        width: 100%;
+    }
+    .st-key-tools-directory-controls [data-testid="stColumn"]:first-child { grid-column: 1 / -1; }
+    .st-key-tools-directory-controls h1 { font-size: 1.75rem; padding: 0 0 .55rem; }
 }

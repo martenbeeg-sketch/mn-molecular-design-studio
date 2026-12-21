@@ -123,6 +123,31 @@ def _object(path):
     return data
 
 
+def _collection_parent(value):
+    """Accept legacy absolute paths and local references written by jobs.write_json."""
+    from .engine.workflow_engine.core.portable_paths import resolve_stored_path
+    from .runtime import app_home, runs_root
+
+    unavailable = "The collection-policy parent is unavailable."
+    if not isinstance(value, str):
+        raise ValueError(unavailable)
+    path = Path(value)
+    if not path.is_absolute():
+        # A parent is a job directory, never a relative path or a remote artifact.
+        scheme, separator, relative = value.partition(":///")
+        roots = {"runs": runs_root, "app": app_home}
+        if (scheme not in roots or not separator or not relative or relative.startswith("/")
+                or ".." in Path(relative).parts or "?" in relative or "#" in relative):
+            raise ValueError(unavailable)
+        root = roots[scheme]()
+        path = resolve_stored_path(value, must_exist=True)
+        if path is None or not path.resolve().is_relative_to(root):
+            raise ValueError(unavailable)
+    if not (path / "metadata.json").is_file():
+        raise ValueError(unavailable)
+    return path
+
+
 def policy_for_run(run_dir, _seen=None):
     run_dir = Path(run_dir).resolve()
     seen = set() if _seen is None else _seen
@@ -133,10 +158,7 @@ def policy_for_run(run_dir, _seen=None):
     marker = _object(run_dir / "molecular_design_studio.json")
     modes = [validate_policy(data[POLICY_KEY]) for data in (metadata, marker) if POLICY_KEY in data]
     if parent := metadata.get(PARENT_KEY):
-        parent = Path(parent)
-        if not parent.is_absolute() or not (parent / "metadata.json").is_file():
-            raise ValueError("The collection-policy parent is unavailable.")
-        modes.append(policy_for_run(parent, seen))
+        modes.append(policy_for_run(_collection_parent(parent), seen))
     # Policy-less historical runs stay available in Results but are not
     # treated as affirmative evidence that their outputs belong in Library.
     return max(modes or ["manual"], key=_MODES.__getitem__)

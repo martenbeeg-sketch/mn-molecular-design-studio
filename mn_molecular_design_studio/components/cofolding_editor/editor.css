@@ -19,3 +19,37 @@
 .localfold-main-row .type-button,.localfold-main-row .localfold-copies{height:52px}
 .localfold-main-row .localfold-copies{font-size:14px}
 .localfold-main-row>.localfold-options-wrap,.localfold-main-row>.localfold-remove{margin-top:18px}
+
+.advanced-settings {margin:16px 0}
+.advanced-settings h3 {font-size:14px;margin:0 0 6px}
+.advanced-settings details {border-top:1px solid #dfe6e2}
+.advanced-settings summary {display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none;padding:10px 4px;font-size:14px;font-weight:500}
+.advanced-settings summary::-webkit-details-marker {display:none}
+.advanced-settings summary::before {content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.advanced-settings details[open] summary::before {transform:rotate(45deg)}
+.advanced-settings summary:hover,.advanced-settings details[open] summary {color:#265d48;background:#f4f8f6}
+.advanced-settings .section-count {margin-left:auto;font-size:12px;color:#51665e;padding-right:6px}
+.advanced-settings .section-warning {font-size:12px;color:#a03928}
+.advanced-settings .section-body {padding:0 12px}
+.advanced-settings .setting:last-child {border-bottom:0}
+.advanced-settings .setting-title {font-size:13px}
+.advanced-settings .setting-description,.advanced-settings .small-note {font-size:12px;color:#566566}
+.request-preview:not([hidden]) {display:grid;gap:4px;color:#204e3e;padding:10px 14px;border-left:3px solid #36745d;background:#f2f7f4;font-size:14px}
+.request-preview > div:not([hidden]) {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px}
+.request-preview strong {min-width:80px}
+.request-preview + .submit-area {margin-top:14px}
+.submit-area .validation:not(:empty) {font-size:14px;font-style:normal;color:#4c5c61;margin:0 0 8px}
+.submit-area .review-setting {background:transparent;color:#225c46;border:1px solid #bacfc5;border-radius:4px;padding:8px 14px;font-size:12px}
+.submit-area .review-setting:focus-visible {outline:2px solid #225c46;outline-offset:2px}
+
+.discard-prompt {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;padding:12px;border:1px solid #e2c9b2;border-radius:6px;background:#fff9f3;color:#4a3428}
+.discard-prompt span {flex:1 1 280px}
+.discard-prompt button {min-height:36px}
+.discard-prompt .confirm {background:#943921;border-color:#943921;color:white;padding:6px 12px}
+.discard-prompt button:focus-visible {outline:2px solid #225c46;outline-offset:2px}
+@media (max-width:620px) {
+  .actions {flex-wrap:wrap}
+  .stepper {height:34px}
+  .stepper button,.toolbar .icon {min-width:32px;min-height:32px}
+  .examples button,.toolbar button.pill,.actions button,.type-menu button {min-height:36px}
+}

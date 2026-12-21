@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,11 @@ import streamlit as st
 from mn_molecular_design_studio.dataset_structure_input import COORDINATE_FORMATS, DatasetFile
 from mn_molecular_design_studio import dataset_access, dataset_inventory as inventory, datasets
 from mn_molecular_design_studio.datasets import in_scope
+
+
+_COMPOUND_CONDITION = """json_array_length(mm.components)=1
+    AND json_extract(mm.components,'$[0].type')='small_molecule'
+    AND coalesce(json_extract(mm.components,'$[0].smiles'),'')<>''"""
 
 
 def library():
@@ -65,9 +71,7 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
                 SELECT 1 FROM json_each(mm.components) component
                 WHERE json_extract(component.value,'$.type') NOT IN (SELECT value FROM json_each(:kind)))"""
         elif kind == "small_molecule":
-            condition = """json_array_length(mm.components)=1
-                AND json_extract(mm.components,'$[0].type')='small_molecule'
-                AND coalesce(json_extract(mm.components,'$[0].smiles'),'')<>''"""
+            condition = _COMPOUND_CONDITION
         else:
             condition = """EXISTS (SELECT 1 FROM json_each(mm.components) c
                 WHERE json_extract(c.value,'$.type')=:kind
@@ -118,6 +122,7 @@ def options(database, user, project_id, kind, query="", selected=(), *, formats=
                       if c["type"] == kind]
             if not all(chains):
                 continue
+            item["sequence_type"] = kind
             item["sequence"] = ":".join(chains)
             detail = " + ".join(str(len(chain)) for chain in chains) + (" aa" if kind == "protein" else " nt")
         item["label"] = " · ".join(dict.fromkeys([row["name"], detail, groups[row["group_id"]]["name"]]))
@@ -153,9 +158,58 @@ _BROWSER_STYLE = """
     max-height: 92vh !important;
     overflow: auto;
     box-shadow: 0 0 0 100vmax #14251e59, 0 12px 64px #162c233b;
-    padding: 1.25rem !important;
+    --picker-inset: clamp(.75rem, 2.2vw, 1.25rem);
+    padding: 0 var(--picker-inset) var(--picker-inset) !important;
+    scroll-padding-top: 7rem;
+    overscroll-behavior: contain;
+}
+/* The picker can span several screens when its three columns stack.
+   Keep the same confirmation controls reachable above the member preview. */
+[data-testid="stPopoverBody"]:has(.studio-dataset-browser) > [data-testid="stVerticalBlock"] {
+    background: inherit;
+}
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-picker-actions-"]) {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: inherit;
+    padding-block: .8rem;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+.studio-picker-title {
+    font-size: 1.2rem;
+    line-height: 1.3;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+.studio-picker-hint {
+    margin-top: .12rem;
+    font-size: .86rem;
+    color: color-mix(in srgb, currentColor 74%, transparent);
+}
+@media (max-width: 700px) {
+    [data-testid="stPopoverBody"]:has(.studio-dataset-browser) {
+        scroll-padding-top: 9rem;
+    }
+    [class*="st-key-picker-actions-"][data-testid="stHorizontalBlock"] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: .45rem .65rem;
+    }
+    [class*="st-key-picker-actions-"] > :first-child { grid-column: 1 / -1; }
+    .studio-picker-title { font-size: 1.08rem; }
+    [data-testid="stPopoverBody"]:has(.studio-dataset-browser) [data-testid="stButtonGroup"] button {
+        padding-inline: .5rem;
+    }
+}
+@media (max-height: 480px) {
+    .studio-picker-hint { display: none; }
 }
 [data-testid="stElementContainer"]:has(.studio-dataset-browser) { display:none; }
+/* Keep the table toolbar clear of paging and selection controls. */
+[data-testid="stPopoverBody"]:has(.studio-dataset-browser) [data-testid="stDataFrame"] {
+    margin-top: 1.4rem;
+}
 </style>
 <div class="studio-dataset-browser"></div>
 """
@@ -196,16 +250,113 @@ def _folders(database, groups, kind, key, draft):
     return lookup, entry
 
 
-def _change_page(key, delta):
-    st.session_state[key+"-dataset-draft"]["page"] += delta
+def _reset_view(key):
+    """Clear only the open browser's filters. Keep pending picks and their order."""
+    for suffix, value in (("-query", ""), ("-find-dataset", ""), ("-access-mine", False),
+                          ("-access-visibility", "all"), ("-source", "Library")):
+        if key + suffix in st.session_state:
+            st.session_state[key + suffix] = value
+    draft = st.session_state[key+"-dataset-draft"]
+    draft.update(node="all", group="", page=0, review=False, revision=draft["revision"] + 1)
 
 
-def _members(database, user, project_id, kind, key, formats, multiple, groups, entry, draft):
+def _change_page(key, delta, page_key="page"):
+    st.session_state[key+"-dataset-draft"][page_key] += delta
+
+
+def _selection_hint(kind, formats, multiple, group_only, max_items=None):
+    if group_only:
+        return "Choose one dataset"
+    how_many = "One or more" if multiple else "One"
+    if multiple and max_items:
+        how_many = f"Up to {max_items:,}"
+    if kind == "structure":
+        labels = {"pdb": "PDB", "ent": "PDB", "cif": "mmCIF", "mmcif": "mmCIF"}
+        accepted = dict.fromkeys(labels.get(fmt, fmt.upper()) for fmt in formats)
+        noun = "structure" if set(formats) <= set(COORDINATE_FORMATS) else "file"
+        return f"{how_many} {noun}{'s' if multiple else ''} · {' or '.join(accepted)}"
+    if isinstance(kind, tuple):
+        labels = {"protein": "Protein", "dna": "DNA", "rna": "RNA", "small_molecule": "Ligand"}
+        return f"{how_many} molecule{'s' if multiple else ''} · " + ", ".join(labels.get(k, k) for k in kind)
+    noun = {"protein": "protein sequence", "dna": "DNA sequence", "rna": "RNA sequence",
+            "small_molecule": "compound"}.get(kind, "input")
+    return f"{how_many} {noun}{'s' if multiple else ''}"
+
+
+def _display_record(record):
+    """Sequence fields receive only the requested chains, even from a saved complex."""
+    if "sequence" not in record:
+        return record
+    kind = record["sequence_type"]
+    chains = [component for component in record["components"] if component["type"] == kind]
+    return {**record, "member_kind": kind, "components": chains}
+
+
+def _change_selection(draft, ids, operation):
+    if ids != draft["ids"]:
+        draft["undo"] = (operation, draft["ids"], set(draft.get("unavailable", ())))
+        draft.update(ids=ids, revision=draft["revision"] + 1)
+
+
+def _undo_selection(key):
+    draft = st.session_state[key+"-dataset-draft"]
+    _, ids, blocked = draft.pop("undo")
+    # Resolve the restored identifiers against current permissions on the next render.
+    draft.update(ids=ids, revision=draft["revision"] + 1)
+    draft.setdefault("unavailable", set()).update(blocked)
+
+
+def _undo_button(key, draft):
+    if undo := draft.get("undo"):
+        st.button("Undo " + undo[0], key=key+"-undo", icon=":material/undo:", type="tertiary",
+                  on_click=_undo_selection, args=(key,))
+
+
+def _exclude(key, identifier):
+    draft = st.session_state[key+"-dataset-draft"]
+    _change_selection(draft, [i for i in draft["ids"] if i != identifier], "removal")
+
+
+def _review_selection(key, draft, valid, groups):
+    """Page through the entire pending selection in the order the user chose it."""
+    from mn_molecular_design_studio.datasets_ui import member_table
+
+    ids = draft["ids"]
+    page = draft["review_page"] = min(draft.get("review_page", 0), (len(ids) - 1) // 100)
+    shown = ids[page*100:(page+1)*100]
+    records = []
+    for identifier in shown:
+        row = _display_record(valid[identifier])
+        records.append(dict(row, details={**row.get("details", {}), "Dataset": groups[row["group_id"]]["name"]}))
+    st.markdown(f"### Selected inputs ({len(ids):,})")
+    with st.container(horizontal=True):
+        if st.button("Back to list", icon=":material/arrow_back:", key=key+"-resume"):
+            draft["review"] = False
+            st.rerun()
+        if len(ids) > 100:
+            st.button("Previous", key=key+"-review-prev", disabled=not page,
+                      on_click=_change_page, args=(key, -1, "review_page"))
+            st.button("Next", key=key+"-review-next", disabled=(page+1)*100 >= len(ids),
+                      on_click=_change_page, args=(key, 1, "review_page"))
+    if len(ids) > 100:
+        st.caption(f"Showing {page*100+1:,}–{page*100+len(shown):,} of {len(ids):,} in selection order.")
+    st.caption("Every row is included. Select one to preview or remove it.")
+    picked = member_table(records, [], multiple=False, max_height=340,
+                          key=f"{key}-review-table-{page}-{draft['revision']}")
+    st.button("Remove from selection", disabled=not picked, key=key+"-exclude",
+              on_click=_exclude, args=(key, picked[0] if picked else None))
+    _undo_button(key, draft)
+    return valid[picked[0]] if picked else valid[shown[0]]
+
+
+def _members(database, user, project_id, kind, key, formats, multiple, groups, entry, draft, actions, *, preview_only=False):
     from mn_molecular_design_studio.datasets_ui import member_table
 
     group_id = entry.get("group_id", "")
-    query = st.text_input("Find a member", placeholder="Compound ID, name, sequence or SMILES…",
-                          key=key+"-query").strip()
+    placeholder = {"structure": "Name, filename or PDB ID", "small_molecule": "Compound ID, name or SMILES",
+                   "protein": "Name or sequence", "dna": "Name or sequence", "rna": "Name or sequence"}
+    query = st.text_input("Find a member", placeholder=placeholder.get(kind, "Name, sequence or SMILES"),
+                          key=key+"-query", persist_state="session").strip()
     context = (tuple(groups), group_id, entry.get("structure_id"), query)
     if draft.get("context") != context:
         draft.update(context=context, page=0)
@@ -217,40 +368,41 @@ def _members(database, user, project_id, kind, key, formats, multiple, groups, e
     if more:
         records.popitem()
     if more or draft["page"]:
-        with st.container(horizontal=True, vertical_alignment="center"):
+        with st.container(horizontal=True, vertical_alignment="center", gap="xsmall"):
             st.button("Previous", key=key+"-prev", disabled=not draft["page"],
                       on_click=_change_page, args=(key, -1))
-            st.caption(f"Page {draft['page'] + 1}")
+            st.caption(f"Page {draft['page'] + 1}", width="content")
             st.button("Next", key=key+"-next", disabled=not more,
                       on_click=_change_page, args=(key, 1))
     if not records:
         st.info("No compatible members here. Try another dataset or search.")
-        return None
+        return None, set()
     if not group_id:
         for record in records.values():
             record.setdefault("details", {})["Dataset"] = groups[record["group_id"]]["display_label"]
-    with st.container(horizontal=True):
-        if multiple and st.button("Select page", key=key+"-select-page"):
-            draft["ids"] = list(dict.fromkeys([*draft["ids"], *records]))
-            draft["revision"] += 1
-        if st.button("Clear all", key=key+"-clear"):
-            draft["ids"] = []
-            draft["revision"] += 1
-    signature = hashlib.sha256(repr((context, list(records), draft["revision"])).encode()).hexdigest()[:16]
+    if multiple and not preview_only and actions.button("Select page", key=key+"-select-page"):
+        _change_selection(draft, list(dict.fromkeys([*draft["ids"], *records])), "page selection")
+    signature = hashlib.sha256(repr((context, list(records), draft["revision"], preview_only)).encode()).hexdigest()[:16]
     picked = member_table(
-        list(records.values()), draft["ids"], multiple=multiple, max_height=340,
+        [_display_record(row) for row in records.values()], [] if preview_only else draft["ids"],
+        multiple=multiple and not preview_only, max_height=340,
         accessions={i: r.get("accession", "") for i, r in records.items()},
         key=f"{key}-members-{signature}",
     )
+    if preview_only:
+        return records[picked[-1] if picked else next(iter(records))], records.keys()
     # A table event describes only the visible page. Retain the pick order across folders and searches.
     selected = set(picked)
     previous = [i for i in draft["ids"] if i not in records or i in selected]
-    draft["ids"] = picked[-1:] if picked and not multiple else list(dict.fromkeys(previous + picked))
+    ids = picked[-1:] if picked and not multiple else list(dict.fromkeys(previous + picked))
+    if ids != draft["ids"]:
+        draft.pop("undo", None)
+        draft["ids"] = ids
     focus = picked[-1] if picked else next(iter(records))
-    return records[focus]
+    return records[focus], records.keys()
 
 
-def _preview(database, user, groups, record, key):
+def _preview(database, user, groups, record, key, selected):
     from mn_molecular_design_studio.datasets_ui import render_components
 
     if not record:
@@ -258,7 +410,15 @@ def _preview(database, user, groups, record, key):
         return
     group = groups[record["group_id"]]
     st.markdown("### " + record["name"])
-    st.caption(group["name"] + " · " + inventory.MEMBER_LABELS.get(record["member_kind"], record["member_kind"]))
+    preview = _display_record(record)
+    status = "Selected" if selected else "Preview only"
+    st.caption(f"{status} · {group['name']} · " + inventory.MEMBER_LABELS.get(preview["member_kind"], preview["member_kind"]))
+    if "sequence" in record:
+        chains = record["sequence"].split(":")
+        units = "aa" if record["sequence_type"] == "protein" else "nt"
+        count = " + ".join(str(len(chain)) for chain in chains)
+        note = " · Other components are excluded" if len(preview["components"]) < len(record["components"]) else ""
+        st.caption(f"{count} {units}{note}")
     unavailable = None
     if record.get("structure_id"):
         from mn_molecular_design_studio.data_browser_ui import _render_structure
@@ -268,19 +428,76 @@ def _preview(database, user, groups, record, key):
         if not _render_structure(view, user, record, record["structure_id"], select_structure=False,
                                  preview_key=key+"-preview-", inspect_dataset=True):
             unavailable = record["structure_id"]
-    render_components({**record, "structures": record.get("structures", [])})
+    render_components({**preview, "structures": record.get("structures", [])}, compact=True)
     return unavailable
 
 
-def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only):
+def _selection_summary(kind, records):
+    noun = {"structure": "structure", "protein": "sequence", "dna": "sequence", "rna": "sequence",
+            "small_molecule": "compound"}.get(kind, "molecule")
+    if kind == "structure" and any(r["structures"][0]["format"].lower() not in COORDINATE_FORMATS for r in records):
+        noun = "file"
+    count = len(records)
+    folders = len({r["group_id"] for r in records})
+    title = f"{count:,} {noun}{'s' if count != 1 else ''} selected"
+    if noun == "sequence":
+        chains = sum(r["sequence"].count(":") + 1 for r in records)
+        if chains != count:
+            title += f" · {chains:,} chains"
+    if folders > 1:
+        title += f" · {folders:,} datasets"
+    details = [row["label"] for row in records[:2]]
+    if count > 2:
+        details.append(f"+{count - 2:,} more")
+    return title, details
+
+
+def _show_selection(title, details):
+    body = "".join(f"<div>{escape(line)}</div>" for line in details)
+    st.html(f'<div class="studio-picked-inputs"><strong>{escape(title)}</strong>{body}</div>')
+
+
+def _limit_error(count, max_items):
+    if max_items and count > max_items:
+        return f"{count:,} selected. Remove {count - max_items:,} to stay within the limit of {max_items:,}."
+    return ""
+
+
+def _whole_dataset_error(database, user, project_id, group):
+    with database.connection() as connection:
+        connection.execute("BEGIN")
+        if not dataset_access.available_inputs(connection, user, [group["id"]], project_id):
+            return "This dataset is no longer available."
+        count = connection.execute(
+            f"SELECT count(*) FROM molecule_members mm WHERE mm.group_id=? AND ({_COMPOUND_CONDITION})",
+            (group["id"],),
+        ).fetchone()[0]
+    if count != group["molecule_count"]:
+        return "Each member must be a single compound with SMILES. Turn off Use whole dataset and choose individual rows."
+    return ""
+
+
+def _blocked_structures(draft, selected_ids, focus, unavailable):
+    # A prior failed preview still matters after paging away from that file.
+    blocked = draft.setdefault("unavailable", set())
+    blocked.intersection_update(selected_ids)
+    if unavailable and unavailable in selected_ids:
+        blocked.add(unavailable)
+    elif focus:
+        blocked.discard(focus["id"])
+    return blocked
+
+
+def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only,
+            max_items):
     st.html(_BROWSER_STYLE)
-    title, use, cancel = st.columns([5, 2, 1], vertical_alignment="center")
-    title.subheader("Datasets")
-    prompt = "Choose a folder and inspect its members" if group_only else (
-        "Select one or more rows" if multiple else "Select one row"
-    )
-    title.caption(f"{label} · {prompt}")
-    cancel.button("Cancel", key=key+"-back", on_click=_finish, args=(key,), width="stretch")
+    with st.container(horizontal=True, vertical_alignment="center", key="picker-actions-" + key):
+        title = st.container(gap=None)
+        hint = _selection_hint(kind, formats, multiple, group_only, max_items)
+        title.html(f'<div class="studio-picker-title" role="heading" aria-level="3">{escape(label)}</div>'
+                   f'<div class="studio-picker-hint">{escape(hint)}</div>')
+        use = st.container(width="content")
+        st.button("Cancel", key=key+"-back", on_click=_finish, args=(key,))
     groups = _datasets(database, user, project_id, cache=cache) if database.path.is_file() else {}
     if group_only:
         groups = {k: g for k, g in groups.items() if g["category"] in group_only}
@@ -304,11 +521,16 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
         if set(draft["ids"]).difference(valid):
             st.warning("Some entries are no longer available. Review your selection.")
             draft["ids"] = [i for i in draft["ids"] if i in valid]
+            draft["revision"] += 1
         if "node" not in draft and valid:
-            draft["group"] = next(iter(valid.values()))["group_id"]
+            # Do not hide selections from other datasets when reopening the field.
+            folder_ids = {row["group_id"] for row in valid.values()}
+            draft["group"] = folder_ids.pop() if len(folder_ids) == 1 else ""
+    all_groups = groups
     from mn_molecular_design_studio.dataset_sharing_ui import visibility_filter, with_owners
 
-    with st.container(horizontal=True, vertical_alignment="center"):
+    filters = st.container(horizontal=True, vertical_alignment="center")
+    with filters:
         if any(g["source_kind"] == "results" for g in groups.values()):
             source = st.segmented_control("Dataset source", ["Library", "From results"], default="Library",
                                           required=True, key=key+"-source", label_visibility="collapsed")
@@ -320,49 +542,85 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
     with left:
         lookup, entry = _folders(database, groups, kind, key, draft)
     group = lookup.get(entry.get("group_id"))
+    if (len(groups) != len(all_groups) or st.session_state.get(key+"-find-dataset")
+            or st.session_state.get(key+"-query") or (group and len(groups) > 1)):
+        filters.button("Reset view", icon=":material/filter_alt_off:", key=key+"-reset-view", type="tertiary",
+                       help="Clear searches and filters while keeping selected inputs.",
+                       on_click=_reset_view, args=(key,))
     whole = False
-    with middle:
-        st.markdown("### " + (entry.get("name") or (group["display_label"] if group else "All datasets")))
-        if allow_whole and group and group["category"] == "Small-molecule libraries":
-            whole = st.checkbox("Use whole dataset", value=current.get("group") == group["id"],
-                                key=key+"-whole-"+group["id"])
-        focus = _members(database, user, project_id, kind, key, formats, multiple, lookup, entry, draft) if lookup else None
-        if group_only:
-            selection = {"group": group["id"]} if group else {}
-            if group:
-                st.caption("Use this dataset for matching. Select individual targets in the step editor.")
-            else:
-                st.caption("Choose a dataset folder to continue.")
-        elif whole:
-            count = group["molecule_count"]
-            selection = {"group": group["id"]}
-            if count > 100_000:
-                st.warning("Choose up to 100,000 compounds at a time.")
-                selection = {}
-            st.caption(f"All {count:,} compounds in this dataset will be used.")
-        else:
+    if not draft["ids"]:
+        draft["review"] = False
+    if draft.get("review"):
+        with middle:
+            focus = _review_selection(key, draft, valid, all_groups)
             count = len(draft["ids"])
-            selection = {"ids": draft["ids"]} if count else {}
-            picked = set(draft["ids"])
-            hidden = sum(row["group_id"] not in lookup for mid, row in valid.items() if mid in picked)
-            st.caption(f"{count:,} selected across all datasets" + (f" · {hidden:,} outside this view" if hidden else ""))
-            if not lookup and count and st.button("Clear all", key=key+"-clear-hidden"):
-                draft.update(ids=[], revision=draft["revision"] + 1)
-                st.rerun()
+            selection = {"ids": draft["ids"]}
+    else:
+        with middle:
+            st.markdown("### " + (entry.get("name") or (group["display_label"] if group else "All datasets")))
+            if allow_whole and group and group["category"] == "Small-molecule libraries":
+                whole = st.checkbox("Use whole dataset", value=current.get("group") == group["id"],
+                                    key=key+"-whole-"+group["id"])
+            actions = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")
+            focus, visible_ids = _members(
+                database, user, project_id, kind, key, formats, multiple, lookup, entry, draft, actions,
+                preview_only=whole or bool(group_only),
+            ) if lookup else (None, set())
+            if group_only:
+                selection = {"group": group["id"]} if group else {}
+                if group:
+                    st.caption("Use this dataset for matching. Select individual targets in the step editor.")
+                else:
+                    st.caption("Choose a dataset folder to continue.")
+            elif whole:
+                count = group["molecule_count"]
+                selection = {"group": group["id"]}
+                st.caption(f"Whole dataset · {count:,} compounds. Search filters only affect the preview.")
+            else:
+                count = len(draft["ids"])
+                selection = {"ids": draft["ids"]} if count else {}
+                hidden = len(set(draft["ids"]).difference(visible_ids))
+                st.caption(f"{count:,} selected" + (f" · {hidden:,} outside this view" if hidden else ""))
+                if count:
+                    with actions:
+                        if st.button("Review selection", key=key+"-review", icon=":material/checklist:"):
+                            draft.update(review=True, review_page=0)
+                            st.rerun()
+                        if st.button("Clear all", key=key+"-clear", type="tertiary"):
+                            _change_selection(draft, [], "clear")
+                            st.rerun()
+                with actions:
+                    _undo_button(key, draft)
     with right:
-        unavailable = _preview(database, user, lookup, focus, key)
+        selected = focus and (focus["id"] in selection.get("ids", ()) or selection.get("group") == focus["group_id"])
+        unavailable = _preview(database, user, all_groups, focus, key, selected)
+    blocked = _blocked_structures(draft, selection.get("ids", ()), focus, unavailable)
+    error = "" if group_only else _limit_error(count, max_items)
+    if whole and not error:
+        error = _whole_dataset_error(database, user, project_id, group)
+    if error:
+        title.warning(error)
+    if blocked:
+        noun = "file is" if len(blocked) == 1 else "files are"
+        middle.warning(f"{len(blocked):,} selected {noun} unavailable. Retry the preview or remove the affected inputs.")
     action = "Use dataset" if group_only else (f"Use selection ({count:,})" if multiple else "Use selection")
     use.button(action, type="primary",
-               key=key+"-use", disabled=not selection or unavailable in selection.get("ids", ()),
-               on_click=_finish, args=(key, selection), width="stretch")
+               key=key+"-use", disabled=not selection or bool(blocked or error),
+               on_click=_finish, args=(key, selection))
 
 
 def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDINATE_FORMATS,
-                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False, group_only=()):
+                 user=None, database=None, initial_id="", allow_whole=False, help=None, consume=False, group_only=(),
+                 max_items=None, restore=None):
     """Return confirmed member records or an entire authorized compound dataset."""
     user = user or st.session_state.get("_molecular_database_user")
     formats = tuple(str(fmt).lower().lstrip(".") for fmt in formats)
-    st.markdown(f"**{label}**")
+    if kind == "small_molecule" and allow_whole and not group_only:
+        max_items = min(max_items or 100_000, 100_000)
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.markdown(f"**{label.removesuffix(' *')}**", width="content")
+        hint = _selection_hint(kind, formats, multiple, group_only, max_items)
+        st.caption(("Required · " if label.endswith(" *") else "") + hint, width="content")
     popup = st.popover("Choose from datasets", icon=":material/folder_open:", key=key+"-datasets",
                        on_change="rerun", width="stretch", disabled=not user, help=help)
     if not popup.open:
@@ -370,9 +628,10 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     if not user:
         st.caption("Sign in to choose from Datasets.")
         return [], None
-    scope = (user["id"], project_id, kind, formats, multiple)
+    scope = (user["id"], project_id, kind, formats, multiple, allow_whole, group_only, max_items)
     if st.session_state.get(key+"-dataset-scope") != scope:
         st.session_state[key+"-dataset-scope"] = scope
+        st.session_state.pop(key+"-query", None)
         st.session_state.pop(key+"-dataset-picked", None)
         st.session_state.pop(key+"-dataset-draft", None)
     initial = {"group": initial_id} if group_only else {"ids": [initial_id]}
@@ -383,7 +642,9 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     cache = st.session_state.setdefault("datasets-summary-cache", {})
     if popup.open:
         with popup:
-            _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only)
+            # A frozen snapshot can seed a fresh draft. Only Use selection replaces the snapshot.
+            _browse(database, user, project_id, kind, label, key, formats, multiple, current or restore or {},
+                    allow_whole, cache, group_only, max_items)
             if st.session_state.get("page") == "Workflow setup":
                 from mn_molecular_design_studio.database_actions_ui import read_only_workspace
 
@@ -394,29 +655,42 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
         # Editable forms take a copy once. Later reruns must not reset the user's edits.
         st.session_state.pop(key+"-dataset-picked", None)
     elif current:
-        st.button("Remove selection", key=key+"-remove", on_click=_finish, args=(key, {}))
+        with st.container(horizontal=True, vertical_alignment="center"):
+            summary = st.container()
+            st.button("Remove selection", key=key+"-remove", on_click=_finish, args=(key, {}), type="tertiary")
     if group_id := current.get("group"):
         group = _datasets(database, user, project_id, cache=cache).get(group_id)
         if group and group["category"] in group_only:
             noun = "member" if group["molecule_count"] == 1 else "members"
-            st.caption(f"{group['name']} · {group['molecule_count']:,} {noun}")
+            if not consume:
+                with summary:
+                    _show_selection(group["name"], [f"{group['molecule_count']:,} {noun}"])
             return [], group_id
         if allow_whole and group and group["category"] == "Small-molecule libraries":
+            if error := _limit_error(group["molecule_count"], max_items):
+                st.warning(error)
+                return [], None
             if not consume:
-                st.caption(f"{group['name']} · {group['molecule_count']:,} compounds")
+                with summary:
+                    _show_selection(group["name"], [f"Whole dataset · {group['molecule_count']:,} compounds"])
             return [], group_id
         st.warning("This dataset is no longer available. Choose another dataset.")
         return [], None
     ids = current.get("ids", [])
     if not ids:
         return [], None
+    if error := _limit_error(len(ids), max_items if multiple else 1):
+        st.warning(error)
+        return [], None
     records = options(database, user, project_id, kind, selected=ids, formats=formats, only_selected=True, cache=cache)
     if set(ids).difference(records):
         st.warning("A selected member is no longer available. Choose the inputs again.")
         return [], None
+    ordered = [records[i] for i in ids]
     if not consume:
-        st.caption(" · ".join(records[i]["label"] for i in ids[:2]) + (f" · +{len(ids)-2:,} more" if len(ids) > 2 else ""))
-    return [records[i] for i in ids], None
+        with summary:
+            _show_selection(*_selection_summary(kind, ordered))
+    return ordered, None
 
 
 def choose(kind, label, *, user=None, database=None, include_metadata=False, **kwargs):
@@ -445,13 +719,17 @@ def sequence_text(records):
     return "\n".join(">" + " ".join(row["name"].splitlines()) + "\n" + row["sequence"] for row in records)
 
 
-def compound_snapshot(*, key, project_id, user, consume=False):
+def compound_snapshot(*, key, project_id, user, consume=False, max_items=None):
     """Defer snapshot creation to the caller's confirmation step."""
     database = library()
     rows, group_id = pick_members(
         "small_molecule", "Compounds", key=key, project_id=project_id, multiple=True,
-        user=user, database=database, allow_whole=True, consume=consume,
+        user=user, database=database, allow_whole=True, consume=consume, max_items=max_items,
     )
+    return _compound_snapshot(database, user, project_id, rows, group_id)
+
+
+def _compound_snapshot(database, user, project_id, rows, group_id):
     if group_id:
         return lambda: database.compound_group_snapshot(user, group_id, project_id=project_id)
     if rows:
@@ -460,28 +738,69 @@ def compound_snapshot(*, key, project_id, user, consume=False):
     return None
 
 
-def choose_compounds(*, key, project_id, current=None, state_key=None):
+def choose_compounds(*, key, project_id, current=None, state_key=None, max_items=None):
     """Standalone collection inputs keep the last confirmed snapshot in their own form."""
-    user = st.session_state.get("_molecular_database_user")
-    state_key = state_key or f"{key}-{(user or {}).get('id')}-{project_id}-snapshot"
+    state = st.session_state
+    user = state.get("_molecular_database_user")
+    scope = ((user or {}).get("id"), project_id)
+    state_key = state_key or f"{key}-{scope[0]}-{project_id}-snapshot"
+    # Keep picker state out of durable docking preparations and submission payloads.
+    source_key = "dataset-source-" + state_key
+    selected = state.get(state_key, current)
+    source = state.get(source_key)
+    clear = {state_key: None, source_key: None}
+    if source and source["path"] != (selected or {}).get("path"):
+        # A saved preparation or a Data Browser handoff has replaced the form.
+        state.pop(source_key)
+        source = None
+    if source and source["scope"] != scope:
+        state.update(clear)
+        selected = source = None
     if user and project_id:
         try:
-            snapshot = compound_snapshot(key=key, project_id=project_id, user=user, consume=True)
+            database = library()
+            if source:
+                with database.connection() as connection:
+                    available = dataset_access.available_inputs(connection, user, source["groups"], project_id)
+                if set(available) != set(source["groups"]):
+                    state.update(clear)
+                    selected = source = None
+                    st.warning("A selected dataset is no longer available. Choose the compounds again.")
+            rows, group = pick_members(
+                "small_molecule", "Compounds", key=key, project_id=project_id, multiple=True,
+                user=user, database=database, allow_whole=True, consume=True, max_items=max_items,
+                restore=source and source["picked"],
+            )
+            snapshot = _compound_snapshot(database, user, project_id, rows, group)
             if snapshot:
-                selection = snapshot()
-                selection["group_id"] = "selection:" + Path(selection["path"]).stem[:24]
-                selection["source_path"] = selection["path"]
-                st.session_state[state_key] = selection
+                selected = snapshot()
+                selected["group_id"] = "selection:" + Path(selected["path"]).stem[:24]
+                selected["source_path"] = selected["path"]
+                source = {
+                    "path": selected["path"], "scope": scope,
+                    "groups": [group] if group else list(dict.fromkeys(row["group_id"] for row in rows)),
+                    "picked": {"group": group} if group else {"ids": [row["id"] for row in rows]},
+                    "summary": None if group else _selection_summary("small_molecule", rows),
+                }
+                state.update({state_key: selected, source_key: source})
         except (OSError, sqlite3.Error, ValueError) as exc:
             st.error(f"Could not open this compound selection. {exc}")
             return None
     else:
         st.caption("Choose a project to select compounds from Datasets.")
-    selected = st.session_state.get(state_key, current)
-    if selected and Path(selected["path"]).is_file():
-        noun = "compound" if selected["compound_count"] == 1 else "compounds"
-        st.caption(f"{selected['name']} · {selected['compound_count']:,} {noun}")
-        st.button("Remove compounds", key=key+"-remove-compounds",
-                  on_click=st.session_state.update, args=({state_key: None},))
-        return selected
-    return None
+    if not selected:
+        return None
+    with st.container(horizontal=True, vertical_alignment="center"):
+        summary = st.container()
+        st.button("Remove compounds", key=key+"-remove-compounds", type="tertiary",
+                  on_click=state.update, args=(clear,))
+    with summary:
+        if not Path(selected["path"]).is_file():
+            st.warning("The saved compound file is unavailable. Choose the compounds again.")
+            return None
+        if source and source["summary"]:
+            _show_selection(*source["summary"])
+        else:
+            count = selected["compound_count"]
+            _show_selection(f"{count:,} compound{'s' if count != 1 else ''} selected", [selected["name"]])
+    return selected

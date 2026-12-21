@@ -256,12 +256,12 @@ def test_optimized_prediction_fields_keep_tile_defaults_choices_and_bounds():
     from mn_molecular_design_studio.pipeline_graph import OPTIMIZED_PREDICTION_NODE_ENGINES
     from mn_molecular_design_studio.pipeline_prediction_ui import prediction_form
 
-    profiles = {"af3": "alphafold3", "boltz2": "boltz2", **OPTIMIZED_PREDICTION_NODE_ENGINES}
+    profiles = {"af3": "alphafold3", "boltz2": "boltz2", "rf3": "rf3_foundry", **OPTIMIZED_PREDICTION_NODE_ENGINES}
     for kind, engine in profiles.items():
         if engine == "localfold":
             continue  # Checked per model above.
         tile = prediction_settings_for(ENGINE_PROFILES[engine])
-        config, _ = prediction_form(kind, NODE_CATALOG[kind]["fields"])
+        config, _ = prediction_form(kind, NODE_CATALOG[kind]["fields"], molecular_input=True)
         assert (config["samples"], config["sample_max"]) == (tile["samples"], tile["sample_max"]), kind
         controls = {item["key"]: item for item in config["fields"]}
         for field in tile["fields"]:
@@ -273,3 +273,159 @@ def test_optimized_prediction_fields_keep_tile_defaults_choices_and_bounds():
             if field.get("choices"):
                 choices = [item[0] if isinstance(item, (list, tuple)) else item for item in field["choices"]]
                 assert [value for value, _ in control["choices"]] == choices, (kind, field["key"])
+
+
+def test_new_bioemu_batch_follows_tile_without_replacing_saved_choices():
+    from streamlit.testing.v1 import AppTest
+
+    params = node_form_defaults("tile_bioemu2")["workflow_parameters"]
+    assert params == {"batch_size": 8}
+    assert "batch_size" not in node_form_defaults("tile_bioemu2_cuda")["workflow_parameters"]
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.bioemu2_ui import render_sampling_settings
+from mn_molecular_design_studio.tool_settings import initial_settings
+for key, initial in (("new", initial_settings("simulation.bioemu2")), ("old", {}), ("custom", {"batch_size": 3})):
+    render_sampling_settings(initial, mode="propagate", cuda=False, key=key)
+""").run()
+    assert not app.exception
+    assert [app.number_input(key=f"{k}-batch-size").value for k in ("new", "old", "custom")] == [8, None, 3]
+
+
+def test_empty_docking_box_never_shadows_a_later_connection(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_node_ui, vina_ui
+    from mn_molecular_design_studio.docking_settings_ui import EMPTY_BOX
+
+    monkeypatch.setattr(pipeline_node_ui, "_render_docking_receptor", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pipeline_node_ui, "readable_input_path", lambda path: path)
+    monkeypatch.setattr(pipeline_node_ui, "_input_coordinates", lambda path: path)
+    monkeypatch.setattr(vina_ui, "default_docking_box", lambda *args: dict(EMPTY_BOX, center_x=12.5))
+    form = """
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_docking_box
+from mn_molecular_design_studio.pipeline_tile_workflows import parameter_descriptors
+defaults = {p["name"]: p.get("default") for p in parameter_descriptors("ligand.docking.vina")}
+values = dict(st.session_state.get("saved", {}))
+_render_docking_box(values, defaults, st.session_state.get("path"), key="step")
+st.session_state["edited"] = values
+"""
+    empty = AppTest.from_string(form).run()
+    assert not empty.exception
+    assert {name: empty.number_input(key="step-" + name).value for name in EMPTY_BOX} == EMPTY_BOX
+    assert empty.session_state["edited"] == {}
+    wired = AppTest.from_string(form)
+    wired.session_state["saved"] = empty.session_state["edited"]
+    wired.session_state["path"] = "connected.pdb"
+    wired.run()
+    assert not wired.exception
+    assert wired.session_state["edited"]["center_x"] == 12.5
+    assert wired.session_state["edited"]["size_x"] == 10.0
+    empty.number_input(key="step-center_y").set_value(4.0).run()
+    assert empty.session_state["edited"] == dict(EMPTY_BOX, center_y=4.0)
+
+
+def test_step_edits_cannot_leak_into_another_graph_or_reset_defaults():
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+
+    for kind in ("tile_md_openmm", "tile_bioemu2", "tile_design_boltzgen_mimosa"):
+        before = node_form_defaults(kind)
+        first, _ = add_block(blank_program(), kind)
+        first["nodes"][0]["data"]["params"]["workflow_parameters"]["seed"] = 123
+        second, _ = add_block(blank_program(), kind)
+        assert second["nodes"][0]["data"]["params"] == node_form_defaults(kind) == before
+
+
+def test_new_task_nodes_open_in_the_registered_mode_even_before_editing():
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+    from mn_molecular_design_studio.pipeline_graph import clean_graph
+
+    for kind, task in (("tile_design_rfd3_tasks", "ligand_binder"),
+                       ("tile_design_boltzgen_tasks", "small_molecule"),
+                       ("tile_design_boltzgen_mimosa", "nanobody"),
+                       ("tile_design_rfantibody_mimosa", "nanobody")):
+        graph, _ = add_block(blank_program(), kind)
+        settings = graph["nodes"][0]["data"]["params"]["workflow_parameters"]
+        assert settings["task"] == task
+        if kind.endswith("_mimosa"):
+            assert settings["mimosa_condition"] == "sequence_fixed"
+            settings["mimosa_condition"] = "unconstrained"
+            assert clean_graph(graph)["nodes"][0]["data"]["params"]["workflow_parameters"] == settings
+
+
+def test_registered_parameter_bounds_are_shared_without_mutating_the_api():
+    from mn_molecular_design_studio.tool_settings import registered_parameter
+
+    for kind in SHARED_SCHEMA_NODE_KINDS:
+        spec = NODE_CATALOG[kind]
+        parameters = {p["name"]: p for p in parameter_descriptors(spec["workflow"])}
+        for field in spec["fields"]:
+            schema = parameters[field["name"]]
+            original = schema.copy()
+            widget = registered_parameter(spec["workflow"], schema)
+            for prop in ("label", "min", "max"):
+                if prop in field:
+                    assert widget[prop] == field[prop], (kind, field)
+            assert schema == original
+
+
+def test_ligand_controls_match_each_registered_engine_and_preserve_saved_overrides():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import ligand_generation_settings as generation
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+    for engine in generation.CONTROLS:
+        kind = f"tile_generation_{engine}"
+        settings = node_form_defaults(kind)["workflow_parameters"]
+        if generation.nested(engine):
+            assert settings == {"engine_settings": generation.defaults(engine)}
+        else:
+            fields = {p["name"]: p.get("default") for p in parameter_descriptors(TILES[kind].workflow)}
+            for name, value in generation.defaults(engine).items():
+                assert fields[name] == value
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.ligand_generation_settings import render
+saved = {"engine_settings": {"integration_steps": 175, "extra": {"unchanged": 4}}}
+st.session_state["edited"] = render("omtra", saved, key="engine")
+""").run()
+    assert not app.exception
+    assert app.number_input(key="engine-integration_steps").value == 175
+    app.number_input(key="engine-integration_steps").set_value(300).run()
+    assert not app.exception
+    assert app.session_state["edited"] == {"engine_settings": {"integration_steps": 300, "extra": {"unchanged": 4}}}
+
+
+def test_rf3_switches_profiles_with_the_wire_and_keeps_saved_field_names(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import cofolding_input
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline
+
+    edits = {"samples": 2, "num_recycles": 4, "use_msa": False, "max_msa_seqs": 256}
+
+    def editor(*, initial, **kwargs):
+        return {**initial, "settings": {**initial["settings"], **edits}}
+
+    monkeypatch.setattr(cofolding_input, "_get_editor", lambda: editor)
+    monkeypatch.setattr(graph_pipeline, "_optimized_prediction_tasks", lambda *args: [])
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import node_form_defaults, render_node_form
+
+node = {"id": "tool", "data": {"kind": "rf3", "label": "RF3", "params": node_form_defaults("rf3")}}
+source = {"id": "input", "data": {"kind": "cofold_input", "label": "Inputs", "params": {}}}
+graph = {"nodes": [source, node], "edges": [{"source": "input", "target": "tool", "targetHandle": "in"}]}
+st.session_state["form"] = render_node_form(node, graph, key="step", render_input=dict, owner_id="qa")
+""").run()
+    assert not app.exception and not app.error
+    saved = app.session_state["form"][0]
+    assert saved["diffusion_batch_size"] == 2 and saved["n_recycles"] == 4
+    direct = graph_pipeline.node_request("rf3", saved, {"molecule_task": {}}, "Test")
+    params = direct["parameters"]
+    assert params["samples"] == 2 and params["num_recycles"] == 4
+    assert params["engine_options"]["max_msa_seqs"] == 256
+    assert params["target_use_msa"] is params["engine_options"]["use_msa"] is False
+    source = {"run_dir": "fixture", "candidates_jsonl": "items"}
+    candidates = graph_pipeline.node_request("rf3", saved, source, "Test")["parameters"]
+    assert candidates["diffusion_batch_size"] == 2 and candidates["n_recycles"] == 4
+    assert not {"max_msa_seqs", "cpu_cores", "optimization_mode", "num_recycles", "samples"} & candidates.keys()

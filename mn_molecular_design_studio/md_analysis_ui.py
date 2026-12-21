@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
+
 from mn_molecular_design_studio.md_sources import source_options_for_job
 from mn_molecular_design_studio.result_details_ui import render_result_details
 
@@ -399,11 +401,11 @@ def render_md_analysis_setup(
     opengbsa = workflow_id == "ligand.md.opengbsa"
     source_job = source["job"] if source else {}
     source_selection = source["selection"] if source else None
+    if not source:
+        guide = render_tool_header(title, "Select a saved production segment for analysis.")
     project_id = str(source_job.get("project_id") or "") if source else project_selector("md-analysis")
-    if opengbsa:
+    if opengbsa and source:
         st.caption("Select a saved production segment for MM/GBSA binding enthalpy, or connect an MD node to OpenGBSA in Pipeline Builder.")
-    elif not source:
-        st.caption("This executable MD Analysis tool is also available as a visual pipeline step: Saved MD run → MD Analysis → Results.")
     pipeline_button = "opengbsa-create-pipeline" if opengbsa else "md-analysis-create-pipeline"
     if not source and project_id and st.button(f"Use {title} in a pipeline", key=pipeline_button):
         from mn_molecular_design_studio.pipeline_graph import new_graph
@@ -411,8 +413,12 @@ def render_md_analysis_setup(
         st.session_state["pipeline-pending-draft"] = {"project_id": project_id, "graph": new_graph(starter)}
         st.session_state["page"] = "Pipelines"
         st.rerun()
-    st.write("Analyze one selected MD production segment at a time. The source trajectory stays on its owning workstation and is mounted read-only; it is never downloaded into the analysis job.")
-    st.caption("Each input file is treated as its own recorded segment. Previous and target durations are shown as lineage metadata and are not added together or presented as one continuous trajectory.")
+    if source:
+        st.write("Analyze one selected MD production segment at a time. The source trajectory stays on its owning workstation and is mounted read-only; it is never downloaded into the analysis job.")
+        st.caption("Each input file is treated as its own recorded segment. Previous and target durations are shown as lineage metadata and are not added together or presented as one continuous trajectory.")
+    else:
+        st.caption("Choose one production segment. The trajectory stays read-only on its owning workstation.")
+        guide.write("Each file is a separate segment. Previous and target durations describe its history and are not added together.")
     if not project_id:
         st.info("Select a project before choosing a source MD job.")
         return
@@ -538,6 +544,7 @@ def render_md_analysis_setup(
     if opengbsa:
         key = f"opengbsa-{selected['option_id']}"
         settings, ready = render_opengbsa_options({}, key=key)
+        ready = render_submission_checks(project_id, ("valid settings", ready), parameters=settings)
         if st.button("Run OpenGBSA", type="primary", disabled=not ready, key=key + "-run"):
             try:
                 parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
@@ -564,7 +571,8 @@ def render_md_analysis_setup(
     except (ImportError, OSError, ValueError):
         pass
 
-    if st.button("Run MD analysis", type="primary", disabled=analysis is None or not project_id, key=key + "-run"):
+    ready = render_submission_checks(project_id, ("valid analysis settings", analysis is not None), parameters=analysis)
+    if st.button("Run MD analysis", type="primary", disabled=not ready, key=key + "-run"):
         try:
             parameters = _source_parameters(selected, row, source_run_dir, topology_path, trajectory_path,
                                             relative_topology, relative_trajectory, is_remote=is_remote)

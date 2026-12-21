@@ -155,6 +155,58 @@ def test_collection_policy_survives_refresh_and_parent_restrictions(tmp_path, mo
         set_run_policy(parent, "manual", parent_run_dir=child)
 
 
+def test_legacy_absolute_collection_parent_keeps_stricter_policy(tmp_path):
+    parent, child = _run(tmp_path / "parent"), _run(tmp_path / "child")
+    set_run_policy(parent, "none")
+    (child / "metadata.json").write_text(json.dumps({
+        "database_collection_parent": str(parent), "database_collection_policy": "automatic",
+    }))
+    assert policy_for_run(child) == "none"
+
+
+@pytest.mark.parametrize("scheme", ["runs", "app"])
+def test_collection_parent_follows_managed_root_and_current_restrictions(tmp_path, monkeypatch, scheme):
+    root = tmp_path / "source"
+    variable = "MN_MOLECULAR_DESIGN_STUDIO_" + ("RUN_DIR" if scheme == "runs" else "APP_HOME")
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(tmp_path / "other-runs"))
+    monkeypatch.setenv(variable, str(root))
+    root.mkdir()
+    parent, child = _run(root / "parent"), _run(root / "child")
+    set_run_policy(parent, "manual")
+    set_run_policy(child, "automatic", parent_run_dir=parent)
+    metadata = json.loads((child / "metadata.json").read_text())
+    assert metadata["database_collection_parent"] == f"{scheme}:///parent"
+
+    moved = root.rename(tmp_path / "moved")
+    monkeypatch.setenv(variable, str(moved))
+    parent, child = moved / "parent", moved / "child"
+    assert policy_for_run(child) == "manual"
+    set_run_policy(parent, "none")
+    assert policy_for_run(child) == "none"
+    with pytest.raises(ValueError, match="Cycle"):
+        set_run_policy(parent, "manual", parent_run_dir=child)
+    (parent / "metadata.json").unlink()
+    with pytest.raises(ValueError, match="unavailable"):
+        automatic_collection_allowed(child)
+
+
+@pytest.mark.parametrize("link", ["parent", "runs:///../outside", "runs:///escape", "app://host/parent",
+                                  "cluster://peer/parent", "runs:///parent#fragment"])
+def test_collection_parent_rejects_ambiguous_or_escaping_links(tmp_path, monkeypatch, link):
+    root = tmp_path / "runs"
+    root.mkdir()
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(root))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path))
+    _run(root / "parent")
+    (root / "escape").symlink_to(_run(tmp_path / "outside"), target_is_directory=True)
+    child = _run(root / "child")
+    (child / "metadata.json").write_text(json.dumps({
+        "database_collection_parent": link, "database_collection_policy": "automatic",
+    }))
+    with pytest.raises(ValueError, match="unavailable"):
+        policy_for_run(child)
+
+
 def test_job_creation_persists_collection_scope(tmp_path, monkeypatch):
     from mn_molecular_design_studio.engine.workflow_engine.core import jobs
     monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(tmp_path / "runs"))

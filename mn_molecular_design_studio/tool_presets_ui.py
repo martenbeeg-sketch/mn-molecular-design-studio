@@ -28,7 +28,7 @@ _FUNCTIONS = {
     "dynamics": {"Molecular Dynamics", "MD Analysis", "Complex Preparation", "Conformational Ensemble Sampling"},
     "ligands": {"Ligand Generation", "Binding-site Detection", "Diversity Analysis"},
     "analysis": {"Structure Quality", "Result analysis", "Validation & Acceptance", "Structure Scoring",
-                 "Structure Scoring & Relaxation", "BinderScope", "Antibody Numbering"},
+                 "Structure Scoring & Relaxation", "BinderScope", "Antibody Numbering", "Binding-site Detection"},
 }
 _SHARED = {"molecule_source", "run_source", "filter", "results", "candidate_merge",
            "candidate_rank", "campaign_stop"}
@@ -41,13 +41,14 @@ _CATEGORIES = {
     "ligands": {"Ligand generation", "Target inputs"},
     "analysis": {"Analysis", "Collection", "Input"},
 }
-# Standalone inputs have no workflow discovery tags.
+# Include the upstream sources needed by the built-in tools and collections.
 _INPUTS = {
     "design": {"design_source", "generation_source", "project_design_source", "backbone_source", "structure_set_input"},
     "prediction": {"design_source", "project_design_source", "compound_set_input", "sequence_set_input", "structure_set_input"},
     "docking": {"compound_set_input", "ligand_sdf_input", "docked_pose_source"},
-    "screening": {"compound_set_input", "docked_pose_source"},
-    "dynamics": {"md_source", "docked_pose_source", "ligand_sdf_input", "structure_set_input"},
+    "screening": {"target", "ligand_sdf_input", "compound_set_input", "docked_pose_source"},
+    "dynamics": {"target", "md_source", "docked_pose_source", "ligand_sdf_input", "structure_set_input"},
+    "analysis": {"target", "tile_pose_redocking"},
     "ligands": {"ligand_sdf_input", "compound_set_input"},
 }
 _KEY = "studio-tool-preset"
@@ -65,14 +66,6 @@ def filter_key(name):
 def _matches(key, functions):
     return bool(_FUNCTIONS[key].intersection(functions)) or (
         key == "analysis" and any("Analysis" in tag for tag in functions))
-
-
-@lru_cache(maxsize=1)
-def _tiles(workflow_catalog):
-    # The catalog function changes identity when Studio reloads a registry update.
-    from mn_molecular_design_studio.tool_catalog import catalog_rows
-
-    return {row["key"]: row for row in catalog_rows(workflow_catalog())}
 
 
 def _display_categories(tiles, nodes):
@@ -114,9 +107,10 @@ def _inventory():
 
 @lru_cache(maxsize=1)
 def _views(workflow_catalog, canvas_catalog):
-    from mn_molecular_design_studio.tool_connections import _tile_modes
+    from mn_molecular_design_studio.tool_connections import registered_tiles
 
-    tiles, nodes = tool_links.catalog(_tiles(workflow_catalog), canvas_catalog([]), _tile_modes)
+    tiles, nodes = tool_links.catalog(registered_tiles(workflow_catalog), canvas_catalog([]),
+                                      lambda row: row["registered_modes"])
     views = {}
     for key, name in presets.BUILTINS.items():
         tile_ids = [k for k, row in tiles.items() if _matches(key, row["tags"]["functions"])]

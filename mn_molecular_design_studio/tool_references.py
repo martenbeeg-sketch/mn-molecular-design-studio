@@ -134,6 +134,7 @@ WORKFLOW_REFERENCES = {
     "sequence.boltzgen_inverse": ["boltzgen"],
     "refolding.af3_jax_cofolding": ["alphafold3"],
     "refolding.af2_initial_guess": ["alphafold2"],
+    "refolding.af2_initial_guess_input": ["alphafold2"],
     "refolding.openfold3": ["alphafold3"],
     "refolding.rf3": ["rf3"],
     "refolding.protenix": ["protenix1"],

@@ -121,8 +121,10 @@ ui._render_vina_setup(
     assert app.checkbox(key="ligand-vina-import-to-database").value is False
     assert app.number_input(key="ligand-vina-exhaustiveness").value == 32
     assert app.number_input(key="ligand-vina-num-modes").value == 10
-    markdown = [block.value for block in app.markdown]
-    assert markdown.index("**Ligand preparation**") < markdown.index("**Search settings**")
+    groups = [panel.label for panel in app.expander]
+    assert groups.index("Ligand preparation") < groups.index("Advanced search and compute settings")
+    assert any("Up to 10 poses per compound" in item.proto.body for item in app.get("html"))
+    assert not any(c.value.startswith("Still needed") for c in app.caption)
     assert app.number_input(key="vina-box-center-y").value == pytest.approx(53.903)
     old_focus_epoch = app.session_state.get("vina-viewer-focus-epoch", 0)
     app.selectbox(key="ligand-vina-box-ligand").set_value("STI|B|202|_").run()
@@ -265,14 +267,18 @@ ui._render_vina_setup(
 ''').run()
     assert not app.exception
     assert any(f"<h1>{title}</h1>" in element.proto.body for element in app.get("html"))
+    assert any("Still needed" in c.value and "compounds" in c.value for c in app.caption)
+    assert not any(e.label == "View Optional Settings" for e in app.expander)
     app.button(key="vina-load-example").click().run()
     assert not app.exception
     assert any(
         f"{title} then docks against the imported receptor." in str(element.value)
         for element in app.caption
     )
+    assert any("studio-request-preview" in item.proto.body for item in app.get("html"))
     if workflow_id == "ligand.docking.rosetta_ligand":
         app.selectbox(key="ligand-rosetta-reference-mode").set_value("reference_guided").run()
+        assert any("reference ligand" in c.value and "Still needed" in c.value for c in app.caption)
         assert not app.exception
         assert app.button(key=f"ligand-{tool_key}-run").disabled
         app.selectbox(key="ligand-rosetta-reference-mode").set_value("pocket_center").run()

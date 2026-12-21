@@ -486,7 +486,8 @@ def render_target_source(
         from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
         selected = select_dataset_files(
-            f"{label} structure", key=f"{key_prefix}-dataset",
+            label if label.casefold().endswith("structure") else f"{label} structure",
+            key=f"{key_prefix}-dataset",
             project_id=project_id, formats=upload_file_types or (("pdb", "ent", "cif", "mmcif") if allow_cif else ("pdb", "ent")),
         )
         if selected:

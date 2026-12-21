@@ -8,6 +8,24 @@ import streamlit as st
 from mn_molecular_design_studio.workflow_json_schema import type_schema
 
 
+def analysis_sections(parameters):
+    """Order optional analysis controls without changing the registered fields or keys."""
+    groups = {"Analysis settings": [], "Structure and selection": [],
+              "Source details": [], "Compute and scheduling": []}
+    for parameter in parameters:
+        name = parameter["name"]
+        if name in {"cpu_cores", "gpu_device", "nprocs"}:
+            group = "Compute and scheduling"
+        elif name.startswith("source_") or name.startswith("_"):
+            group = "Source details"
+        elif name.startswith(("selected_", "ligand_selection")) or name in {"binder_chains", "target_chains"}:
+            group = "Structure and selection"
+        else:
+            group = "Analysis settings"
+        groups[group].append(parameter)
+    return groups
+
+
 def _input_schema(parameter):
     schema = type_schema(parameter["type"])
     variants = [item for item in schema.get("anyOf", [schema]) if item.get("type") != "null"]
@@ -17,7 +35,9 @@ def _input_schema(parameter):
 
 
 def _input_label(parameter):
-    return parameter.get("label", parameter["name"].replace("_", " ").capitalize())
+    label = parameter.get("label", parameter["name"].replace("_", " ").capitalize())
+    return {"Cpu cores": "CPU cores", "Gpu device": "GPU device", "Selected model id": "Selected model ID",
+            "Selected model ids": "Selected model IDs", "Source workstation id": "Source workstation ID"}.get(label, label)
 
 
 def render_workflow_input(parameter, value, *, key, standalone=False):

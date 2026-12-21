@@ -63,6 +63,19 @@ def default_levels(entry, tiles, nodes):
         level = BASIC if i < first else INTERMEDIATE if i < middle else ADVANCED
         tile_levels[key] = level
 
+    # Keep both preparation paths available with a compact MD form. Only
+    # built-in defaults are expanded here. Explicit teacher choices win in view().
+    linked = tool_links.required(tiles, tile_levels)
+    compact_inputs = {source for op, level in linked.items() if level == BASIC
+                      for port in nodes[op]["inputs"] for source in port["accepts"]}
+    prepare = set()
+    for source, op in (("prepared_complex", "tile_complex_prepare"),
+                       ("prepared_amber_system", "tile_md_amber_prepare")):
+        if source in compact_inputs and op in entry["nodes"]:
+            prepare.add(op)
+            for key in nodes[op]["tile_ids"]:
+                if key in tile_levels:
+                    tile_levels[key] = BASIC
     linked = tool_links.required(tiles, tile_levels)
     node_levels = {}
     for key in entry["nodes"]:
@@ -71,7 +84,7 @@ def default_levels(entry, tiles, nodes):
             level = BASIC
         elif key in linked:
             continue
-        elif spec["category"] in {"Input", "Target inputs", "Cofolding input"}:
+        elif key in prepare or spec["category"] in {"Input", "Target inputs", "Cofolding input"}:
             level = BASIC
         elif spec["category"] in {"Collection", "Target context"}:
             level = INTERMEDIATE

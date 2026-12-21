@@ -59,24 +59,24 @@ def render_binder_length(modality, initial, *, key, range_only=False):
     return value, None
 
 
-def render_design_goal(*, count, attempts, key, generator_only=False, pipeline=False):
+def render_design_goal(*, count, attempts, key, generator_only=False):
     if generator_only:
         trajectories = st.number_input(
-            "Number of gradient trajectories", min_value=1, max_value=10_000 if pipeline else 1_000,
+            "Number of gradient trajectories", min_value=1, max_value=max(1_000, attempts),
             value=attempts, step=1, key=key + "-generator-max-trajectories",
             help="The maximum number of gradient trajectories to attempt.",
         )
         return 1, trajectories
     goal_col, attempt_col = st.columns(2)
     final_designs = goal_col.number_input(
-        "Number of designs", min_value=1, max_value=10_000 if pipeline else 100,
+        "Number of designs", min_value=1, max_value=max(100, count),
         value=count, step=1, key=key + "-final-designs",
         help="The requested number of accepted designs, subject to the attempt limit.",
     )
     max_attempts = attempt_col.number_input(
-        "Maximum design attempts", min_value=0 if pipeline else 1, max_value=100_000 if pipeline else 1_000,
+        "Maximum design attempts", min_value=min(1, attempts), max_value=max(1_000, attempts),
         value=attempts, step=1, key=key + "-max-trajectories",
-        help="Use 0 to use the design count as the attempt limit." if pipeline else "The native stopping limit.",
+        help="Use 0 to use the design count as the attempt limit." if attempts == 0 else "The native stopping limit.",
     )
     return final_designs, max_attempts
 
@@ -107,7 +107,7 @@ def render_workers(container, initial, *, key):
 
 def render_engine_overrides(initial, *, key):
     return st.text_area(
-        "Engine settings JSON", value=initial, placeholder="{}", height=120, key=key + "-engine-overrides",
+        "Engine settings JSON", value="" if initial == "{}" else initial, placeholder="{}", height=120, key=key + "-engine-overrides",
         help="A JSON object of existing native engine settings.",
     )
 

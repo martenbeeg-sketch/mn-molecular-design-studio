@@ -10,7 +10,7 @@ import shutil
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import generator_input as inputs
@@ -251,8 +251,7 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
         st.markdown("**Design sampling**")
         p['num_designs']=int(st.number_input('Number of designs'+(' per length' if engine=='genie3' and task=='unconditional' else ''),1,10000,int(p['num_designs']),key=prefix+'-designs'))
         st.caption('Generation only · sequence redesign and structure prediction are selected on the pipeline canvas.')
-    settings_open=st.session_state.get(key_prefix+'-show-settings',False)
-    with st.expander('View optional settings',expanded=settings_open):
+    with st.expander('Optional settings'):
         a,b=st.columns(2)
         with a:
             p['seed']=int(st.number_input('Random seed (0 = random)',0,2147483647,int(p['seed']),key=prefix+'-seed'))
@@ -308,7 +307,7 @@ def render_inputs(engine, *,owner_id,key_prefix,initial=None,connected_target=No
                 p[key]=int(column.number_input(label,0,100,int(p[key]),key=prefix+'-'+key))
     jobs=1
     if include_jobs:
-        with st.expander('Batch mode',expanded=st.session_state.get(key_prefix+'-show-batch',False)):
+        with st.expander('Batch mode'):
             jobs=int(st.number_input('Number of independent jobs',1,100,1,key=key_prefix+'-jobs'))
             st.caption(f"{jobs*p['num_designs']:,} requested designs. Each job is scheduled independently; fixed seeds advance between jobs.")
     p=public_parameters(engine,p)
@@ -329,18 +328,12 @@ def render_setup(schema,*,owner_id,project_selector,submit):
     engine=next(k for k,v in inputs.WORKFLOWS.items() if v==schema['workflow']);spec=inputs.ENGINES[engine]
     prefix='generator-'+engine
     with st.container(key='generator-surface'):
-        if st.button('← Back to All tools',key=prefix+'-back'):
-            st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
-        render_tool_header(spec["title"], spec["description"], metadata=spec["version"])
-        a,b,c,d=st.columns(4)
-        if a.button('Show settings',icon=':material/tune:',key=prefix+'-settings-link',use_container_width=True):st.session_state[prefix+'-show-settings']=True
-        if b.button('Batch mode',icon=':material/stacks:',key=prefix+'-batch-link',use_container_width=True):st.session_state[prefix+'-show-batch']=True
-        c.link_button('Source code',spec['repo'],icon=':material/open_in_new:',use_container_width=True)
-        if engine!='protpardelle':d.link_button('Input reference','https://app.tamarind.bio/tools/'+engine,icon=':material/open_in_new:',use_container_width=True)
-        else:d.link_button('Examples',spec['repo']+'/tree/main/examples/sampling',icon=':material/science:',use_container_width=True)
-        with st.expander('About this workflow'):
+        reference = (("Examples", spec["repo"] + "/tree/main/examples/sampling") if engine == "protpardelle"
+                     else ("Input reference", "https://app.tamarind.bio/tools/" + engine))
+        guide = render_tool_header(spec["title"], spec["description"], metadata=spec["version"],
+                                   links=(("Source code", spec["repo"]), reference))
+        with guide:
             st.write('This tile generates structures. Choose sequence redesign, structure prediction and result analysis on the pipeline canvas.')
-            st.markdown('[Author documentation]('+spec['repo']+')')
             st.caption('Only inference controls supported by the installed image are shown. The original native pipeline remains available to existing API jobs.')
         a,b=st.columns(2)
         name=a.text_input('Job name',engine+'-generation',key=prefix+'-name').strip()
@@ -356,15 +349,19 @@ def render_setup(schema,*,owner_id,project_selector,submit):
             ready=inputs.readiness(engine,parameters)
             if ready['ready']:st.success('Generator reference files are available.')
             else:st.warning('Missing reference files: '+', '.join(ready['missing']))
-        if error:st.caption(error)
+        if error:
+            st.caption(error)
+        can_submit = render_submission_checks(
+            project, ("valid inputs", not error), ("reference files", ready["ready"]),
+            parameters=parameters, priority=priority,
+        )
         if st.button('Submit '+str(jobs)+' job'+('s' if jobs!=1 else ''),key=prefix+'-submit',type='primary',use_container_width=True,
-            disabled=not project or bool(error) or not ready['ready']):
+            disabled=not can_submit):
             for index in range(jobs):
                 p=copy.deepcopy(parameters)
                 if jobs>1:p['campaign_name']+=f'-{index+1:03d}'
                 if p.get('seed'):p['seed']=(p['seed']+index)%2147483647 or 1
                 submit(schema,schema['workflow'],p,project,{'prioritize':priority},spec['title'])
-        if not project:st.caption('Select a project to submit.')
 
 
 def render_results(run_id,run_dir,candidates,parameters,result):

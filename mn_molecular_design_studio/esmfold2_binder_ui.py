@@ -5,7 +5,7 @@ import re
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.esmfold2_binder_frameworks import (
     get_vhh_framework,
@@ -125,16 +125,11 @@ def render_setup(schema: dict, *, project_selector, submit) -> None:
 
 
 def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="esm2bd-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-
-    render_tool_header(
+    guide = render_tool_header(
         "ESMFold2 Binder Design",
         "Design protein binders against a target sequence with gradient-guided ESMFold2 optimization.",
     )
-    with st.expander("About this workflow", expanded=False):
+    with guide:
         st.write("The Biohub method optimizes binder sequences using ESMFold2 structure and interface predictions with ESMC sequence regularization. It runs from sequence alone; no target PDB or MSA is required.")
         st.markdown("[Tamarind workflow reference](https://app.tamarind.bio/tools/esmfold2-binder-design) · [Biohub ESM source](https://github.com/Biohub/esm/tree/main/cookbook/tutorials)")
         st.caption("This tile uses the installed Biohub ESMFold2 experimental fast checkpoint. The upstream protocol provides miniprotein and scFv prompts; the VHH presets come from the local ESMFold2 pipeline framework panel and are passed as masked sequence prompts.")
@@ -197,7 +192,10 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
 
     if input_error:
         st.error(input_error)
-    can_submit = bool(project_id and target_sequence and not input_error)
+    can_submit = render_submission_checks(
+        project_id, ("target sequence", target_sequence), ("valid inputs", not input_error or not target_sequence),
+        parameters=sampling, priority=prioritize,
+    )
     if st.button("Submit", type="primary", use_container_width=True, disabled=not can_submit, key="esm2bd-submit"):
         parameters = {
             "target_sequence": target_sequence,
@@ -216,5 +214,3 @@ def _render_setup_content(schema: dict, *, project_selector, submit) -> None:
             {"prioritize": prioritize},
             "ESMFold2 Binder Design",
         )
-    elif not project_id:
-        st.caption("Select a project to submit.")

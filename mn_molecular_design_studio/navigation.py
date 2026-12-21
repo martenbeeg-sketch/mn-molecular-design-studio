@@ -4,10 +4,10 @@ import streamlit as st
 
 
 WORKSPACE_PAGES = (
+    ("Tools", ":material/apps:", "All tools"),
     ("Projects", ":material/folder_open:", "Projects"),
     ("Datasets", ":material/library_books:", "Datasets"),
     ("Pipelines", ":material/account_tree:", "Pipelines"),
-    ("All tools", ":material/apps:", "All tools"),
     ("My results", ":material/query_stats:", "My runs"),
     ("Data browser", ":material/folder_copy:", "Data Browser"),
 )
@@ -23,6 +23,9 @@ def render_workspace_navigation(user, *, development=False):
             min-height: 2.65rem; justify-content: flex-start; border: 0;
             border-radius: 0.65rem; padding: 0.4rem 0.65rem;
             text-align: left; box-shadow: none;
+        }
+        [data-testid="stSidebar"] [class*="st-key-nav-"] button > div {
+            justify-content: flex-start;
         }
         [data-testid="stSidebar"] [class*="st-key-nav-"] button p { text-align: left; }
         [data-testid="stSidebar"] [class*="st-key-nav-"] [data-testid="stBaseButton-tertiary"] {
@@ -47,7 +50,9 @@ def render_workspace_navigation(user, *, development=False):
         active = current == page or (page == "My runs" and current == "Job details") or (
             page == "All tools" and current == "Workflow setup"
         )
-        if st.button(label, key="nav-" + label.lower().replace(" ", "-"), icon=icon,
+        # Retain the existing route and widget ID across the shorter sidebar label.
+        key = "nav-all-tools" if page == "All tools" else "nav-" + label.lower().replace(" ", "-")
+        if st.button(label, key=key, icon=icon,
                      type="primary" if active else "tertiary", use_container_width=True):
             if current == "Datasets" and page != current:
                 st.session_state.pop("dataset-import-return", None)
@@ -55,12 +60,20 @@ def render_workspace_navigation(user, *, development=False):
             st.session_state["page"] = page
             if page == "My runs":
                 st.session_state["cluster-results-force-refresh"] = True
-            if page == "All tools":
-                st.session_state.pop("selected_workflow", None)
-                st.session_state.pop("selected_workflow_group", None)
+            st.session_state.pop("tools-compare", None)
+            if page != "All tools":
+                st.session_state.pop("tools-return", None)
+            else:
+                open_tools(st.session_state)
             st.rerun()
-        if page == "All tools":
+        if page == "Pipelines":
             st.divider()
+
+
+def open_tools(state):
+    state["page"] = "All tools"
+    for key in ("selected_workflow", "selected_workflow_group", "selected_workflow_engine"):
+        state.pop(key, None)
 
 
 def open_workflow_tool(state, workflow):

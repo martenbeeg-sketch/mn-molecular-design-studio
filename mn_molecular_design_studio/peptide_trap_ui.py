@@ -5,6 +5,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio import peptide_trap_input as inputs
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json
@@ -45,14 +47,10 @@ def render_options(initial, *, key):
 
 
 def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> None:
-    if st.button("← Back to All tools", key="peptide-trap-back"):
-        st.session_state["page"] = "All tools"
-        st.session_state.pop("selected_workflow", None)
-        st.rerun()
-    st.title(inputs.TITLE)
-    st.caption("Retarget published β-strand peptide-binding clefts")
+    guide = render_tool_header(inputs.TITLE,
+                       "Retarget published β-strand peptide-binding clefts")
     st.markdown("Based on [Design of amyloidogenic peptide traps](https://doi.org/10.1038/s41589-024-01578-5). Matches a target fragment to the paper's buried/exposed residue pattern, threads it into a published scaffold, then redesigns the binder interface with Rosetta.")
-    with st.expander("Method and available templates"):
+    with guide:
         st.write("This method assumes the target binds as an extended β-strand. The initial release uses C37 and the full C104.1 design model. The other deposited models are retained for inspection; the initial scaffold-building procedure and hairpin retargeting are not included.")
         st.write("The target sequence stays fixed. Binder-interface redesign and relaxation follow an adaptation of the deposited Rosetta protocol. ProteinMPNN is optional; the starter passes the designed sequence directly to AlphaFold2 and Rosetta interface analysis.")
         st.markdown("[Authors' code and model archive](https://doi.org/10.5281/zenodo.10391229)")
@@ -87,15 +85,15 @@ def render_setup(schema: dict, *, owner_id: str, project_selector, submit) -> No
     with st.expander("Optional settings"):
         options = render_options({}, key="peptide-trap")
     parameters = dict(target_sequence=target, scaffold_ids=selected, job_name=job_name or "peptide-trap", **options)
-    a, b = st.columns(2)
-    if a.button("Generate peptide traps", type="primary", disabled=bool(error) or not project, key="peptide-trap-submit"):
-        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
-    if b.button("Open full pipeline", disabled=bool(error) or not project, key="peptide-trap-pipeline"):
-        _open_pipeline(parameters, project)
     if error:
         st.caption(error)
-    if not project:
-        st.caption("Select a project to submit or open a pipeline.")
+    ready = render_submission_checks(project, ("valid inputs", not error),
+                                     parameters={**parameters, "gpu_device": "none"})
+    a, b = st.columns(2)
+    if a.button("Generate peptide traps", type="primary", disabled=not ready, key="peptide-trap-submit"):
+        submit(schema, schema["workflow"], parameters, project, {}, inputs.TITLE)
+    if b.button("Open full pipeline", disabled=not ready, key="peptide-trap-pipeline"):
+        _open_pipeline(parameters, project)
 
 
 def render_results(run_id, run_dir, candidates, parameters, result):

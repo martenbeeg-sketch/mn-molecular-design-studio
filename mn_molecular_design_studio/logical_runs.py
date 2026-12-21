@@ -565,9 +565,9 @@ def input_options(project_id, user, *, token="", require_complex=True, allow_doc
             if not eligible:
                 continue
             label = run["name"] + " · " + str(output["name"])
-            label += f" · {len(eligible)} source collection(s)"
+            label += f" · {len(eligible)} source collection{'s' if len(eligible) != 1 else ''}"
             if count:
-                label += f" · {count:,} candidates"
+                label += f" · {count:,} candidate{'s' if count != 1 else ''}"
             options.append({"reference": output["reference"], "label": label,
                             "row": {**run["root"], "_run_sources": eligible, "_logical_run_id": run["id"],
                                     "_run_output_id": output["id"]}})

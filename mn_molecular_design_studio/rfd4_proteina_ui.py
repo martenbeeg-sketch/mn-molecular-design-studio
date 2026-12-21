@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_submission_checks, render_tool_header
 
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 
@@ -659,26 +659,24 @@ def render_connected_folding(params, *, key, cuda):
 
 
 def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False,cuda=False,generation_only=False):
-    if st.button('← Back to All tools',key='rfd4-back'):
-        st.session_state['page']='All tools';st.session_state.pop('selected_workflow',None);st.rerun()
     title='RFD4-Proteina Structure Prediction' if folding else 'RFD4-Proteina'
     if cuda:
         title=inputs.CUDA_FOLDING_LABEL if folding else inputs.GENERATION_ONLY_LABEL if generation_only else inputs.CUDA_LABEL
-    render_tool_header(
+    guide = render_tool_header(
         title, "Predict protein structures with RFD4 while keeping the input sequences fixed." if folding else
         "Generates protein structure and sequence together, from scratch or around a target, motif or ligand.",
         metadata=("Structure prediction" if folding else "Protein design") + (" · CUDA" if cuda else " · v0.0.3"),
         links=(("Source code", "https://github.com/RosettaCommons/RFD4-Proteina"), ("Paper", "https://rfd4-proteina.org/")),
     )
-    for col,label,text in zip(st.columns([1,1,1,.8]),['Show Outputs','Show Settings','API Docs','Details'],[
-        'CIF structures, sequences and per-design metrics.','The task selects its matching controls.','[RFD4 API and documentation](https://rfd4-proteina.org/latest/)',
-        'RFD4 native generation and sequence-conditioned folding. Select a separate folding engine for independent checks.']):
-        with col:
-            with st.popover(label):st.markdown(text)
-    st.divider()
+    with guide:
+        st.markdown("[API and documentation](https://rfd4-proteina.org/latest/)")
+        st.markdown("**Outputs**")
+        st.write("CIF structures, sequences and per-design metrics.")
+        st.write("The task selects its matching controls. RFD4 supports native generation and sequence-conditioned folding. "
+                 "Select a separate folding engine for independent checks.")
     if notice:=st.session_state.pop('rfd4-example-loaded-notice',None):st.success(notice)
     a,b=st.columns([1.1,1])
-    job_name=a.text_input('Job Name',value='rfd4-structure-prediction' if folding else 'rfd4-proteina-design',key='rfd4-job-name')
+    job_name=a.text_input('Job name',value='rfd4-structure-prediction' if folding else 'rfd4-proteina-design',key='rfd4-job-name')
     with b:project_id=project_selector('rfd4-fold' if folding else 'rfd4-proteina')
     task_labels={**inputs.TASKS,**{key:value['label'] for key,value in PREVIEW_TASKS.items()}}
     if cuda:
@@ -785,9 +783,13 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
                 p['distributed_campaign'] = campaign
     if not folding and not cuda:
         st.button('Load example inputs',on_click=_load_example_inputs,args=('pd_l1_binder',owner_id),key='rfd4-load-example')
+    can_submit = render_submission_checks(
+        project_id, ("valid task inputs", ready), ("valid campaign objective", campaign_ready),
+        parameters=p, priority=prioritize,
+    )
     validate_clicked, submit_column, _ = st.columns([1.25,1,1])
     validate_clicked=validate_clicked.button('Validate / Prepare',disabled=not ready,key='rfd4-validate-prepare')
-    clicked=submit_column.button('Submit',type='primary',disabled=not ready or not campaign_ready or not project_id,key='rfd4-submit')
+    clicked=submit_column.button('Submit',type='primary',disabled=not can_submit,key='rfd4-submit')
     st.caption('Validate / Prepare checks the inputs in the RFD4 container. It does not create a job or run inference.')
     if validate_clicked:
         try:
@@ -816,7 +818,6 @@ def _render_content(schema:dict,*,owner_id,project_selector,submit,folding=False
                     workflow = inputs.GENERATION_ONLY_WORKFLOW if generation_only else inputs.CUDA_WORKFLOW
                 submit(schema,workflow,p,project_id,{'prioritize':prioritize},title)
         except (ValueError,OSError) as exc:st.error(str(exc))
-    if not project_id:st.caption('Select a project to submit.')
 
 
 def render_folding_setup(schema,**kwargs):render_setup(schema,folding=True,**kwargs)

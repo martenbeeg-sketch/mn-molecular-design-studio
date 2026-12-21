@@ -17,7 +17,7 @@ from typing import Any
 
 from mn_molecular_design_studio.pipeline_graph import (
     NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES, fingerprint,
-    rfd4_node_options, scope_root, validate_graph,
+    RF3_MOLECULE_NAMES, RF3_MOLECULE_ONLY, rfd4_node_options, scope_root, validate_graph,
 )
 from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, read_json, update_status, utc_now, write_json
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
@@ -776,6 +776,10 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
                     "seed": int(p.get("seed", 0)),
                 },
             }
+        if kind == "rf3":
+            for name_in_request, saved in RF3_MOLECULE_NAMES.items():
+                if saved in p:
+                    p[name_in_request] = p.pop(saved)
         direct_engines = {"af3": "alphafold3", "boltz2": "boltz2", "rf3": "rf3_foundry"}
         engine = direct_engines.get(kind) or OPTIMIZED_PREDICTION_NODE_ENGINES.get(kind)
         if engine:
@@ -998,6 +1002,8 @@ def node_request(kind: str, params: dict, source: dict, name: str) -> dict:
         if kind in {"rf3", "boltz2", "af2", "protenix"}:
             p["require_monomer_success"] = False
             if kind == "rf3":
+                for option in RF3_MOLECULE_ONLY:
+                    p.pop(option, None)
                 target = source.get("target") or {}
                 if _sequence_only_target(target):
                     p["use_target_template"] = False

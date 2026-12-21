@@ -1,10 +1,62 @@
 # Projects and cleanup review
 
-Projects is the default landing page. All tools retains its original separate
-position at the top of the sidebar. Below its divider, the order is Projects,
-Pipelines, My results, Database, Complex Analysis, then account/administrative
-controls. Existing job-detail routes and tool back links keep their original
-destinations.
+Projects is the default landing page. Tools comes first in the sidebar, followed
+by Projects, Datasets and Pipelines. My results and Data browser follow the
+divider. Account and administration controls depend on the signed-in user.
+Existing job-detail routes and tool back links keep their original destinations.
+
+## Find a tool
+
+Open **Tools** and search by name, task or input. Select a task such as **Docking**
+or **Analysis** to narrow the results. **Filters** adds input, modality, category
+and function choices. Search includes tools beyond the first twelve cards.
+
+Select a card to open its setup. **Details** shows the full input list, linked
+pipeline steps, version and references when available. **Back to Tools** returns
+to the selected card with the search and filters restored. Changing the tool
+preset or switching between Compact and Full starts a fresh search within the
+account's assigned menu.
+
+## Set up a tool
+
+The setup heading matches the card you opened. Open **Tool guide** beside it
+to check accepted inputs, find the corresponding steps in Pipelines and read
+the available documentation. You can close the guide and keep editing the form.
+
+Choose the project that should own the job or select **New** beside the project
+selector. For tools that use existing results, the project determines which
+completed results are available. Opening the guide does not submit a job.
+
+For dataset inputs, check the accepted formats and number of items beside the
+field. Open **Choose from datasets** and select rows using the checkboxes.
+**Preview only** means the item is visible but has not been selected. Sequence
+fields show the chains they will receive from a saved complex.
+
+Selections carry across searches and pages. Use **Review selection** to inspect
+the full list in order or remove individual entries. **Select page** adds the
+visible rows. **Use whole dataset** includes every compound in the dataset,
+even when a search narrows the preview. Choose **Use selection** to confirm.
+
+To edit a collection, reopen the picker. **Cancel** keeps your last confirmed
+inputs. For compounds, the tool uses the copy made when you confirmed. Confirm
+again to pick up later changes to the dataset.
+
+### Review settings before submitting
+
+**Possible outputs** lists the kinds of results the tool supports. Open **Tool
+guide** for tips on reviewing them in My Results. Individual runs can produce
+fewer items or omit optional reports.
+
+The **Requested** summary updates as you edit the controls on supported forms.
+For example, a collection can request three samples per input. For simulations,
+total production is the duration per replica multiplied by the number of
+replicas. It excludes equilibration. Actual runtime depends on the system
+and hardware.
+
+Open a settings section to review additional options. Closing it retains your
+edits. On analysis forms, choose the source results first. **Structure and
+selection** contains any model, chain and ligand fields. **Compute and
+scheduling** contains resource and queue options.
 
 ## Project workspace
 
