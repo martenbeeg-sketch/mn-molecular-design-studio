@@ -147,3 +147,67 @@ def test_ranked_exact_ids_keep_rank_without_importing_unselected_compounds(datab
     pq.write_table(pa.Table.from_pylist(rows[::-1]), path)
     with pytest.raises(ValueError, match="changed"):
         reg.preview(source, A, database=database)
+
+
+def _followup(database, models, *, owner=A["id"], project="project-1", label="qc", model=0, sha=None):
+    original = models.rows[0]
+    candidate = {"candidate_id": "analysis", "source_tool": "sequence_qc", "stage": "analysis",
+                 "target_chains": ["A"], "binder_chains": ["B"], "metrics": {"quality": 0.9},
+                 "raw_metadata": {"source_candidate": original, "model_id": model,
+                                  "structure_digest": sha or reg.ingest._file_sha256(models.run_dir / "model-0.pdb")}}
+    run = _make_run(database, "analysis", label, tool="sequence_qc", workflow="analysis.sequence_qc",
+                    owner=owner, project=project, candidates=[candidate])
+    file = run / "metadata.json"
+    file.write_text(json.dumps({**json.loads(file.read_text()), "upstream_task_group": "refolding",
+                                "upstream_run_id": models.run_dir.name}))
+    from mn_molecular_design_studio import job_catalog
+    job_catalog._upsert(run.parent.parent, run, refresh_artifacts=True)
+    return run
+
+
+def test_add_verified_followup_later_without_duplicating_the_original(database, models):
+    selected = models.subset([0])
+    before = reg.preview(selected, A, database=database)
+    group = reg.save(before, A, "Original", database=database)
+    _followup(database, models)
+    _followup(database, models, label="wrong-project", project="private")
+    _followup(database, models, label="wrong-owner", owner=B["id"])
+    _followup(database, models, label="wrong-model", model=1)
+    _followup(database, models, label="wrong-digest", sha="d" * 64)
+    plan = reg.preview(selected, A, database=database)
+    assert plan.exists and [a.root.name for a in plan.analyses] == ["qc"]
+    assert not reg.preview(models.subset([1]), A, database=database).analyses
+    reg.save(plan, A, "", database=database, include_analyses=True)
+    again = reg.preview(selected, A, database=database)
+    assert again.attached == 1 and not again.analyses
+    with database.connection() as conn:
+        observations = conn.execute("SELECT * FROM molecule_observations WHERE group_id=?", (group,)).fetchall()
+        assert len(observations) == 2
+        report = next(o for o in observations if o["namespace"] == "sequence_qc")
+        assert json.loads(report["metrics"]) == {"quality": 0.9}
+        assert len({json.loads(o["context"])["representation_id"] for o in observations}) == 1
+
+
+def test_analysis_changes_require_another_review(database, models):
+    run = _followup(database, models)
+    plan = reg.preview(models, A, database=database)
+    assert len(plan.analyses) == 1
+    reg.candidates_jsonl_path(run).unlink()
+    with pytest.raises(ValueError, match="analyses changed"):
+        reg.save(plan, A, "changed", database=database, include_analyses=True)
+    assert not database.groups(A)
+
+
+def test_display_renumbering_only_for_ordered_native_contacts():
+    from mn_molecular_design_studio.ligand_pose_contacts import native_display_coordinates, pose_atoms
+
+    original = ("ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\n"
+                "HETATM    1  C1  LIG L   1       1.000   2.000   6.000  1.00 20.00           C\n")
+    pairs = "protein_residue,protein_atom,protein_atom_index,ligand_atom_index\nA:1:ALA,CA,0,1\n"
+    assert not pose_atoms(original)
+    display = native_display_coordinates(original, pairs)
+    atoms = pose_atoms(display)
+    assert len(atoms) == 2 and atoms[2].ligand
+    assert native_display_coordinates(original, pairs.replace("0,1", "1,0")) == original
+    assert native_display_coordinates(original, pairs.replace("_index", "_serial")) == original
+    assert native_display_coordinates(original, pairs.replace("ALA", "LEU")) == original

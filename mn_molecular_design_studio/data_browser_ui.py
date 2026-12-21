@@ -525,8 +525,11 @@ def _render_details(database, user, cache, index, entry):
             st.markdown("**Attached post-analysis**")
             if not analyses:
                 st.caption("No post-analysis is recorded for this design / target context.")
-            for analysis in analyses:
-                with st.expander(tool_label(analysis["tool"]) + " · " + analysis["structure_relation"],
+            for analysis in sorted(analyses, key=lambda a: a["group_id"] != result["group_id"]):
+                title = tool_label(analysis["tool"]) + " · " + analysis["structure_relation"]
+                if len(analyses) > 1:
+                    title += " · " + run_label(analysis["run_id"])
+                with st.expander(title,
                                  expanded=analysis["tool"] == "binderscope" and len(analyses) == 1
                                  and analysis["structure_relation"] == "Selected structure"):
                     if analysis["tool"] == "binderscope":
@@ -539,6 +542,9 @@ def _render_details(database, user, cache, index, entry):
                         else:
                             st.caption("This assessment is no longer accessible.")
                     else:
+                        if analysis["tool"] == "native_ligand_interactions":
+                            from .result_registration_ui import saved_contacts
+                            saved_contacts(database, user, analysis)
                         _render_evaluation_measurements(analysis, compact=True)
             if validations:
                 with st.expander(f"Design-internal refolding ({len(validations)})"):

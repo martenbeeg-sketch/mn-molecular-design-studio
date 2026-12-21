@@ -60,6 +60,50 @@ class PoseContact:
     groups: ChargedGroups | None = None
 
 
+def native_display_coordinates(pdb, pairs):
+    """Repair duplicate PDB serials for display only when native contacts use input-order indices."""
+    lines = pdb.splitlines()
+    atoms = [line for line in lines if line.startswith(("ATOM  ", "HETATM"))]
+    if (len(atoms) > 99999 or len({line[6:11] for line in atoms}) == len(atoms)
+            or sum(line.startswith("MODEL ") for line in lines) > 1):
+        return pdb
+    rows = list(csv.DictReader(io.StringIO(pairs)))
+    if not rows or any(row.get("protein_atom_serial") or row.get("ligand_atom_serial")
+                       or not all(str(row.get(k, "")).isdigit() and int(row[k]) < len(atoms)
+                                  for k in ("protein_atom_index", "ligand_atom_index")) for row in rows):
+        return pdb
+    # Serial-based connectivity records cannot be carried across an ambiguous renumbering.
+    displayed = "\n".join(f"{line[:6]}{i:5d}{line[11:]}" for i, line in enumerate(atoms, 1)) + "\nEND\n"
+    mapped = pose_atoms(displayed)
+    if len(mapped) != len(atoms):
+        return pdb
+    names = {}
+    for row in rows:
+        first, second = (mapped[int(row[k]) + 1] for k in ("protein_atom_index", "ligand_atom_index"))
+        if (first.ligand or not second.ligand or first.residue != row.get("protein_residue")
+                or first.name != row.get("protein_atom")):
+            return pdb
+        label = row.get("ligand_atom") or ""
+        if label:
+            element = second.pdb_line[76:78].strip().upper()
+            if (not label.isalnum() or len(label) > 4 or label.upper().rstrip("0123456789") != element
+                    or names.setdefault(second.serial, label) != label):
+                return pdb
+    # Some archived ligand blocks have element names only. Use the verified
+    # report labels for contacted atoms, leaving unreported positions unlinked.
+    ligands = [a for a in mapped.values() if a.ligand]
+    if len({a.name for a in ligands}) < len(ligands) and len(set(names.values())) == len(names):
+        rows = displayed.splitlines()
+        for i, atom in enumerate(ligands, 1):
+            name = names.get(atom.serial, f"X{i}")
+            if len(name) > 4 or (atom.serial not in names and name in names.values()):
+                return displayed
+            line = atom.pdb_line
+            rows[atom.serial - 1] = line[:12] + name.center(4) + line[16:]
+        displayed = "\n".join(rows) + "\n"
+    return displayed
+
+
 def pose_atoms(pdb):
     """Resolve atom serials only within the exact saved, single-model PDB."""
     atoms = {}

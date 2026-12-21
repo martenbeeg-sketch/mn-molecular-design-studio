@@ -52,6 +52,9 @@ class Plan:
     exists: bool
     receptor: Path | None = None
     receptor_digest: str = ""
+    analyses: list = field(default_factory=list)
+    attached: int = 0
+    unverified: bool = False
 
     @property
     def structures(self):
@@ -195,10 +198,21 @@ def preview(source, user, *, database=None):
         exists = bool(conn.execute("SELECT 1 FROM molecule_groups WHERE id=?", (group_id,)).fetchone())
         if exists:
             db._group(conn, group_id, user)
-    return Plan(source, owner, project, entries, group_id, revision, len(known), exists, receptor, receptor_digest)
+    from .result_registration_analysis import discover
+
+    plan = Plan(source, owner, project, entries, group_id, revision, len(known), exists, receptor, receptor_digest)
+    found = discover(plan, user)
+    if found:
+        with db.connection() as conn:
+            attached = {row[0] for row in conn.execute(
+                "SELECT json_extract(context,'$.result_analysis') FROM molecule_observations WHERE group_id=?",
+                (group_id,))}
+        plan.analyses = [item for item in found if item.key not in attached]
+        plan.attached = len(found) - len(plan.analyses)
+    return plan
 
 
-def save(plan, user, name, *, evaluation=None, database=None):
+def save(plan, user, name, *, evaluation=None, include_analyses=False, database=None):
     """Revalidate the entire selection, including file checksums and current project access."""
     from .database_actions_ui import read_only_workspace
     import os
@@ -209,6 +223,10 @@ def save(plan, user, name, *, evaluation=None, database=None):
     fresh = preview(plan.source, user, database=database)
     if fresh.revision != plan.revision:
         raise ValueError("The selected results changed. Reopen the preview.")
+    from .result_registration_analysis import attach
+
+    if include_analyses and {a.key for a in plan.analyses} != {a.key for a in fresh.analyses}:
+        raise ValueError("The available analyses changed. Review them again before saving.")
     root = Path(fresh.source.run_dir).resolve()
     run = {"run_id": root.name, "task_group": root.parent.name, "project_id": fresh.project,
            "owner_id": fresh.owner, "source_workstation": socket.gethostname()}
@@ -224,6 +242,10 @@ def save(plan, user, name, *, evaluation=None, database=None):
         db = _Writer(database, conn)
         if conn.execute("SELECT 1 FROM molecule_groups WHERE id=?", (group,)).fetchone():
             db._group(conn, group, user, write=True)
+            if include_analyses:
+                stamp = _now()
+                attach(db, conn, fresh, stamp)
+                conn.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (stamp, group))
             return group
         db._create_group(conn, user, name, project_id=fresh.project, import_method="tool_output",
                          origin=origin, group_id=group)
@@ -261,4 +283,6 @@ def save(plan, user, name, *, evaluation=None, database=None):
             db.add_observation(group, molecule, entry.tool, root.name, entry.metrics,
                                context={**context, "is_representative": True},
                                source_key=key + ":metrics", created_at=stamp)
+        if include_analyses:
+            attach(db, conn, fresh, stamp)
     return group

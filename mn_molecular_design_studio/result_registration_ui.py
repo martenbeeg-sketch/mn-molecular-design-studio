@@ -35,7 +35,7 @@ def _dialog(plan, title, labels, evaluation):
     for col, label, value in zip(cards, ("Selected records", "Molecules", "Structures", "New molecules"),
                                  (n, unique, plan.structures, unique - plan.known)):
         col.metric(label, f"{value:,}")
-    st.caption(f"{plan.known:,} existing molecular identities will be reused. "
+    st.caption(f"Existing molecules reused · {plan.known:,}. "
                "Each selected record keeps its own measurements and source.")
     if plan.receptor:
         st.caption("Includes one shared receptor in the original docking frame.")
@@ -45,8 +45,33 @@ def _dialog(plan, title, labels, evaluation):
         st.dataframe([{"Record": label, "Tool": e.tool, "Structures": len(e.record.get("files", [])),
                        "Measurements": len(e.metrics)}
                       for label, e in zip(labels, plan.entries, strict=True)], hide_index=True, width="stretch")
+    if plan.attached:
+        st.caption(f"Analyses already attached · {plan.attached:,}")
+    if plan.unverified:
+        st.warning("Some analysis files could not be verified. Only the data listed below can be included.")
+    add = False
+    if plan.analyses:
+        from collections import Counter
+        from .database_browser_labels import tool_label
+
+        counts = Counter(tool_label(a.tool) for a in plan.analyses)
+        add = st.checkbox("Include linked analyses", value=True,
+                          key=plan.group_id + "-include-analysis")
+        st.caption(" · ".join(f"{tool} × {count}" for tool, count in counts.items()))
+        names = {entry.identity: label for entry, label in zip(plan.entries, labels, strict=True)}
+        with st.expander("Review linked analyses"):
+            st.dataframe([{"Record": names[a.source], "Analysis": tool_label(a.tool), "Run": a.root.name,
+                           "Included": "Measurements and contact map" if a.report else "Measurements"}
+                          for a in plan.analyses], hide_index=True, width="stretch")
     if plan.exists:
         st.info("This exact selection is already in the Data Browser.")
+        if add and st.button("Add analyses to saved collection", type="primary"):
+            try:
+                registration.save(plan, user, "", include_analyses=True)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                _message(exc)
+                return
+            _open(plan.group_id)
         if st.button("Open in Data Browser", type="primary"):
             _open(plan.group_id)
         return
@@ -69,7 +94,8 @@ def _dialog(plan, title, labels, evaluation):
     if save.button("Save selection", type="primary", width="stretch"):
         try:
             with st.spinner("Verifying and saving the selected records…"):
-                group = registration.save(plan, user, name, evaluation=evaluation if include else None)
+                group = registration.save(plan, user, name, evaluation=evaluation if include else None,
+                                          include_analyses=add)
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
             return
@@ -115,3 +141,33 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
         if (origin.get("run_id"), origin.get("task_group")) == (source.run_dir.name, source.run_dir.parent.name):
             if panel.button("Open saved collection", key=key + "-open-saved", help=saved["name"]):
                 _open(group)
+
+
+def saved_contacts(database, user, analysis):
+    key = "result-report-" + analysis["observation_id"]
+    if st.button("Inspect saved contacts", key=key):
+        _contacts_dialog(database, user, analysis, key)
+
+
+@st.dialog("Saved ligand interactions", width="large")
+def _contacts_dialog(database, user, analysis, key):
+    from .result_registration_analysis import contact_report
+    from .ligand_pose_interactions_ui import render_pose_interactions
+
+    try:
+        report = contact_report(database, user, analysis["observation_id"])
+        if not report:
+            st.caption("No contact map was retained with these scores.")
+            return
+        pdb, pairs, info = report
+        numbering = {"residues": info["labels"], "reference_label": info["label"]} if info["labels"] else None
+        from .ligand_pose_contacts import native_display_coordinates
+
+        displayed = native_display_coordinates(pdb, pairs)
+        if displayed != pdb:
+            st.caption("Duplicate atom numbers in the source file. The viewer uses the recorded atom order.")
+        render_pose_interactions(analysis["tool"], displayed, pairs, smiles=info.get("smiles", ""),
+                                 numbering=numbering, key=key + "-view", link_viewer=True)
+        st.download_button("Download analyzed complex", pdb, "analyzed_complex.pdb", key=key + "-pdb")
+    except (OSError, KeyError, ValueError, TypeError):
+        st.warning("The saved contact map is unavailable or incomplete on this workstation.")
