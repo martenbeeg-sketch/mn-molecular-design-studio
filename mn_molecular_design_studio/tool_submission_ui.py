@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from uuid import uuid4
 
 import streamlit as st
 
@@ -52,14 +53,19 @@ def _select_results(reference, project_id):
         open_project_results(st.session_state, project_id)
 
 
-@st.fragment
 def _open_results(reference, project_id):
-    # Apply navigation before a full rerun can discard the one-shot receipt.
-    # Fragment-only clicks also need to redraw the surrounding workspace.
-    label = "Open in My Results" if reference else "View My Results"
-    if st.button(label, icon=":material/query_stats:", key=f"tool-results-{reference or project_id}",
-                 on_click=_select_results, args=(reference, project_id)):
-        st.rerun()
+    # A single click can produce multiple receipts for the same project or
+    # even the same job. Keep each button's key stable for its fragment reruns.
+    key = f"tool-results-{uuid4().hex}"
+
+    @st.fragment
+    def action():
+        label = "Open in My Results" if reference else "View My Results"
+        if st.button(label, icon=":material/query_stats:", key=key,
+                     on_click=_select_results, args=(reference, project_id)):
+            st.rerun()
+
+    action()
 
 
 def _receipt(result, label, project_id):

@@ -123,3 +123,31 @@ def test_empty_receipt_never_appears_as_queued():
     app.button[1].click().run()
     assert app.session_state.page == "My runs"
     assert len(app.session_state.calls) == 2
+
+
+def test_multiple_uncertain_receipts_in_one_project_can_still_open_results():
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.tool_submission_ui import submit_request
+
+def post(path, payload):
+    if path.endswith("/validate"):
+        return {"valid": True}
+    st.session_state["attempts"] += 1
+    raise OSError("Connection lost")
+
+st.session_state.setdefault("page", "Workflow setup")
+st.session_state.setdefault("attempts", 0)
+if st.session_state.page == "Workflow setup" and st.button("Submit batch"):
+    for name in ("One", "Two"):
+        submit_request({"project_id": "sample", "workflow": name}, name, post=post, owner_id="student")
+""").run()
+    app.button[0].click().run()
+    assert not app.exception
+    assert len(app.error) == 2
+    assert len(app.button) == 3
+    app.button[2].click().run()
+    assert not app.exception
+    assert app.session_state.page == "My runs"
+    assert app.session_state["results-project-filter"] == "sample"
+    assert app.session_state.attempts == 2
