@@ -268,6 +268,15 @@ def render(database, user, compounds, cohort, flags, group, workflow_schema, sub
     chart_key += scope.digest(list(rows))
     with panels["Table"]:
         ui._table(rows, chart_key, folder, saved, key, drawings=panels["Table"].open)
+        if selected := st.session_state.get(key + "-picked"):
+            from . import browser_shortlist, browser_shortlist_ui
+
+            checks = [f for f in filters[2] if f not in flags]
+            picks = list(browser_shortlist.table_poses(compounds, selected, primary, checks=checks,
+                                                       contacts=workspace.matching_poses))
+            with st.container(horizontal=True, vertical_alignment="center"):
+                browser_shortlist_ui.add_checked(st, picks)
+                st.caption(f"{len(picks):,} matching poses in the focus run · Each replicate stays separate.")
     with rail:
         identity = scope_compound_list_ui.render(rows, key, order, descending)
     series = compounds[identity]

@@ -738,7 +738,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
         return
     cache = _cache(database)
-    if mode == "Home" and not home.get("project") and not st.session_state.get("data-browser-indexed-history"):
+    if mode in {"Home", "Saved selections"} and not home.get("project") and not st.session_state.get("data-browser-indexed-history"):
         from .browser_home_index import open_home
         from .browser_home_ui import render_home
 
@@ -749,6 +749,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 st.warning(str(exc))
                 return
         st.session_state["data-browser-home-catalogue"] = (None, items, counts)
+        if mode == "Saved selections":
+            shortlist.render(database, user, filters, items, groups)
+            return
         render_home(database, user, home, items, counts, groups, has_docking=docking,
                     projects={p["id"]: p["name"] for p in projects})
         return

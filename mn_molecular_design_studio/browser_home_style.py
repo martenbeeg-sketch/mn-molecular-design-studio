@@ -129,7 +129,7 @@ def workspace_style():
         content:"";width:48px;height:44px;background:var(--art) center / 85% auto no-repeat,var(--tint);
         border-radius:11px;border:1px solid var(--edge);flex:none}
     .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {
-        display:grid;grid-template-columns:minmax(0,1fr) 196px 36px;
+        display:grid;grid-template-columns:26px minmax(0,1fr) 196px 36px;
         padding:.75rem .45rem;border-bottom:1px solid #87978b38}
     .st-key-shortlist-rows [data-testid="stColumn"] {min-width:0!important;width:100%}
     .shortlist-info {display:flex;gap:.85rem;align-items:center;overflow-wrap:anywhere;line-height:1.4}
@@ -142,10 +142,10 @@ def workspace_style():
         .st-key-browser-heading > div > .stHorizontalBlock {gap:.4rem}
         .st-key-browser-heading .stHorizontalBlock .stColumn .stHorizontalBlock {justify-content:flex-start}
     }
-    @container (max-width:540px) {
-        .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {grid-template-columns:minmax(0,1fr) 36px;gap:.4rem}
-        .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(2) {grid-column:1;grid-row:2}
-        .st-key-shortlist-rows [data-testid="stColumn"]:last-child {grid-column:2;grid-row:1}
+    @container (max-width:620px) {
+        .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {grid-template-columns:26px minmax(0,1fr) 36px;gap:.4rem}
+        .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(3) {grid-column:2;grid-row:2}
+        .st-key-shortlist-rows [data-testid="stColumn"]:last-child {grid-column:3;grid-row:1}
     }
     """
     for key, (_, tint, border, _) in _ART.items():

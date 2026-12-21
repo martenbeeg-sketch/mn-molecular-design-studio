@@ -25,6 +25,34 @@ class Row(NamedTuple):
     # Arguments for the same validated routes as Connections
     route: tuple
 
+    @property
+    def scope(self):
+        return "small" if self.view in {"screen", "docking"} else self.view or "other"
+
+
+def matching(rows, category, query):
+    terms = query.casefold().split()
+    return {pick: row for pick, row in rows.items()
+            if (category == "all" or row.scope == category)
+            and all(term in f"{row.label} {row.detail}".casefold() for term in terms)}
+
+
+def table_poses(compounds, selected, lane, *, checks=(), contacts=None):
+    """Keep each exact pose, never the displayed median or a different run."""
+    from .scope_interactions import row_id
+
+    for identity in selected:
+        for row in compounds[identity].get(lane, ()):
+            if contacts is not None and row_id(row) not in contacts:
+                continue
+            if not all(scope.matches(row, check) for check in checks):
+                continue
+            if row.get("molecule_id") and row.get("group_id"):
+                if row.get("structure_id"):
+                    yield pose(row)
+            elif row.get("owner") and row.get("checksum"):
+                yield pose(row)
+
 
 def result(identifier, reference=None):
     if reference:
