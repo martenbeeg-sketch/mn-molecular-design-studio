@@ -1,7 +1,7 @@
 """Only the owner can release a selected Results subset over the cluster command channel."""
 from __future__ import annotations
 
-import json
+import hashlib
 
 import pytest
 
@@ -34,6 +34,16 @@ def channel(database, monkeypatch):
         assert origin and origin.jid == jid
         return reg.Source(None, local.kind, local.rows, origin)
 
+    files = {}
+
+    def upload(path, *, binary, **kw):
+        assert path == "/blobs"
+        checksum = hashlib.sha256(binary).hexdigest()
+        files[checksum] = binary
+        return {"blob_id": checksum}
+
+    monkeypatch.setattr(peer.transport, "node_request", upload)
+
     def request(path, payload=None, *, token, **kw):
         assert token == "session"
         suffix = path.split("/api/v1/cluster/")[1].split("/")
@@ -47,7 +57,11 @@ def channel(database, monkeypatch):
             store.finish(node, command["id"], command["lease_token"], data, error)
             return operation
         assert suffix[0] == "commands"
-        return store.command(suffix[1], USER)
+        reply = store.command(suffix[1], USER)
+        if suffix[-1] == "file":
+            assert kw["raw"]
+            return files[reply["response"]["blob_id"]]
+        return reply
 
     monkeypatch.setattr(peer.transport, "request", request)
     return connect, store, clock
@@ -113,3 +127,56 @@ def test_peer_pose_identity_includes_the_physical_score_row(channel, poses):
     remote.rows[0]["pose_rank"] = "9"
     with pytest.raises(ValueError):
         peer.review(remote, USER, "session")
+
+
+def test_remote_models_are_verified_and_stored_in_a_private_dataset(database, designs, channel):
+    from mn_molecular_design_studio import result_input_dataset as inputs
+
+    connect, store, _ = channel
+    plan = peer.review(connect(designs), A, "session")
+    assert inputs.counts(plan) == {"structure": 2, "protein": 1}
+    with store.connect() as db:
+        assert not db.execute("SELECT id FROM commands WHERE json_extract(response, '$.blob_id') IS NOT NULL").fetchone()
+    receipt = inputs.create(database, A, plan, "Selected only", token="session")
+    group, rows = inputs.inputs(database, A, plan.project, plan, receipt)
+    assert group["visibility"] == "personal"
+    assert len(rows["structure"]) == 2 and len(rows["protein"]) == 1
+    for i, record in zip([2, 0], rows["structure"], strict=True):
+        local = database.structure_file(A, record["structure_id"])
+        assert local.read_bytes() == (designs.run_dir / f"complex-{i}.pdb").read_bytes()
+        assert not local.is_relative_to(designs.run_dir)
+    with pytest.raises(PermissionError):
+        database.group(receipt[0], B)
+
+
+def test_docking_transfers_receptor_and_distinct_compounds_without_pose_files(database, channel, poses):
+    from mn_molecular_design_studio import result_input_dataset as inputs
+
+    connect, store, _ = channel
+    plan = peer.review(connect(poses), A, "session")
+    receipt = inputs.create(database, A, plan, "Docked", token="session")
+    _, rows = inputs.inputs(database, A, plan.project, plan, receipt)
+    assert list(rows) == ["small_molecule", "structure"]
+    assert len(rows["small_molecule"]) == 1
+    structure, = rows["structure"]
+    target = (poses.run_dir / "artifacts/input/receptor.pdb").read_bytes()
+    assert database.structure_file(A, structure["structure_id"]).read_bytes() == target
+    with store.connect() as db:
+        assert db.execute("SELECT SUM(json_extract(response,'$.size_bytes')) FROM commands").fetchone()[0] == len(target)
+
+
+def test_tampered_transfer_cannot_create_a_partial_dataset(database, channel, designs, monkeypatch):
+    from mn_molecular_design_studio import result_input_dataset as inputs
+
+    connect, _, _ = channel
+    plan = peer.review(connect(designs), A, "session")
+    get = peer.transport.request
+
+    def corrupt(path, *args, **kwargs):
+        data = get(path, *args, **kwargs)
+        return data[:-1] if path.endswith("/file") else data
+
+    monkeypatch.setattr(peer.transport, "request", corrupt)
+    with pytest.raises(ValueError, match="received files"):
+        inputs.create(database, A, plan, "Incomplete", token="session")
+    assert not database.groups(A)

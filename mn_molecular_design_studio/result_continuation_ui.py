@@ -16,7 +16,8 @@ def _summary(plan, title, labels):
     molecules = len({entry.molecule for entry in plan.entries})
     st.subheader(f"{title} · {count:,} {'record' if count == 1 else 'records'}")
     st.caption(f"{plan.source.label} · {molecules:,} distinct "
-               f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved structures")
+               f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved "
+               f"{'structure' if plan.structures == 1 else 'structures'}")
     field = {"pose": "Score row", "ranking": "Final rank"}.get(plan.source.kind, "Model")
     with st.expander("Review selected records"):
         st.dataframe([{"Record": label, "Source ID": str(e.identity[0]),
@@ -45,12 +46,9 @@ def dialog(plan, title, labels):
         st.warning("Open your writable Studio workspace to continue.")
         return
     _summary(plan, title, labels)
-    options = [] if plan.source.peer else ["Tool", "Pipeline"]
+    options = ["Tool", "Pipeline"]
     if plan.source.kind != "ranking" and plan.project:
         options.insert(0, "Analysis")
-    if not options:
-        st.info("Assign the source job to a project before starting an analysis.")
-        return
     destination = st.segmented_control("Continue in", options, default=options[0], required=True,
                                        key="continue-destination-" + plan.revision)
     try:
@@ -113,7 +111,7 @@ def _prepare(plan, user, *, pipeline):
     from . import dataset_picker, navigation, result_input_dataset as inputs
 
     preset = tool_presets_ui.current_preset(user)
-    if (pipeline and plan.source.kind == "pose" and plan.project
+    if (pipeline and not plan.source.peer and plan.source.kind == "pose" and plan.project
             and (preset is None or "run_source" in preset["nodes"])):
         mode = st.radio("Start from", ["Compounds and receptor", "Saved poses"], horizontal=True)
         if mode == "Saved poses":
@@ -141,12 +139,18 @@ def _prepare(plan, user, *, pipeline):
     saved = st.session_state.setdefault("results-prepared-inputs", {})
     key = plan.revision
     if key not in saved:
-        st.caption("Create a private dataset to choose inputs. You can reuse it in Datasets. No job starts.")
-        name = st.text_input("Private dataset name", value=f"{plan.source.run_dir.name} · {len(plan.entries)} selected",
+        if plan.source.peer:
+            st.caption(f"Prepare a private dataset here using only the selected inputs from {plan.source.peer.name}. "
+                       "The original run stays on its workstation. No job starts.")
+        else:
+            st.caption("Create a private dataset to choose inputs. You can reuse it in Datasets. No job starts.")
+        name = st.text_input("Private dataset name", value=f"{plan.source.label} · {len(plan.entries)} selected",
                              key="result-input-name-" + key, max_chars=250)
         if not st.button("Prepare inputs", type="primary", disabled=not name.strip(), key="prepare-inputs-" + key):
             return
-        saved[key] = inputs.create(database, user, plan, name.strip())
+        with st.spinner("Verifying and preparing the selected inputs…"):
+            saved[key] = inputs.create(database, user, plan, name.strip(),
+                                       token=st.session_state.get("studio-session-token"))
         st.rerun(scope="fragment")
     try:
         group, choices = inputs.inputs(database, user, project, plan, saved[key])

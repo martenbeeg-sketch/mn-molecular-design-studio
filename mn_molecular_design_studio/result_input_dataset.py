@@ -13,7 +13,7 @@ def _has_protein(entry):
 def counts(plan):
     if plan.source.kind in ("pose", "ranking"):
         return {"small_molecule": len({_identity(e) for e in plan.entries}),
-                **({"structure": 1} if plan.receptor else {})}
+                **({"structure": 1} if plan.receptor_digest else {})}
     proteins = {_identity(e) for e in plan.entries if _has_protein(e)}
     structures = sum(bool(e.record.get("files")) for e in plan.entries)
     return {k: v for k, v in (("protein", len(proteins)), ("structure", structures)) if v}
@@ -23,11 +23,15 @@ def _identity(entry):
     return molecule_imports.canonical_components(entry.record["components"])[1]
 
 
-def _coordinates(path, checksum, label, reference):
-    path = Path(path)
-    if path.stat().st_size > molecule_imports.MAX_BYTES:
-        raise ValueError("This structure is too large for the dataset picker.")
-    data = path.read_bytes()
+def _coordinates(path, checksum, label, reference, received):
+    if received is None:
+        path = Path(path)
+        if path.stat().st_size > molecule_imports.MAX_BYTES:
+            raise ValueError("This structure is too large for the dataset picker.")
+        data = path.read_bytes()
+    else:
+        suffix, data = received[checksum]
+        path = Path("structure" + suffix)
     if not data or hashlib.sha256(data).hexdigest() != checksum:
         raise ValueError("A structure changed. Review the selection again.")
     # File-based downstream tools may take the first model. Never substitute it for another.
@@ -37,7 +41,7 @@ def _coordinates(path, checksum, label, reference):
     return record["components"], file
 
 
-def _records(plan):
+def _records(plan, received=None):
     records = {}
     compounds = plan.source.kind in ("pose", "ranking")
     for e in plan.entries:
@@ -56,11 +60,12 @@ def _records(plan):
             label = str(e.identity[0])
             if e.context.get("model_id"):
                 label += " · model " + str(e.context["model_id"])
-            _, coordinates = _coordinates(primary["path"], primary["validated_content_sha256"], label, ref)
+            _, coordinates = _coordinates(primary.get("path"), primary["validated_content_sha256"],
+                                          label, ref, received)
             record["files"].append(coordinates)
-    if compounds and plan.receptor:
+    if compounds and plan.receptor_digest:
         ref = digest([plan.revision, "receptor"])
-        components, coordinates = _coordinates(plan.receptor, plan.receptor_digest, "Source receptor", ref)
+        components, coordinates = _coordinates(plan.receptor, plan.receptor_digest, "Source receptor", ref, received)
         if not any(c["type"] == "protein" for c in components):
             raise ValueError("The source receptor does not contain a usable protein chain.")
         records["receptor"] = {"name": "Source receptor", "components": components, "files": [coordinates],
@@ -68,13 +73,21 @@ def _records(plan):
     return list(records.values())
 
 
-def create(database, user, reviewed, name):
+def create(database, user, reviewed, name, *, token=None):
     if not handoff.writable(database):
         raise PermissionError("Open your writable Studio library to create a private dataset.")
-    plan = result_continuation.current(reviewed.source, reviewed.revision, user)
+    received = None
+    if reviewed.source.peer:
+        from .result_peer import review
+
+        plan, received = review(reviewed.source, user, token, reviewed.revision, inputs=True)
+        if plan.entries != reviewed.entries or plan.receptor_digest != reviewed.receptor_digest:
+            raise ValueError("The selection changed before the inputs were prepared.")
+    else:
+        plan = result_continuation.current(reviewed.source, reviewed.revision, user)
     if not counts(plan):
         raise ValueError("This selection has no usable inputs.")
-    group = datasets.create_dataset(database, user, name, from_results=True, extra_records=_records(plan))
+    group = datasets.create_dataset(database, user, name, from_results=True, extra_records=_records(plan, received))
     return group["id"], datasets.source_revision(group), group["updated_at"]
 
 
@@ -95,7 +108,7 @@ def inputs(database, user, project, plan, receipt):
     order[receptor] = len(entries)
     for kind, rows in choices.items():
         if kind == "structure":
-            required = ({receptor: plan.receptor_digest} if plan.receptor else {
+            required = ({receptor: plan.receptor_digest} if plan.receptor_digest else {
                 ref: e.record["files"][0]["validated_content_sha256"]
                 for ref, e in entries.items() if e.record.get("files")})
         else:
