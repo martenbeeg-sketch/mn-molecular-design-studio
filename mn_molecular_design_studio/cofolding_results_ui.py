@@ -11,27 +11,39 @@ import streamlit as st
 from mn_molecular_design_studio import cofolding_results as results
 
 
-def select_models(candidates, *, key, input_labels=None, input_label="Input complex"):
+def select_models(candidates, *, key, input_labels=None, input_label="Input complex", scores_available=True):
+    """Compare across a batch while keeping model quality scoped to the selected input."""
+    from .specialist_results_ui import select_record
+
     by_input = {}
     for candidate in candidates:
         by_input.setdefault(results.complex_group_key(candidate), []).append(candidate)
-    input_ids = list(by_input)
-    input_index = 0
-    if len(by_input) > 1:
-        labels = [results.complex_label(items[0], f"Complex {index + 1}", input_labels)
-                  for index, items in enumerate(by_input.values())]
-        input_index = st.selectbox(
-            input_label, range(len(labels)), format_func=labels.__getitem__, key=f"{key}-input",
-        )
-    models = by_input[input_ids[input_index]]
-    model_labels = results.model_labels(models)
-    selected = st.selectbox(
-        "Model", range(len(models)), format_func=model_labels.__getitem__, key=f"{key}-model-{input_index}",
-    )
+    groups = list(by_input.values())
+    names = [results.complex_label(items[0], f"Complex {i + 1}", input_labels)
+             for i, items in enumerate(groups)]
+    restrict = 0
+    if len(groups) > 1:
+        choices = [f"All inputs · {len(groups):,}"] + [f"{i + 1}. {name}" for i, name in enumerate(names)]
+        restrict = st.selectbox(input_label, range(len(choices)), format_func=choices.__getitem__, key=key + "-input")
+    rows, labels, origins = [], [], []
+    for group_index, models in enumerate(groups):
+        if restrict and group_index != restrict - 1:
+            continue
+        name = f"{group_index + 1}. {names[group_index]}"
+        for index, (model, label) in enumerate(zip(models, results.model_labels(models))):
+            scores = results.model_scores(model) if scores_available else {}
+            row = {"Input": name} if len(groups) > 1 and not restrict else {}
+            labels.append(f"{name} · {label}" if row else label)
+            rows.append({**row, "Model": label, **scores})
+            origins.append((group_index, index))
+    position = select_record("Model", labels, rows, key=f"{key}-model-{restrict}",
+                             measures=("Mean pLDDT (%)", "Ranking score", "pTM", "ipTM"))
+    group_index, selected = origins[position]
+    models = groups[group_index]
     selection = (models[selected].get("raw_metadata") or {}).get("legacy_model_selection") or {}
     if selection.get("rank_status") == "rounded_tie":
         st.caption("Native ranking is unavailable for this seed. The rounded ranking scores tie at first.")
-    return models, model_labels, selected
+    return models, results.model_labels(models), selected
 
 
 def _plot_plddt_confidence_points(axis: Any, positions: Any, values: Any) -> None:

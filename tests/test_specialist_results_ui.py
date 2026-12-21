@@ -62,3 +62,28 @@ def test_search_large_tables_keeps_the_source_index():
     assert app.session_state["selected"] == 217
     app.selectbox(key="item-page").select(1).run()
     assert app.session_state["selected"] == 100
+
+
+def test_prediction_browsing_preserves_input_identity_and_model_labels():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.cofolding_results_ui import select_models
+        records = [{"candidate_id": str(i), "raw_metadata": {"input_name": "same", "batch_item_id": group},
+                    "metrics": {"plddt_mean": i / 10}} for i, group in enumerate(["first", "second", "first"])]
+        models, labels, selected = select_models(records, key="pred", scores_available=st.session_state["verified"])
+        st.session_state["current"] = models[selected]["candidate_id"], len(models), labels[selected]
+
+    app = AppTest.from_function(viewer)
+    app.session_state["verified"] = True
+    app.run()
+    assert not app.exception
+    assert list(app.dataframe[0].value["Mean pLDDT (%)"]) == [0, 20, 10]
+    app.selectbox(key="pred-model-0").select(1).run()
+    assert app.session_state["current"][:2] == ("2", 2)
+    app.selectbox(key="pred-input").select(2).run()
+    assert app.session_state["current"][:2] == ("1", 1)
+    app.session_state["verified"] = False
+    app.selectbox(key="pred-input").select(0).run()
+    assert not app.exception
+    assert "Mean pLDDT (%)" not in app.dataframe[0].value
+    assert not app.get("plotly_chart")

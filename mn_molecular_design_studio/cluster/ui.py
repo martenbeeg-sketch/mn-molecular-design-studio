@@ -1600,10 +1600,11 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
     else:
         candidates = [{**item, "metrics": {}} for item in candidates]
     models, model_labels, selected = select_models(
-        candidates, key=f"cluster-cofolding-{jid}", input_labels=labels,
+        candidates, key=f"cluster-cofolding-{jid}", input_labels=labels, scores_available=manifest_available,
     )
     candidate = models[selected]
     st.subheader("Predicted structure")
+    st.caption(f"{prediction.complex_label(candidate, input_labels=labels)} · {model_labels[selected]}")
     structure = _candidate_structure_path(candidate, data, prediction=True)
     if structure is None:
         st.info("The selected prediction has no available PDB or mmCIF structure file.")

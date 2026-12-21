@@ -5649,41 +5649,44 @@ def _render_cofolding_prediction_results(
             for item in all_candidates
         )
         if len(best_candidates) > 1 or has_compound_names:
-            batch_summary_rows = []
-            for index, item in enumerate(best_candidates):
-                identity = cofolding_results.compound_identity(item, input_labels)
-                scores = cofolding_results.model_scores(item)
-                item_scores = cofolding_results.summary_metrics({
-                    **((item.get("raw_metadata") or {}).get("confidence_outputs") or {}),
-                    **(item.get("metrics") or {}),
-                })
+            summary_panel = st.expander("Batch summary · best complex per input", on_change="rerun",
+                                        key=f"prediction-batch-{run_id}")
+            if summary_panel.open:
+                with summary_panel:
+                    batch_summary_rows = []
+                    for index, item in enumerate(best_candidates):
+                        identity = cofolding_results.compound_identity(item, input_labels)
+                        scores = cofolding_results.model_scores(item)
+                        item_scores = cofolding_results.summary_metrics({
+                            **((item.get("raw_metadata") or {}).get("confidence_outputs") or {}),
+                            **(item.get("metrics") or {}),
+                        })
 
-                structure = cofolding_results.structure_for(run_dir, item)
-                batch_summary_rows.append({
-                    "Compound ID": identity["compound_id"] or "—",
-                    "Compound name": identity["compound_name"] or cofolding_results.complex_label(item, f"Complex {index + 1}", input_labels),
-                    "SMILES": identity["smiles"] or "—",
-                    "Best model": f"Model {cofolding_results.model_index(item, 0)}",
-                    "Ranking score": scores.get("Ranking score"),
-                    "Mean pLDDT (%)": scores.get("Mean pLDDT (%)"),
-                    "pTM": scores.get("pTM"),
-                    "ipTM": scores.get("ipTM"),
-                    "Affinity prediction": next((item_scores[k] for k in ("affinity_pred_value", "affinity_prediction", "pic50_binding_affinity") if k in item_scores), None),
-                    "Binding probability": item_scores.get("affinity_probability_binary", item_scores.get("binding_probability")),
-                    "Best structure": structure.name if structure else "—",
-                })
-            batch_summary = pd.DataFrame(batch_summary_rows)
-            st.subheader("Batch summary · best complex per input")
-            st.dataframe(batch_summary, hide_index=True, use_container_width=True)
-            summary_download, _ = st.columns([1, 5])
-            summary_download.download_button(
-                "Download batch summary CSV",
-                data=batch_summary.to_csv(index=False).encode("utf-8"),
-                file_name=f"{run_id}_best_complexes.csv",
-                mime="text/csv",
-                key=f"cofolding-batch-summary-{run_id}",
-            )
-            st.caption("One top-ranked structure per input compound or sequence. The best model follows the saved engine rank or confidence score; interface confidence, pTM, then pLDDT are used when a rank is unavailable.")
+                        structure = cofolding_results.structure_for(run_dir, item)
+                        batch_summary_rows.append({
+                            "Compound ID": identity["compound_id"] or "—",
+                            "Compound name": identity["compound_name"] or cofolding_results.complex_label(item, f"Complex {index + 1}", input_labels),
+                            "SMILES": identity["smiles"] or "—",
+                            "Best model": f"Model {cofolding_results.model_index(item, 0)}",
+                            "Ranking score": scores.get("Ranking score"),
+                            "Mean pLDDT (%)": scores.get("Mean pLDDT (%)"),
+                            "pTM": scores.get("pTM"),
+                            "ipTM": scores.get("ipTM"),
+                            "Affinity prediction": next((item_scores[k] for k in ("affinity_pred_value", "affinity_prediction", "pic50_binding_affinity") if k in item_scores), None),
+                            "Binding probability": item_scores.get("affinity_probability_binary", item_scores.get("binding_probability")),
+                            "Best structure": structure.name if structure else "—",
+                        })
+                    batch_summary = pd.DataFrame(batch_summary_rows)
+                    st.dataframe(batch_summary, hide_index=True, use_container_width=True)
+                    summary_download, _ = st.columns([1, 5])
+                    summary_download.download_button(
+                        "Download batch summary CSV",
+                        data=batch_summary.to_csv(index=False).encode("utf-8"),
+                        file_name=f"{run_id}_best_complexes.csv",
+                        mime="text/csv",
+                        key=f"cofolding-batch-summary-{run_id}",
+                    )
+                    st.caption("One top-ranked structure per input compound or sequence. The best model follows the saved engine rank or confidence score; interface confidence, pTM, then pLDDT are used when a rank is unavailable.")
         candidates, labels, selected_index = select_models(
             candidates, key=f"cofolding-{run_id}", input_labels=input_labels,
             input_label="Design" if comparison_report else "Input complex",
@@ -5772,6 +5775,7 @@ def _render_cofolding_prediction_results(
         confidence_error = ""
         render_comparison(run_dir, candidate, key=f"validation-{run_id}-{candidate.get('candidate_id')}")
         st.subheader("Predicted structure")
+        st.caption(f"{cofolding_results.complex_label(candidate, 'Complex', input_labels)} · {labels[selected_index]}")
         if structure_path is None:
             st.info("The selected prediction has no available PDB or mmCIF structure file.")
             confidence_error = "The structure file is unavailable."
