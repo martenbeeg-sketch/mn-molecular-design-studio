@@ -14,6 +14,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from fastapi.responses import FileResponse
 
 from . import bundles, config, result_history, service, tool_presets, workstation_access as access
+from .. import browser_shortlist_sync as shortlists
 from .store import Store, TERMINAL
 
 
@@ -417,7 +418,8 @@ def install(app, current_user, admin_user):
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
-                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE, analysis_sync.FEATURE],
+                                     OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE, analysis_sync.FEATURE,
+                                     *([shortlists.FEATURE] if config.load().get("share_molecular_database", True) else [])],
         }
 
     @router.get("/node/peer/records")
@@ -427,6 +429,7 @@ def install(app, current_user, admin_user):
         include_entity_names: bool = Query(False),
         include_entity_properties: bool = Query(False),
         include_openmm_protocols: bool = Query(False), include_result_labels: bool = Query(False),
+        include_shortlists: bool = Query(False),
         actor=Depends(node), replica=Depends(peer_replica),
     ):
         response.headers["Cache-Control"] = "no-store"
@@ -437,6 +440,7 @@ def install(app, current_user, admin_user):
             include_entity_names=include_entity_names and sharing_enabled,
             include_entity_properties=include_entity_properties and sharing_enabled,
             include_openmm_protocols=include_openmm_protocols, include_result_labels=include_result_labels,
+            include_shortlists=include_shortlists and sharing_enabled,
         )
 
     @router.post("/node/peer/records")
@@ -447,7 +451,7 @@ def install(app, current_user, admin_user):
                 record for record in records
                 if not isinstance(record, dict)
                 or record.get("kind") not in {
-                    "molecule_group", "molecule_entry", "external_library", "complex_review_annotation", "entity_name",
+                    "molecule_group", "molecule_entry", "external_library", "complex_review_annotation", "entity_name", shortlists.KIND,
                 }
             ]
         return {"accepted":call(replica.receive, records)}

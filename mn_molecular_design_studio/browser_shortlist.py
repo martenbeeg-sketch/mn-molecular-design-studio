@@ -8,7 +8,7 @@ import os
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
-from . import browser_screen_links, small_molecule_scope as scope
+from . import browser_screen_links, browser_shortlist_sync as sync, small_molecule_scope as scope
 from .cluster import config
 
 
@@ -196,6 +196,8 @@ def save(database, user, name, picks):
     name = name.strip()
     if not name or len(name) > 80 or not picks or not name.isprintable():
         raise ValueError("Enter a name of up to 80 characters for a nonempty shortlist.")
+    if sync.enabled(database):
+        return sync.save(database, user, name, picks)
     path = _file(database, user, name)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Publish a complete snapshot without replacing a list from another tab.
@@ -205,10 +207,12 @@ def save(database, user, name, picks):
         os.link(tmp.name, path)
 
 
-def load(database, user):
+def _local_lists(database, user, *, paths=None):
     saved = {}
     invalid = 0
-    for path in _folder(database, user).glob("*.json"):
+    if paths is None:
+        paths = _folder(database, user).glob("*.json")
+    for path in paths:
         try:
             payload = json.loads(path.read_text())
             name = payload["name"]
@@ -227,5 +231,18 @@ def load(database, user):
     return saved, invalid
 
 
-def delete(database, user, name):
+def snapshots(database, user):
+    if sync.enabled(database):
+        return sync.load(database, user)
+    saved, invalid = _local_lists(database, user)
+    return saved, invalid, {}
+
+
+def load(database, user):
+    return snapshots(database, user)[:2]
+
+
+def delete(database, user, name, *, expected=None):
+    if sync.enabled(database):
+        return sync.delete(user, name, expected)
     _file(database, user, name).unlink(missing_ok=True)

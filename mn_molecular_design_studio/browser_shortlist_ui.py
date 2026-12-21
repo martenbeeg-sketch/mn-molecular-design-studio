@@ -89,27 +89,41 @@ def _open(route):
     st.session_state[_RETURN] = True
 
 
-def _saved(database, user, picks):
-    saved, invalid = lists.load(database, user)
+def _saved(database, user, picks, items):
+    saved, invalid, identities = lists.snapshots(database, user)
     if invalid:
         st.warning("Some shortlists could not be read. The original results are unchanged.")
     if saved:
+        options = {identities.get(n, n): n for n in sorted(saved, key=str.casefold)}
+        if saved_name := st.session_state.pop("browser-shortlist-saved", ""):
+            st.session_state["browser-shortlist-name"] = identities.get(saved_name, saved_name)
+        if st.session_state.get("browser-shortlist-name") not in options:
+            # Explicitly update the displayed text when a peer deletes the
+            # current choice. The browser can otherwise retain the old label.
+            st.session_state["browser-shortlist-name"] = next(iter(options))
         with st.container(horizontal=True, vertical_alignment="bottom"):
-            name = st.selectbox("Saved shortlists", sorted(saved, key=str.casefold),
-                                format_func=lambda n: f"{n} · {len(saved[n]):,}",
-                                key="browser-shortlist-name")
-            additions = set(saved[name]).difference(picks)
+            choice = st.selectbox("Saved shortlists", list(options),
+                                  format_func=lambda k: f"{options[k]} · {len(saved[options[k]]):,}",
+                                  key="browser-shortlist-name")
+            name = options[choice]
+            links = lists.sync.local_models(saved[name], items) if identities else saved[name]
+            additions = set(links).difference(picks)
             label = f"Add {len(additions):,} new" if additions else "Already added"
-            st.button(label if picks else "Load", on_click=_set, args=([*picks, *saved[name]],),
+            st.button(label if picks else "Load", on_click=_set, args=([*picks, *links],),
                       key="browser-shortlist-load", icon=":material/playlist_add:", disabled=not additions,
                       help="Combine without duplicating exact picks. Saved shortlists stay unchanged.")
             with st.popover("Delete", icon=":material/delete:"):
-                st.write("Delete **" + _plain(name) + "**? The results and working list stay unchanged.")
-                if st.button("Delete shortlist", key="browser-shortlist-delete-" + lists._file(database, user, name).stem):
+                identity = identities.get(name)
+                where = " on all your workstations" if identity else ""
+                st.write("Delete **" + _plain(name) + "**" + where + "? The results and working list stay unchanged.")
+                token = identity.rsplit(":", 1)[-1] if identity else lists._file(database, user, name).stem
+                if st.button("Delete shortlist", key="browser-shortlist-delete-" + token):
                     try:
-                        lists.delete(database, user, name)
+                        lists.delete(database, user, name, expected=identity)
                         st.rerun()
-                    except OSError:
+                    except ValueError as exc:
+                        st.warning(str(exc))
+                    except (OSError, sqlite3.Error):
                         st.error("Could not delete the shortlist.")
 
 
@@ -142,10 +156,17 @@ def render(database, user, filters, items, groups, projects=()):
     from .browser_home import VIEWS
 
     picks = st.session_state.get(_KEY, [])
-    st.caption("Private on this workstation · Shortlists keep links to saved data. Project filters and access still apply.")
-    if saved_name := st.session_state.pop("browser-shortlist-saved", ""):
-        st.session_state["browser-shortlist-name"] = saved_name
-    _saved(database, user, picks)
+    if lists.sync.enabled(database):
+        sharing = lists.config.load().get("share_molecular_database", True)
+        message = ("Saved shortlists sync privately across your workstations when connected." if sharing
+                   else "Shortlist sync is paused while database sharing is off.")
+        st.caption(message + " Your working list stays here. Project filters and access still apply.")
+    else:
+        st.caption("Private on this workstation · Shortlists keep links to saved data. Project filters and access still apply.")
+    try:
+        _saved(database, user, picks, items)
+    except (OSError, sqlite3.Error, ValueError):
+        st.warning("Could not open your saved shortlists. Your working list is unchanged.")
     browser_shortlist_reuse.created(database, user, projects)
     if message := st.session_state.pop("browser-shortlist-notice", ""):
         st.success(message)
@@ -186,7 +207,7 @@ def render(database, user, filters, items, groups, projects=()):
                     st.warning("That name is already in use. Choose another name.")
                 except ValueError as exc:
                     st.warning(str(exc))
-                except OSError:
+                except (OSError, sqlite3.Error):
                     st.error("Could not save this shortlist. The working list is unchanged.")
         st.button("Clear list", on_click=_set, args=([],), key="browser-shortlist-clear",
                   type="tertiary", help="Empty the working list. Saved shortlists stay unchanged.")
