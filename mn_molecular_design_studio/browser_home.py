@@ -101,7 +101,7 @@ def _subset(subject, ids):
     return {**subject, "molecule_ids": ids, "direct_molecule_ids": ids}
 
 
-def snapshot(database, cache, index, scopes, batch_size=2000):
+def snapshot(database, cache, index, scopes, batch_size=2000, *, blocks=None):
     """Project large libraries in batches without filling the explorer cache with raw evidence."""
     from .database_browser_cache import MAX_SAVED_ROWS
 
@@ -113,21 +113,31 @@ def snapshot(database, cache, index, scopes, batch_size=2000):
     proteins = []
     weight = 0
 
-    def outcomes():
-        nonlocal weight
-        for ids in _batches(cohorts, batch_size):
-            raw = subject_results(database, index, _subset(subject, ids))
-            for row in scientific_inventory(saved_results(index, raw)):
-                if weight <= MAX_SAVED_ROWS and "protein" in views_for(index, row):
-                    weight += max(1, len(row["originals"]))
-                    if weight <= MAX_SAVED_ROWS:
-                        proteins.append(row)
-                    else:
-                        proteins.clear()
-                yield row
-
-    items, counts = catalogue(index, scopes, outcomes(), cohorts=cohorts)
-    if proteins:
+    items = {}
+    reused = False
+    batches = blocks.batches(cohorts, batch_size) if blocks else _batches(cohorts, batch_size)
+    for ids in batches:
+        prior = blocks.lookup(ids) if blocks else None
+        if prior is not None:
+            items.update(prior)
+            reused = True
+            continue
+        raw = subject_results(database, index, _subset(subject, ids))
+        rows = scientific_inventory(saved_results(index, raw))
+        projected = _shortcuts(index, rows, cohorts)
+        if blocks:
+            blocks.remember(ids, projected, rows)
+        items.update(projected)
+        for row in rows:
+            if not reused and weight <= MAX_SAVED_ROWS and "protein" in views_for(index, row):
+                weight += max(1, len(row["originals"]))
+                if weight <= MAX_SAVED_ROWS:
+                    proteins.append(row)
+                else:
+                    proteins.clear()
+        del raw, rows
+    items, counts = _with_folders(index, scopes, items)
+    if proteins and not reused:
         # Match the saved-results sort after joining batches. The list belongs to
         # this session's bounded cache, never to the shared index or shortcuts.
         proteins.sort(key=lambda row: (row["activity"], row["name"].casefold(), row["id"]))
@@ -138,19 +148,13 @@ def snapshot(database, cache, index, scopes, batch_size=2000):
 
 def catalogue(index, scopes, inventory, *, cohorts=None):
     """No coordinates, measurements or permissions are stored in shortcuts."""
+    return _with_folders(index, scopes, _shortcuts(index, inventory, cohorts))
+
+
+def _shortcuts(index, inventory, cohorts):
     items = {}
-    counts = dict.fromkeys(VIEWS, 0)
-    by_group, by_run, by_molecule = defaultdict(set), defaultdict(set), defaultdict(set)
     for row in inventory:
-        for original in row["originals"]:
-            by_group[original["group_id"]].add(row["id"])
-            by_run[original["run_key"]].add(row["id"])
-            by_molecule[original["molecule_id"]].add(row["id"])
-        if row.get("target_id"):
-            by_molecule[row["target_id"]].add(row["id"])
         views = tuple(sorted(views_for(index, row)))
-        for view in views:
-            counts[view] += 1
         key = "result:" + row["id"]
         primary = row["primary"]
         tools = sorted({tool_label(tool) for tool in row["origin_tools"] if tool})
@@ -173,6 +177,22 @@ def catalogue(index, scopes, inventory, *, cohorts=None):
         cohort = cohorts[row["molecule_id"]] if cohorts else None
         items[key] = Shortcut(key, "results", result_label(row), detail, search, primary.get("created_at") or "",
                               views, cohort, evidence=evidence)
+    return items
+
+
+def _with_folders(index, scopes, items):
+    counts = dict.fromkeys(VIEWS, 0)
+    by_group, by_run, by_molecule = defaultdict(set), defaultdict(set), defaultdict(set)
+    for key, item in items.items():
+        for view in item.views:
+            counts[view] += 1
+        evidence = item.evidence
+        for group in evidence.groups:
+            by_group[group].add(key)
+        for run in evidence.runs:
+            by_run[run].add(key)
+        for mid in evidence.molecules | evidence.targets:
+            by_molecule[mid].add(key)
     links = {"projects": (by_group, "group_ids"), "campaigns": (by_run, "run_keys"),
              "collections": (by_molecule, "molecule_ids")}
     for key, scope in scopes.items():

@@ -21,6 +21,11 @@ def _subject_key(subject):
     return hashlib.sha256(json.dumps(subject, sort_keys=True, default=lambda value: sorted(value)).encode()).hexdigest()
 
 
+def project_labels(projects):
+    """Names and search aliases can change outside the molecular library."""
+    return tuple(sorted((p["id"], p["name"], tuple(p.get("name_aliases") or ())) for p in projects))
+
+
 class BrowserCache:
     def __init__(self, path):
         self.path = path.resolve()
@@ -30,6 +35,7 @@ class BrowserCache:
         self.lock = threading.RLock()
         self.index_key = None
         self.shared_key = None
+        self.landing = None
         self.index = None
         self.results = OrderedDict()
         self.outcomes = OrderedDict()
@@ -59,17 +65,30 @@ class BrowserCache:
         token = ("browser", current) if current is not None else ("sqlite", self.connection.execute("PRAGMA data_version").fetchone()[0])
         return (*identity, self.generation, token)
 
-    def get_index(self, database, user, **filters):
+    def access_key(self, database, user, **filters):
+        """Check today's visible groups even when the library revision is unchanged."""
         with self.lock:
-            if self.path.exists():
-                self._token()
+            if database.path.resolve() != self.path:
+                raise ValueError("This library has changed. Refresh the browser.")
+            before = self._token() if self.path.exists() else None
             access = {key: filters[key] for key in ("project_id", "scope", "hide_smoke_test") if key in filters}
             visible = database.groups(user, **{key: value for key, value in filters.items()
                                                if key not in {"include_related", "hide_pipeline_batches"}})
             accessible = database.groups(user, collection="all", **access)
             token = self._token()
-            key = (token, user["id"], user.get("role"), json.dumps(filters, sort_keys=True),
-                   tuple(sorted(row["id"] for row in visible)), tuple(sorted(row["id"] for row in accessible)))
+            if before and token != before:
+                return None
+            return (token, user["id"], user.get("role"), json.dumps(filters, sort_keys=True),
+                    tuple(sorted(row["id"] for row in visible)), tuple(sorted(row["id"] for row in accessible)))
+
+    def get_index(self, database, user, **filters):
+        with self.lock:
+            key = self.access_key(database, user, **filters)
+            if key is None:
+                key = self.access_key(database, user, **filters)
+            if key is None:
+                raise ValueError("The library changed while checking access. Refresh the browser.")
+            token = key[0]
             if key != self.index_key:
                 shared_key = (str(self.path), *token[:2], token[-1], *key[1:]) if token[-1][0] == "browser" else None
                 with _SHARED_INDEX_LOCK:
@@ -91,7 +110,7 @@ class BrowserCache:
                 self.shared_key = shared_key if self.index_key else None
             return self.index
 
-    def home_catalogue(self, database, index, scopes):
+    def home_catalogue(self, database, index, scopes, *, blocks=None):
         """Reuse only immutable shortcuts on a fresh match of the full access-scoped index."""
         from .browser_home import snapshot
 
@@ -101,13 +120,16 @@ class BrowserCache:
             if self.shared_key is None or self.index_key[0] != self._token():
                 return snapshot(database, self, index, scopes)
             # Project names are added after get_index and can change independently.
-            identity = (tuple(sorted(index["project_names"].items())), _subject_key(scopes["projects"]["subject"]))
+            labels = index.get("project_labels") or tuple(sorted(index["project_names"].items()))
+            identity = (labels, _subject_key(scopes["projects"]["subject"]))
+            if self.landing and self.landing[:2] == (self.index_key, identity[0]):
+                return self.landing[2:4]
             with _SHARED_INDEX_LOCK:
                 cached = _SHARED_INDEXES.get(self.shared_key)
                 if cached and cached[1] and cached[1][0] == identity:
                     _, items, counts = cached[1]
                     return dict(items), dict(counts)
-            items, counts = snapshot(database, self, index, scopes)
+            items, counts = snapshot(database, self, index, scopes, **({"blocks": blocks} if blocks else {}))
             if len(items) <= MAX_SAVED_ROWS and self.index_key[0] == self._token():
                 with _SHARED_INDEX_LOCK:
                     if self.shared_key in _SHARED_INDEXES:

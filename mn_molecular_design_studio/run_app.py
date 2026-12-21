@@ -8340,7 +8340,7 @@ def _render_legacy_database() -> None:
 def _render_database() -> None:
     if is_development_mode():
         for module in ("browser_selection", "database_browser", "database_browser_cache", "database_actions_ui", "data_browser",
-                       "browser_connections", "browser_home", "browser_home_style", "browser_charts", "data_browser_table", "result_explorer",
+                       "browser_connections", "browser_home", "browser_home_index", "browser_home_style", "browser_charts", "data_browser_table", "result_explorer",
                        "ligand_pose_contacts", "ligand_pose_interactions_ui", "screening_index",
                        "small_molecule_scope", "scope_analysis", "scope_reports",
                        "scope_interactions", "scope_interactions_ui", "scope_batch_ui", "small_molecule_scope_ui",
@@ -8726,3 +8726,17 @@ elif page == "Settings" and CURRENT_USER.get("role") == "admin":
 else:
     st.session_state["page"] = "All tools"
     _render_tool_catalog()
+
+
+@st.fragment(run_every=20)
+def _maintain_browser_home():
+    import time
+    from mn_molecular_design_studio.browser_home_refresh import schedule
+
+    now = time.monotonic()
+    if now - st.session_state.get("browser-home-last-check", -20) >= 5:
+        st.session_state["browser-home-last-check"] = now
+        schedule(CURRENT_USER, _studio_projects(include_archived=True))
+
+
+_maintain_browser_home()

@@ -22,7 +22,7 @@ from mn_molecular_design_studio.data_browser import (
 )
 from mn_molecular_design_studio.browser_home import VIEWS, view_inventory
 from mn_molecular_design_studio.browser_home_ui import home_filters, open_partner_scope, resolve_home
-from mn_molecular_design_studio.database_browser_cache import BrowserCache
+from mn_molecular_design_studio.database_browser_cache import BrowserCache, project_labels
 from mn_molecular_design_studio.browser_selection import (
     MODEL_OUTCOMES, binder_candidate, coordinate_role, exact_model, identity, model_options, model_reference, push_view,
     reconcile, restore_view, save_view, set_page_checks,
@@ -738,6 +738,20 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
         return
     cache = _cache(database)
+    if mode == "Home" and not home.get("project") and not st.session_state.get("data-browser-indexed-history"):
+        from .browser_home_index import open_home
+        from .browser_home_ui import render_home
+
+        with st.spinner("Opening saved data…"):
+            try:
+                items, counts, docking = open_home(cache, database, user, projects)
+            except ValueError as exc:
+                st.warning(str(exc))
+                return
+        st.session_state["data-browser-home-catalogue"] = (None, items, counts)
+        render_home(database, user, home, items, counts, groups, has_docking=docking,
+                    projects={p["id"]: p["name"] for p in projects})
+        return
     with st.spinner("Opening saved data…"):
         index_filters = dict(filters, collection="all" if st.session_state.get("data-browser-indexed-history") else "library",
                              hide_smoke_test=False, include_related=True, hide_pipeline_batches=True)
@@ -745,13 +759,14 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if st.session_state.get("data-browser-indexed-history"):
         st.info("Historical indexed data is included. Stored does not mean reviewed or passed. Library actions can restore the curated-only view.")
     index["project_names"] = {project["id"]: project["name"] for project in projects}
+    index["project_labels"] = project_labels(projects)
     if destination is not None:
         st.session_state["data-browser-source-group"] = destination.get("group_id")
     source_group = st.session_state.get("data-browser-source-group")
     dataset_context = st.session_state.get("data-browser-dataset-context")
     scopes_key = ("scientific-tree-v3-cached-navigation", cache.index_key, id(index), source_group,
         tuple(sorted((dataset_context or {}).items())),
-        tuple((row["id"], row["name"]) for row in projects))
+        index["project_labels"])
     if st.session_state.get("data-browser-scopes-key") != scopes_key:
         st.session_state["data-browser-scopes"] = scientific_scopes(index, projects, expand_projects=False)
         st.session_state.pop("data-browser-home-catalogue", None)
