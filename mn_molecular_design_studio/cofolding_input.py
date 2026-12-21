@@ -374,6 +374,10 @@ def render_molecule_editor(
         "boltz": boltz_settings, "modes": modes, "can_submit": can_submit,
         "prediction": prediction_settings, "settings_only": settings_only, "input_count": input_count,
     }
+    if boltz_settings:
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_prediction import ENGINE_PROFILES
+
+        capabilities["gpu_count"] = ENGINE_PROFILES["boltz2"]["gpu_count"]
     if localfold:
         from mn_molecular_design_studio.localfold import CROSSLINKERS
 
@@ -451,7 +455,7 @@ def prediction_settings_for(
         recycle_field,
         *extra_fields,
         *profile.get("settings", ()),
-        {"key": "cpu_cores", "label": "CPU cores", "default": 4, "min": 1, "max": 256},
+        {"key": "cpu_cores", "label": "CPU cores", "type": "int", "default": 4, "min": 1, "max": 256},
         {"key": "prioritize", "label": "Prioritize in scheduler queue", "type": "bool", "default": False,
          "help": "Move this job ahead of normal queued work when resources become available."},
     ])
@@ -470,6 +474,8 @@ def prediction_settings_for(
     config = {"fields": fields, "samples": samples, "sample_max": maximum,
               "fixed_settings": list(profile.get("fixed_settings", ())),
               "sample_min_modes": {"exact": 2, "fast": 2} if profile.get("input_kind") == "boltzgen" else {}}
+    if "gpu_count" in profile:
+        config["gpu_count"] = dict(profile["gpu_count"])
     if profile.get("parameter_presets"):
         config["parameter_presets"] = profile["parameter_presets"]
     if profile.get("terms") and official_terms_accepted:
@@ -491,7 +497,10 @@ def family_prediction_settings(profile, *, msa_max_depth=None):
             {"key": "msa_max_depth", "label": "Maximum MSA rows per chain", "default": 1024,
              "min": 1, "max": msa_max_depth, "step": 128},
         ])
-    return prediction_settings_for(profile, extra_fields=tuple(extra_fields))
+    config = prediction_settings_for(profile, extra_fields=tuple(extra_fields))
+    # Family submissions use two devices for Big, except single-device JAX profiles.
+    config["gpu_count"] = {"big": 2} if profile.get("two_gpu_big", True) else {}
+    return config
 
 
 def render_prediction_settings_editor(config, settings, *, key, can_apply, localfold_profiles=None, submit_label=None):

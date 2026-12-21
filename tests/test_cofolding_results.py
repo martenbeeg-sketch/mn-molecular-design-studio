@@ -361,6 +361,8 @@ def test_shared_input_controls_keep_each_engine_supported_options(engine):
     profile = ENGINE_PROFILES[engine]
     config = prediction_settings_for(profile)
     fields = {field['key']: field for field in config['fields']}
+    assert config.get("gpu_count") == profile.get("gpu_count")
+    assert fields["cpu_cores"]["type"] == "int"
     assert ('seed' in fields) == profile.get('supports_seed', True)
     if 'seed' in fields:
         assert fields['seed']['default'] == 0
@@ -425,3 +427,11 @@ def test_boltzgen_native_numbered_refold_sample_is_zero_based(tmp_path):
     payload = {'pae': np.asarray([[[0, 3], [5, 0]], [[0, 13], [15, 0]]])}
     np.testing.assert_allclose(results.sample_payload(structure, archive, payload)['pae'],
                                [[0, 3], [5, 0]])
+
+
+@pytest.mark.parametrize("dual, expected", [(True, {"big": 2}), (False, {})])
+def test_family_compute_preview_respects_the_model_profile(dual, expected):
+    from mn_molecular_design_studio.cofolding_input import family_prediction_settings
+
+    config = family_prediction_settings({"modes": ("off", "big"), "two_gpu_big": dual})
+    assert config["gpu_count"] == expected

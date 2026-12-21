@@ -34,5 +34,10 @@
 .advanced-settings .setting:last-child {border-bottom:0}
 .advanced-settings .setting-title {font-size:13px}
 .advanced-settings .setting-description,.advanced-settings .small-note {font-size:12px;color:#566566}
-.request-preview:not([hidden]) {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;color:#204e3e;padding:10px 14px;border-left:3px solid #36745d;background:#f2f7f4;font-size:14px}
+.request-preview:not([hidden]) {display:grid;gap:4px;color:#204e3e;padding:10px 14px;border-left:3px solid #36745d;background:#f2f7f4;font-size:14px}
+.request-preview > div:not([hidden]) {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px}
+.request-preview strong {min-width:80px}
 .request-preview + .submit-area {margin-top:14px}
+.submit-area .validation:not(:empty) {font-size:14px;font-style:normal;color:#4c5c61;margin:0 0 8px}
+.submit-area .review-setting {background:transparent;color:#225c46;border:1px solid #bacfc5;border-radius:4px;padding:8px 14px;font-size:12px}
+.submit-area .review-setting:focus-visible {outline:2px solid #225c46;outline-offset:2px}

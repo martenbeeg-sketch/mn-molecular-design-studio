@@ -171,3 +171,44 @@ test('Section warnings use the same bounds as Submit even when step and minimum 
   assert.equal(form.find('.section-warning').hidden, true);
   assert.equal(form.apply().disabled, false);
 });
+
+test('Compute follows profile and input edits without submitting or modifying settings', t => {
+  const fields = [
+    {key:'optimization_mode', label:'Mode', type:'select', default:'off', choices:[['off','None'],['big','Big']]},
+    {key:'cpu_cores', label:'CPU cores', type:'int', min:1, max:256, default:4},
+    {key:'prioritize', label:'Priority', type:'bool', default:false},
+  ];
+  const form = editor(t, {settings_only:true, can_submit:true, prediction:{fields, gpu_count:{big:2}}},
+    {samples:2, cpu_cores:4, optimization_mode:'off'});
+  const summary = () => form.find('.compute span').textContent;
+  assert.equal(summary(), '4 CPU cores · 1 GPU');
+  form.input('optimization_mode', 'big', 'change');
+  form.input('cpu_cores','1');
+  form.control('prioritize').click();
+  assert.equal(summary(), '1 CPU core · 2 GPUs · Priority requested');
+  assert.equal(form.events.filter(event => event.submit_token).length, 0);
+  form.render({prediction:{fields, gpu_count:{}}});
+  assert.equal(summary(), '1 CPU core · 1 GPU · Priority requested');
+});
+
+test('Review setting opens the hidden invalid field without submitting', t => {
+  const form = editor(t, {settings_only:true, boltz:true, can_submit:true, gpu_count:{big:2}},
+    {samples:2, cpu_cores:4, optimization_mode:'big'});
+  assert.equal(form.find('.compute span').textContent, '4 CPU cores · 2 GPUs');
+  const input = form.control('cpu_cores');
+  const panel = input.closest('details');
+  form.input('cpu_cores', '1.5');
+  assert.equal(form.apply().disabled, true);
+  assert.match(form.find('.validation').textContent, /whole number/);
+  const review = form.find('.review-setting');
+  assert.equal(review.hidden, false);
+  assert.equal(panel.open, false);
+  review.click();
+  assert.equal(panel.open, true);
+  assert.equal(input.ownerDocument.activeElement, input);
+  assert.equal(form.events.filter(event => event.submit_token).length, 0);
+  form.input('cpu_cores', '6');
+  assert.equal(form.find('.review-setting').hidden, true);
+  assert.equal(form.apply().disabled, false);
+  assert.equal(form.find('.compute span').textContent, '6 CPU cores · 2 GPUs');
+});

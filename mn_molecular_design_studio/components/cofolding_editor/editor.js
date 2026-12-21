@@ -143,9 +143,14 @@
     return !Number.isFinite(number)||value===''||(field.min!=null&&number<field.min)||
       (field.max!=null&&number>field.max)||(field.type==='int'&&!Number.isInteger(number));
   }
+  function checkedFields(){
+    if(cap.prediction)return cap.prediction.fields;
+    if(cap.boltz)return [{key:'cpu_cores',label:'CPU cores',type:'int',default:4,min:1,max:256}];
+    return [];
+  }
   function refreshRequest(){
     // Increment sizes need not divide the range. Match the editor's submit validation.
-    const invalid=new Set((cap.prediction?.fields||[]).filter(invalidNumber).map(field=>'settings.'+field.key));
+    const invalid=new Set(checkedFields().filter(invalidNumber).map(field=>'settings.'+field.key));
     for(const section of root.querySelectorAll('details[data-section]')){
       const warn=Array.from(section.querySelectorAll('[data-path]')).some(node=>invalid.has(node.dataset.path));
       section.querySelector('.section-warning').hidden=!warn;
@@ -166,9 +171,31 @@
     if(seeds)pieces.push(`${seeds} seed${seeds===1?'':'s'}`);
     const format=field('output_format')?.selectedOptions?.[0]?.textContent;
     if(format)pieces.push(({mmcif:'mmCIF',pdb:'PDB'})[format]||format);
-    if(field('prioritize')?.checked)pieces.push('Priority requested');
-    preview.hidden=!pieces.length||count===0;
-    preview.querySelector('span').textContent=pieces.join(' · ');
+    const resources=[],cores=value('cpu_cores');
+    if(cores)resources.push(`${cores} CPU core${cores===1?'':'s'}`);
+    const gpuCounts=cap.prediction?.gpu_count??cap.gpu_count;
+    if(gpuCounts){
+      const mode=field('optimization_mode')?.value||state.settings.optimization_mode||'off';
+      const gpus=gpuCounts[mode]??1;
+      resources.push(`${gpus} GPU${gpus===1?'':'s'}`);
+    }
+    if(field('prioritize')?.checked)resources.push('Priority requested');
+    preview.hidden=(!pieces.length&&!resources.length)||count===0;
+    for(const [selector,items] of [['.quantities',pieces],['.compute',resources]]){
+      const line=preview.querySelector(selector);
+      line.hidden=!items.length;
+      line.querySelector('span').textContent=items.join(' · ');
+    }
+    const jump=root.querySelector('.review-setting');
+    const firstInvalid=Array.from(root.querySelectorAll('[data-path]')).find(node=>invalid.has(node.dataset.path));
+    jump.hidden=!firstInvalid||count===0;
+    jump.onclick=()=>{
+      if(!firstInvalid)return;
+      const section=firstInvalid.closest('details');
+      if(section)section.open=true;
+      firstInvalid.focus();
+      fit();
+    };
   }
   function boltzOptions(){
     const s=state.settings;
@@ -290,21 +317,24 @@
     if(cap.dataset_inputs) return state.templates.length ? setting('Templates','Choose templates from Datasets above.',files('templates',state.templates)) : '';
     return setting('Templates','Upload PDB or mmCIF structures. Protein chains are aligned by sequence; select a chain to restrict the template.',upload('templates','your cif/pdb files','.cif,.mmcif,.pdb,.ent')+files('templates',state.templates));}
   function error(){
-    if(cap.prediction){
-      const s=state.settings,min=minimumSamples();
-      const max=maximumSamples();
+    if(cap.prediction||cap.boltz){
+      const s=state.settings,min=cap.prediction?minimumSamples():1;
+      const max=cap.prediction?maximumSamples():5;
       if(s.samples===''||!Number.isInteger(Number(s.samples))||s.samples<min||(max!=null&&s.samples>max)){
         return max==null?`Request at least ${min} samples.`:`Request between ${min} and ${max} samples for this inference mode.`;
       }
-      for(const field of cap.prediction.fields){
+      for(const field of checkedFields()){
         const value=s[field.key]??field.default;
         if(field.required&&!value)return field.key==='accept_helixfold3_terms'?'Review and accept HelixFold3’s published non-commercial weight terms.':'Review and accept AlphaFold3’s published weight terms.';
-        if(invalidNumber(field))return `Enter a valid ${field.label.toLowerCase()}.`;
+        if(invalidNumber(field)){
+          if(field.key==='cpu_cores')return 'CPU cores must be a whole number from 1 to 256.';
+          return `Check ${field.label} in ${settingsGroup(field.key)}.`;
+        }
       }
     }
     if(cap.settings_only)return '';
     if(state.settings?.use_yaml){if(!state.yaml_text?.trim())return 'Upload a Boltz YAML file.';if(yamlError)return yamlError;if(hasLigand()&&!state.compound_name?.trim())return 'Enter a compound name for this ligand complex.';return '';}
-    if(!state.cards.some(card=>!decoration(card))||state.cards.some(card=>!decoration(card)&&!String(card.value||'').trim()))return 'All sequences must be non empty.';
+    if(!state.cards.some(card=>!decoration(card))||state.cards.some(card=>!decoration(card)&&!String(card.value||'').trim()))return 'Choose a dataset entry or fill in each empty input.';
     if(state.cards.filter(card=>!decoration(card)).reduce((sum,card)=>sum+Number(card.copies||1),0)>52)return 'Enter at most 52 chains and ligand copies.';
     if(cap.localfold){const problem=state.cards.map(localfoldEntityError).find(Boolean);if(problem)return problem;}
     if(state.cards.some(card=>(card.modifications||[]).some(mod=>!mod.code?.trim())))return 'Every modification needs a CCD code.';
@@ -332,8 +362,15 @@
       html+=cap.boltz?boltzOptions():predictionOptions();
       // The pipeline dialog owns its single Save step button and validation.
       if(!cap.pipeline_settings){
-        html+='<div class="request-preview" role="status"><strong>Requested</strong><span></span></div>';
-        html+=`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${esc(cap.submit_label||'Submit')}</button><div class="validation">${esc(validationMessage())}</div></div>`;
+        html+=`<div class="request-preview" role="status">
+          <div class="quantities"><strong>Requested</strong><span></span></div>
+          <div class="compute"><strong>Compute</strong><span></span></div>
+        </div>
+        <div class="submit-area">
+          <div class="validation" role="status">${esc(validationMessage())}</div>
+          <button type="button" class="review-setting" hidden>Review setting</button>
+          <button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${esc(cap.submit_label||'Submit')}</button>
+        </div>`;
       }
     }
     root.innerHTML=html;
