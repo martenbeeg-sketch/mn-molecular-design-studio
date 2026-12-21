@@ -221,6 +221,8 @@ DIRECT_PRODUCERS = {
     ("analysis", "ranking"): "assessment",
     ("refolding-validation", "esmfold2_initial_guess_validation"): "prediction",
     ("refolding-validation", "protenix_v2"): "prediction",
+    ("simulation", "bioemu2_sampling"): "ensemble",
+    ("simulation", "bioemu2_cuda_sampling"): "ensemble",
     ("detection", "surf2spot"): "surface",
     ("prediction", "preview_prediction_source"): "prediction",
     ("campaign", "active_learning_model"): "screen",
@@ -245,6 +247,8 @@ def for_job(job, metadata=None):
     metadata = metadata or {}
     for source in (metadata, job):
         workflow = source.get("workflow_id") or source.get("workflow")
+        if workflow == "studio.validation_acceptance":
+            workflow = "analysis.validation_acceptance"
         if isinstance(workflow, str) and workflow in WORKFLOW_PROFILES:
             return WORKFLOW_PROFILES[workflow]
     group = str(job.get("task_group") or metadata.get("task_group") or "")

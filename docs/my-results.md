@@ -1,5 +1,31 @@
 # My Results workflow inventory
 
+## Check complete tool coverage
+
+Run the following commands in the Studio environment. The first checks the complete menu and pipeline catalog. The second prints the detailed JSON inventory.
+
+```sh
+python -m mn_molecular_design_studio.result_coverage
+python -m mn_molecular_design_studio.result_coverage --json
+```
+
+The inventory includes all tool modes regardless of the current user's menu preferences. A mode links its workflow, engine and saved producer to an output family. Multiple tiles can share a workflow. For example, the optimized prediction modes save different engine names.
+
+| Inventory section | What to look up |
+| --- | --- |
+| `tiles` | Each tile mode, the processor name stored on its jobs, its matching pipeline operations, review guidance and reusable views |
+| `workflows` | Output types, formats, supported actions, run and candidate measurements, shared views and specialist functions |
+| `operations` | All canvas kinds, including hidden ones retained for saved runs. Inline operations have no separate child workflow |
+| `decisions` | Private reporting nodes evaluated over recorded steps |
+| `direct_producers` | Additional producer names including campaign controllers, accepted imports, benchmark scoring and legacy records |
+| `views` | Component functions and their required evidence, including tables, plots, sequences, 3D views and evaluations |
+
+View entries describe reusable components. Their prerequisites, authorization and local or peer reader determine what opens for an individual run. A workflow with several possible views may produce only a subset of the supporting files. The inventory never loads a result or changes a menu.
+
+In My Results, expand **What to review** under the recorded measurements for guidance. In **Pipeline steps**, the Outputs column reports the actual units saved for each step. Select a step and use the help beside its heading for the corresponding review question. A recorded zero on a filter branch is different from a missing output. These summaries leave the underlying job counts and worker receipts intact.
+
+## Inspect registered workflows
+
 Use the installed Studio environment from the repository root to list the registered workflows.
 
 ```sh
@@ -21,11 +47,13 @@ My Results reads existing jobs. Opening a result does not register it in the Dat
 ## Adding a tool
 
 - Assign its exact workflow ID to a family in `result_profiles.py`. Add a family if the outputs have different meanings. Include any specialist views in the inventory.
+- Check the saved task group and producer, including engine variants. Declare direct producers that bypass the launcher. New dynamic job factories also need a coverage review.
+- Map inline pipeline operations in `result_operations.py`. Add guidance and view prerequisites in `result_views.py`. Workflow-backed operations inherit the workflow review.
 - Map new kinds and producer fields in `result_outputs.py`. Add run labels and units in `result_summary.METRICS`. Candidate definitions live in `output_vocabulary`.
 - Test catalog, inspection and peer shapes with small anonymous examples. Include missing outputs and a meaningful zero. Keep original IDs, private data, large artifacts and credentials out of the repository.
 
 ```sh
-python -m pytest -q tests/test_result_profiles.py tests/test_result_summary.py tests/test_docking_results.py tests/test_cluster_ui.py
+python -m pytest -q tests/test_result_{profiles,summary,producers,operations,views,coverage}.py tests/test_docking_results.py tests/test_cluster_ui.py
 ```
 
 ## Regression checks on an isolated preview

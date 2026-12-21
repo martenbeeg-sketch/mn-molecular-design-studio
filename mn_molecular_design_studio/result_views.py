@@ -101,6 +101,57 @@ def view_keys(family, workflow=""):
     return ("summary", "details", *keys)
 
 
+INLINE_REVIEWS = {
+    "cofold_input": "Check the recorded molecular components for each task.",
+    "target": "Check the saved structure and chain assignments.",
+    "binder_context": "Check which branch used the recorded constraints.",
+    "molecule_source": "Check which database records entered the run.",
+    "run_source": "Check source run and batch identities.",
+    "design_source": "Trace successful candidates to their source run.",
+    "generation_source": "Check generation IDs and source structures.",
+    "project_design_source": "Check the project selection and original candidate IDs.",
+    "backbone_source": "Check the source backbone for each record.",
+    "md_source": "Match each saved trajectory with its source run and replica.",
+    "compound_set_input": "Check the compound IDs in the saved input snapshot.",
+    "sequence_set_input": "Review sequence names and the recorded set size.",
+    "structure_set_input": "Review structure names and the recorded set size.",
+    "ligand_sdf_input": "Check the recorded ligand input reference.",
+    "filter": "Check the passed, failed and unresolved branches separately.",
+    "shared_filter": "Compare the recorded criteria with each branch count.",
+    "results": "Check the collected outputs and any missing branches.",
+    "refold_select": "Compare selected and input models, including any unranked inputs.",
+    "complex_analysis": "Check the source model and method for each measurement.",
+    "docked_pose_source": "Match the pose to its source compound and receptor.",
+    "docked_pose_rank": "Review ranks by compound and check for missing measurements.",
+    "candidate_merge": "Check candidate identities and source branches after merging.",
+    "candidate_analyzer": "Review which measurements were recorded for each candidate.",
+    "candidate_rank": "Check the ranking field, its direction and missing scores.",
+    "campaign_stop": "Review the recorded stop reason.",
+    "compound_set_export": "Trace the exported compounds to the selected poses.",
+    "ligand_pose_collection": "Check source compound and pose IDs in each collection.",
+    "ligand_pose_consensus": "Compare the methods represented for each compound.",
+    "active_library": "Check the recorded library and its source manifest.",
+    "active_target": "Verify which receptor was used for screening.",
+    "active_seed": "Check the initial selection count.",
+    "active_docking": "Compare scored and failed compounds for the current round.",
+    "active_accumulate": "Check the cumulative count of unique compounds.",
+    "active_binder_rule": "Check the labeling criteria recorded for this round.",
+    "active_train": "Distinguish the training sample from the full library.",
+    "active_predict": "Check the number of predictions in this round.",
+    "active_select": "Review predicted and random selections separately.",
+    "active_decision": "Check the stopping condition and recorded reason.",
+    "active_results": "Check unique compounds and completed rounds.",
+}
+
+
+def operation_review(kind, operation):
+    if operation.workflow:
+        from .result_profiles import WORKFLOW_PROFILES
+
+        return REVIEWS[WORKFLOW_PROFILES[operation.workflow].key][1]
+    return INLINE_REVIEWS[kind]
+
+
 def operation_views(kind, operation):
     """Controller evidence stays separate from a linked child tool's views."""
     keys = ["step"]

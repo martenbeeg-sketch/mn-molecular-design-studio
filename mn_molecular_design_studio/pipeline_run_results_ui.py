@@ -436,7 +436,7 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     from mn_molecular_design_studio.pipeline_monitor import status_label, step_reason
 
     selected, label, direct = step["id"], step["label"], step["result_reference"]
-    st.subheader(label)
+    st.subheader(label, help=step.get("review"))
     state = (execution.get("nodes") or {}).get(selected) or {}
     caption = status_label(step["status"])
     parts = [step.get("result_label"), step.get("output_summary")]

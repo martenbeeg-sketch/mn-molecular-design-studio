@@ -7,7 +7,7 @@ import re
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from mn_molecular_design_studio import logical_runs, result_operations
+from mn_molecular_design_studio import logical_runs, result_operations, result_views
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import candidates_jsonl_path
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
@@ -294,6 +294,7 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
             "ensemble_count": ensemble_count,
             "candidate_count": count,
             "result_label": operation.label if operation else "",
+            "review": result_views.operation_review(kind, operation) if operation else None,
             "output_summary": result_operations.output_summary(kind, state, count, ensemble_count),
             "worker_batch_statuses": summary.get("worker_batch_statuses") or {},
             **({"target_group": target_group} if target_group else {}),
