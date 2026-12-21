@@ -6720,8 +6720,9 @@ def _render_job_details() -> None:
         )
         csv_loaded = False
         csv_df = None
-        if csv_artifacts and is_docking_job and not st.toggle("Show original output tables", key="dock-raw-" + reference):
-            csv_artifacts = []
+        if csv_artifacts and (is_docking_job or result_candidates or analysis_tool == "md_analysis"):
+            if not st.toggle("Show original output tables", key="job-raw-tables-" + reference):
+                csv_artifacts = []
         if csv_artifacts:
             selected_csv = st.selectbox(
                 "Tool output table",
@@ -6838,7 +6839,11 @@ def _render_job_details() -> None:
             except (OSError, ValueError, pd.errors.ParserError, UnicodeError) as exc:
                 st.warning(f"Could not read the tool's CSV output: {exc}")
 
-        candidates = [] if has_dedicated_prediction_results or has_dedicated_surface_results else result_candidates
+        dedicated_design = (is_generator_tool or is_beta_pairing or is_kejia_idr or is_peptide_trap
+                            or str(job.get("tool")) in {"proteina_complexa", "proteina_complexa_generator"})
+        candidates = ([] if has_dedicated_prediction_results or has_dedicated_surface_results
+                      or dedicated_design else result_candidates)
+        selected_record = None
         if candidates and not csv_loaded:
             accepted_ids = {path.stem.casefold() for _, path in accepted_structures}
             candidate_rows = []
@@ -6859,62 +6864,61 @@ def _render_job_details() -> None:
                     "Binder sequence": candidate.get("binder_sequence") or "—",
                     "Design Status": design_status,
                 }
-                row.update({str(key): value for key, value in metrics.items() if isinstance(value, (str, int, float, bool)) or value is None})
+                row.update({str(key): value for key, value in metrics.items() if str(key) not in row
+                            and (isinstance(value, (str, int, float, bool)) or value is None)})
                 candidate_rows.append(row)
-            st.subheader("Normalized candidates")
-            candidate_df = pd.DataFrame(candidate_rows)
-            if design_scope == "Accepted":
-                candidate_df = candidate_df[candidate_df["Design Status"] == "Accepted"].copy()
-                if candidate_df.empty:
-                    candidate_df = _structure_summary_rows(accepted_structures, candidate_df.columns)
-            elif design_scope == "Not accepted":
-                candidate_df = _structure_summary_rows(not_accepted_structures, candidate_df.columns)
-            else:
-                extra_structures = [*not_accepted_structures, *other_structures]
-                if extra_structures:
-                    candidate_df = pd.concat(
-                        [candidate_df, _structure_summary_rows(extra_structures, candidate_df.columns)],
-                        ignore_index=True,
-                    )
-            candidate_df["Length"] = candidate_df["Length"].astype("string")
-            if _sequence_column_name(candidate_df.columns) is not None:
-                import streamlit.components.v1 as components
+            st.subheader("Candidates")
+            from mn_molecular_design_studio import specialist_results_ui
 
-                components.html(
-                    _render_tool_output_table_css()
-                    + _render_tool_output_table(candidate_df),
-                    height=650,
-                    scrolling=False,
-                )
-                with st.expander("Interactive raw table", expanded=False):
-                    st.dataframe(candidate_df, hide_index=True, use_container_width=True)
-            else:
-                st.dataframe(candidate_df, hide_index=True, use_container_width=True)
-            candidate_labels = [str(item.get("candidate_id") or f"Candidate {index + 1}") for index, item in enumerate(candidates)]
-            selected_candidate_index = st.selectbox(
-                "Candidate details",
-                range(len(candidates)),
-                format_func=lambda index: candidate_labels[index],
-                key=f"job-candidate-{run_id}",
+            selected_candidate_index = specialist_results_ui.select_candidate(
+                candidates, candidate_rows, design_scope, key=f"job-candidate-{reference}-{design_scope}",
             )
-            candidate = candidates[selected_candidate_index]
-            sequence = candidate.get("binder_sequence")
-            if sequence:
-                st.text_area("Binder sequence", str(sequence), height=110, disabled=True, key=f"job-sequence-{run_id}")
-            metrics = candidate.get("metrics") if isinstance(candidate.get("metrics"), dict) else {}
-            if metrics:
-                st.markdown("**Metrics**")
-                render_result_details(st, metrics)
-            if candidate.get("raw_metadata"):
-                metadata_panel = st.expander(
-                    "Candidate provenance", key=f"candidate-provenance-{run_id}", on_change="rerun",
-                )
+            full_table = st.expander("Full table and sequences", key=f"job-all-candidates-{reference}", on_change="rerun")
+            if full_table.open:
+                with full_table:
+                    candidate_df = pd.DataFrame(candidate_rows)
+                    if design_scope == "Accepted":
+                        candidate_df = candidate_df[candidate_df["Design Status"] == "Accepted"].copy()
+                        if candidate_df.empty:
+                            candidate_df = _structure_summary_rows(accepted_structures, candidate_df.columns)
+                    elif design_scope == "Not accepted":
+                        candidate_df = _structure_summary_rows(not_accepted_structures, candidate_df.columns)
+                    else:
+                        extra_structures = [*not_accepted_structures, *other_structures]
+                        if extra_structures:
+                            candidate_df = pd.concat(
+                                [candidate_df, _structure_summary_rows(extra_structures, candidate_df.columns)],
+                                ignore_index=True,
+                            )
+                    candidate_df["Length"] = candidate_df["Length"].astype("string")
+                    if _sequence_column_name(candidate_df.columns) is not None:
+                        import streamlit.components.v1 as components
+
+                        components.html(
+                            _render_tool_output_table_css()
+                            + _render_tool_output_table(candidate_df),
+                            height=650,
+                            scrolling=False,
+                        )
+                        with st.expander("Interactive raw table", expanded=False):
+                            st.dataframe(candidate_df, hide_index=True, use_container_width=True)
+                    else:
+                        st.dataframe(candidate_df, hide_index=True, use_container_width=True)
+            if selected_candidate_index is not None:
+                selected_record = candidates[selected_candidate_index]
+                sequence = selected_record.get("binder_sequence") or selected_record.get("sequence")
+                if sequence:
+                    st.caption("Selected sequence")
+                    st.code(str(sequence), language=None, wrap_lines=True)
+                metadata_panel = st.expander("Candidate measurements and provenance",
+                    key=f"candidate-provenance-{reference}", on_change="rerun")
                 if metadata_panel.open:
                     with metadata_panel:
-                        render_result_details(st, candidate["raw_metadata"])
+                        render_result_details(st, {"metrics": selected_record.get("metrics") or {},
+                                                   "provenance": selected_record.get("raw_metadata") or {}})
         elif (not candidates and not csv_loaded and shortlist_csv is None
               and not (is_complex_preparation and str(job.get("status")).casefold() in {"completed", "succeeded"})
-              and not has_dedicated_prediction_results and not has_dedicated_surface_results):
+              and not dedicated_design and not has_dedicated_prediction_results and not has_dedicated_surface_results):
             if no_final_candidates:
                 from mn_molecular_design_studio.pipeline_run_results_ui import render_step_highlights
 
@@ -6930,7 +6934,16 @@ def _render_job_details() -> None:
                 st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
 
         if not is_docking_job and (visible_structure_artifacts or trajectory_preview_artifacts) and not has_dedicated_prediction_results and not has_dedicated_surface_results:
-            preview = st.expander("Structure preview", key=f"job-structure-preview-{run_id}", on_change="rerun")
+            match = None
+            if selected_record is not None:
+                allowed = {path.resolve(): i for i, (_, path) in enumerate(visible_structure_artifacts)}
+                match = specialist_results_ui.matching_structure(run_dir, selected_record, allowed)
+                if match is None:
+                    st.caption("No structure is linked to this candidate in the current set. Browse other files below.")
+            preview_id = f"{reference}-{design_scope}-{match}"
+            preview = st.expander("Structure preview" if match is not None or selected_record is None
+                                  else "Other structure files", expanded=match is not None,
+                                  key=f"job-structure-preview-{preview_id}", on_change="rerun")
             if preview.open:
                 with preview:
                     preview_options = [
@@ -6941,6 +6954,7 @@ def _render_job_details() -> None:
                     structure_index = st.selectbox(
                         "Structure file",
                         range(len(preview_options)),
+                        index=0 if match is None else len(trajectory_preview_artifacts) + match,
                         format_func=lambda index: (
                             (
                                 "[XTC trajectory] "
@@ -6952,9 +6966,11 @@ def _render_job_details() -> None:
                                 f"{preview_options[index][1].get('relative_path', preview_options[index][2].name)}"
                             )
                         ),
-                        key=f"job-structure-{run_id}-{design_scope.casefold().replace(' ', '-')}",
+                        key=f"job-structure-{preview_id}",
                     )
                     preview_kind, _structure_item, structure_path, topology_path = preview_options[structure_index]
+                    if match is not None and structure_index != len(trajectory_preview_artifacts) + match:
+                        st.caption("Showing a manually selected file instead of the candidate’s linked structure.")
                     linked_result = _structure_item.get("linked_result") if isinstance(_structure_item, dict) else None
                     if linked_result:
                         st.caption(
@@ -7014,7 +7030,7 @@ def _render_job_details() -> None:
                     except OSError as exc:
                         st.warning(f"Could not load this structure preview: {exc}")
         elif ("structures" in run_summary.profile.outputs or "structures" in run_summary.outputs) and not (
-                is_docking_job or has_dedicated_prediction_results or has_dedicated_surface_results
+                is_docking_job or dedicated_design or has_dedicated_prediction_results or has_dedicated_surface_results
                 or ensemble_count or (no_final_candidates and saved_inputs) or failure):
             scope_label = "" if design_scope.casefold() == "all" else design_scope.casefold() + " "
             st.info(f"No {scope_label}structure files were found in this job's Results folder.")

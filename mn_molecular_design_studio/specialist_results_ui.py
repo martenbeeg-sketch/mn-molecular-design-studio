@@ -199,6 +199,46 @@ def select_design(label, candidates, rows, *, key, labels=None, default=0):
     return select_record(label, labels, rows, key=key, default=default, measures=sorted(fields, key=constant))
 
 
+def matching_structure(run_dir, candidate, allowed):
+    """Match only the candidate's explicit file against this user's visible artifacts."""
+    from .cofolding_results import local_artifact
+
+    raw = candidate.get("raw_metadata") or {}
+    for value in (candidate.get("complex_pdb"), raw.get("structure_file"), candidate.get("binder_pdb")):
+        try:
+            path = local_artifact(run_dir, value)
+        except (ValueError, OSError, RuntimeError):
+            continue
+        if path is not None and path in allowed:
+            return allowed[path]
+    return None
+
+
+def select_candidate(candidates, rows, scope, *, key):
+    """Preserve original indexes when filtering, including repeated candidate IDs."""
+    indexes = [i for i, row in enumerate(rows) if scope == "All" or row["Design Status"] == scope]
+    if not indexes:
+        st.caption("No candidate records match this set. Inspect the saved structure files below.")
+        return None
+    labels = [str(rows[i]["Candidate"]) for i in indexes]
+    fields = ("Candidate", "Design Status", "Length", "Stage", "Tool")
+    metrics = dict.fromkeys(k for i in indexes for k, v in rows[i].items()
+                            if k not in fields and type(v) in (float, int))
+    # Keep the comparison compact even for tools that save hundreds of columns.
+    priority = ("plddt_mean", "ptm", "iptm", "ranking_score", "score", "rmsd", "confidence")
+    selected_fields = list(dict.fromkeys([*(k for k in priority if k in metrics), *metrics]))[:8]
+    from .result_details_ui import result_field_label
+
+    titles = {"binder_ca_count": "Binder Cα count", "binder_ca_radius_of_gyration": "Binder Cα radius of gyration",
+              "iptm": "ipTM", "ptm": "pTM", "plddt_mean": "Mean pLDDT"}
+    headings = {k: titles.get(k) or result_field_label(k) for k in selected_fields}
+    table = [{**{k: rows[i].get(k) for k in fields},
+              **{name: rows[i].get(k) for k, name in headings.items()}} for i in indexes]
+    selection = select_record("Candidate details", labels, table, key=key,
+                              measures=[*headings.values(), "Length"])
+    return indexes[selection]
+
+
 def select_pose(poses, result, *, key):
     from .docking_results import default_pose_index
 

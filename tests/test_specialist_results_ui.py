@@ -105,3 +105,26 @@ def test_design_table_retains_missing_measurements_and_selected_record():
     assert app.selectbox(key="design").options == ["same · row 1", "same · row 2"]
     assert list(app.dataframe[0].value) == ["Design", "Measured", "Sequence", "Length"]
     assert app.dataframe[0].value["Measured"].isna().tolist() == [True, False]
+
+
+def test_candidate_match_uses_only_the_visible_structure_paths(tmp_path):
+    a, b = tmp_path / "a.cif", tmp_path / "b.cif"
+    for path in (a, b):
+        path.write_text("test")
+    assert ui.matching_structure(tmp_path, {"complex_pdb": str(a)}, {a: 1, b: 0}) == 1
+    assert ui.matching_structure(tmp_path, {"complex_pdb": str(a)}, {b: 0}) is None
+    assert ui.matching_structure(tmp_path, {"candidate_id": "b"}, {b: 0}) is None
+
+
+def test_candidate_selection_does_not_cross_filtered_design_sets():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.specialist_results_ui import select_candidate
+        rows = [{"Candidate": "same", "Design Status": v, "score": i}
+                for i, v in enumerate(["Accepted", "Not accepted", "Accepted"])]
+        st.session_state["picked"] = select_candidate(rows, rows, "Accepted", key="pick")
+
+    app = AppTest.from_function(viewer).run()
+    assert not app.exception
+    app.selectbox(key="pick").select(1).run()
+    assert app.session_state["picked"] == 2
