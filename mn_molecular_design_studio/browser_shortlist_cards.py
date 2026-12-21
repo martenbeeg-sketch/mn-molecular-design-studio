@@ -111,11 +111,11 @@ def previews(picks, database, user, filters, groups, items):
     return result
 
 
-def card(row, preview):
+def card(row, preview, badge=""):
     image, facts = preview or (None, [])
     alt = "Compound drawing" if row.scope == "small" else "Observed Cα trace"
     thumb = f'<img src="{image}" alt="{alt}" />' if image else ""
     chips = "".join(f'<span>{escape(f)}</span>' for f in facts)
     return (f'<div class="shortlist-info {row.scope}{" preview" if image else ""}">{thumb}<div>'
             f'<strong>{escape(row.label)}</strong><div class="detail">{escape(row.detail)}</div>'
-            f'<div class="facts">{chips}</div></div></div>')
+            f'<div class="facts">{badge}{chips}</div></div></div>')

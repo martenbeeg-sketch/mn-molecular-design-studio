@@ -17,7 +17,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from . import config
-from .. import browser_shortlist_sync as shortlists
+from .. import browser_reviews, browser_shortlist_sync as shortlists
 from .result_history import LABEL_FEATURE, LABEL_KIND, migrate_local_labels, valid_target, validate_label_record
 from .store import Store, encoded
 
@@ -312,7 +312,7 @@ class Replica:
         if not include_result_labels:
             excluded.add(LABEL_KIND)
         if not include_molecular or not include_shortlists:
-            excluded.add(shortlists.KIND)
+            excluded.update((shortlists.KIND, browser_reviews.KIND))
         with self.db() as db:
             if not excluded and include_entity_properties:
                 rows = db.execute("SELECT * FROM records WHERE seq>? ORDER BY seq LIMIT ?", (since, limit)).fetchall()
@@ -392,7 +392,12 @@ class Replica:
                 if not isinstance(record, dict) or set(record) != {'key','kind','author','counter','value'}:
                     raise ValueError("Invalid peer metadata record.")
                 key, kind, author, counter, value = (record[k] for k in ('key','kind','author','counter','value'))
-                if author not in known or kind not in IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry', 'external_library', 'complex_review_annotation', 'entity_name', OPENMM_PROTOCOL_KIND, LABEL_KIND, shortlists.KIND} or not isinstance(key, str) or not key.startswith(kind + ':') or len(key) > 300 or type(counter) is not int or not 0 < counter < 2**62:
+                kinds = IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry',
+                                          'external_library', 'complex_review_annotation', 'entity_name',
+                                          OPENMM_PROTOCOL_KIND, LABEL_KIND, shortlists.KIND, browser_reviews.KIND}
+                if (author not in known or kind not in kinds or not isinstance(key, str)
+                        or not key.startswith(kind + ':') or len(key) > 300
+                        or type(counter) is not int or not 0 < counter < 2**62):
                     raise ValueError("Invalid metadata authority or version.")
                 if len(encoded(record).encode()) > metadata_record_limit(kind):
                     raise ValueError("A metadata record exceeds its synchronization size limit.")
@@ -529,6 +534,9 @@ class Replica:
         identifier = key.split(':', 1)[1]
         if kind == shortlists.KIND:
             shortlists.validate(key, value)
+            return
+        if kind == browser_reviews.KIND:
+            browser_reviews.validate(key, value)
             return
         if kind == LABEL_KIND:
             validate_label_record(key, value)

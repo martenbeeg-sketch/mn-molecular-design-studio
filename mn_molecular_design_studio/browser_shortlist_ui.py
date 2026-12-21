@@ -4,7 +4,7 @@ import sqlite3
 
 import streamlit as st
 
-from . import browser_shortlist as lists
+from . import browser_reviews as reviews, browser_reviews_ui, browser_shortlist as lists
 from .browser_home_ui import _plain
 from .browser_selection import model_options, model_reference
 
@@ -32,7 +32,7 @@ def heading():
 
 def _set(picks):
     st.session_state[_KEY] = list(dict.fromkeys(picks))
-    for field in ("page", "checked", "filters", "scope", "query"):
+    for field in ("page", "checked", "filters", "scope", "query", "decision"):
         st.session_state.pop(_KEY + "-" + field, None)
 
 
@@ -199,28 +199,33 @@ def _saved(database, user, picks, items, projects):
             st.caption(_plain(question))
 
 
-def _filter(rows):
+def _filter(rows, histories):
     state = st.session_state
     counts = Counter(row.scope for row in rows.values())
     names = {"protein": "Proteins", "small": "Poses", "ensemble": "Ensembles", "other": "Other"}
     options = {"all": f"All · {len(rows):,}"}
     options.update({k: f"{v} · {counts[k]:,}" for k, v in names.items() if counts[k]})
-    last = state.get("browser-shortlist-filters", ("all", ""))
-    category = "all"
+    last = state.get("browser-shortlist-filters", ("all", "", "All decisions"))
+    category, decision = "all", "All decisions"
     with st.container(horizontal=True, vertical_alignment="center"):
         if len(counts) > 1:
             if state.get("browser-shortlist-scope") not in options:
                 state["browser-shortlist-scope"] = last[0] if last[0] in options else "all"
             category = st.segmented_control("Item type", list(options), format_func=options.get,
                                             key="browser-shortlist-scope", required=True, label_visibility="collapsed")
+        if histories:
+            choices = ["All decisions", *reviews.DECISIONS]
+            state.setdefault("browser-shortlist-decision", last[2] if len(last) > 2 else choices[0])
+            decision = st.selectbox("Filter by decision", choices, key="browser-shortlist-decision",
+                                    label_visibility="collapsed", width=172)
         state.setdefault("browser-shortlist-query", last[1])
-        query = st.text_input("Search shortlist", placeholder="Search shortlist", icon=":material/search:",
-                              key="browser-shortlist-query", label_visibility="collapsed")
-    if (category, query) != last:
+        query = st.text_input("Search shortlist", placeholder="Search items, tags and notes" if histories else "Search shortlist",
+                              icon=":material/search:", key="browser-shortlist-query", label_visibility="collapsed")
+    if (category, query, decision) != last:
         state["browser-shortlist-page"] = 0
         state["browser-shortlist-checked"] = []
-    state["browser-shortlist-filters"] = (category, query)
-    return lists.matching(rows, category, query)
+    state["browser-shortlist-filters"] = (category, query, decision)
+    return lists.matching(rows, category, query, histories=histories, decision=decision)
 
 
 def render(database, user, filters, items, groups, projects=()):
@@ -252,7 +257,14 @@ def render(database, user, filters, items, groups, projects=()):
         return
     if len(rows) < len(picks):
         st.caption(f"{len(picks) - len(rows):,} unavailable or outside this project. Try All projects on Home.")
-    matches = _filter(rows)
+    try:
+        histories = reviews.histories(database, user, rows)
+        can_review = True
+    except (OSError, sqlite3.Error, ValueError):
+        histories = {}
+        can_review = False
+        st.warning("Private reviews could not be opened. You can still browse the working list.")
+    matches = _filter(rows, histories)
     checked = st.session_state.get("browser-shortlist-checked", [])
     if any(pick not in matches for pick in checked):
         st.caption("One of the checked items is unavailable. Check the items you want to use again.")
@@ -298,13 +310,18 @@ def render(database, user, filters, items, groups, projects=()):
     with st.container(key="shortlist-rows", gap="xsmall"):
         for i, pick in enumerate(visible, page*_PAGE):
             row = matches[pick]
-            select, info, action, remove = st.columns([.4, 6, 2.5, .5], vertical_alignment="center")
+            select, info, review, action, remove = st.columns([.4, 6, 1, 2.5, .5], vertical_alignment="center")
             view = row.scope
             widget = f"browser-shortlist-check-{i}"
             st.session_state[widget] = pick in checked
             select.checkbox(f"Select {_plain(row.label)} · {_plain(row.detail)}", key=widget, label_visibility="collapsed",
                             on_change=_check, args=(pick,))
-            info.html(browser_shortlist_cards.card(row, previews.get(pick)))
+            history = histories.get(pick, [])
+            badge = browser_reviews_ui.summary(history[0][1]) if history else ""
+            info.html(browser_shortlist_cards.card(row, previews.get(pick), badge))
+            if review.button("Review", key=f"shortlist-review-{i}", type="tertiary", disabled=not can_review,
+                             icon=":material/edit_note:", help="Decision, notes, tags and selection criteria"):
+                browser_reviews_ui.edit(database, user, pick, row, history)
             action.button(VIEWS[view][0] if view in VIEWS else "Open result", key=f"shortlist-view-{i}",
                           icon=":material/arrow_outward:", on_click=_open, args=(row.route,), width="stretch",
                           help=_plain(pick.ref[1] if pick.kind in {"model", "screen"} and pick.ref[1] else pick.key))

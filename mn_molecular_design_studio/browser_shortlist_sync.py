@@ -16,7 +16,7 @@ import uuid
 from .cluster import config
 
 KIND = "browser_shortlist"
-FEATURE = "browser-shortlists.v2"
+FEATURE = "browser-shortlists.v3"
 
 # The same original identifiers are used by molecular_database_peer.apply_record.
 _FIELDS = {

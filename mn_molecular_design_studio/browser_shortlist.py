@@ -31,11 +31,20 @@ class Row(NamedTuple):
         return "small" if self.view in {"screen", "docking"} else self.view or "other"
 
 
-def matching(rows, category, query):
+def matching(rows, category, query, *, histories=None, decision="All decisions"):
     terms = query.casefold().split()
-    return {pick: row for pick, row in rows.items()
-            if (category == "all" or row.scope == category)
-            and all(term in f"{row.label} {row.detail}".casefold() for term in terms)}
+    matched = {}
+    for pick, row in rows.items():
+        if category != "all" and row.scope != category:
+            continue
+        history = (histories or {}).get(pick)
+        current = history[0][1] if history else {}
+        if decision != "All decisions" and decision != current.get("decision", "Unrated"):
+            continue
+        extra = " ".join((current.get("note", ""), current.get("criteria", ""), *current.get("tags", [])))
+        if all(term in f"{row.label} {row.detail} {extra}".casefold() for term in terms):
+            matched[pick] = row
+    return matched
 
 
 def table_poses(compounds, selected, lane, *, checks=(), contacts=None):

@@ -129,7 +129,7 @@ def workspace_style():
         content:"";width:48px;height:44px;background:var(--art) center / 85% auto no-repeat,var(--tint);
         border-radius:11px;border:1px solid var(--edge);flex:none}
     .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {
-        display:grid;grid-template-columns:26px minmax(0,1fr) 196px 36px;
+        display:grid;grid-template-columns:26px minmax(0,1fr) 90px 196px 36px;
         padding:.75rem .45rem;border-bottom:1px solid #87978b38}
     .st-key-shortlist-rows [data-testid="stColumn"] {min-width:0!important;width:100%}
     .shortlist-info {display:flex;gap:.85rem;align-items:center;overflow-wrap:anywhere;line-height:1.4}
@@ -141,16 +141,18 @@ def workspace_style():
     .shortlist-info .facts {display:flex;flex-wrap:wrap;gap:.32rem;margin-top:.32rem}
     .shortlist-info .facts span {background:var(--tint,#85958515);font-size:.8rem;border-radius:5px;
         padding:.1rem .42rem;font-variant-numeric:tabular-nums}
+    .shortlist-info .facts .decision {border-left:3px solid;font-weight:600;background:#85958515}
     @container (max-width:855px) {
         :is(.st-key-browser-heading,.st-key-browser-navigation) > div > .stHorizontalBlock > .stColumn {
             flex:1 1 100%;min-width:0}
         .st-key-browser-heading > div > .stHorizontalBlock {gap:.4rem}
         .st-key-browser-heading .stHorizontalBlock .stColumn .stHorizontalBlock {justify-content:flex-start}
     }
-    @container (max-width:620px) {
+    @container (max-width:780px) {
         .shortlist-info img {width:68px;height:56px}
         .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {grid-template-columns:26px minmax(0,1fr) 36px;gap:.4rem}
-        .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(3) {grid-column:2;grid-row:2}
+        .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(3) {grid-column:2;grid-row:3}
+        .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(4) {grid-column:2;grid-row:2}
         .st-key-shortlist-rows [data-testid="stColumn"]:last-child {grid-column:3;grid-row:1}
     }
     """

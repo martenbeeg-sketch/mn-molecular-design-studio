@@ -14,7 +14,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from fastapi.responses import FileResponse
 
 from . import bundles, config, result_history, service, tool_presets, workstation_access as access
-from .. import browser_shortlist_sync as shortlists
+from .. import browser_reviews, browser_shortlist_sync as shortlists
 from .store import Store, TERMINAL
 
 
@@ -451,7 +451,8 @@ def install(app, current_user, admin_user):
                 record for record in records
                 if not isinstance(record, dict)
                 or record.get("kind") not in {
-                    "molecule_group", "molecule_entry", "external_library", "complex_review_annotation", "entity_name", shortlists.KIND,
+                    "molecule_group", "molecule_entry", "external_library", "complex_review_annotation", "entity_name",
+                    shortlists.KIND, browser_reviews.KIND,
                 }
             ]
         return {"accepted":call(replica.receive, records)}
