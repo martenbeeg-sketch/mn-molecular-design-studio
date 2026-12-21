@@ -6298,10 +6298,9 @@ def _render_job_details() -> None:
     raw_title = str(job.get("tool") or job.get("job_type") or run_id)
     title = str(job.get("campaign_name") or surface_titles.get(raw_title.casefold()) or raw_title)
     st.title(title)
-    from mn_molecular_design_studio.result_profiles import for_job
-    profile = for_job(job, metadata)
-    st.caption(f"{profile.label} · {display_tool_label(job)}" +
-               (f" · {job['pipeline_name']}" if job.get("pipeline_name") else ""))
+    from mn_molecular_design_studio.result_summary import summarize
+    from mn_molecular_design_studio.result_details_ui import render_summary
+    run_summary = summarize(job, details)
     if metadata.get("demo_fixture"):
         st.info("Imported demo fixture · These results were copied from an existing ZIP and were not run by Molecular Design Studio.")
     if run_dir.parent.name == "campaign" and job.get("status") == "completed":
@@ -6323,42 +6322,10 @@ def _render_job_details() -> None:
     )
     is_pipeline = str(job.get("tool")) == "visual_pipeline"
     foldseek_summary = details.get("foldseek_summary")
-    output_summary = ("Result records" if is_pipeline else "Candidates", str(details.get("candidate_count", 0)))
-    if foldseek_summary:
-        output_summary = ("Designs clustered", f'{sum(row["cluster"] is not None for row in foldseek_summary["rows"]):,}')
-    job_metrics = result.get("metrics") or {}
-    linked_analysis_count = (job_metrics.get("surface_analysis_count") or 0) + (job_metrics.get("md_analysis_count") or 0)
-    ensemble_count = sum(
-        len(tile.get("trajectory_paths") or []) for tile in (result.get("outputs") or {}).get("tile_runs") or []
-    )
-    if raw_title == "surface_analysis":
-        output_summary = ("Methods completed", f"{job_metrics.get('successful_tools', 0)} / {job_metrics.get('tool_count', 4)}")
-    elif raw_title in surface_titles:
-        output_summary = ("Output files", str(job_metrics.get("artifact_count", 0)))
-    elif raw_title == "visual_pipeline" and linked_analysis_count and not details.get("candidate_count"):
-        output_summary = ("Linked analyses", str(linked_analysis_count))
-    elif is_pipeline and ensemble_count and not details.get("candidate_count"):
-        output_summary = ("Ensembles", str(ensemble_count))
-    summary_values = (
-        ("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
-        ("Tool", display_tool_label(job)),
-        ("Pipeline", str(job.get("pipeline_name") or "—")),
-        output_summary,
-        ("Time elapsed", _job_elapsed_label(job)),
-        ("Project", project_name),
-    )
-    summary_items = "".join(
-        '<div style="display:flex;align-items:center;gap:.38rem;padding:.38rem .62rem;'
-        'border:1px solid #e2e8e4;border-radius:.55rem;background:#f8faf9;white-space:nowrap">'
-        f'<span style="font-size:.76rem;color:#68756e">{escape(label)}</span>'
-        f'<span style="font-size:.88rem;font-weight:600;color:#26352d">{escape(value)}</span></div>'
-        for label, value in summary_values
-    )
-    st.markdown(
-        '<div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:.4rem 0 .8rem">'
-        f"{summary_items}</div>",
-        unsafe_allow_html=True,
-    )
+    ensemble_count = run_summary.trajectory_count
+    render_summary(st, run_summary, tool=display_tool_label(job), pipeline=job.get("pipeline_name"),
+                   context=(("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
+                            ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)
     tool_presets_ui.result_guide(job.get("status"), failure)
     from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
@@ -7140,7 +7107,7 @@ def _render_job_details() -> None:
                 st.info("This run has no published candidates. Select an input step in Pipeline steps to inspect the saved rows.")
             elif no_final_candidates:
                 st.info("This pipeline has no published final candidates. Check Pipeline steps for completed and failed stages.")
-            else:
+            elif "candidates" in run_summary.profile.outputs:
                 st.info("No normalized candidate records are available for this job yet.")
 
         if is_docking_job:
@@ -7229,8 +7196,9 @@ def _render_job_details() -> None:
                                 )
                     except OSError as exc:
                         st.warning(f"Could not load this structure preview: {exc}")
-        elif not (is_docking_job or has_dedicated_prediction_results or has_dedicated_surface_results
-                  or ensemble_count or (no_final_candidates and saved_inputs) or failure):
+        elif ("structures" in run_summary.profile.outputs or "structures" in run_summary.outputs) and not (
+                is_docking_job or has_dedicated_prediction_results or has_dedicated_surface_results
+                or ensemble_count or (no_final_candidates and saved_inputs) or failure):
             scope_label = "" if design_scope.casefold() == "all" else design_scope.casefold() + " "
             st.info(f"No {scope_label}structure files were found in this job's Results folder.")
 

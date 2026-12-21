@@ -1,6 +1,7 @@
 """Bounded tables for supplementary run details with heterogeneous schemas."""
 
 from collections.abc import Mapping
+from html import escape
 from itertools import islice
 import math
 
@@ -16,6 +17,23 @@ _METRIC_LABELS = {
     "rmsd": "RMSD",
     "rmsf": "RMSF",
 }
+
+
+def render_summary(panel, summary, *, tool, pipeline="", context=()):
+    """Same compact, escaped output strip for a catalog preview and a full inspection."""
+    heading = " · ".join(dict.fromkeys(str(s) for s in (summary.profile.label, tool, pipeline) if s))
+    values = [(m.label, m.display) for m in summary.measurements]
+    chips = "".join(
+        f'<span style="display:inline-flex;gap:.45rem;align-items:baseline;'
+        f'padding:.32rem .62rem;background:var(--secondary-background-color,color-mix(in srgb,currentColor 5%,transparent));border-radius:.5rem">'
+        f'<span style="opacity:.8">{escape(label)}</span><strong>{escape(str(value))}</strong></span>'
+        for label, value in [*values, *context] if value != ""
+    )
+    panel.html(
+        f'<div class="result-summary" style="overflow-wrap:anywhere">'
+        f'<div style="font-size:.9rem;opacity:.85">{escape(heading)}</div>'
+        f'<div style="display:flex;flex-wrap:wrap;gap:.4rem;font-size:.84rem;margin-top:.5rem">{chips}</div></div>'
+    )
 
 
 def job_failure_reason(status, metadata, result):

@@ -210,6 +210,8 @@ def for_job(job, metadata=None):
             return WORKFLOW_PROFILES[workflow]
     group = str(job.get("task_group") or metadata.get("task_group") or "")
     tool = str(job.get("tool") or metadata.get("tool") or "")
+    if tool in WORKFLOW_PROFILES:
+        return WORKFLOW_PROFILES[tool]
     if tool == "visual_pipeline":
         if metadata.get("active_learning") or "unique_docked_compounds" in (job.get("metrics") or {}):
             return PROFILES["screen"]

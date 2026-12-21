@@ -3132,15 +3132,18 @@ def render_job(reference, user, token, submit):
         _render_remote_pipeline_results(jid, row, token)
         return
     st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
-    from mn_molecular_design_studio.result_profiles import for_job
-    profile = for_job(row)
-    st.caption(f"{profile.label} · {display_tool_label(row)}" +
-               (f" · {config.display_text(row['pipeline_name'])}" if row.get("pipeline_name") else ""))
+    from mn_molecular_design_studio.result_summary import summarize
+    from mn_molecular_design_studio.result_details_ui import render_summary
+    output_panel = st.empty()
+    output_context = dict(
+        tool=display_tool_label(row), pipeline=config.display_text(str(row.get("pipeline_name") or "")),
+        context=(("Status", str(row.get("status") or "unknown").replace("_", " ").title()),
+                 ("Workstation", config.display_name(row.get("node_name") or "Not assigned")),
+                 ("Data availability", str(row.get("availability") or "unknown").replace("_", " ").title())),
+    )
+    run_summary = summarize(row)
+    render_summary(output_panel, run_summary, **output_context)
     st.caption(f"Files stored on {config.display_name(row.get('node_name') or 'Not assigned')} · {row.get('location') or 'Waiting for placement'}")
-    a, b, c = st.columns(3)
-    a.metric("Job status", row.get("status", "unknown").replace("_", " ").title())
-    b.metric("Workstation", config.display_name(row.get("node_name") or "Not assigned"))
-    c.metric("Data availability", row.get("availability", "unknown").title())
     if _is_visual_pipeline_row(row) and row.get("status") == "completed" and row.get("node_id"):
         from mn_molecular_design_studio.screening_registration import render_registration
         render_registration(row.get("run_id"), user, node=row["node_id"])
@@ -3227,8 +3230,7 @@ def render_job(reference, user, token, submit):
         from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
         render_remote_md_results(st, jid, row, token, _fetch_remote_artifact_text)
     if row.get("local_reference"):
-        count = (row.get("candidate_summary") or {}).get("candidate_count") or 0
-        has_candidate_table = count > 0 and row.get("availability") == "online"
+        has_candidate_table = run_summary.can_page and row.get("availability") == "online"
         if has_candidate_table:
             from mn_molecular_design_studio.candidate_table_ui import render_candidate_table
 
@@ -3239,7 +3241,8 @@ def render_job(reference, user, token, submit):
                 poll=lambda command: _request("/commands/" + command, token),
             )
         inspect_key = "cluster-details-op-" + jid
-        load_results = st.button("Load full results from workstation", key="cluster-inspect-" + jid)
+        load_results = st.button("Load full results from workstation", key="cluster-inspect-" + jid,
+                                 disabled=row.get("availability") != "online")
         step_link = st.session_state.get("pipeline-step-return") or {}
         open_from_pipeline = step_link.get("child") == reference and row.get("availability") == "online"
         if load_results or (open_from_pipeline and not has_candidate_table and inspect_key not in st.session_state):
@@ -3262,6 +3265,12 @@ def render_job(reference, user, token, submit):
             if op["status"] != "completed":
                 st.info("Waiting for the owning workstation to return the results."); return
             data = op["response"]
+            try:
+                inspected = summarize(row, data)
+            except ValueError as exc:
+                st.warning(str(exc))
+                return
+            render_summary(output_panel, inspected, **output_context)
             if _is_visual_pipeline_row(row):
                 from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
                 outputs = (data.get("result") or {}).get("outputs") or {}
