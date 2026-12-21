@@ -367,3 +367,30 @@ def test_registered_parameter_bounds_are_shared_without_mutating_the_api():
                 if prop in field:
                     assert widget[prop] == field[prop], (kind, field)
             assert schema == original
+
+
+def test_ligand_controls_match_each_registered_engine_and_preserve_saved_overrides():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import ligand_generation_settings as generation
+    from mn_molecular_design_studio.pipeline_tile_workflows import TILES
+
+    for engine in generation.CONTROLS:
+        kind = f"tile_generation_{engine}"
+        settings = node_form_defaults(kind)["workflow_parameters"]
+        if generation.nested(engine):
+            assert settings == {"engine_settings": generation.defaults(engine)}
+        else:
+            fields = {p["name"]: p.get("default") for p in parameter_descriptors(TILES[kind].workflow)}
+            for name, value in generation.defaults(engine).items():
+                assert fields[name] == value
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.ligand_generation_settings import render
+saved = {"engine_settings": {"integration_steps": 175, "extra": {"unchanged": 4}}}
+st.session_state["edited"] = render("omtra", saved, key="engine")
+""").run()
+    assert not app.exception
+    assert app.number_input(key="engine-integration_steps").value == 175
+    app.number_input(key="engine-integration_steps").set_value(300).run()
+    assert not app.exception
+    assert app.session_state["edited"] == {"engine_settings": {"integration_steps": 300, "extra": {"unchanged": 4}}}

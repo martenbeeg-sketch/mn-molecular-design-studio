@@ -7,6 +7,12 @@ from __future__ import annotations
 
 
 def initial_settings(workflow: str) -> dict:
+    if workflow.startswith("ligand.generation."):
+        from mn_molecular_design_studio import ligand_generation_settings as generation
+
+        engine = workflow.removeprefix("ligand.generation.")
+        if engine in generation.CONTROLS and generation.nested(engine):
+            return {"engine_settings": generation.defaults(engine)}
     if workflow == "design.boltzgen_mimosa":
         return {"task": "nanobody", "mimosa_condition": "sequence_fixed", "sampling_steps": 500}
     if workflow == "design.rfantibody_mimosa":

@@ -277,7 +277,8 @@ def _render_complex_preparation_setup(
             st.error(f"Could not start complex preparation: {exc}")
 
 
-def render_nesso_settings(initial, *, key, max_compounds=None):
+def render_nesso_settings(initial, *, key):
+    max_compounds = max(5000, initial.get("compound_limit", 0))
     cycles, seed, limit = st.columns(3)
     return {
         "recycling_steps": cycles.number_input("Recycling steps", 1, 64, initial.get("recycling_steps", 5),
@@ -322,7 +323,6 @@ def render_setup(
     is_shared_docking_page = is_vina or is_autodock_gpu or is_gnina or is_unidock or is_rosetta
     is_nesso = workflow_id == "ligand.affinity.nesso"
     is_lddm = workflow_id == "ligand.generation.lddm"
-    is_pocketxmol = workflow_id == "ligand.generation.pocketxmol"
     is_generation = workflow_id.startswith("ligand.generation.")
     generator_engine = workflow_id.removeprefix("ligand.generation.") if is_generation else ""
     needs_pocket = generator_engine in {"pocketxmol", "flowr_root", "conditar", "paopt", "drugrpg", "pfm", "pocketflow"}
@@ -689,71 +689,14 @@ def render_setup(
         parameters = {**simulation, **engine, "ligand_key": selected_ligand_key}
     elif is_nesso:
         with st.expander("Nesso settings", expanded=False):
-            parameters = render_nesso_settings({}, key="ligand-nesso", max_compounds=5000)
+            parameters = render_nesso_settings({}, key="ligand-nesso")
         parameters["gpu_device"] = "0"
     else:
         with st.expander("Generation settings", expanded=False):
             parameters = render_ligand_generation_settings({}, key=f"ligand-{workflow_id}")
-            engine_settings: dict[str, Any] = {}
-            if is_lddm:
-                setting_cols = st.columns(3)
-                n_steps = int(setting_cols[0].number_input("Integration steps", min_value=1, max_value=2000, value=100, step=10, key="ligand-lddm-steps"))
-                sampler = setting_cols[1].selectbox("Sampler", ["ForwardEuler", "HeunSampler"], key="ligand-lddm-sampler")
-                sampling_noise = float(setting_cols[2].number_input("Sampling noise", min_value=0.0, max_value=20.0, value=5.0, step=0.5, key="ligand-lddm-noise"))
-            elif is_pocketxmol:
-                setting_cols = st.columns(3)
-                diffusion_steps = int(setting_cols[0].number_input("Diffusion steps", min_value=1, max_value=2000, value=100, step=10, key="ligand-pocketxmol-steps"))
-                ligand_atoms_mean = float(setting_cols[1].number_input("Mean ligand atom count", min_value=5.0, max_value=100.0, value=28.0, step=1.0, key="ligand-pocketxmol-atoms-mean"))
-                ligand_atoms_std = float(setting_cols[2].number_input("Atom-count deviation", min_value=0.0, max_value=20.0, value=2.0, step=0.5, key="ligand-pocketxmol-atoms-std"))
-            elif generator_engine == "omtra":
-                setting_cols = st.columns(3)
-                engine_settings["integration_steps"] = int(setting_cols[0].number_input("Integration steps", min_value=25, max_value=2000, value=250, step=25, key="ligand-omtra-steps"))
-                engine_settings["noise_scale"] = float(setting_cols[1].number_input("Noise scale", min_value=0.0, max_value=5.0, value=1.0, step=0.1, key="ligand-omtra-noise"))
-                engine_settings["epsilon"] = float(setting_cols[2].number_input("Epsilon", min_value=0.0001, max_value=0.2, value=0.01, step=0.001, format="%.4f", key="ligand-omtra-epsilon"))
-                engine_settings["stochastic_sampling"] = st.checkbox("Use stochastic sampling", value=False, key="ligand-omtra-stochastic")
-            elif generator_engine == "flowr_root":
-                setting_cols = st.columns(3)
-                engine_settings["integration_steps"] = int(setting_cols[0].number_input("Integration steps", min_value=10, max_value=2000, value=100, step=10, key="ligand-flowr-steps"))
-                engine_settings["corrector_steps"] = int(setting_cols[1].number_input("Corrector steps", min_value=0, max_value=100, value=0, step=1, key="ligand-flowr-corrector"))
-                engine_settings["solver"] = setting_cols[2].selectbox("Solver", ["euler", "heun"], key="ligand-flowr-solver")
-                engine_settings["diversity_threshold"] = float(st.number_input("Diversity threshold", min_value=0.0, max_value=1.0, value=0.9, step=0.05, key="ligand-flowr-diversity"))
-                options_cols = st.columns(3)
-                engine_settings["use_sde_simulation"] = options_cols[0].checkbox("Use SDE simulation", value=False, key="ligand-flowr-sde")
-                engine_settings["sample_molecule_sizes"] = options_cols[1].checkbox("Sample molecule sizes", value=False, key="ligand-flowr-size-sampling")
-                engine_settings["filter_diversity"] = options_cols[2].checkbox("Filter for diversity", value=False, key="ligand-flowr-filter-diversity")
-            elif generator_engine in {"conditar", "paopt"}:
-                setting_cols = st.columns(2)
-                engine_settings["diffusion_steps"] = int(setting_cols[0].number_input("Diffusion steps", min_value=100, max_value=5000, value=1000, step=100, key=f"ligand-{generator_engine}-steps"))
-                engine_settings["pocket_radius"] = float(setting_cols[1].number_input("Pocket radius (Å)", min_value=4.0, max_value=24.0, value=10.0, step=0.5, key=f"ligand-{generator_engine}-radius"))
-                if generator_engine == "paopt":
-                    endpoints = ["BBBP", "HIA", "hERG", "Ames", "Carcinogenicity", "CaCo2"]
-                    engine_settings["optimize_properties"] = st.multiselect("ADMET endpoints to steer", endpoints, default=["Carcinogenicity"], key="ligand-paopt-properties")
-                    engine_settings["minimize_properties"] = st.multiselect("Endpoints to minimize", endpoints, default=["Carcinogenicity"], key="ligand-paopt-minimize")
-                    setting_cols = st.columns(3)
-                    engine_settings["optimization_steps"] = int(setting_cols[0].number_input("paOPT steering steps", min_value=1, max_value=10, value=1, step=1, key="ligand-paopt-opt-steps"))
-                    engine_settings["gradient_estimate_pairs"] = int(setting_cols[1].number_input("Gradient estimate pairs", min_value=1, max_value=16, value=4, step=1, key="ligand-paopt-pairs"))
-                    engine_settings["perturbation_size"] = float(setting_cols[2].number_input("Perturbation size", min_value=0.001, max_value=0.2, value=0.03, step=0.005, format="%.3f", key="ligand-paopt-perturbation"))
-            elif generator_engine == "drugrpg":
-                engine_settings["max_atoms"] = int(st.number_input("Maximum ligand atoms", min_value=5, max_value=100, value=30, step=1, key="ligand-drugrpg-max-atoms"))
-            elif generator_engine == "pocketflow":
-                setting_cols = st.columns(3)
-                engine_settings["atom_temperature"] = float(setting_cols[0].number_input("Atom temperature", min_value=0.1, max_value=5.0, value=1.0, step=0.1, key="ligand-pocketflow-atom-temp"))
-                engine_settings["bond_temperature"] = float(setting_cols[1].number_input("Bond temperature", min_value=0.1, max_value=5.0, value=1.0, step=0.1, key="ligand-pocketflow-bond-temp"))
-                engine_settings["max_atoms"] = int(setting_cols[2].number_input("Maximum ligand atoms", min_value=5, max_value=100, value=40, step=1, key="ligand-pocketflow-max-atoms"))
-                setting_cols = st.columns(3)
-                engine_settings["focus_strategy"] = setting_cols[0].selectbox("Pocket focus strategy", ["maximum", "random"], key="ligand-pocketflow-focus")
-                engine_settings["focus_threshold"] = float(setting_cols[1].number_input("Focus threshold", min_value=0.0, max_value=1.0, value=0.5, step=0.05, key="ligand-pocketflow-threshold"))
-                engine_settings["min_protein_distance"] = float(setting_cols[2].number_input("Minimum protein distance (Å)", min_value=0.0, max_value=10.0, value=3.0, step=0.25, key="ligand-pocketflow-distance"))
-        if is_lddm:
-            parameters.update({"n_steps": n_steps, "sampler": sampler, "sampling_noise": sampling_noise})
-        elif is_pocketxmol:
-            parameters.update({
-                "diffusion_steps": diffusion_steps,
-                "ligand_atoms_mean": ligand_atoms_mean,
-                "ligand_atoms_std": ligand_atoms_std,
-            })
-        else:
-            parameters["engine_settings"] = engine_settings
+            from mn_molecular_design_studio import ligand_generation_settings
+
+            parameters.update(ligand_generation_settings.render(generator_engine, {}, key=f"ligand-{generator_engine}"))
     disabled = (
         not project_id
         or not (uploaded or database_md)

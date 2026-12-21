@@ -1573,10 +1573,14 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
                 initial.get("import_to_database", False), key=key,
             )
     if tile.workflow.startswith("ligand.generation."):
+        from mn_molecular_design_studio import ligand_generation_settings
         from mn_molecular_design_studio.ligand_tools_ui import render_ligand_generation_settings
 
         with st.expander("Generation settings"):
             shared.update(render_ligand_generation_settings(values, key=key))
+            engine = tile.workflow.removeprefix("ligand.generation.")
+            if engine in ligand_generation_settings.CONTROLS:
+                shared.update(ligand_generation_settings.render(engine, values, key=key))
     for parameter in descriptors:
         name = parameter["name"]
         if name in shared:
