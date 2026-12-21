@@ -182,6 +182,7 @@ def _render_saved_run_collections(run_path, user, database):
             st.session_state["complex-analysis-flow-step"] = "select"
             st.session_state["page"] = "Complex Analysis"
             st.rerun()
+    return any(g.get("origin", {}).get("result_registration") for g in groups)
 
 
 def _candidate_ids_on_record(record: dict) -> set[tuple[str, str]]:
@@ -413,7 +414,7 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
     if (metadata.get("library_admission_review") or {}).get("status") == "not_admitted":
         st.info("Results only — not admitted to Database. Admission review is pending. Existing analyses and native filter decisions are preserved; a completed calculation is not a passing decision.")
 
-    _render_saved_run_collections(run_path, user, database)
+    has_reviewed = _render_saved_run_collections(run_path, user, database)
 
     if not isinstance(records, list):
         return
@@ -425,7 +426,8 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
     run_key = hashlib.sha1(str(run_path).encode()).hexdigest()[:12]
     _render_run_passing_collection(run_path, user, database, records, run_key)
     if not records:
-        st.caption("No individual molecular records are available to add from this run. Check Files for saved outputs.")
+        if not has_reviewed:
+            st.caption("No additional molecule groups to import here. Check Results for individual records and Files for saved outputs.")
         return
 
     record_by_id = {str(record["id"]): record for record in records}

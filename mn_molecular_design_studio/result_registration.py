@@ -54,6 +54,7 @@ class Plan:
     receptor_digest: str = ""
     analyses: list = field(default_factory=list)
     attached: int = 0
+    previously_saved: int = 0
     unverified: bool = False
 
     @property
@@ -201,6 +202,18 @@ def preview(source, user, *, database=None):
     from .result_registration_analysis import discover
 
     plan = Plan(source, owner, project, entries, group_id, revision, len(known), exists, receptor, receptor_digest)
+    with db.connection() as conn:
+        covered = set()
+        for row in conn.execute(
+            "SELECT g.*,json_extract(s.provenance,'$.result_revision') AS result_revision "
+            "FROM molecule_groups g JOIN molecule_sources s ON g.id=s.group_id "
+            "WHERE json_extract(g.origin,'$.task_group')=? AND json_extract(g.origin,'$.run_id')=? "
+            "AND json_extract(g.origin,'$.source_workstation')=? AND json_extract(g.origin,'$._replica_node') IS NULL "
+            "AND json_extract(g.origin,'$.result_registration.kind')=?",
+            (root.parent.name, root.name, socket.gethostname(), source.kind)):
+            if db._can_read(row, user):
+                covered.add(row["result_revision"])
+        plan.previously_saved = sum(digest([receptor_digest, vars(e)]) in covered for e in entries)
     found = discover(plan, user)
     if found:
         with db.connection() as conn:
@@ -232,7 +245,8 @@ def save(plan, user, name, *, evaluation=None, include_analyses=False, database=
            "owner_id": fresh.owner, "source_workstation": socket.gethostname()}
     group = fresh.group_id
     receipt = {"version": 1, "kind": fresh.source.kind, "revision": fresh.revision,
-               "count": len(fresh.entries), "structures": fresh.structures}
+               "count": len(fresh.entries), "structures": fresh.structures,
+               "analyses": len(fresh.analyses) if include_analyses else 0}
     if evaluation:
         receipt["evaluation"] = evaluation
     origin = {"type": "job", "collection_kind": "curated", "saved_selection": True,
@@ -245,7 +259,10 @@ def save(plan, user, name, *, evaluation=None, include_analyses=False, database=
             if include_analyses:
                 stamp = _now()
                 attach(db, conn, fresh, stamp)
-                conn.execute("UPDATE molecule_groups SET updated_at=? WHERE id=?", (stamp, group))
+                conn.execute("UPDATE molecule_groups SET updated_at=?, origin=json_set(origin,"
+                             "'$.result_registration.analyses', (SELECT COUNT(*) FROM molecule_observations "
+                             "WHERE group_id=? AND json_extract(context,'$.result_analysis') IS NOT NULL)) "
+                             "WHERE id=?", (stamp, group, group))
             return group
         db._create_group(conn, user, name, project_id=fresh.project, import_method="tool_output",
                          origin=origin, group_id=group)
@@ -260,6 +277,7 @@ def save(plan, user, name, *, evaluation=None, include_analyses=False, database=
         for entry in fresh.entries:
             key = _id("registered-", _json([group, entry.identity]))
             context = {**run, **receptor, **entry.context, "saved_selection": True, "workstation": socket.gethostname(),
+                       "result_revision": digest([fresh.receptor_digest, vars(entry)]),
                        "tool": entry.tool, "result_record": key, "collection_kind": "curated"}
             if entry.candidate:
                 context.update(ingest._register_candidate_target(

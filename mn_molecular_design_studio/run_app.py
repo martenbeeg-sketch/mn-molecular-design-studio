@@ -6320,7 +6320,9 @@ def _render_job_details() -> None:
             if resubmit_reason:
                 st.caption(resubmit_reason)
         st.subheader("Compare or save results")
-        st.caption("Review available records before choosing what to add to the Data Browser.")
+        from mn_molecular_design_studio.result_registration_ui import saved_groups
+
+        saved_groups(run_dir, CURRENT_USER)
         render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
         render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
         return

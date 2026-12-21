@@ -852,6 +852,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     st.session_state["data-browser-scope"] = scope_id
     scope = scopes[scope_id]
     protein = scope_id == "protein"
+    if scope_id.startswith("collection:"):
+        from .result_registration_ui import collection_origin
+        collection_origin(database, user, scope_id.removeprefix("collection:"))
     expand_scope(scopes, index, scope_id)
     st.session_state["data-browser-scope-path"] = scope_path(scopes, scope_id)
     collection_view = any(scopes[ancestor].get("route") == "collection" for ancestor in scope_path(scopes, scope_id))

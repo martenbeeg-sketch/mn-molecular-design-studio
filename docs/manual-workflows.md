@@ -560,6 +560,35 @@ Refresh and prepare again to include later changes. On a cluster, **Run
 summary CSV** includes job references and workstation IDs. A matching job can
 bring its whole group into the list. Counts describe the resulting runs.
 
+## Save selected results to the Data Browser
+
+1. Open a completed result on its owning workstation. In a supported design,
+   prediction or docking view, inspect a single record with **Evaluate** off.
+   To collect several records, turn on **Evaluate** and open **Shortlist**,
+   **Saved** or **Compare**. For ranked screens use the evaluation controls.
+2. Choose **Save to Data Browser**. Check the source, record count, unique
+   molecules and structures. Two models of one molecule keep separate
+   measurements. Review the selected records and any linked analyses.
+   A score without a retained pose has no 3D coordinates. Ranked screens
+   accept up to 1,000 exact compound IDs per save.
+3. Check who can see the collection. Project runs stay in their project.
+   Private review notes and evaluation names stay private. For a saved
+   evaluation or comparison you can include its criteria and date.
+   Choose **Save selection**. Repeating the same selection reopens it.
+   **Add analyses to saved collection** attaches newly available measurements.
+4. To return later, open **Use results** and choose the saved selection.
+   **Open in Data Browser** opens the collection. Under **Scores & analyses**
+   open a retained native interaction report and choose **Inspect saved
+   contacts** to see its diagram, Mol* view and contact pairs.
+5. In **Saved selection details**, choose **Check saved files** to verify this
+   workstation's copy, including the shared docking receptor. A pending copy
+   may still be synchronizing. **Back to source result** opens the original
+   job subject to your current access.
+
+The original files stay in Results. The full screening ranking, training
+data and MD or BioEmu trajectories stay outside these collections. The
+existing specialist import controls remain available for other output types.
+
 ## Check workstation reports
 
 Expand **Workstation resources** in the sidebar. A cached report shows the

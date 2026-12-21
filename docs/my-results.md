@@ -46,6 +46,27 @@ The command prints JSON to standard output. It does not open a job, contact a wo
 
 My Results reads existing jobs. Opening a result does not register it in the Data Browser, change dataset access, move trajectories or start an analysis.
 
+## Collecting exact records
+
+See [Save selected results to the Data Browser](manual-workflows.md#save-selected-results-to-the-data-browser).
+Pass a `result_registration.Source` in the same order as the selector.
+The save dialog reopens the authorized source at preview and confirmation.
+The collection key includes the reviewed identities, measurements and file
+digests. Molecular identity is separate from the record and coordinate keys.
+
+- Keep score indices from the original docking CSV, including offsets for
+  missing rows. Reuse the retained-pose validator for ranked screens.
+- Discover only directly linked, completed analysis jobs in the same owner
+  and project scope. Check the model, chains and coordinate evidence. Docking
+  analysis requires the original score table, pose and receptor checksums.
+  Unverified relationships stay out. Native contact bundles include the
+  analyzed complex and pairs. Other supported analyses contribute measurements.
+- The verification control reads existing local bytes without requesting
+  peer downloads. It reports pending peer structures separately. It cannot
+  certify the contents of other computers.
+- Exercise `tests/test_result_registration.py` for repeated selections, stale
+  sources, access boundaries, rollback, peer identity mapping and file checks.
+
 ## Adding a tool
 
 - Assign its exact workflow ID to a family in `result_profiles.py`. Add a family if the outputs have different meanings. Include any specialist views in the inventory.

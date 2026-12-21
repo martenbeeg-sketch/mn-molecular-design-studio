@@ -211,3 +211,59 @@ def test_display_renumbering_only_for_ordered_native_contacts():
     assert native_display_coordinates(original, pairs.replace("0,1", "1,0")) == original
     assert native_display_coordinates(original, pairs.replace("_index", "_serial")) == original
     assert native_display_coordinates(original, pairs.replace("ALA", "LEU")) == original
+
+
+def test_partial_saved_coverage_and_no_source_access_for_other_users(database, models):
+    from mn_molecular_design_studio.result_registration_status import source_reference, verify
+
+    plan = reg.preview(models.subset([0]), A, database=database)
+    group = reg.save(plan, A, "First", database=database)
+    assert reg.preview(models, A, database=database).previously_saved == 1
+    assert reg.preview(models.subset([1]), A, database=database).previously_saved == 0
+    saved = database.group(group, A)
+    assert source_reference(saved, A) == "refolding/models"
+    assert verify(database, A, group).missing == 0
+    with pytest.raises((PermissionError, FileNotFoundError)):
+        source_reference(saved, B)
+    with pytest.raises(PermissionError):
+        verify(database, B, group)
+    with database.connection() as conn:
+        path = conn.execute("SELECT path FROM molecule_structures WHERE group_id=?", (group,)).fetchone()[0]
+    Path(path).write_bytes(b"corrupted")
+    assert verify(database, A, group).missing == 1
+
+
+def test_isolated_peer_receives_links_and_verifies_retained_files(database, models, monkeypatch, tmp_path):
+    from mn_molecular_design_studio import molecular_database_peer as peer
+    from mn_molecular_design_studio.cluster import transport
+    from mn_molecular_design_studio.result_registration_status import source_reference, verify
+    from test_molecular_database_peer import Replica, _sync_all
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "test-peer"))
+    _followup(database, models)
+    plan = reg.preview(models.subset([0]), A, database=database)
+    group = reg.save(plan, A, "With analysis", database=database, include_analyses=True)
+    target = reg.MolecularDatabase(tmp_path / "other-db")
+    author = "bf476657-206a-48a7-8370-49cd229c9ac3"
+    _sync_all(Replica(), database, target, author=author)
+    copy = reg._id("peer-", author + ":" + group)
+    result = verify(target, A, copy)
+    assert result.records == result.analyses == 1 and result.pending > 0
+    assert source_reference(target.group(copy, A), A).startswith("cluster:")
+    with pytest.raises(PermissionError):
+        verify(target, B, copy)
+    with target.connection() as conn:
+        data = conn.execute("SELECT context FROM molecule_observations WHERE group_id=? "
+                            "AND namespace='sequence_qc'", (copy,)).fetchone()
+        link = json.loads(data[0])
+        assert link["source_structure_id"] == link["representation_id"]
+    with database.connection() as conn:
+        files = {r["id"]: Path(r["path"]).read_bytes() for r in conn.execute("SELECT * FROM molecule_structures")}
+
+    def request(endpoint, *args, **kwargs):
+        return files[endpoint.split("/")[-1]]
+
+    monkeypatch.setattr(transport, "node_request", request)
+    assert peer.materialize_portable_structures(database=target, peer={"id": author, "url": "https://isolated"}) > 0
+    verified = verify(target, A, copy)
+    assert not verified.pending and not verified.missing and verified.structures >= 1

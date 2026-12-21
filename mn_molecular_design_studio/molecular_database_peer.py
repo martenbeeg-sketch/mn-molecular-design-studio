@@ -844,8 +844,8 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
             if context.get("representation_id") and not has_owner_qualified_reference:
                 context["_replica_representation"] = context["representation_id"]
                 context["representation_id"] = _id("peer-structure-", author + ":" + context["representation_id"])
-            if (not has_owner_qualified_reference and context.get("design_representation_role") == "refolded_validation"
-                    and context.get("source_structure_id")):
+            if (not has_owner_qualified_reference and context.get("source_structure_id") and
+                    (context.get("design_representation_role") == "refolded_validation" or context.get("result_analysis"))):
                 context["source_structure_id"] = _id("peer-structure-", author + ":" + context["source_structure_id"])
             context.setdefault("source_node", author)
             context.update(_replica_node=author, _replica_observation=row["id"])

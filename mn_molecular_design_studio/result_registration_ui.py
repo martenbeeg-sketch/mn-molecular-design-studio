@@ -26,17 +26,21 @@ def _message(exc):
 
 
 @st.dialog("Save to Data Browser", width="large")
-def _dialog(plan, title, labels, evaluation):
+def _dialog(plan, title, labels, evaluation, selection_key):
     user = st.session_state.get("_molecular_database_user") or {}
     n = len(plan.entries)
     unique = len({entry.molecule for entry in plan.entries})
     st.subheader(title)
+    st.caption("Source · " + plan.source.run_dir.name)
     cards = st.columns(4)
     for col, label, value in zip(cards, ("Selected records", "Molecules", "Structures", "New molecules"),
                                  (n, unique, plan.structures, unique - plan.known)):
         col.metric(label, f"{value:,}")
     st.caption(f"Existing molecules reused · {plan.known:,}. "
                "Each selected record keeps its own measurements and source.")
+    if not plan.exists and plan.previously_saved:
+        st.info(f"{plan.previously_saved:,} of {n:,} selected records already appear in saved selections. "
+                "This collection will keep exactly the set under review.")
     if plan.receptor:
         st.caption("Includes one shared receptor in the original docking frame.")
     if plan.source.kind == "ranking":
@@ -72,8 +76,10 @@ def _dialog(plan, title, labels, evaluation):
                 _message(exc)
                 return
             _open(plan.group_id)
-        if st.button("Open in Data Browser", type="primary"):
+        if st.button("Open in Data Browser", type="secondary" if add else "primary"):
             _open(plan.group_id)
+        from .molecular_database import MolecularDatabase
+        _check_files(MolecularDatabase(), user, plan.group_id, "result-existing-check")
         return
     if plan.project:
         st.caption("The new collection belongs to the source project. Project members can see it.")
@@ -99,7 +105,7 @@ def _dialog(plan, title, labels, evaluation):
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
             return
-        st.session_state["latest-result-collection"] = group
+        st.session_state["latest-result-collection"] = (selection_key, group)
         st.rerun(scope="app")
 
 
@@ -119,6 +125,7 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
     user = st.session_state.get("_molecular_database_user") or {}
     if not user.get("id"):
         return
+    selection_key = registration.digest([user["id"], key, source.kind, title, order, [labels[i] for i in order]])
     if panel.button("Save to Data Browser", key=key + "-collect", icon=":material/database:",
                     disabled=read_only_workspace() or bool(os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT")),
                     help=f"{title} · Review before saving."):
@@ -128,9 +135,10 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
         else:
-            _dialog(plan, title, [labels[i] for i in order], _details(snapshots, title))
-    group = st.session_state.get("latest-result-collection")
-    if group:
+            _dialog(plan, title, [labels[i] for i in order], _details(snapshots, title), selection_key)
+    latest = st.session_state.get("latest-result-collection")
+    if isinstance(latest, tuple) and latest[0] == selection_key:
+        group = latest[1]
         from .molecular_database import MolecularDatabase
 
         try:
@@ -171,3 +179,97 @@ def _contacts_dialog(database, user, analysis, key):
         st.download_button("Download analyzed complex", pdb, "analyzed_complex.pdb", key=key + "-pdb")
     except (OSError, KeyError, ValueError, TypeError):
         st.warning("The saved contact map is unavailable or incomplete on this workstation.")
+
+
+def _count(number, noun, plural=""):
+    return f"{number:,} {noun if number == 1 else plural or noun + 's'}"
+
+
+def _summary(receipt):
+    return _count(receipt["count"], "record") + " · " + _count(receipt["structures"], "structure")
+
+
+def _check_files(database, user, group_id, key):
+    from .result_registration_status import verify
+
+    if not st.button("Check saved files", icon=":material/fact_check:", key=key,
+                     help="Verify saved records, structure checksums and retained reports on this workstation."):
+        return
+    try:
+        with st.spinner("Checking saved records and files…"):
+            status = verify(database, user, group_id)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        _message(exc)
+        return
+    st.caption("On this workstation · " + " · ".join([
+        _count(status.records, "record"), _count(status.structures, "verified structure"),
+        _count(status.analyses, "analysis", "analyses"), _count(status.reports, "contact map")]))
+    if status.pending:
+        st.info("Sync incomplete · Waiting for " + _count(status.pending, "structure"))
+    if status.missing:
+        st.warning(_count(status.missing, "missing or unverifiable item") + ". Check the owning workstation.")
+    if not status.pending and not status.missing:
+        st.success("Verified on this workstation.")
+
+
+def saved_groups(run_dir, user):
+    from .molecular_database import MolecularDatabase
+    from .molecular_database_results import list_saved_run_collections
+
+    database = MolecularDatabase()
+    try:
+        groups = [g for g in list_saved_run_collections(run_dir, user, database=database)
+                  if g["origin"].get("result_registration") and not g["origin"].get("_replica_node")]
+    except (OSError, sqlite3.Error, ValueError):
+        st.caption("Saved selection status unavailable.")
+        return
+    if not groups:
+        st.caption("No saved review collections here yet. Supported records and shortlists have a Save to Data Browser button.")
+        return
+    ids = {g["id"]: g for g in groups}
+    choices = list(ids)
+    key = "result-saved-" + registration.digest([user["id"], run_dir])
+    with st.container(border=True):
+        if len(choices) > 1:
+            chosen = st.selectbox("Saved selections", choices, key=key, format_func=lambda k:
+                f'{ids[k]["name"]} · {ids[k]["origin"]["result_registration"]["count"]:,} records · {k[-6:]}')
+        else:
+            chosen = choices[0]
+            st.write(ids[chosen]["name"])
+        receipt = ids[chosen]["origin"]["result_registration"]
+        st.caption("Saved · " + _summary(receipt))
+        with st.container(horizontal=True):
+            if st.button("Open in Data Browser", icon=":material/database:", key=key + "-open"):
+                _open(chosen)
+            check_slot = st.empty()
+        with check_slot.container():
+            _check_files(database, user, chosen, key + "-check")
+
+
+def collection_origin(database, user, group_id):
+    from .result_registration_status import source_reference
+
+    try:
+        group = database.group(group_id, user)
+    except (OSError, ValueError):
+        return
+    origin = group["origin"]
+    receipt = origin.get("result_registration")
+    if not receipt:
+        return
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if st.button("Back to source result", icon=":material/arrow_back:", key="result-origin-back"):
+            from .cluster.ui import _navigate_to_job_details
+            try:
+                reference = source_reference(group, user)
+            except (OSError, ValueError):
+                st.warning("The original run is unavailable to this account. The saved copy remains accessible.")
+            else:
+                _navigate_to_job_details(reference)
+        with st.popover("Saved selection details", icon=":material/receipt_long:"):
+            st.write(_summary(receipt))
+            st.text(origin["run_id"])
+            st.caption("Source workstation · " + origin["source_workstation"])
+            for item in (receipt.get("evaluation") or {}).get("versions", []):
+                st.text(f'{item["created"]} · {item["criteria"]}')
+            _check_files(database, user, group_id, "result-origin-check")
