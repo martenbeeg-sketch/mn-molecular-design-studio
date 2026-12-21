@@ -3243,7 +3243,8 @@ def render_job(reference, user, token, submit):
                 directory = (data.get("job") or {}).get("run_dir")
                 origin_links(reference, graph, row.get("project_id"), user["id"])
                 with st.expander("Pipeline steps", expanded=True):
-                    render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {}},
+                    render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {},
+                                                                  "target_groups": outputs.get("target_groups") or []},
                                           [], run_dir=Path(directory) if directory else None, user_id=user["id"])
                 md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]
                 if md_batch_analyses and row.get("node_id"):

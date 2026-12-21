@@ -310,6 +310,11 @@ def _stage_designs(directory, database, user, records, project_id, *, reference)
     write_json(directory / "result.json", {"success": True, "metrics": {"molecule_count": len(rows)}})
 
 
+def runtime_node_id(group_id, node_id):
+    """Same identity for the expanded run graph and saved step inspection."""
+    return f"group-{group_id}-{sha256(node_id.encode()).hexdigest()[:12]}"
+
+
 def expand(graph, database, user, project_id, parent):
     """Stage input snapshots inside one run and duplicate its saved steps per target."""
     selection_node, target_node = graph_inputs(graph, runnable=True)
@@ -325,7 +330,7 @@ def expand(graph, database, user, project_id, parent):
     run_groups = []
     for target, reference, designs in groups:
         group_id = sha256(f"{target['id']}:{reference['id']}".encode()).hexdigest()[:16]
-        ids = {node["id"]: f"group-{group_id}-{sha256(node['id'].encode()).hexdigest()[:12]}" for node in graph["nodes"]}
+        ids = {node["id"]: runtime_node_id(group_id, node["id"]) for node in graph["nodes"]}
         directory = Path(parent) / "artifacts" / "grouped_inputs" / group_id
         selected = directory / "designs"
         _stage_designs(selected, database, user, designs, project_id, reference=target)

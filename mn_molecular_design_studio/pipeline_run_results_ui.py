@@ -316,8 +316,8 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     from mn_molecular_design_studio.pipeline_monitor import monitor_graph
     cards = {card["id"]: card for card in monitor_graph(parent_ref, parent, graph, execution, linked)["cards"]}
     rows = [{"Step": step["label"], "Status": cards[step["id"]]["status"],
-             "Progress": cards[step["id"]]["detail"],
-             "Outputs": step["ensemble_count"] or step["candidate_count"],
+             "Progress": (cards[step["id"]]["detail"] if cards[step["id"]]["detail"] != step["output_summary"] else ""),
+             "Outputs": step["output_summary"],
              "Batches": " · ".join(f"{count} {status.replace('_', ' ')}"
                                    for status, count in step["worker_batch_statuses"].items())}
             for step in steps]
@@ -439,11 +439,8 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     st.subheader(label)
     state = (execution.get("nodes") or {}).get(selected) or {}
     caption = status_label(step["status"])
-    if ensemble_count := step["ensemble_count"]:
-        caption += f" · {ensemble_count:,} {'ensemble' if ensemble_count == 1 else 'ensembles'}"
-    elif step["candidate_count"] or (state.get("output") or {}).get("candidates_jsonl"):
-        caption += f" · {step['candidate_count'] or 0:,} collected candidate outputs"
-    st.caption(caption)
+    parts = [step.get("result_label"), step.get("output_summary")]
+    st.caption(" · ".join([caption, *dict.fromkeys(part for part in parts if part and part != label)]))
     _job_assignments(state, parent_ref, run_dir, label, key + "-" + selected)
     shown_inputs = _recorded_inputs(graph, execution, selected)
     if selection := step.get("refold_selection"):
@@ -467,7 +464,7 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     if selected in inputs:
         _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
     elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason
-              or shown_inputs or state.get("worker_nodes")):
+              or shown_inputs or state.get("worker_nodes") or step.get("output_summary")):
         st.caption("This step has no separate tool result.")
     graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
     params = (graph_node.get("data") or {}).get("params")

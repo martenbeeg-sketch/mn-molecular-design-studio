@@ -7039,6 +7039,8 @@ def _render_job_details() -> None:
               and not has_dedicated_prediction_results and not has_dedicated_surface_results):
             if ensemble_count:
                 st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
+            elif no_final_candidates and job.get("status") in {"completed", "succeeded"}:
+                st.caption("Select a step in Pipeline steps to review its saved outputs and linked tool results.")
             elif no_final_candidates and saved_inputs:
                 st.info("This run has no published candidates. Select an input step in Pipeline steps to inspect the saved rows.")
             elif no_final_candidates:

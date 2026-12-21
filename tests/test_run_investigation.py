@@ -152,7 +152,8 @@ render_pipeline_steps("campaign/test", {}, st.session_state.graph, st.session_st
     app.button(key="pipeline-run-step-campaign/test-inputs").click().run()
     assert not app.exception and len(app.dataframe) == 2
     assert list(app.dataframe[1].value["Compound ID"]) == ["001", "002"]
-    assert app.dataframe[0].value["Outputs"].tolist() == [0]
+    assert app.dataframe[0].value["Outputs"].tolist() == ["Compound set"]
+    assert execution["nodes"]["source"]["candidate_count"] == 0
 
 
 def test_saved_input_preview_rejects_cross_run_paths_corruption_and_large_files(tmp_path, monkeypatch):
