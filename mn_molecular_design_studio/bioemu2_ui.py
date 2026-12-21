@@ -7,6 +7,7 @@ from pathlib import Path
 import streamlit as st
 
 from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.tool_settings import initial_settings
 
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
 
@@ -447,7 +448,7 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
         st.error(str(exc))
         valid_ligand_input = False
 
-    sampling = render_sampling_settings({"batch_size": 8}, mode=mode, cuda=cuda, key="bioemu2")
+    sampling = render_sampling_settings(initial_settings(schema["workflow"]), mode=mode, cuda=cuda, key="bioemu2")
 
     prioritize = st.checkbox("Prioritize in scheduler queue", key="bioemu2-prioritize", help="The scheduler places this GPU job on an available workstation/GPU.")
     has_input = (has_structures if mode == "propagate" else bool(sequences)) and valid_ligand_input

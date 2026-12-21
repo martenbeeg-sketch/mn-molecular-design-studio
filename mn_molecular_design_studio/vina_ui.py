@@ -111,18 +111,25 @@ def _default_co_crystallized_ligand(path: Path):
     return None, None, None
 
 
+def _initial_docking_box(path, coordinates):
+    from mn_molecular_design_studio.docking_settings_ui import EMPTY_BOX
+
+    ligand, center, size = _default_co_crystallized_ligand(path)
+    if center is None:
+        points = [point for atoms in coordinates.values() for point in atoms]
+        center = {
+            axis: round((min(point[i] for point in points) + max(point[i] for point in points)) / 2, 3)
+            if points else EMPTY_BOX[f"center_{axis}"]
+            for i, axis in enumerate("xyz")
+        }
+        size = {axis: EMPTY_BOX[f"size_{axis}"] for axis in "xyz"}
+    return ligand, center, size
+
+
 def default_docking_box(path: Path, coordinates: str) -> dict:
     from mn_molecular_design_studio.ligand_tools_ui import _vina_protein_atom_coordinates
 
-    _, center, size = _default_co_crystallized_ligand(path)
-    if center is None:
-        points = [point for atoms in _vina_protein_atom_coordinates(coordinates).values() for point in atoms]
-        center = {
-            axis: round((min(point[i] for point in points) + max(point[i] for point in points)) / 2, 3)
-            if points else 0.0
-            for i, axis in enumerate("xyz")
-        }
-        size = dict.fromkeys("xyz", 10.0)
+    _, center, size = _initial_docking_box(path, _vina_protein_atom_coordinates(coordinates))
     return {f"{part}_{axis}": value for part, dimensions in (("center", center), ("size", size))
             for axis, value in dimensions.items()}
 
@@ -956,19 +963,9 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             st.session_state.pop("vina-residue-apply-error", None)
             for chain in sequences:
                 st.session_state[f"vina-residue-text-{chain}"] = ""
-            default_ligand, ligand_center, ligand_size = _default_co_crystallized_ligand(target_path)
+            default_ligand, center, size = _initial_docking_box(target_path, coordinates)
             st.session_state["ligand-vina-pocket-mode"] = "Co-crystallized Ligand" if default_ligand else "Manual"
             st.session_state["ligand-vina-box-ligand"] = default_ligand["key"] if default_ligand else ""
-            if default_ligand:
-                center, size = ligand_center, ligand_size
-            else:
-                points = [point for atoms in coordinates.values() for point in atoms]
-                center = {
-                    axis: round((min(point[i] for point in points) + max(point[i] for point in points)) / 2, 3)
-                    if points else 0.0
-                    for i, axis in enumerate("xyz")
-                }
-                size = dict.fromkeys("xyz", 10.0)
             for axis in "xyz":
                 st.session_state[f"vina-box-center-{axis}"] = center[axis]
                 st.session_state[f"vina-box-size-{axis}"] = size[axis]
@@ -1078,9 +1075,9 @@ def render_docking_setup(workflow_id, schema, *, owner_id, compound_sets, projec
             with st.container(key="vina-box-fields", width=850):
                 box_keys = {field: "vina-box-" + field.replace("_", "-") for field in docking_settings_ui.BOX_FIELDS}
                 box = docking_settings_ui.render_box_coordinates(
-                    {field: float(st.session_state.get(widget, 0.0 if field.startswith("center_") else 10.0))
+                    {field: float(st.session_state.get(widget, docking_settings_ui.EMPTY_BOX[field]))
                      for field, widget in box_keys.items()},
-                    key="vina-box", widget_keys=box_keys,
+                    key="vina-box", widget_keys=box_keys, include_size=not is_rosetta,
                 )
                 center = {field: value for field, value in box.items() if field.startswith("center_")}
                 size = {field: value for field, value in box.items() if field.startswith("size_")}

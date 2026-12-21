@@ -273,3 +273,53 @@ def test_optimized_prediction_fields_keep_tile_defaults_choices_and_bounds():
             if field.get("choices"):
                 choices = [item[0] if isinstance(item, (list, tuple)) else item for item in field["choices"]]
                 assert [value for value, _ in control["choices"]] == choices, (kind, field["key"])
+
+
+def test_new_bioemu_batch_follows_tile_without_replacing_saved_choices():
+    from streamlit.testing.v1 import AppTest
+
+    params = node_form_defaults("tile_bioemu2")["workflow_parameters"]
+    assert params == {"batch_size": 8}
+    assert "batch_size" not in node_form_defaults("tile_bioemu2_cuda")["workflow_parameters"]
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.bioemu2_ui import render_sampling_settings
+from mn_molecular_design_studio.tool_settings import initial_settings
+for key, initial in (("new", initial_settings("simulation.bioemu2")), ("old", {}), ("custom", {"batch_size": 3})):
+    render_sampling_settings(initial, mode="propagate", cuda=False, key=key)
+""").run()
+    assert not app.exception
+    assert [app.number_input(key=f"{k}-batch-size").value for k in ("new", "old", "custom")] == [8, None, 3]
+
+
+def test_empty_docking_box_never_shadows_a_later_connection(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_node_ui, vina_ui
+    from mn_molecular_design_studio.docking_settings_ui import EMPTY_BOX
+
+    monkeypatch.setattr(pipeline_node_ui, "_render_docking_receptor", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pipeline_node_ui, "readable_input_path", lambda path: path)
+    monkeypatch.setattr(pipeline_node_ui, "_input_coordinates", lambda path: path)
+    monkeypatch.setattr(vina_ui, "default_docking_box", lambda *args: dict(EMPTY_BOX, center_x=12.5))
+    form = """
+import streamlit as st
+from mn_molecular_design_studio.pipeline_node_ui import _render_docking_box
+from mn_molecular_design_studio.pipeline_tile_workflows import parameter_descriptors
+defaults = {p["name"]: p.get("default") for p in parameter_descriptors("ligand.docking.vina")}
+values = dict(st.session_state.get("saved", {}))
+_render_docking_box(values, defaults, st.session_state.get("path"), key="step")
+st.session_state["edited"] = values
+"""
+    empty = AppTest.from_string(form).run()
+    assert not empty.exception
+    assert {name: empty.number_input(key="step-" + name).value for name in EMPTY_BOX} == EMPTY_BOX
+    assert empty.session_state["edited"] == {}
+    wired = AppTest.from_string(form)
+    wired.session_state["saved"] = empty.session_state["edited"]
+    wired.session_state["path"] = "connected.pdb"
+    wired.run()
+    assert not wired.exception
+    assert wired.session_state["edited"]["center_x"] == 12.5
+    assert wired.session_state["edited"]["size_x"] == 10.0
+    empty.number_input(key="step-center_y").set_value(4.0).run()
+    assert empty.session_state["edited"] == dict(EMPTY_BOX, center_y=4.0)

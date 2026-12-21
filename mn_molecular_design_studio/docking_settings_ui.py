@@ -13,7 +13,8 @@ DOCKING_WORKFLOWS = {
 }
 
 
-BOX_FIELDS = {f"{part}_{axis}" for part in ("center", "size") for axis in "xyz"}
+EMPTY_BOX = {f"{part}_{axis}": value for part, value in (("center", 0.0), ("size", 10.0)) for axis in "xyz"}
+BOX_FIELDS = set(EMPTY_BOX)
 
 
 def compound_limit_max(workflow, initial=None):

@@ -392,19 +392,27 @@ def _render_docking_receptor(coordinates, box, *, key):
 
 
 def _render_docking_box(values, defaults, target, *, key, rosetta=False):
-    from mn_molecular_design_studio.docking_settings_ui import render_box_coordinates
+    from mn_molecular_design_studio.docking_settings_ui import EMPTY_BOX, render_box_coordinates
     from mn_molecular_design_studio.vina_ui import default_docking_box
 
     path = readable_input_path(target)
     coordinates = _input_coordinates(path)
-    initial = {**defaults, **values}
+    # Until a receptor is available the empty tile box is a preview. Saving
+    # untouched zeros would prevent later wires from deriving a real center.
+    provisional = not coordinates and not values.keys() & EMPTY_BOX.keys()
+    initial = {**defaults, **(EMPTY_BOX if provisional else {}), **values}
     if coordinates and any(initial.get(f"center_{axis}") is None for axis in "xyz"):
         initial = {**defaults, **default_docking_box(path, coordinates), **values}
     with st.container(border=True):
         st.markdown("**Docking box**")
         box = render_box_coordinates(initial, key=key, include_size=not rosetta)
-        values.update({name: value for name, value in box.items()
-                       if value is not None and (name in values or value != defaults.get(name))})
+        if provisional:
+            edited_center = any(box[f"center_{axis}"] != initial[f"center_{axis}"] for axis in "xyz")
+            values.update({name: value for name, value in box.items()
+                           if value is not None and (edited_center or value != initial[name])})
+        else:
+            values.update({name: value for name, value in box.items()
+                           if value is not None and (name in values or value != defaults.get(name))})
         if rosetta:
             st.caption("RosettaLigand anchors the search at the displayed center. Set search padding in Docking settings.")
         _render_docking_receptor(coordinates, box, key=key)

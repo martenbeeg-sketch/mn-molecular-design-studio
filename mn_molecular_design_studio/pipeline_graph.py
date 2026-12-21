@@ -3849,7 +3849,7 @@ SUPPORTED_TEMPLATE_IDS = (set(LEGACY_STARTER_TEMPLATES.values()) | set(STARTER_T
                                                            'protpardelle', 'kejia_idr', 'peptide_trap', 'rfdiffusion_beta_pairing')})
 
 
-from mn_molecular_design_studio import pipeline_tile_workflows as tile_workflows
+from mn_molecular_design_studio import pipeline_tile_workflows as tile_workflows, tool_settings
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_NODES
 
 # These ports are available to both the manual editor and the executable graph.
@@ -3938,13 +3938,11 @@ for _kind, _tile in tile_workflows.TILES.items():
         _MD_STEP_DESCRIPTIONS.get(_kind, "Run the registered Studio tool and retain its native Results."),
         output=_tile.output, workflow=_tile.workflow, formats=("pdb", "cif")
         if _tile.output in {"candidates", "prediction"} else (),
-        fields=[field("workflow_parameters", "Tool settings", {}, kind="object", section="basic",
+        fields=[field("workflow_parameters", "Tool settings", tool_settings.initial_settings(_tile.workflow),
+                      kind="object", section="basic",
                       help="Settings from the registered workflow. Connected inputs supply their corresponding fields.")],
     )
     _node["fields"][0]["workflow"] = _tile.workflow
-    if _tile.workflow == "ligand.docking.gnina":
-        # The standalone form starts at one worker for an unbounded selection.
-        _node["fields"][0]["default"] = {"compound_workers": 1}
     if _tile.design_modes:
         _node["fields"].append(field("ligand_design_mode", "Design mode", "", kind="select",
                                      options=["", *_tile.design_modes], section="basic"))
