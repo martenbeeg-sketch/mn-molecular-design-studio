@@ -89,7 +89,11 @@ def test_built_in_menus_include_wire_sources_and_linked_steps():
             steps = set(menu["nodes"] if menu else nodes)
             for tile in menu["tiles"] if menu else tiles:
                 assert steps.issuperset(tiles[tile]["node_ids"]), (key, level, tile)
+            shown = set(menu["tiles"] if menu else tiles)
             for kind in steps:
+                linked = nodes[kind]["tile_ids"]
+                if linked:
+                    assert shown.intersection(linked), (key, level, kind, linked)
                 for port in nodes[kind]["inputs"]:
                     # Saved docking results can optionally be taken from a screening
                     # campaign. Other menus don't need the entire screening workflow.

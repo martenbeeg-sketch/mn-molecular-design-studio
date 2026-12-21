@@ -28,7 +28,7 @@ _FUNCTIONS = {
     "dynamics": {"Molecular Dynamics", "MD Analysis", "Complex Preparation", "Conformational Ensemble Sampling"},
     "ligands": {"Ligand Generation", "Binding-site Detection", "Diversity Analysis"},
     "analysis": {"Structure Quality", "Result analysis", "Validation & Acceptance", "Structure Scoring",
-                 "Structure Scoring & Relaxation", "BinderScope", "Antibody Numbering"},
+                 "Structure Scoring & Relaxation", "BinderScope", "Antibody Numbering", "Binding-site Detection"},
 }
 _SHARED = {"molecule_source", "run_source", "filter", "results", "candidate_merge",
            "candidate_rank", "campaign_stop"}
