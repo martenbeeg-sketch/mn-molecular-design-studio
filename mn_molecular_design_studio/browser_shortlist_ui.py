@@ -7,7 +7,7 @@ import streamlit as st
 
 from . import browser_shortlist as lists
 from .browser_home_ui import _plain
-from .browser_selection import model_reference
+from .browser_selection import model_options, model_reference
 
 _KEY = "browser-shortlist"
 _RETURN = "browser-shortlist-return"
@@ -69,8 +69,17 @@ def add_checked(parent, picks):
 
 
 def add_entries(entries):
-    add_checked(st, [lists.result(row["outcome"]["id"], model_reference(row, row["structure_id"]))
-                     for row in entries])
+    picks = []
+    for row in entries:
+        outcome = row["outcome"]
+        if outcome["outcome_kind"] == "Dynamics":
+            picks.append(lists.result(outcome["id"]))
+            continue
+        sid = row["structure_id"]
+        if not sid and len(options := model_options(row)) == 1 and row["result"].get("structure_ids"):
+            sid = next(iter(options))
+        picks.append(lists.result(outcome["id"], model_reference(row, sid)))
+    add_checked(st, picks)
 
 
 def _open(route):
@@ -129,6 +138,7 @@ def _filter(rows):
 
 
 def render(database, user, filters, items, groups):
+    from . import browser_shortlist_compare
     from .browser_home import VIEWS
 
     picks = st.session_state.get(_KEY, [])
@@ -149,10 +159,13 @@ def render(database, user, filters, items, groups):
     if len(rows) < len(picks):
         st.caption(f"{len(picks) - len(rows):,} unavailable or outside this project. Try All projects on Home.")
     matches = _filter(rows)
-    checked = [pick for pick in st.session_state.get("browser-shortlist-checked", []) if pick in matches]
-    st.session_state["browser-shortlist-checked"] = checked
+    checked = st.session_state.get("browser-shortlist-checked", [])
+    if any(pick not in matches for pick in checked):
+        st.caption("One of the checked items is unavailable. Check the items you want to use again.")
+        st.session_state["browser-shortlist-checked"] = checked = []
     with st.container(horizontal=True, vertical_alignment="center"):
         st.markdown(f"**Working list** · {len(matches):,} of {len(rows):,} available", width="stretch")
+        kind = browser_shortlist_compare.actions(database, user, filters, items, rows, checked)
         if checked:
             st.button(f"Uncheck {len(checked):,}", key="browser-shortlist-uncheck", type="tertiary",
                       on_click=st.session_state.update, args=({"browser-shortlist-checked": []},))
@@ -179,6 +192,12 @@ def render(database, user, filters, items, groups):
         if rows:
             st.info("No matches. Clear the search or choose a different type.")
         return
+    if not kind and len(matches) > 1:
+        if len(checked) > 1:
+            st.caption("Compare 2–4 distinct protein structures, docking poses or MD studies of the same type. "
+                       "For a result with several models, open and shortlist the specific structure.")
+        else:
+            st.caption("Check 2–4 items of the same type to compare models, poses or MD studies.")
     page = min(st.session_state.get("browser-shortlist-page", 0), (len(matches)-1)//_PAGE)
     with st.container(key="shortlist-rows", gap="xsmall"):
         for i, (pick, row) in enumerate(list(matches.items())[page*_PAGE:page*_PAGE+_PAGE], page*_PAGE):

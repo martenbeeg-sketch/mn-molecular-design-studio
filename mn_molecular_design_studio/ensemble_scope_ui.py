@@ -254,6 +254,8 @@ def switch_layout():
 
 def back():
     state = st.session_state.get(_STATE, {})
+    if state.get("from_shortlist") and not state.get("focus"):
+        return False
     if state.get("from_connections") and state.get("focus") == state["from_connections"]:
         return False
     for field in ("focus", "compare", "folders"):
@@ -291,6 +293,10 @@ def render(database, user, index, inventory, toolbar):
             bioemu_ensemble_ui.detail(database, user, index, outcomes[selected])
             return
     if reconcile(state, available):
+        if state.get("from_shortlist"):
+            state.pop("compare", None)
+            st.warning("The selected studies changed. Return to your shortlist to choose the studies again.")
+            return
         st.info("A study is no longer available in this view. The selection has been updated.")
     if not available:
         st.info("No saved studies in this project. Choose another project on Home or register a saved analysis from Results.")

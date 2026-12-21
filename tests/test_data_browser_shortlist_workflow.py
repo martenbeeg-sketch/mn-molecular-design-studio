@@ -68,3 +68,88 @@ def test_filter_and_save_a_subset_preserves_original_and_skips_duplicate_picks(d
     assert not app.exception
     assert len(app.session_state["browser-shortlist"]) == 3
     assert set(app.session_state["browser-shortlist"]) == set(saved["Full"])
+
+
+def _compare(app, picks):
+    app.session_state["browser-shortlist"] = picks
+    app.button(key="browser-shortlist-open").click().run()
+    for i in range(len(picks)):
+        app.checkbox(key=f"browser-shortlist-check-{i}").check().run()
+    assert not app.exception
+    app.button(key="browser-shortlist-compare").click().run()
+    assert not app.exception
+
+
+def test_compare_studies_and_return_with_selection_intact(database, monkeypatch):
+    _demo(database)
+    _add_md(database)
+    _add_md(database, study="second", run="alternate", pdb="3GWS")
+    app = _app(database, monkeypatch)
+    items = app.session_state["data-browser-home-catalogue"][1]
+    studies = [lists.result(i.key[7:]) for i in items.values() if "ensemble" in i.views]
+    assert len(studies) == 2
+    app.button(key="home-card-protein").click().run()
+    app.button(key="data-browser-back").click().run()
+    _compare(app, studies)
+    assert app.segmented_control(key="ensemble-compare-mode").value == "Duration"
+    assert app.session_state["data-browser-ensemble"]["checked"] == [p.key[7:] for p in studies]
+    for mode in ("Interactions", "Energy", "Duration"):
+        app.segmented_control(key="ensemble-compare-mode").set_value(mode).run()
+        assert not app.exception
+        assert app.segmented_control(key="ensemble-compare-mode").value == mode
+    assert app.button(key="data-browser-back").label == "Back to shortlist"
+    next(b for b in app.button if (b.key or "").startswith("ensemble-detail-")).click().run()
+    assert app.button(key="data-browser-back").label == "Back to comparison"
+    app.button(key="data-browser-back").click().run()
+    app.button(key="data-browser-back").click().run()
+    assert not app.exception
+    assert app.button(key="browser-shortlist-compare").label == "Compare studies"
+    assert app.session_state["browser-shortlist-checked"] == studies
+
+
+def test_compare_two_versions_and_reject_replaced_evaluation(database, monkeypatch):
+    from mn_molecular_design_studio import protein_comparison
+    from test_data_browser_proteins import _cofold
+
+    _cofold(database)
+    captured = []
+    original = protein_comparison.comparison_data
+
+    def compared(db, user, index, entries):
+        captured.append([e["structure_id"] for e in entries])
+        return original(db, user, index, entries)
+
+    monkeypatch.setattr(protein_comparison, "comparison_data", compared)
+    app = _app(database, monkeypatch)
+    app.button(key="home-card-protein").click().run()
+    app.button(key="scope-shortlist").click().run()
+    choice = next(s for s in app.selectbox if s.label == "Saved structure")
+    versions, = [item.evidence.versions for item in app.session_state["data-browser-home-catalogue"][1].values()
+                 if item.evidence.kind == "Cofolding"]
+    choice.set_value(next(sid for sid in versions if sid != choice.value)).run()
+    app.button(key="scope-shortlist").click().run()
+    picks = app.session_state["browser-shortlist"]
+    assert len(picks) == 2 and picks[0].ref[1] != picks[1].ref[1]
+    _compare(app, picks)
+    assert captured == [[p.ref[1] for p in picks]]
+    assert app.segmented_control(key="protein-comparison-mode").value == "Side by side"
+    old = picks[0]._replace(ref=(*picks[0].ref[:4], "stale-evaluation", *picks[0].ref[5:]))
+    app = _app(database, monkeypatch)
+    _compare(app, [old, picks[1]])
+    assert len(captured) == 1
+    assert any("evaluation changed" in w.value for w in app.warning)
+
+
+def test_pose_table_keeps_score_units_and_missing_values_separate(database, monkeypatch):
+    from mn_molecular_design_studio.browser_shortlist_compare import _measurements
+
+    sample = [scope.measures({"iptm": 0.6}), scope.measures({"estimated_dg_reu": 0}), scope.measures({})]
+    assert _measurements(sample)[0] == {"Measurement": "Score", "A": "0.6 ipTM", "B": "0 REU", "C": "—"}
+    _demo(database)
+    app = _app(database, monkeypatch)
+    poses = list(scope.library_rows(database, USER, {}))
+    picks = [lists.pose(r) for r in poses]
+    _compare(app, picks)
+    assert app.dataframe[-1].value.to_dict("records") == _measurements(poses)
+    assert not lists.comparison_kind(picks + picks, {}, {})
+    assert not lists.resolve_poses(picks, {}, database, USER, {"project_id": "other"}, measurements=True)

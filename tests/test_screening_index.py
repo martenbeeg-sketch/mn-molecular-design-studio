@@ -260,6 +260,36 @@ def test_connections_follow_only_the_selected_registered_compound(database, monk
     assert not any((b.key or "").startswith("link-open-screen:") for b in app.button)
 
 
+def test_shortlist_compares_registered_poses_and_rechecks_hidden_runs(database, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import browser_shortlist as lists, small_molecule_scope as scope
+
+    monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
+    index.register_campaign(_campaign())
+    ready, _, _ = index.campaigns(database.root, USER, {})
+    picks = [lists.pose(row) for row in scope.screen_rows(ready) if row["identity"][0] == "A"]
+    assert len(picks) == 2
+    assert not lists.resolve_poses(picks, {"dup": ready * 2}, database, USER, {}, measurements=True)
+    app = AppTest.from_string(
+        "from mn_molecular_design_studio.data_browser_ui import render_data_browser\n"
+        f"render_data_browser({USER!r}, [dict(id='one',name='Study')],start_page='Home')",
+        default_timeout=20).run()
+    app.session_state["browser-shortlist"] = picks
+    app.button(key="browser-shortlist-open").click().run()
+    for i in range(2):
+        app.checkbox(key=f"browser-shortlist-check-{i}").check().run()
+    app.button(key="browser-shortlist-compare").click().run()
+    assert not app.exception
+    assert app.dataframe[-1].value.shape == (6, 3)
+    with sqlite3.connect(job_catalog.catalog_path()) as db:
+        db.execute("UPDATE jobs SET hidden=1")
+    app.run()
+    assert not app.exception
+    assert not any(b.key == "browser-shortlist-compare" for b in app.button)
+    assert not app.session_state["browser-shortlist-checked"]
+    assert any("unavailable" in c.value for c in app.caption)
+
+
 def test_shortlist_reopens_exact_registered_candidate_and_hides_with_run(database, monkeypatch):
     from streamlit.testing.v1 import AppTest
 

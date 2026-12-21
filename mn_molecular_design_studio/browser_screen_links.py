@@ -6,7 +6,7 @@ import json
 from . import screening_index as screening
 from .browser_connections import Evidence
 from .browser_home import Shortcut
-from .small_molecule_scope import ENGINES, digest
+from .small_molecule_scope import ENGINES, digest, measures
 
 
 def reference(row):
@@ -18,7 +18,7 @@ def key_for(ref):
     return "screen:" + digest(ref)
 
 
-def candidates(groups, requested):
+def candidates(groups, requested, *, measurements=False):
     """Look up a shortlist in one bounded query per authorized run."""
     for group in groups.values():
         for item, info in group:
@@ -26,13 +26,18 @@ def candidates(groups, requested):
                 continue
             with screening._open(item) as db:
                 screening._check(db, item)
-                sql = """SELECT compound, smiles, candidate, engine, json_extract(pose,'$.sha256') AS checksum
+                extra = ", pose, details, status" if measurements else ""
+                sql = f"""SELECT compound, smiles, candidate, engine, json_extract(pose,'$.sha256') AS checksum{extra}
                          FROM candidates WHERE candidate IN (SELECT value FROM json_each(?))"""
                 for row in db.execute(sql, (json.dumps(sorted(requested[item.run])),)):
                     if row["checksum"]:
+                        values = {}
+                        if measurements:
+                            values = dict(pose=json.loads(row["pose"]), status=row["status"],
+                                          **measures(json.loads(row["details"])))
                         yield dict(owner=item.owner, project=item.project, identity=(row["compound"], row["smiles"]),
                                    run=item.run, candidate=row["candidate"], checksum=row["checksum"],
-                                   target=info["target"], engine=row["engine"])
+                                   target=info["target"] or item.title, engine=row["engine"], **values)
 
 
 def poses(groups, compound):

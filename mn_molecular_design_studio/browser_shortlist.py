@@ -82,15 +82,10 @@ def _docking_row(row, pick):
 
 def resolve(picks, items, groups, database, user, filters):
     """Use only the visible inventory, including non-representative poses in a screen."""
-    found = {}
-    imported = set()
-    registered = defaultdict(set)
+    found = {pick: _docking_row(row, pick)
+             for pick, row in resolve_poses(picks, groups, database, user, filters).items()}
     for pick in picks:
-        if pick.kind == "screen":
-            registered[pick.ref[0]].add(pick.ref[1])
-            continue
-        if pick.kind == "pose":
-            imported.add(pick.key)
+        if pick.kind in {"screen", "pose"}:
             continue
         item = items.get(pick.key)
         if not item or item.category != "results":
@@ -106,6 +101,16 @@ def resolve(picks, items, groups, database, user, filters):
                 detail += f" · Structure {evidence.versions.index(ref[1])+1} of {len(evidence.versions)}"
         view = "ensemble" if "ensemble" in item.views else "protein" if "protein" in item.views else ""
         found[pick] = Row(item.label, detail, view, (item.key, view, ref or evidence.reference, None, ""))
+    return {pick: found[pick] for pick in picks if pick in found}
+
+
+def resolve_poses(picks, groups, database, user, filters, *, measurements=False):
+    imported = {pick.key for pick in picks if pick.kind == "pose"}
+    registered = defaultdict(set)
+    for pick in picks:
+        if pick.kind == "screen":
+            registered[pick.ref[0]].add(pick.ref[1])
+    found = {}
     wanted = set(picks)
     ambiguous = set()
 
@@ -115,15 +120,60 @@ def resolve(picks, items, groups, database, user, filters):
             return
         if pick in found:
             ambiguous.add(pick)
-        found[pick] = _docking_row(row, pick)
+        found[pick] = row
 
     if imported:
         for row in scope.library_rows(database, user, filters, observations=sorted(imported)):
             include(row)
     if registered:
-        for row in browser_screen_links.candidates(groups, registered):
+        for row in browser_screen_links.candidates(groups, registered, measurements=measurements):
             include(row)
     return {pick: found[pick] for pick in picks if pick in found and pick not in ambiguous}
+
+
+def comparison_kind(checked, rows, items):
+    """Only enable comparisons that can open the entire selection."""
+    if not 2 <= len(checked) <= 4 or len(set(checked)) != len(checked):
+        return ""
+    kinds = {rows[pick].scope for pick in checked}
+    if kinds == {"small"}:
+        return "poses"
+    if kinds == {"ensemble"} and all(items[p.key].evidence.kind == "Dynamics" for p in checked):
+        if len({p.key for p in checked}) == len(checked):
+            return "studies"
+    if kinds == {"protein"} and all(p.ref and p.ref[1] for p in checked):
+        if len({p.ref[1] for p in checked}) == len(checked):
+            return "models"
+    return ""
+
+
+def comparison_models(checked, items, cache, database, index):
+    """Recheck the exact model and evaluation, even for two versions of one outcome."""
+    from .browser_selection import model_reference
+    from .data_browser import _subject, listed_results, scientific_inventory
+
+    subject = _subject(index, set(index["groups"]))
+    cohorts = [items[p.key].cohort for p in checked]
+    if all(cohorts):
+        ids = set().union(*cohorts)
+        subject.update(molecule_ids=ids, direct_molecule_ids=ids)
+    wanted = {p.key for p in checked}
+    outcomes = [o for o in scientific_inventory(cache.get_saved_results(database, index, subject))
+                if "result:" + o["id"] in wanted]
+    summaries = {e["id"]: e for e in listed_results(outcomes)}
+    versions = {(e["outcome"]["id"], e["structure_id"]): e for e in listed_results(outcomes, structures=True)}
+    models = []
+    for pick in checked:
+        identifier = pick.key.removeprefix("result:")
+        sid = pick.ref[1]
+        version = versions.get((identifier, sid))
+        if not version:
+            return []
+        source = summaries[identifier] if pick.ref[0] == identifier else version
+        if model_reference(source, sid) != pick.ref or model_reference(version, sid)[1:] != pick.ref[1:]:
+            return []
+        models.append(version)
+    return models
 
 
 def _folder(database, user):

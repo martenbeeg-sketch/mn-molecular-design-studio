@@ -683,7 +683,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             if in_ensemble and (ensemble := st.session_state.get("data-browser-ensemble")) and not ensemble.get("from_connections"):
                 if ensemble.get("focus") and ensemble.get("compare"):
                     label = "Back to comparison"
-                elif any(ensemble.get(key) for key in ("focus", "compare", "folders")):
+                elif not ensemble.get("from_shortlist") and any(ensemble.get(key) for key in ("focus", "compare", "folders")):
                     label = "Back to studies"
             st.button(label, icon=":material/arrow_back:", key="data-browser-back", on_click=_back)
         shortlist.heading()
@@ -712,8 +712,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
 
         if st.session_state.get("saved-selection-open"):
             st.session_state["browser-shortlist-tab"] = "Saved datasets"
+        st.session_state.setdefault("browser-shortlist-tab", "Saved datasets")
         selected_tab = st.segmented_control("Saved selection type", ["Saved datasets", "Shortlists"],
-            default="Saved datasets", key="browser-shortlist-tab", label_visibility="collapsed", required=True)
+            key="browser-shortlist-tab", label_visibility="collapsed", required=True)
         if selected_tab == "Saved datasets":
             render_saved_selections(database, user, projects)
             return
@@ -815,6 +816,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             scope_toolbar.button("Studies" if ensemble.get("folders") else "Folders & table",
                 icon=":material/table_rows:", key="ensemble-layout", on_click=ensemble_scope_ui.switch_layout)
         if not ensemble.get("folders"):
+            # The folder selector owns this key in other Scopes. Retain the
+            # route while that widget is absent, including comparison reruns.
+            st.session_state["data-browser-entry-v2"] = "ensemble"
             st.session_state["data-browser-scope"] = "ensemble"
             st.session_state.pop("data-browser-current-view", None)
             saved = cache.get_saved_results(database, index, scopes["ensemble"]["subject"])
