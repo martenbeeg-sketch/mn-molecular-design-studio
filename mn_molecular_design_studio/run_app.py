@@ -4079,7 +4079,7 @@ def _render_docking_pose_preview(
         st.info("No saved docked poses are available to preview for this run.")
         return
     from mn_molecular_design_studio.specialist_results_ui import select_pose
-    selected = select_pose(poses, result, key=f"job-docking-pose-{run_id}")
+    selected = select_pose(poses, result, key=f"job-docking-pose-{run_id}", run_dir=run_dir)
     if selected is None:
         return
     pose_row = poses[selected]

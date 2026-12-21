@@ -326,7 +326,7 @@ def render_structure_preview(database, user, record, preferred, *, render_overla
             from mn_molecular_design_studio.dataset_health_ui import saved_structure_health
 
             saved_structure_health(database, user, structure, path, viewer_key)
-        elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "best_prediction"}:
+        elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "selected_docking_pose", "best_prediction"}:
             from mn_molecular_design_studio.docking_results import pose_visualizations
             visualizations = pose_visualizations(path.read_text(errors="replace"), path.name,
                 include_pocket_sidechains=False)

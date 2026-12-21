@@ -119,6 +119,57 @@ def screening_results_payload(run_dir, *, preview_limit=100):
             "files": manifest.get("files", {})}
 
 
+def _validated_records(run_dir, rows):
+    """Resolve and verify the exact retained rows before either import path writes."""
+    from .engine.workflow_engine.core.jobs import read_json
+
+    data = run_dir / RESULT_DIRECTORY
+    retained_manifest = data / "retained_poses.json"
+    retained = None
+    if retained_manifest.exists() and any(row.get("pose_path") and not row.get("pose_sha256") for row in rows):
+        manifest = read_json(retained_manifest)
+        poses = manifest.get("poses")
+        if not isinstance(poses, list) or manifest.get("retained_count") != len(poses):
+            raise ValueError("The retained-pose manifest is incomplete.")
+        retained = {(str(row["library_id"]), row["compound_key"]): row for row in poses}
+    # Validate the bounded selection before writing any Database metadata.
+    records = []
+    for selected_rank, row in enumerate(rows, 1):
+        rank = int(row.get("_final_rank") or selected_rank)
+        score = float(row.get("score", row.get("best_score")))
+        if not math.isfinite(score) or not row.get("smiles") or not row.get("compound_id"):
+            raise ValueError("A selected final result lacks a valid score, ID or SMILES.")
+        metadata = {key: row.get(key) for key in ("compound_id", "compound_key", "library_id", "compound_name",
+                    "first_round", "best_round", "worker_job_code", "worker_run_dir", "worker_node_id")}
+        metadata.update(final_rank=rank, source_smiles=row["smiles"], external_scores=str(data / "docking_scores.parquet"))
+        record = {"name": str(row.get("compound_name") or row.get("name") or row["compound_id"]),
+                  "components": [{"type": "small_molecule", "chain": "L", "smiles": row["smiles"]}],
+                  "metadata": metadata, "files": []}
+        if row.get("pose_path"):
+            pose_input = run_dir / row["pose_path"]
+            pose = pose_input.resolve()
+            expected_digest = row.get("pose_sha256")
+            if not expected_digest and retained is not None:
+                evidence = retained.get((str(row.get("library_id")), row.get("compound_key")))
+                if not evidence or (run_dir / evidence["path"]).resolve() != pose or evidence.get("score") != score:
+                    raise ValueError(f"The retained pose does not match the winning row for {row['compound_id']}.")
+                expected_digest = evidence.get("sha256")
+                if not expected_digest:
+                    raise ValueError(f"The retained pose has no checksum for {row['compound_id']}.")
+            if not pose_input.is_symlink() and pose.is_relative_to((data / "retained_poses").resolve()) and pose.is_file():
+                content = pose.read_bytes()
+                digest = hashlib.sha256(content).hexdigest()
+                if expected_digest and digest != expected_digest:
+                    raise ValueError(f"The retained pose checksum does not match for {row['compound_id']}.")
+                record["files"] = [{"name": pose.name, "content": content, "label": "Final retained docking pose",
+                                    "portable": True, "portable_sha256": digest,
+                                    "external_path": str(pose), "dimensions": 3}]
+            elif expected_digest:
+                raise ValueError(f"The verified retained pose is unavailable for {row['compound_id']}.")
+        records.append((row, rank, score, record))
+    return records
+
+
 def publish_final_selection(run_dir, user, limit, *, database=None, selected_compound_ids=None,
                             explicit_selection=False):
     """Trusted controller adapter; call after final Parquet export, before finish.
@@ -158,54 +209,12 @@ def publish_final_selection(run_dir, user, limit, *, database=None, selected_com
     stamp = _now()
     group_id, imported = None, 0
     if rows:
-        retained_manifest = data / "retained_poses.json"
-        retained = None
-        if retained_manifest.exists() and any(row.get("pose_path") and not row.get("pose_sha256") for row in rows):
-            manifest = read_json(retained_manifest)
-            poses = manifest.get("poses")
-            if not isinstance(poses, list) or manifest.get("retained_count") != len(poses):
-                raise ValueError("The retained-pose manifest is incomplete.")
-            retained = {(str(row["library_id"]), row["compound_key"]): row for row in poses}
-        # Validate the bounded selection before writing any Database metadata.
-        records = []
         origin = {"type": "job", "collection_kind": "curated", "saved_selection": True,
                   "final_screening_selection": True, "task_group": "campaign", "run_id": run_dir.name,
                   "run_dir": str(run_dir), "external_scores": str(data / "docking_scores.parquet"),
                   "screening_library_id": history.get("screening_library_id"), "source_node": socket.gethostname(),
                   "explicit_selection": bool(explicit_selection)}
-        for selected_rank, row in enumerate(rows, 1):
-            rank = int(row.get("_final_rank") or selected_rank)
-            score = float(row.get("score", row.get("best_score")))
-            if not math.isfinite(score) or not row.get("smiles") or not row.get("compound_id"):
-                raise ValueError("A selected final result lacks a valid score, ID or SMILES.")
-            metadata = {key: row.get(key) for key in ("compound_id", "compound_key", "library_id", "compound_name",
-                        "first_round", "best_round", "worker_job_code", "worker_run_dir", "worker_node_id")}
-            metadata.update(final_rank=rank, source_smiles=row["smiles"], external_scores=origin["external_scores"])
-            record = {"name": str(row.get("compound_name") or row.get("name") or row["compound_id"]),
-                      "components": [{"type": "small_molecule", "chain": "L", "smiles": row["smiles"]}],
-                      "metadata": metadata, "files": []}
-            if row.get("pose_path"):
-                pose_input = run_dir / row["pose_path"]
-                pose = pose_input.resolve()
-                expected_digest = row.get("pose_sha256")
-                if not expected_digest and retained is not None:
-                    evidence = retained.get((str(row.get("library_id")), row.get("compound_key")))
-                    if not evidence or (run_dir / evidence["path"]).resolve() != pose or evidence.get("score") != score:
-                        raise ValueError(f"The retained pose does not match the winning row for {row['compound_id']}.")
-                    expected_digest = evidence.get("sha256")
-                    if not expected_digest:
-                        raise ValueError(f"The retained pose has no checksum for {row['compound_id']}.")
-                if not pose_input.is_symlink() and pose.is_relative_to((data / "retained_poses").resolve()) and pose.is_file():
-                    content = pose.read_bytes()
-                    digest = hashlib.sha256(content).hexdigest()
-                    if expected_digest and digest != expected_digest:
-                        raise ValueError(f"The retained pose checksum does not match for {row['compound_id']}.")
-                    record["files"] = [{"name": pose.name, "content": content, "label": "Final retained docking pose",
-                                        "portable": True, "portable_sha256": digest,
-                                        "external_path": str(pose), "dimensions": 3}]
-                elif expected_digest:
-                    raise ValueError(f"The verified retained pose is unavailable for {row['compound_id']}.")
-            records.append((row, rank, score, record))
+        records = _validated_records(run_dir, rows)
         database = database or MolecularDatabase()
         from mn_molecular_design_studio.bound_docking import screening_receptor, register_receptor
         receptor = screening_receptor(run_dir, target)

@@ -1048,7 +1048,7 @@ def render_details(database, user, record, *, properties_outcome=None):
                     from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
                     structure_context = structure.get("context") or {}
                     policy = structure_context.get("database_structure_policy")
-                    if record["type"] == "small_molecule" and policy in {"best_docking_pose", "best_prediction"}:
+                    if record["type"] == "small_molecule" and policy in {"best_docking_pose", "selected_docking_pose", "best_prediction"}:
                         from mn_molecular_design_studio.docking_results import pose_visualizations
                         from mn_molecular_design_studio.bound_docking import receptor_file
                         receptor_text = None

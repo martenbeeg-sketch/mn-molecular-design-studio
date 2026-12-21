@@ -89,3 +89,61 @@ def test_failure_does_not_leave_partial_collections(models, database, monkeypatc
     with pytest.raises(ValueError, match="invalid result"):
         reg.save(plan, A, "Unfinished", database=database)
     assert not database.groups(A)
+
+
+def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
+    from mn_molecular_design_studio import docking_results as docking, bound_docking
+    run = _make_run(database, "ligand-docking", "docking", tool="unidock", workflow="ligand.docking.unidock")
+    folder = run / "artifacts/input"
+    folder.mkdir()
+    receptor = folder / "receptor.pdb"
+    receptor.write_text(_pdb_efg_acd_complex())
+    (folder / "compounds.tsv").write_text("compound_id\tsmiles\na\tCCO\nb\tCC\n")
+    scores = run / "artifacts/docking_scores.csv"
+    scores.write_text("compound_id,pose_path,pose_rank,best_score_kcal_mol\na,a.pdbqt,1,-9\nb,,,\na,c.pdbqt,2,-7\n")
+    for name in ("a", "c"):
+        (run / (name + ".pdbqt")).write_text(f"REMARK pose {name}\n")
+    with scores.open() as stream:
+        rows = docking.pose_rows(stream, lambda raw: docking.local_pose(run, raw))
+    source = reg.Source(run, "pose", rows)
+    plan = reg.preview(source, A, database=database)
+    group = reg.save(plan, A, "Docked", database=database)
+    with database.connection() as conn:
+        poses = [json.loads(row[0]) for row in conn.execute(
+            "SELECT context FROM molecule_structures WHERE group_id=?", (group,))]
+        assert len(poses) == 2 and all(bound_docking.is_bound_pose({"context": p}) for p in poses)
+        assert {p["score_row_index"] for p in poses} == {0, 2}
+        assert len({p["target_structure_id"] for p in poses}) == 1
+        assert len({p["pose_id"] for p in poses}) == 2
+    reviewed = reg.preview(source.subset([1]), A, database=database)
+    receptor.write_text(receptor.read_text() + "REMARK changed\n")
+    with pytest.raises(ValueError, match="changed"):
+        reg.save(reviewed, A, "Wrong receptor", database=database)
+    scores.write_text(scores.read_text().replace("-7", "-6"))
+    with pytest.raises(ValueError, match="changed"):
+        reg.preview(source, A, database=database)
+
+
+def test_ranked_exact_ids_keep_rank_without_importing_unselected_compounds(database):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from mn_molecular_design_studio import bulk_screening_results as bulk
+
+    run = _make_run(database, "campaign", "ranks", tool="pipeline", workflow="active_learning")
+    path = run / bulk.RESULT_DIRECTORY / "docking_scores.parquet"
+    path.parent.mkdir()
+    rows = [dict(compound_id=str(i), score=-9 + i, smiles=s) for i, s in enumerate(("CCO", "CC", "CCN"))]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    source = reg.Source(run, "ranking", [dict(r, _position=i, _total=3) for i, r in enumerate(rows, 1)])
+    plan = reg.preview(source.subset([2, 0]), A, database=database)
+    assert [entry.identity for entry in plan.entries] == [("2", 3), ("0", 1)]
+    group = reg.save(plan, A, "Selected scores", database=database)
+    with database.connection() as conn:
+        assert {json.loads(row[0])["final_rank"] for row in conn.execute(
+            "SELECT metrics FROM molecule_observations WHERE group_id=?", (group,))} == {1, 3}
+    assert not (path.parent / "external_results.json").exists()
+    with pytest.raises(ValueError, match="1,000"):
+        reg.preview(reg.Source(run, "ranking", [{"compound_id": str(i)} for i in range(1001)]), A, database=database)
+    pq.write_table(pa.Table.from_pylist(rows[::-1]), path)
+    with pytest.raises(ValueError, match="changed"):
+        reg.preview(source, A, database=database)

@@ -51,6 +51,7 @@ class Plan:
     known: int
     exists: bool
     receptor: Path | None = None
+    receptor_digest: str = ""
 
     @property
     def structures(self):
@@ -171,9 +172,14 @@ def preview(source, user, *, database=None):
     receptor = None
     if source.kind in ("candidate", "prediction"):
         entries = list(_candidates(root, source.rows, prediction=source.kind == "prediction"))
+    elif source.kind in ("pose", "ranking"):
+        from .result_registration_compounds import compounds
+
+        entries, receptor = compounds(root, source)
     else:
         raise ValueError("This type of result cannot be collected here.")
-    revision = digest([user["id"], owner, project, root.parent.name, root.name, source.kind,
+    receptor_digest = ingest._file_sha256(receptor) if receptor else ""
+    revision = digest([user["id"], owner, project, root.parent.name, root.name, source.kind, receptor_digest,
                        sorted((entry.identity, digest(vars(entry))) for entry in entries)])
     group_id = _id("result-set-", revision)
     db = database or MolecularDatabase()
@@ -189,7 +195,7 @@ def preview(source, user, *, database=None):
         exists = bool(conn.execute("SELECT 1 FROM molecule_groups WHERE id=?", (group_id,)).fetchone())
         if exists:
             db._group(conn, group_id, user)
-    return Plan(source, owner, project, entries, group_id, revision, len(known), exists, receptor)
+    return Plan(source, owner, project, entries, group_id, revision, len(known), exists, receptor, receptor_digest)
 
 
 def save(plan, user, name, *, evaluation=None, database=None):
@@ -221,10 +227,17 @@ def save(plan, user, name, *, evaluation=None, database=None):
             return group
         db._create_group(conn, user, name, project_id=fresh.project, import_method="tool_output",
                          origin=origin, group_id=group)
+        receptor = {}
+        if fresh.receptor:
+            from .bound_docking import register_receptor
+
+            receptor = register_receptor(db, user, fresh.receptor, project_id=fresh.project)
+            if receptor["target_structure_digest"] != fresh.receptor_digest:
+                raise ValueError("The receptor changed. Review the selection again.")
         stamp = _now()
         for entry in fresh.entries:
             key = _id("registered-", _json([group, entry.identity]))
-            context = {**run, **entry.context, "saved_selection": True, "workstation": socket.gethostname(),
+            context = {**run, **receptor, **entry.context, "saved_selection": True, "workstation": socket.gethostname(),
                        "tool": entry.tool, "result_record": key, "collection_kind": "curated"}
             if entry.candidate:
                 context.update(ingest._register_candidate_target(

@@ -82,7 +82,7 @@ def receptor_file(database, user, structure):
 def is_bound_pose(structure):
     context = structure.get("context") or {}
     return bool(context.get("target_structure_id") or context.get("target_path") or context.get("target_molecule_id")) and (
-        context.get("database_structure_policy") in {"best_docking_pose", "best_prediction"})
+        context.get("database_structure_policy") in {"best_docking_pose", "selected_docking_pose", "best_prediction"})
 
 
 def _canonical_isomeric_smiles(smiles):

@@ -133,7 +133,9 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
         if st.session_state.get(key + "-last-query") != query:
             st.session_state[key + "-last-query"] = query
             st.session_state.pop(page_key, None)
-        if st.session_state.get(page_key, 0) >= pages:
+        # A dialog rerun can restore the formatted label instead of the integer index.
+        current_page = st.session_state.get(page_key, 0)
+        if type(current_page) is not int or not 0 <= current_page < pages:
             st.session_state.pop(page_key, None)
         matches = len(order)
         page = toolbar.selectbox("Page", range(pages), index=start, key=page_key, persist_state="session",
@@ -315,7 +317,7 @@ def select_candidate(candidates, rows, scope, *, key, run_dir=None):
     return indexes[selection] if selection is not None else None
 
 
-def select_pose(poses, result, *, key):
+def select_pose(poses, result, *, key, run_dir=None):
     from .docking_results import default_pose_index
 
     scores = {"best_score_kcal_mol": "Score (kcal/mol)", "estimated_dg_reu": "Score (REU)",
@@ -329,6 +331,8 @@ def select_pose(poses, result, *, key):
              **{title: number(row.get(field)) for field, title in columns.items()}} for row in poses]
     return select_record("Docked pose", [row["_pose_label"] for row in poses], rows,
                          key=key, default=default_pose_index(poses, result), measures=columns.values(),
+                         registration=(candidate_source(run_dir, poses, kind="pose")
+                                       if all("_score_row_index" in p for p in poses) else None),
                          projection=lambda: [
                              {**r, "_source": [p.get("_score_row_index"), p.get("pose_path")],
                               "Name": p.get("compound_name"), "SMILES": p.get("smiles")}

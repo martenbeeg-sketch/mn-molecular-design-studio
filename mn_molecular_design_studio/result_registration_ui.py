@@ -37,6 +37,10 @@ def _dialog(plan, title, labels, evaluation):
         col.metric(label, f"{value:,}")
     st.caption(f"{plan.known:,} existing molecular identities will be reused. "
                "Each selected record keeps its own measurements and source.")
+    if plan.receptor:
+        st.caption("Includes one shared receptor in the original docking frame.")
+    if plan.source.kind == "ranking":
+        st.caption(f"{n - plan.structures:,} score-only records. The full ranking stays in Results.")
     with st.expander("Review selected records"):
         st.dataframe([{"Record": label, "Tool": e.tool, "Structures": len(e.record.get("files", [])),
                        "Measurements": len(e.metrics)}

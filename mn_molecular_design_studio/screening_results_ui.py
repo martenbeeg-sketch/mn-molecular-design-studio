@@ -168,8 +168,14 @@ def review_ranking(payload, key, *, run_dir=None, user=None):
         measures[field] = None
         labels.append(label)
         table.append(values)
+    registration = None
+    if run_dir is not None:
+        from .result_registration import Source
+        from pathlib import Path
+        registration = Source(Path(run_dir), "ranking", [
+            dict(row, _position=i, _total=count) for i, row in enumerate(rows, start + 1)])
     select_record("Ranked compound", labels, table, key=f"{key}-rows-{start}", measures=measures,
-                  evaluation=controls)
+                  evaluation=controls, registration=registration)
     return True
 
 
