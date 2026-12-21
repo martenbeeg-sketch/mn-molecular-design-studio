@@ -3132,7 +3132,10 @@ def render_job(reference, user, token, submit):
         _render_remote_pipeline_results(jid, row, token)
         return
     st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
-    st.caption(f"Tool: {display_tool_label(row)} · Pipeline: {config.display_text(str(row.get('pipeline_name') or '').strip() or '—')}")
+    from mn_molecular_design_studio.result_profiles import for_job
+    profile = for_job(row)
+    st.caption(f"{profile.label} · {display_tool_label(row)}" +
+               (f" · {config.display_text(row['pipeline_name'])}" if row.get("pipeline_name") else ""))
     st.caption(f"Files stored on {config.display_name(row.get('node_name') or 'Not assigned')} · {row.get('location') or 'Waiting for placement'}")
     a, b, c = st.columns(3)
     a.metric("Job status", row.get("status", "unknown").replace("_", " ").title())

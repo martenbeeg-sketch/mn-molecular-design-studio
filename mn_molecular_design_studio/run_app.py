@@ -6298,7 +6298,10 @@ def _render_job_details() -> None:
     raw_title = str(job.get("tool") or job.get("job_type") or run_id)
     title = str(job.get("campaign_name") or surface_titles.get(raw_title.casefold()) or raw_title)
     st.title(title)
-    st.caption(f"Tool: {display_tool_label(job)} · Pipeline: {job.get('pipeline_name') or '—'}")
+    from mn_molecular_design_studio.result_profiles import for_job
+    profile = for_job(job, metadata)
+    st.caption(f"{profile.label} · {display_tool_label(job)}" +
+               (f" · {job['pipeline_name']}" if job.get("pipeline_name") else ""))
     if metadata.get("demo_fixture"):
         st.info("Imported demo fixture · These results were copied from an existing ZIP and were not run by Molecular Design Studio.")
     if run_dir.parent.name == "campaign" and job.get("status") == "completed":
