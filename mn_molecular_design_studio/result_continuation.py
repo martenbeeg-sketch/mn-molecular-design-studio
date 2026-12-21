@@ -105,18 +105,25 @@ def pose_inputs(plan, user, token):
     from . import logical_runs
     from .cluster import config
 
-    plan = current(plan.source, plan.revision, user)
+    plan = current(plan.source, plan.revision, user, token=token)
     if plan.source.kind != "pose" or not plan.project:
         raise ValueError("Choose saved poses from a project docking job.")
-    root = plan.source.run_dir
-    node = config.identity()
-    reference = logical_runs.reference({"node_id": node, "task_group": root.parent.name, "run_id": root.name})
+    peer = plan.source.peer
+    if peer:
+        reference = peer.node + ":" + peer.reference
+    else:
+        root = plan.source.run_dir
+        reference = logical_runs.reference({"node_id": config.identity(), "task_group": root.parent.name,
+                                            "run_id": root.name})
     runs = logical_runs.catalog(user, project_id=plan.project, token=token)
     matches = [output["reference"] for run in runs for output in run["outputs"] for row in output["sources"]
                if logical_runs.reference(row) == reference and row.get("has_docking_results")
+               and (not peer or (row.get("cluster_job_id") == peer.jid and row.get("availability") == "online"))
                and row.get("project_id") == plan.project and row.get("status") in {"completed", "succeeded"}]
     if len(matches) != 1:
         raise ValueError("This job does not have a unique saved Run output. Check the original docking job.")
-    ids = _poses(plan, source_job_reference=reference, source_node_id=node)
+    ids = plan.run_ids if peer else _poses(plan, source_job_reference=reference, source_node_id=config.identity())
+    if not all(ids) or len(ids) != len(plan.entries) or len(set(ids)) != len(ids):
+        raise ValueError("The workstation could not match every saved pose to a pipeline input.")
     return {"run_reference": matches[0], "selected_docking_poses": [
         {"source_job_reference": reference, "pose_id": pose_id} for pose_id in ids]}

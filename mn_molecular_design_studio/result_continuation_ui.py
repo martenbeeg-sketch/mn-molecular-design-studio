@@ -111,7 +111,7 @@ def _prepare(plan, user, *, pipeline):
     from . import dataset_picker, navigation, result_input_dataset as inputs
 
     preset = tool_presets_ui.current_preset(user)
-    if (pipeline and not plan.source.peer and plan.source.kind == "pose" and plan.project
+    if (pipeline and plan.source.kind == "pose" and plan.project
             and (preset is None or "run_source" in preset["nodes"])):
         mode = st.radio("Start from", ["Compounds and receptor", "Saved poses"], horizontal=True)
         if mode == "Saved poses":
@@ -189,7 +189,7 @@ def _pose_pipeline(plan, user, preset):
         st.caption("Opens an editable pipeline with the poses, analysis and Results already connected.")
     else:
         st.caption("Use + on the Run results node to add a pose analysis, then connect Results.")
-    name = f"{plan.source.run_dir.name} · {count} selected"
+    name = f"{plan.source.label} · {count} selected"
     if dataset_handoff_ui.open_pipeline_button(plan.project, ready=True):
         params = continuation.pose_inputs(plan, user, st.session_state.get("studio-session-token", ""))
         label = f"{count:,} saved {'pose' if count == 1 else 'poses'}"

@@ -180,3 +180,24 @@ def test_tampered_transfer_cannot_create_a_partial_dataset(database, channel, de
     with pytest.raises(ValueError, match="received files"):
         inputs.create(database, A, plan, "Incomplete", token="session")
     assert not database.groups(A)
+
+
+def test_peer_run_input_keeps_the_qualified_reference_and_cannot_switch_workstations(channel, poses, monkeypatch):
+    from mn_molecular_design_studio import logical_runs
+    from mn_molecular_design_studio.engine.workflow_engine.workflows.quality_ligands import docking_pose_options
+
+    connect, store, _ = channel
+    source = connect(poses)
+    plan = peer.review(source, A, "session")
+    row = {**store.job(source.peer.jid, USER), "has_docking_results": True}
+    output = {"reference": "run:test~results", "sources": [row, {**row, "node_id": "elsewhere"}]}
+    monkeypatch.setattr(logical_runs, "catalog", lambda *a, **k: [{"outputs": [output]}])
+    params = cont.pose_inputs(plan, USER, "session")
+    reference = logical_runs.reference(row)
+    expected = docking_pose_options(poses.run_dir, source_job_reference=reference, source_node_id=row["node_id"])
+    assert params["selected_docking_poses"] == [{"source_job_reference": reference, "pose_id": item["pose_id"]}
+                                                for item in reversed(expected) if item["available"]]
+    assert plan.ids != plan.run_ids
+    row["cluster_job_id"] = "replacement"
+    with pytest.raises(ValueError):
+        cont.pose_inputs(plan, USER, "session")

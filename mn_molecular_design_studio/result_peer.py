@@ -92,7 +92,7 @@ def execute(command):
     from .auth import is_development_mode
     from .cluster.candidate_batches import actor
     from .runtime import runs_root
-    from .result_continuation import analysis
+    from .result_continuation import analysis, _poses
     from .quality_tools import WORKFLOWS
 
     params = dict(command["payload"])
@@ -123,6 +123,10 @@ def execute(command):
         result.update(ids=[], methods=[])
     else:
         result.update(ids=native["candidate_ids"], methods=list(methods))
+        if query.kind == "pose":
+            # The Run reader keys poses by workstation-qualified source reference.
+            result["run_ids"] = _poses(plan, source_job_reference=config.identity() + ":" + reference,
+                                       source_node_id=config.identity())
     return result
 
 
@@ -159,6 +163,7 @@ class Review:
     structures: int
     ids: list[str]
     methods: list[str]
+    run_ids: list[str]
     receptor_digest: str
     receptor: None = None
 
@@ -183,7 +188,7 @@ def review(source, user, token, revision=None, *, inputs=False):
         record = {"components": item["components"], "name": item["name"], "files": files}
         entries.append(reg.Entry(tuple(item["identity"]), record, "", {}, {"model_id": item["model"]}))
     plan = Review(source, result["revision"], job.project, entries, result["structures"],
-                  result.get("ids", []), result.get("methods", []), result["receptor"])
+                  result.get("ids", []), result.get("methods", []), result.get("run_ids", []), result["receptor"])
     if inputs:
         return plan, _download(plan, result, token)
     return plan
