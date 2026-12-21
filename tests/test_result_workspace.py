@@ -10,7 +10,7 @@ from mn_molecular_design_studio import result_workspace_ui as workspace
     ("model/topology.cif", "Structures"), ("md/traj.xtc", "Trajectories"),
     ("fit.PDF", "Figures and reports"), ("analysis.csv", "Tables"),
     ("stderr.txt", "Logs"), ("stdout", "Logs"), ("worker.3.log", "Logs"),
-    ("catalog.json", "Other"), ("data/mylog.pdb", "Structures"),
+    ("catalog.json", "JSON records"), ("data/mylog.pdb", "Structures"),
 ])
 def test_file_type(filename, kind):
     assert workspace.file_kind(filename) == kind
@@ -89,3 +89,38 @@ def test_log_has_bounded_tail_and_only_lists_logs(tmp_path):
     assert app.code[0].value.endswith("tail")
     assert len(app.code[0].value) == 200_000
     assert "200 KB" in app.caption[0].value
+
+
+def test_report_preserves_source_units_and_limits_untyped_fields():
+    from types import SimpleNamespace
+    from mn_molecular_design_studio.result_summary import Measurement
+
+    summary = SimpleNamespace(measurements=[
+        Measurement("failed_count", "Failed", 0), Measurement("duration", "Time", 2, "ns"),
+    ])
+    rows = workspace.report_rows(summary, {
+        "duration": 99, "nested": {"details": "large"}, "note": "string", "enabled": True,
+        "nonfinite": float("inf"), "total": 1234, "extra": 7,
+    }, limit=3)
+    assert rows == [
+        {"Measurement": "Failed", "Recorded value": "0"},
+        {"Measurement": "Time", "Recorded value": "2 ns"},
+        {"Measurement": "Total", "Recorded value": "1,234"},
+    ]
+
+
+def test_report_links_stay_within_available_sections():
+    def viewer():
+        from types import SimpleNamespace
+        from mn_molecular_design_studio import result_workspace_ui as workspace
+
+        if workspace.section("cluster:1", files=False, logs=False) == "Results":
+            summary = SimpleNamespace(measurements=[], profile=SimpleNamespace(key="generic"))
+            workspace.recorded_report("cluster:1", summary, {}, [], allow_files=False)
+
+    app = AppTest.from_function(viewer).run()
+    assert not app.exception
+    assert [button.label for button in app.button] == ["Check settings"]
+    app.button[0].click().run()
+    assert not app.exception
+    assert app.segmented_control[0].value == "Run details"

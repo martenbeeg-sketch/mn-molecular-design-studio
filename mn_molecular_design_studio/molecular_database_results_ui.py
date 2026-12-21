@@ -425,6 +425,7 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
     run_key = hashlib.sha1(str(run_path).encode()).hexdigest()[:12]
     _render_run_passing_collection(run_path, user, database, records, run_key)
     if not records:
+        st.caption("No individual molecular records are available to add from this run. Check Files for saved outputs.")
         return
 
     record_by_id = {str(record["id"]): record for record in records}

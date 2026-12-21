@@ -6908,7 +6908,8 @@ def _render_job_details() -> None:
                 if metadata_panel.open:
                     with metadata_panel:
                         render_result_details(st, candidate["raw_metadata"])
-        elif (not candidates and not csv_loaded and shortlist_csv is None and not is_complex_preparation
+        elif (not candidates and not csv_loaded and shortlist_csv is None
+              and not (is_complex_preparation and str(job.get("status")).casefold() in {"completed", "succeeded"})
               and not has_dedicated_prediction_results and not has_dedicated_surface_results):
             if no_final_candidates:
                 from mn_molecular_design_studio.pipeline_run_results_ui import render_step_highlights
@@ -6918,7 +6919,10 @@ def _render_job_details() -> None:
                 elif job.get("status") not in {"completed", "succeeded"}:
                     st.info("This pipeline has no published final candidates. Review the steps that ran.")
                 render_step_highlights(reference, job, saved_graph, execution)
-            elif "candidates" in run_summary.profile.outputs and not failure:
+            elif workspace_ui.needs_report(run_summary, job.get("status")):
+                workspace_ui.recorded_report(reference, run_summary, result_metrics,
+                                             (path.name for _, path in artifact_paths))
+            elif "candidates" in run_summary.profile.outputs:
                 st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
 
         if is_docking_job:

@@ -3679,6 +3679,9 @@ def render_job(reference, user, token, submit, *, projects=()):
             if inspected.profile.key == "docking":
                 _render_remote_docking_preview(jid, row, data, token)
             record = data.get("result") or {}
+            if not (candidates or has_candidate_table or pipeline) and workspace_ui.needs_report(inspected, row.get("status")):
+                workspace_ui.recorded_report(reference, inspected, record.get("metrics"),
+                                             (a["relative_path"] for a in artifacts), allow_files=bool(artifacts))
             messages = {key: record[key] for key in ("error", "message", "warnings") if record.get(key)}
             if messages:
                 render_result_details(st, messages)

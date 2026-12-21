@@ -45,6 +45,8 @@ def file_kind(name):
     suffix = Path(name).suffix.casefold()
     if suffix in {".pdb", ".cif", ".mmcif", ".sdf", ".mol2", ".pdbqt"}:
         return "Structures"
+    if suffix == ".json":
+        return "JSON records"
     if suffix in {".csv", ".tsv", ".parquet", ".jsonl", ".xlsx"}:
         return "Tables"
     if suffix in {".png", ".svg", ".jpg", ".jpeg", ".pdf", ".html"}:
@@ -108,6 +110,66 @@ def _citation_values(value: object, path: str = "") -> list[tuple[str, object]]:
         for index, nested in enumerate(value):
             found.extend(_citation_values(nested, f"{path}[{index}]"))
     return found
+
+
+def needs_report(summary, status):
+    return (summary.profile.key in {"library", "screen", "generic", "benchmark", "backfill", "campaign"}
+            or str(status).casefold() in {"failed", "error", "partial", "cancelled", "canceled",
+                                         "lost", "aborted", "interrupted", "timed_out"})
+
+
+def report_rows(summary, metrics, *, limit=10):
+    """Prioritize the profile's labelled measurements and keep raw nested data in Run details."""
+    from math import isfinite
+    from .result_details_ui import result_field_label
+
+    known = {m.field for m in summary.measurements}
+    rows = [{"Measurement": m.label, "Recorded value": m.display} for m in summary.measurements]
+    if isinstance(metrics, dict):
+        for field, value in metrics.items():
+            if len(rows) >= limit:
+                break
+            if field in known or type(value) not in (int, float):
+                continue
+            if type(value) is float and not isfinite(value):
+                continue
+            display = f"{value:,}" if type(value) is int else f"{value:,.6g}"
+            rows.append({"Measurement": result_field_label(field), "Recorded value": display})
+    return rows[:limit]
+
+
+def recorded_report(reference, summary, metrics, files, *, allow_files=True):
+    """Give report-only jobs and interrupted runs a useful landing view."""
+    from collections import Counter
+    from .result_details_ui import _main_measurements
+
+    visible, _ = _main_measurements(summary)
+    rows = [row for row in report_rows(summary, metrics)
+            if (row["Measurement"], row["Recorded value"]) not in visible]
+    counts = Counter(file_kind(name) for name in files)
+    st.subheader("Run report")
+    failed = next((m for m in summary.measurements if m.field == "failed_compounds" and m.value > 0), None)
+    if failed:
+        noun = "compound" if failed.value == 1 else "compounds"
+        st.warning(f"The run reported failures for {failed.display} {noun}. Check the saved files for details.")
+    if rows:
+        st.dataframe(rows, hide_index=True, width="stretch", height="content")
+    if counts:
+        st.caption("Indexed files · " + " · ".join(f"{kind} ({count:,})" for kind, count in counts.most_common()))
+    elif not rows and not visible:
+        st.caption("No measurements or indexed files are available for this run.")
+    else:
+        st.caption("No files are indexed for this run.")
+    with st.container(horizontal=True):
+        if counts.get("Logs"):
+            st.button("Review logs", key="report-logs-" + reference, icon=":material/description:",
+                      on_click=st.session_state.update, args=({section_key(reference): "Logs"},))
+        if allow_files:
+            st.button("Browse files" if counts else "Open run files", key="report-files-" + reference,
+                      icon=":material/folder_open:", on_click=st.session_state.update,
+                      args=({section_key(reference): "Files"},))
+        st.button("Check settings", key="report-settings-" + reference, icon=":material/tune:",
+                  on_click=st.session_state.update, args=({section_key(reference): "Run details"},))
 
 
 def run_details(reference, inputs, metadata, result, *, campaign=None):
