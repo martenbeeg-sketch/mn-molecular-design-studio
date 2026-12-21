@@ -117,3 +117,84 @@ def test_plot_box_adds_only_plotted_ids_and_checks_update_only_the_current_page(
     state["checks"] = {"selection": {"rows": [-1]}}
     ui.pick_records("checks", [20, 42, 70], review, "viewer")
     assert state["decisions"] == {9: "Shortlist", 20: "Exclude", 42: "Shortlist"}
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    from mn_molecular_design_studio import result_evaluation_store
+    monkeypatch.setattr(result_evaluation_store, "app_home", lambda: tmp_path)
+    return result_evaluation_store
+
+
+def test_private_snapshot_exact_scope_preset_compatibility_and_comparison(store, tmp_path):
+    column = "Value (units)"
+    args = ([Criterion(column, "≥", 0)], False, [column], [column])
+    a = store.save("first", "run-a", "One", *args, size=6, matches=[0, 1, 2, 4], decisions={1: "Exclude"})
+    b = store.save("first", "run-a", "Two", *args, size=6, matches=[0, 1, 2], choice="Shortlist",
+                   decisions={1: "Exclude", 2: "Shortlist", 5: "Shortlist"})
+    assert store.comparison(a, b) == {"Both": [2], "Only A": [0, 4], "Only B": [5], "Either": [0, 2, 4, 5]}
+    assert store.available("first", "run-a", *args[2:], size=6) == [b, a]
+    assert not store.available("second", "run-a", *args[2:], size=6)
+    assert not store.available("first", "run-b", *args[2:], size=6)
+    assert not store.available("first", None, *args[2:])
+    with pytest.raises(ValueError, match="already saved"):
+        store.save("first", "run-a", " ONE ", *args, size=6)
+    preset = store.save("first", None, "Threshold", *args)
+    assert store.available("first", None, *args[2:]) == [preset]
+    assert not store.available("first", None, [column], [])
+    assert not store.available("first", None, ["Value"], ["Value"])
+    assert not store.available("second", None, *args[2:])
+    assert all(not path.stat().st_mode & 0o077 for path in tmp_path.rglob("*.json"))
+
+
+def test_corrupt_and_stale_selection_cannot_choose_another_record(store, tmp_path):
+    args = ("user", "view", "Test", [], False, [], [])
+    for values in ([-1], [True], [0, 3], [0, 0], ["2"]):
+        with pytest.raises(ValueError):
+            store.save(*args, size=3, matches=values)
+    store.save(*args, size=3, matches=[0, 2])
+    assert not store.available("user", "view", [], [], size=2)
+    next(tmp_path.rglob("*.json")).write_text("{")
+    assert not store.available("user", "view", [], [], size=3)
+    with pytest.raises(ValueError):
+        store.save("", *args[1:], size=2)
+
+
+def test_review_csv_only_uses_selected_positions_and_escapes_spreadsheet_content():
+    import csv
+    import io
+    from mn_molecular_design_studio.result_evaluation_ui import _csv
+    content = _csv([{"=field": "skip"}, {"=field": "@item", "v": -1, "_source": "private"}],
+                   ["a", "+b"], [1])
+    rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+    assert rows == [["View row", "Result label", "'=field", "v"], ["2", "'+b", "'@item", "-1"]]
+
+
+def test_loaded_evaluation_sets_viewer_by_source_and_duplicate_edit_keeps_original(store):
+    labels = [str(n % 5) + f" · row {n + 1}" for n in range(220)]
+    rows = [{"Name": str(n % 5), "Value": n, "Other": n % 2} for n in range(220)]
+    source = store.digest(["records", rows, labels])
+    args = ([Criterion("Value", "≥", 218)], False, ["Value"], ["Value"])
+    store.save("first", source, "A", *args, size=220, matches=[218, 219])
+    store.save("first", source, "B", *args, size=220, matches=[218, 219],
+               decisions={219: "Shortlist"}, choice="Shortlist")
+    app = AppTest.from_function(_records)
+    app.session_state["_molecular_database_user"] = {"id": "first"}
+    app.run().toggle[0].set_value(True).run()
+    app.segmented_control[0].set_value("Compare").run()
+    assert not app.exception
+    assert app.session_state["picked"] == 219
+    app.segmented_control[1].set_value("Only B").run()
+    assert app.session_state["picked"] == 218
+    app.segmented_control[0].set_value("Saved").run()
+    button(app, "Edit a copy").click().run()
+    assert not app.exception
+    assert app.number_input[0].value == 218 and app.session_state["picked"] == 219
+    button(app, "Remove from shortlist").click().run()
+    assert app.session_state["picked"] is None
+    app.segmented_control[0].set_value("Saved").run()
+    assert app.session_state["picked"] == 219
+    app.session_state["_molecular_database_user"] = {"id": "other"}
+    app.run().toggle[0].set_value(True).run()
+    assert not app.exception
+    assert all(c.label != "Evaluations" for c in app.segmented_control)

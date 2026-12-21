@@ -3,16 +3,11 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-import hashlib
-import json
 
 import streamlit as st
 
+from . import result_evaluation_store as store
 from .result_evaluation import Criterion, NUMERIC, PRESENCE, TEXT, evaluate, number
-
-
-def _digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _replace(state, key, rules, match_any=False):
@@ -107,18 +102,42 @@ def _distribution(rows, rules, matches, key):
 def filter_records(rows, labels, measures, *, key, projection=None):
     """Filter before pagination. Keep additional source fields off the default table."""
     user = (st.session_state.get("_molecular_database_user") or {}).get("id")
-    scope = "evaluate-" + _digest([user, key])[:24]
-    if not st.toggle("Evaluate", key=scope, persist_state="session",
+    scope = "evaluate-" + store.digest([user, key])[:24]
+    tools = st.container(horizontal=True, vertical_alignment="center")
+    if not tools.toggle("Evaluate", key=scope, persist_state="session",
                      help="Filter all available records in this view before search and paging."):
         return range(len(rows)), None
     records = projection() if projection else rows
-    prefix = scope + "-" + _digest([records, labels])[:24]
+    source = store.digest([key, records, labels])
+    prefix = scope + "-" + source[:24]
     names = dict.fromkeys(k for row in records for k in row if not k.startswith("_"))
     numeric = dict.fromkeys([*(m for m in measures if m in names),
                              *(k for row in records for k, v in row.items()
                                if k in names and type(v) in (float, int))])
     fields = list(dict.fromkeys([*numeric, *names]))
+    try:
+        items = store.available(user, source, fields, numeric, size=len(rows))
+    except OSError:
+        st.warning("Private evaluations could not be read on this workstation.")
+        items = []
     with st.container(border=True):
+        state = st.session_state
+        if opened := state.pop(prefix + "-open", None):
+            state[prefix + "-mode"] = "Saved"
+            state[prefix + "-saved"] = opened
+            state.pop(prefix + "-title", None)
+            state.pop(prefix + "-note", None)
+            state.pop(prefix + "-draft-note", None)
+            st.success("Evaluation saved privately.")
+        if items:
+            options = ["Review", "Saved"] + (["Compare"] if len(items) > 1 else [])
+            mode = tools.segmented_control("Evaluations", options, default="Review", required=True,
+                                           label_visibility="collapsed", key=prefix + "-mode",
+                                           persist_state="session")
+            if mode != "Review":
+                return _saved_view(items, mode, prefix, rows, labels)
+        if state.pop(prefix + "-copied", None):
+            st.caption("Editing a copy. Give it a new name to save a separate version.")
         native = Counter(r.get("Design Status") for r in records)
         summary = f"{len(rows):,} available records · before search and paging"
         if native["Accepted"] or native["Not accepted"]:
@@ -139,7 +158,24 @@ def filter_records(rows, labels, measures, *, key, projection=None):
             _distribution(records, rules, order, prefix)
         if not order:
             st.info("No records match. Adjust a threshold or clear the filters.")
-        return _personal(prefix, order)
+        visible, review = _personal(prefix, order)
+        if user:
+            presets = tools.popover("Filter presets", key=prefix + "-presets", on_change="rerun")
+            save = tools.popover("Save evaluation", key=prefix + "-save-panel", on_change="rerun",
+                                 icon=":material/bookmark_add:")
+            for panel, render, args in (
+                (presets, _presets, (user, prefix, rules, match_any, fields, numeric)),
+                (save, _save, (user, source, prefix, fields, numeric, len(rows), rules, match_any, order, review)),
+            ):
+                if panel.open:
+                    with panel:
+                        try:
+                            render(*args)
+                        except ValueError as exc:
+                            st.warning(str(exc))
+                        except OSError:
+                            st.warning("Private storage is unavailable on this workstation.")
+        return visible, review
 
 
 def _mark(key, indexes, action):
@@ -214,3 +250,120 @@ def _personal(prefix, matches):
     if view != "Matches" and not groups[view]:
         st.caption("Nothing here yet. Open Matches to review records.")
     return groups[view], Review(key, decisions, picking)
+
+
+def _describe(item):
+    joiner = " OR " if item.match_any else " AND "
+    return joiner.join(f"{rule.field} {rule.test}" + ("" if rule.test in PRESENCE else f" {rule.value}")
+                       for rule in item.rules) or "No filters"
+
+
+def _copy(key, item):
+    state = st.session_state
+    _replace(state, key, item.rules, item.match_any)
+    state[key + "-personal"] = {**dict.fromkeys(item.shortlist, "Shortlist"),
+                                **dict.fromkeys(item.excluded, "Exclude")}
+    state[key + "-personal-view"] = item.choice
+    state[key + "-mode"] = "Review"
+    state[key + "-draft-note"] = item.note
+    state[key + "-copied"] = item.name
+
+
+def _presets(user, key, rules, match_any, fields, numeric):
+    st.caption("Only the filters are reused. The same field names and types must be available.")
+    items = store.available(user, None, fields, numeric)
+    if items:
+        item = _choose_saved("Filter preset", items, key + "-preset")
+        st.text(_describe(item))
+        st.button("Apply filters", key=key + "-apply", on_click=_replace,
+                  args=(st.session_state, key, item.rules, item.match_any))
+    if rules:
+        with st.form(key + "-preset-form"):
+            name = st.text_input("New preset name", key=key + "-preset-name", max_chars=80)
+            submit = st.form_submit_button("Save filters")
+        if submit:
+            store.save(user, None, name, rules, match_any, fields, numeric)
+            st.success("Filters saved for compatible runs.")
+    elif not items:
+        st.caption("Add a filter to save your first preset.")
+
+
+def _save(user, source, key, fields, numeric, size, rules, match_any, matches, review):
+    st.caption("Private on this workstation. Saving leaves the original run and Data Browser unchanged.")
+    count = Counter(review.decisions.values())
+    kept = sum(review.decisions.get(i) != "Exclude" for i in matches)
+    options = {"Matches": f"Matches except exclusions · {kept:,}",
+               "Shortlist": f"Entire shortlist · {count['Shortlist']:,}"}
+    with st.form(key + "-save-form", enter_to_submit=False):
+        choice = st.radio("Save which records?", list(options), format_func=options.get,
+                          index=int(bool(count["Shortlist"])), key=key + "-target")
+        st.caption("Includes all pages, regardless of the search box. Your filters and review decisions are retained.")
+        name = st.text_input("Evaluation name", key=key + "-title", max_chars=80)
+        note = st.text_area("Review note (optional)", value=st.session_state.get(key + "-draft-note", ""),
+                            key=key + "-note", max_chars=500, height=70)
+        submit = st.form_submit_button("Save privately", type="primary")
+    if submit:
+        item = store.save(user, source, name, rules, match_any, fields, numeric, size=size,
+                          matches=matches, decisions=review.decisions, choice=choice, note=note)
+        st.session_state[key + "-open"] = item.name
+        st.rerun()
+
+
+def _choose_saved(label, items, key):
+    by_name = {item.name: item for item in items}
+    return by_name[st.selectbox(label, list(by_name), key=key)]
+
+
+def _report(item, size):
+    st.caption(f"{item.created[:16].replace('T', ' ')} UTC · {item.choice}")
+    st.text(_describe(item))
+    if item.note:
+        st.text(item.note)
+    st.progress(len(item.selected) / size,
+                text=f"{len(item.selected):,} of {size:,} saved · {len(item.selected)/size:.1%}")
+    st.caption(f"{len(item.matches):,} matched · {len(item.shortlist):,} shortlisted · {len(item.excluded):,} excluded")
+
+
+def _csv(rows, labels, order):
+    import csv
+    import io
+    from .csv_export import spreadsheet_cell
+
+    fields = dict.fromkeys(k for row in rows for k in row if not k.startswith("_"))
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["View row", "Result label", *map(spreadsheet_cell, fields)])
+    for i in order:
+        writer.writerow([i + 1, spreadsheet_cell(labels[i]), *(spreadsheet_cell(rows[i].get(k)) for k in fields)])
+    return out.getvalue().encode("utf-8-sig")
+
+
+def _saved_view(items, mode, key, rows, labels):
+    if mode == "Saved":
+        item = _choose_saved("Saved evaluation", items, key + "-saved")
+        _report(item, len(rows))
+        order = list(item.selected)
+        actions = st.container(horizontal=True)
+        actions.button("Edit a copy", key=key + "-copy", on_click=_copy, args=(key, item),
+                       help="Replace your current draft with these filters and decisions. Saved versions stay intact.")
+    else:
+        left, right = st.columns(2)
+        with left:
+            first = _choose_saved("Evaluation A", items, key + "-left")
+            _report(first, len(rows))
+        with right:
+            second = _choose_saved("Evaluation B", [i for i in items if i != first], key + "-right")
+            _report(second, len(rows))
+        groups = store.comparison(first, second)
+        actions = st.container(horizontal=True, vertical_alignment="bottom")
+        choice = actions.segmented_control("Compare saved records", list(groups),
+                                           format_func=lambda v: f"{v} · {len(groups[v]):,}",
+                                           default="Both", required=True, key=key + "-comparison")
+        order = groups[choice]
+    if order:
+        actions.download_button(f"Download {len(order):,} records", data=lambda: _csv(rows, labels, order),
+                                file_name="evaluation.csv", mime="text/csv", key=key + "-csv",
+                                on_click="ignore", help="All selected rows, before search or paging.")
+    else:
+        st.info("There are no records in this selection.")
+    return order, None
