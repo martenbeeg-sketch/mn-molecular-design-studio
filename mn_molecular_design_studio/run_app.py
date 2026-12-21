@@ -73,11 +73,10 @@ from mn_molecular_design_studio.auth import (
     is_development_mode,
     list_users,
     password_min_length,
-    project_member_ids,
     require_project_access,
     reset_user_password,
     resolve_session,
-    revoke_project_access,
+    save_project_memberships,
     revoke_session,
     set_user_disabled,
     user_input_root,
@@ -7914,8 +7913,10 @@ def _render_user_access() -> None:
             if user["role"] == "admin":
                 continue
 
-            access_key = f"admin-project-access-{user['id']}"
-            current_access = [project_id for project_id in project_member_ids(str(user["id"])) if project_id in project_options]
+            current_access = [pid for pid in accessible_project_ids(user) if pid in project_options]
+            # Expire the widget and Save action when another administrator changes this account.
+            revision = hashlib.sha256(json.dumps([sorted(project_options), sorted(current_access)]).encode()).hexdigest()[:16]
+            access_key = f"admin-project-access-{user['id']}-{revision}"
             selected_access = st.multiselect(
                 "Projects this user can access",
                 options=list(project_options),
@@ -7924,12 +7925,10 @@ def _render_user_access() -> None:
                 key=access_key,
             )
             access_col, reset_col, account_col = st.columns([0.45, 0.3, 0.25], vertical_alignment="center")
-            if access_col.button("Save project access", key=f"admin-save-access-{user['id']}"):
+            if access_col.button("Save project access", key=f"admin-save-access-{user['id']}-{revision}"):
                 try:
-                    for project_id in selected_access:
-                        grant_project_access(project_id, str(user["id"]), actor=CURRENT_USER)
-                    for project_id in set(current_access) - set(selected_access):
-                        revoke_project_access(project_id, str(user["id"]), actor=CURRENT_USER)
+                    save_project_memberships(user["id"], actor=CURRENT_USER, visible=project_options,
+                                             expected=current_access, requested=selected_access)
                 except (OSError, sqlite3.Error, ValueError) as exc:
                     st.error(f"Could not update project access: {exc}")
                 else:

@@ -625,6 +625,35 @@ def revoke_project_access(project_id: str, user_id: str, *, actor: dict[str, Any
         connection.execute("DELETE FROM project_memberships WHERE project_id=? AND user_id=?", (project_id, user_id))
 
 
+def save_project_memberships(user_id, *, actor, visible, expected, requested):
+    """Apply one admin edit without rewriting unchanged grants or touching omitted projects."""
+    from .project_lifecycle import project_writable
+    from .workspace import load_organization
+
+    _require_admin_actor(actor)
+    visible, expected, requested = set(visible), set(expected), set(requested)
+    if not (expected | requested) <= visible:
+        raise ValueError("Check the selected projects and try again.")
+    available = {p["id"] for p in load_organization().get("projects", []) if project_writable(p)}
+    if not visible <= available:
+        raise ValueError("Available projects changed. Reload the page before saving.")
+    with _connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        user = connection.execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+        if not user or user["role"] == "admin":
+            raise ValueError("Choose an existing non-admin account.")
+        actual = {row["project_id"] for row in connection.execute(
+            "SELECT project_id FROM project_memberships WHERE user_id=?", (user_id,))}
+        if actual & visible != expected:
+            raise ValueError("Project access changed. Reload the page before saving.")
+        connection.executemany("DELETE FROM project_memberships WHERE project_id=? AND user_id=?",
+                               [(pid, user_id) for pid in expected - requested])
+        connection.executemany(
+            "INSERT INTO project_memberships(project_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?)",
+            [(pid, user_id, str(actor["id"]), _stamp()) for pid in requested - expected],
+        )
+
+
 def require_project_access(user: dict[str, Any], project_id: str | None) -> None:
     if not project_id or user.get("role") == "admin":
         return
