@@ -89,6 +89,13 @@ WORKFLOW_TITLES = {
 
 # Keep the Tools catalog focused on supported Studio tiles. Internal workflow
 # adapters may remain available to the workflow API without a standalone tile.
+# Stable tile IDs are also used by personal menus and category overrides.
+AF2_TILE_WORKFLOW = "refolding.af2_initial_guess_input"
+TILE_IDS = {
+    AF2_TILE_WORKFLOW: "refolding.af2_initial_guess",
+    "analysis.validation_acceptance": "studio.validation-acceptance",
+}
+
 TOOL_CATALOG_WORKFLOW_IDS = {
     "library.prepare",
     "library.centroids",
@@ -131,7 +138,7 @@ TOOL_CATALOG_WORKFLOW_IDS = {
     "sequence.boltzgen_inverse",
     "refolding.af3_jax_cofolding",
     "refolding.optimized_prediction",
-    "refolding.af2_initial_guess",
+    AF2_TILE_WORKFLOW,
     "refolding.openfold3",
     "refolding.rf3",
     "refolding.protenix",
@@ -244,7 +251,7 @@ TOOL_WORKFLOW_CODE_VERSIONS = {
         "ColabFold AF3 preview f850f0f · AlphaFold3 3.1.14",
         True,
     ),
-    "refolding.af2_initial_guess": ("AlphaFold2 · version not pinned", False),
+    AF2_TILE_WORKFLOW: ("AlphaFold2 · version not pinned", False),
     "refolding.openfold3": ("OpenFold3 0.5.0 · P2 weights", False),
     "refolding.rf3": ("RosettaFold3 · version not pinned", False),
     "refolding.protenix": ("Protenix 0.5.0+pxd", False),
@@ -276,7 +283,28 @@ TOOL_CATALOG_WORKFLOW_IDS = (*TOOL_CATALOG_WORKFLOW_IDS, *QUALITY_WORKFLOWS)
 # Each optimized prediction profile gets its own engine card. Version labels
 # below refer to the upstream engine code, not the container or batch wrapper.
 OPTIMIZED_IMAGE_TILE_IDS = tuple(optimized_prediction.ENGINE_PROFILES)
-AF2_TILE_WORKFLOW = "refolding.af2_initial_guess_input"
+
+def _profile_tags(engine_id):
+    profile = optimized_prediction.ENGINE_PROFILES[engine_id]
+    inputs = set(profile.get("molecule_inputs", ()))
+    modalities = ["Protein"]
+    if "dna_sequences" in inputs:
+        modalities.append("DNA")
+    if "rna_sequences" in inputs:
+        modalities.append("RNA")
+    if inputs.intersection({"ligand_ccd_codes", "ligand_smiles"}):
+        modalities.append("Ligand")
+    if profile.get("supports_cyclic"):
+        modalities.append("Peptide")
+    return {"functions": ["Cofolding & Structure Prediction"], "modalities": modalities,
+            "input_types": ["Molecule Fields" if inputs else "Protein Sequences"]}
+
+
+def combined_tags(tags):
+    """Combine the modes of a tile or a shared node without changing a mode's inputs."""
+    return {key: list(dict.fromkeys(value for mode in tags for value in mode[key]))
+            for key in ("functions", "modalities", "input_types")}
+
 
 def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
     workflow = str(row.get("workflow", ""))
@@ -316,7 +344,8 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "design.esmfold2_screening": "Binder Screening",
         "refolding.esmfold_monomer": "Cofolding & Structure Prediction",
         "refolding.esmfold2_cofolding": "Cofolding & Structure Prediction",
-        "refolding.af2_initial_guess": "Cofolding & Structure Prediction",
+        AF2_TILE_WORKFLOW: "Cofolding & Structure Prediction",
+        "analysis.validation_acceptance": "Validation & Acceptance",
         "refolding.af3_jax_cofolding": "Cofolding & Structure Prediction",
         "refolding.optimized_prediction": "Cofolding & Structure Prediction",
         "sequence.ligandmpnn": "Protein Sequence Design",
@@ -347,6 +376,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.generation.pfm": "Ligand Generation",
         "ligand.generation.pocketflow": "Ligand Generation",
         "ligand.generation.pgmg": "Ligand Generation",
+        "ligand.md.prepare_amber": "Complex Preparation",
         "ligand.md.gromacs": "Molecular Dynamics",
         "ligand.md.openmm": "Molecular Dynamics",
         "ligand.md.openmm_omm_cuda": "Molecular Dynamics",
@@ -405,6 +435,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         CUDA_WORKFLOW: ["Structure (PDB)", "Structure (mmCIF)", "Annotated CIF", "YAML / JSON"],
         GENERATION_ONLY_WORKFLOW: ["Structure (PDB)", "Structure (mmCIF)", "Annotated CIF", "YAML / JSON"],
         "design.rfpeptides": ["Structure (PDB)", "Structure (mmCIF)"],
+        AF2_TILE_WORKFLOW: ["Structure (PDB)", "Protein Sequences", "Existing Results"],
         "refolding.esmfold2_cofolding": ["Protein Sequences"],
         "refolding.af3_jax_cofolding": ["Molecule Fields"],
         "refolding.optimized_prediction": ["Molecule Fields"],
@@ -427,6 +458,7 @@ def _workflow_discovery_tags(row: dict) -> dict[str, list[str]]:
         "ligand.generation.pfm": ["Protein Structure (PDB)", "Pocket Structure (PDB)"],
         "ligand.generation.pocketflow": ["Protein Structure (PDB)", "Pocket Structure (PDB)"],
         "ligand.generation.pgmg": ["Protein Structure (PDB)", "Pharmacophore Hypothesis (.posp)"],
+        "ligand.md.prepare_amber": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.gromacs": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.openmm": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
         "ligand.md.openmm_omm_cuda": ["Protein–Ligand Complex (PDB)", "Bound Ligand (SDF)"],
@@ -490,10 +522,9 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
         if len(modes) < 2:
             continue
         member_rows = [workflow_by_id[workflow_id] for workflow_id in modes.values()]
-        group_tags = {
-            key: list(dict.fromkeys(tag for row in member_rows for tag in tags_by_workflow[row["workflow"]][key]))
-            for key in ("functions", "modalities", "input_types")
-        }
+        profiles = group.get("engine_profiles", {})
+        mode_tags = {label: _profile_tags(profiles[label]) if label in profiles else tags_by_workflow[workflow]
+                     for label, workflow in modes.items()}
         tool_rows.append(
             {
                 "key": f"group-{group_id}",
@@ -503,7 +534,8 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
                 "workflow_ids": list(modes.values()),
                 "workflow_rows": member_rows,
                 "modes": modes,
-                "tags": group_tags,
+                "mode_tags": mode_tags,
+                "tags": combined_tags(mode_tags.values()),
                 "mode_count": len(modes),
                 "engine_version": group.get("engine_version"),
                 "engine_optimized": group.get("engine_optimized", False),
@@ -526,11 +558,13 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
         base_title = workflow_id.split(".", 1)[-1].replace("_", " ").title()
         tool_rows.append(
             {
-                "key": workflow_id,
+                "key": TILE_IDS.get(workflow_id, workflow_id),
                 "group_id": None,
                 "workflow": workflow_id,
                 "title": {"library.prepare": "Prepare library", "library.centroids": "Create centroids",
-                          "ligand.md.opengbsa": "OpenGBSA",
+                          "ligand.md.opengbsa": "OpenGBSA", "ligand.md.analysis": "MD Analysis",
+                          "analysis.binderscope": "BinderScope", "refolding.rf3": "RosettaFold3 · saved candidates",
+                          AF2_TILE_WORKFLOW: "AlphaFold2 Initial Guess",
                           "refolding.rfd4_proteina": "RFD4-Proteina Structure Prediction",
                           CUDA_FOLDING_WORKFLOW: CUDA_FOLDING_LABEL}.get(workflow_id) or (
                               QUALITY_WORKFLOWS.get(workflow_id, {}).get("name") or WORKFLOW_TITLES.get(base_title, base_title)),
@@ -554,13 +588,12 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
             if engine_id == "boltzgen_fold":
                 continue
             profile = optimized_prediction.ENGINE_PROFILES[engine_id]
-            supported = set(profile.get("molecule_inputs", ()))
             tool_rows.append({
                 "key": f"optimized-image-{engine_id}",
                 "group_id": None,
                 "workflow": "refolding.optimized_prediction",
                 "optimized_engine": engine_id,
-                "title": profile["label"],
+                "title": "RosettaFold3 · molecular inputs" if engine_id == "rf3_foundry" else profile["label"],
                 "description": profile.get("input_summary", "Predict protein structures."),
                 "engine_version": profile.get("code_version"),
                 "engine_optimized": profile.get("optimized", False),
@@ -569,33 +602,23 @@ def catalog_rows(workflows: list[dict]) -> list[dict]:
                 "references": references_for_tool(
                     ["refolding.optimized_prediction"], optimized_engine=engine_id
                 ),
-                "tags": {
-                    "functions": ["Cofolding & Structure Prediction"],
-                    "modalities": ["Protein", *(["DNA"] if "dna_sequences" in supported else []),
-                                   *(["RNA"] if "rna_sequences" in supported else []),
-                                   *(["Ligand"] if supported.intersection({"ligand_ccd_codes", "ligand_smiles"}) else [])],
-                    "input_types": ["Molecule Fields" if supported else "Protein Sequences"],
-                },
+                "tags": _profile_tags(engine_id),
             })
 
-        # Acceptance is an evaluation-only tool over saved candidate evidence.
-        validation_row = workflow_by_id.get("analysis.validation_acceptance")
+    # This evaluation has its own setup page, independent of prediction engines.
+    if validation_row := workflow_by_id.get("analysis.validation_acceptance"):
         tool_rows.append({
-            "key": "studio.validation-acceptance",
+            "key": TILE_IDS["analysis.validation_acceptance"],
             "group_id": None,
-            "workflow": "studio.validation_acceptance",
+            "workflow": "analysis.validation_acceptance",
             "title": "Validation & Acceptance",
             "description": "Apply configurable, format-aware acceptance criteria to saved design measurements and structures. No prediction engine is launched.",
-            "workflow_ids": ["studio.validation_acceptance"],
-            "workflow_rows": [validation_row] if validation_row else [],
+            "workflow_ids": ["analysis.validation_acceptance"],
+            "workflow_rows": [validation_row],
             "engine_version": None,
             "engine_optimized": False,
             "references": [],
-            "tags": {
-                "functions": ["Validation & Acceptance"],
-                "modalities": ["Protein", "Antibody", "Peptide"],
-                "input_types": ["Existing Results"],
-            },
+            "tags": tags_by_workflow["analysis.validation_acceptance"],
         })
 
     tool_rows.sort(key=lambda row: row["title"].casefold())

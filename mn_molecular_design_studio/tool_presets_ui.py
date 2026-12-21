@@ -67,14 +67,6 @@ def _matches(key, functions):
         key == "analysis" and any("Analysis" in tag for tag in functions))
 
 
-@lru_cache(maxsize=1)
-def _tiles(workflow_catalog):
-    # The catalog function changes identity when Studio reloads a registry update.
-    from mn_molecular_design_studio.tool_catalog import catalog_rows
-
-    return {row["key"]: row for row in catalog_rows(workflow_catalog())}
-
-
 def _display_categories(tiles, nodes):
     try:
         labels = presets.read().get("categories", {})
@@ -114,9 +106,10 @@ def _inventory():
 
 @lru_cache(maxsize=1)
 def _views(workflow_catalog, canvas_catalog):
-    from mn_molecular_design_studio.tool_connections import _tile_modes
+    from mn_molecular_design_studio.tool_connections import registered_tiles
 
-    tiles, nodes = tool_links.catalog(_tiles(workflow_catalog), canvas_catalog([]), _tile_modes)
+    tiles, nodes = tool_links.catalog(registered_tiles(workflow_catalog), canvas_catalog([]),
+                                      lambda row: row["registered_modes"])
     views = {}
     for key, name in presets.BUILTINS.items():
         tile_ids = [k for k, row in tiles.items() if _matches(key, row["tags"]["functions"])]

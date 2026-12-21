@@ -8,7 +8,9 @@ from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automat
 from mn_molecular_design_studio.pipeline_graph import (
     NODE_CATALOG, SCREENING_FEEDBACK, capability_contract, connection_restriction, matching_artifact_type,
 )
-from mn_molecular_design_studio.tool_catalog import AF2_TILE_WORKFLOW, TOOL_CATALOG_GROUPS, _workflow_discovery_tags, catalog_rows
+from mn_molecular_design_studio.tool_catalog import (
+    TOOL_CATALOG_GROUPS, _workflow_discovery_tags, catalog_rows, combined_tags,
+)
 
 
 ConnectionView = Literal["tiles", "workflows", "operations", "connections", "handoffs"]
@@ -38,7 +40,7 @@ def _tile_modes(tile):
         modes = [(tile["title"], row["workflow"], tile.get("optimized_engine")) for row in tile["workflow_rows"]]
     return [{
         "label": label,
-        "workflow": AF2_TILE_WORKFLOW if workflow == "refolding.af2_initial_guess" else workflow,
+        "workflow": workflow,
         "engine_profile": profile,
         "pipeline_operations": [kind for kind, node in sorted(NODE_CATALOG.items())
                                 if (node.get("engine_profile") == profile if profile else
@@ -46,9 +48,31 @@ def _tile_modes(tile):
     } for label, workflow, profile in modes]
 
 
-def _tiles():
-    for tile in catalog_rows(workflow_catalog()):
+@lru_cache(maxsize=1)
+def registered_tiles(catalog):
+    """Resolve each setup mode once for discovery, presets, Results and the canvas.
+
+    Keep hidden operations linked for saved graphs. A new step must also have
+    a visible registration. The engine is part of the identity for workflows
+    which can launch several different models.
+    """
+    tiles = {}
+    for tile in catalog_rows(catalog()):
+        key = tile["key"]
         modes = _tile_modes(tile)
+        if key in tiles or not modes:
+            raise ValueError(f"Duplicate or empty tool registration: {key}")
+        for mode in modes:
+            if not any(not NODE_CATALOG[kind].get("hidden") or NODE_CATALOG[kind].get("screening_stage")
+                       for kind in mode["pipeline_operations"]):
+                raise ValueError(f"No addable pipeline node for {key} / {mode['label']}")
+        tiles[key] = dict(tile, registered_modes=modes)
+    return tiles
+
+
+def _tiles():
+    for tile in registered_tiles(workflow_catalog).values():
+        modes = tile["registered_modes"]
         yield {"id": tile["key"], "title": tile["title"], "description": tile["description"],
                "tags": tile["tags"], "modes": modes,
                "pipeline_operations": sorted({kind for mode in modes for kind in mode["pipeline_operations"]})}
@@ -96,20 +120,22 @@ def _handoffs():
 def editor_tool_catalog():
     """Attach the discovery tags used by All tools to registered canvas steps."""
     workflows = {row["workflow"]: row for row in workflow_catalog()}
+    linked_tags = {}
+    for tile in registered_tiles(workflow_catalog).values():
+        for mode in tile["registered_modes"]:
+            tags = tile.get("mode_tags", {}).get(mode["label"], tile["tags"])
+            for kind in mode["pipeline_operations"]:
+                linked_tags.setdefault(kind, []).append(tags)
     result = {}
     for kind, spec in NODE_CATALOG.items():
         workflow = next((workflows[name] for name in (spec.get("workflow"), *spec.get("workflow_aliases", ()))
                          if name in workflows), None)
-        discovery = _workflow_discovery_tags(workflow) if workflow else {}
-        if spec.get("modalities"):
-            discovery["modalities"] = spec["modalities"]
-        tasks = spec.get("molecule_tasks", ())
-        if tasks:
-            discovery["modalities"] = ["Protein", *[
-                modality for task, modality in (("protein_ligand", "Ligand"), ("protein_dna", "DNA"),
-                                                ("protein_rna", "RNA"), ("protein_macrocyclic", "Peptide"))
-                if task in tasks
-            ]]
+        if kind in linked_tags:
+            discovery = combined_tags(linked_tags[kind])
+        else:
+            discovery = _workflow_discovery_tags(workflow) if workflow else {}
+            if spec.get("modalities"):
+                discovery["modalities"] = spec["modalities"]
         description = spec["description"]
         if kind.startswith("tile_") and workflow and workflow.get("description"):
             description = workflow["description"]

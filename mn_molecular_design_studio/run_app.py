@@ -547,11 +547,13 @@ def _render_tool_catalog() -> None:
                 setup_note = "Database compound set + target structure · Set up →"
             elif str(row.get("workflow", "")).startswith("ligand.generation."):
                 setup_note = "Target pocket + generation settings · Set up →"
+            elif row.get("workflow") in {"ligand.md.analysis", "ligand.md.opengbsa"}:
+                setup_note = "Saved MD segment · Set up →"
             elif str(row.get("workflow", "")).startswith("ligand.md."):
                 setup_note = "Complex + selected ligand + MD settings · Set up →"
             elif row.get("workflow") in {"design.proteina_complexa", "design.proteina_complexa_generate"}:
                 setup_note = "3 design tasks · Set up →" if row["workflow"].endswith("_generate") else "3 pipeline tasks · Set up →"
-            elif row.get("workflow") == "studio.validation_acceptance":
+            elif row.get("workflow") == "analysis.validation_acceptance":
                 setup_note = "Completed designs + explicit acceptance criteria · Set up →"
             elif row.get('workflow') in generator_input.WORKFLOWS.values():
                 engine=next(k for k,v in generator_input.WORKFLOWS.items() if v==row['workflow'])
@@ -2801,7 +2803,7 @@ def _render_workflow_setup() -> None:
         st.session_state["page"] = "All tools"
         st.rerun()
 
-    if workflow_id == "studio.validation_acceptance":
+    if workflow_id in {"studio.validation_acceptance", "analysis.validation_acceptance"}:
         _render_validation_acceptance_setup()
         return
 

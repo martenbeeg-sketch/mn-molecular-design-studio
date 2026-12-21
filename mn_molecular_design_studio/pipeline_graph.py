@@ -3923,6 +3923,8 @@ NODE_CATALOG["ligand_sdf_input"]["modalities"] = ["Ligand"]
 
 # SAbR already runs in the graph executor and annotates the input structures.
 NODE_CATALOG["sabr"]["workflow_aliases"] = ["analysis.sabr"]
+# Saved candidates and standalone template inputs share the AF2 editor.
+NODE_CATALOG["af2"]["workflow_aliases"] = ["refolding.af2_initial_guess_input"]
 _MD_STEP_DESCRIPTIONS = {
     "tile_complex_prepare": "Connect a protein–ligand PDB or select one from Datasets, then repair or trim the protein for simulation.",
     "tile_md_amber_prepare": "Parameterize and solvate the protein–ligand complex. Pass its Amber topology and starting coordinates to a simulation step.",
