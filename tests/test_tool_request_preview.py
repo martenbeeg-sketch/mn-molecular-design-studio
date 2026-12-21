@@ -14,3 +14,35 @@ def test_compound_limit_is_a_cap_and_never_promises_a_result_count():
         "103 compounds", "2 replicates per compound",
     ]
     assert params == {"compound_limit": 50, "num_modes": 4, "import_to_database": True}
+
+
+def test_md_preview_counts_production_separately_and_is_explicit_about_analysis():
+    from mn_molecular_design_studio.ligand_tools_ui import _simulation_request
+
+    params = {"replica_count": 3, "production_ns": 2.5, "replica_equilibration_ns": 1.0, "mmgbsa_enabled": True}
+    assert _simulation_request(params) == ("3 replicas", "2.5 ns per replica", "7.5 ns total production", "MM/GBSA")
+    assert _simulation_request({"replica_count": 1, "production_ns": 1}) == ("1 replica", "1 ns production", "", "")
+
+
+def test_affinity_setup_never_implies_a_bound_structure():
+    from mn_molecular_design_studio.studio_layout import _result_preview
+
+    assert _result_preview("ligand.affinity.nesso")[0] == ("Compounds", "Scores")
+
+
+def test_generation_form_keeps_batch_and_compute_options_when_count_changes():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.ligand_tools_ui import render_ligand_generation_settings
+st.session_state["values"] = render_ligand_generation_settings({}, key="demo", standalone=True)
+""").run()
+    assert not app.exception
+    assert [group.label for group in app.expander] == ["Compute settings and seed"]
+    assert {widget.key for widget in app.expander[0].number_input} == {"demo-seed", "demo-cpu"}
+    app.number_input(key="demo-batch").set_value(7).run()
+    app.number_input(key="demo-count").set_value(42).run()
+    assert app.session_state["values"]["requested_count"] == 42
+    assert app.session_state["values"]["batch_size"] == 7
+    assert app.session_state["values"]["cpu_cores"] == 8

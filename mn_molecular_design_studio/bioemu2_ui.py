@@ -6,7 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_request_summary, render_tool_header
 from mn_molecular_design_studio.tool_settings import initial_settings
 
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
@@ -337,8 +337,6 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
                     help="Select one starting structure per file. Each structure is sampled independently within this job.",
                 )
                 has_structures = bool(uploads)
-                if uploads:
-                    st.caption(f"{len(uploads)} starting complex(es)")
             else:
                 try:
                     sources = source_job_options(project_id) if project_id else []
@@ -438,9 +436,16 @@ def render_setup(schema: dict, *, owner_id: str, user: dict, project_selector, s
 
     prioritize = st.checkbox("Prioritize in scheduler queue", key="bioemu2-prioritize", help="The scheduler places this GPU job on an available workstation/GPU.")
     has_input = (has_structures if mode == "propagate" else bool(sequences)) and valid_ligand_input
-    with st.container(border=True):
-        st.subheader("Estimated Runtime")
-        st.caption("Runtime depends on the assigned workstation and GPU, input length, sample count, and current queue. Follow queued and running status in My Results.")
+    guide.caption("Runtime depends on the assigned workstation and GPU, input length, sample count and current queue.")
+    if has_input:
+        samples = sampling["num_samples"]
+        per_complex = f"{samples:,} sample{'s' if samples != 1 else ''} per complex"
+        if uploads:
+            count = len(uploads)
+            render_request_summary(f"{count:,} starting complex{'es' if count > 1 else ''}", per_complex,
+                                   f"{count * samples:,} samples total" if count > 1 else "")
+        else:
+            render_request_summary("All complexes in the selected run" if source_run_reference else "", per_complex)
     run_columns = st.columns([1, 1, 1])
     with run_columns[1]:
         run = st.button("Submit", type="primary", disabled=not project_id or not has_input, key="bioemu2-run")

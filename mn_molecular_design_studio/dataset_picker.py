@@ -532,8 +532,9 @@ def pick_members(kind, label, *, key, project_id, multiple=False, formats=COORDI
     if kind == "small_molecule" and allow_whole and not group_only:
         max_items = min(max_items or 100_000, 100_000)
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        st.markdown(f"**{label}**", width="content")
-        st.caption(_selection_hint(kind, formats, multiple, group_only, max_items), width="content")
+        st.markdown(f"**{label.removesuffix(' *')}**", width="content")
+        hint = _selection_hint(kind, formats, multiple, group_only, max_items)
+        st.caption(("Required · " if label.endswith(" *") else "") + hint, width="content")
     popup = st.popover("Choose from datasets", icon=":material/folder_open:", key=key+"-datasets",
                        on_change="rerun", width="stretch", disabled=not user, help=help)
     if not popup.open:

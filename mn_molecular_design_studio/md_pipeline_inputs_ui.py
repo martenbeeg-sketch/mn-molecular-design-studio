@@ -35,7 +35,8 @@ def render_simulation_options(initial, *, key, include_solvent=True, widget_keys
         "Timestep (fs)", timesteps, index=timesteps.index(saved_timestep) if saved_timestep in timesteps else None,
         key=keys["timestep_fs"], **widget_options,
     )
-    columns = st.columns(3)
+    environment = st.expander("Environment and solvent") if widget_keys else st
+    columns = environment.columns(3)
     temperature = columns[0].number_input(
         "Temperature (K)", min_value=200.0, max_value=400.0, value=float(initial.get("temperature", 300.0)),
         step=1.0, key=keys["temperature"], **widget_options,
@@ -55,7 +56,7 @@ def render_simulation_options(initial, *, key, include_solvent=True, widget_keys
     values = {"production_ns": duration, "replica_count": count, "timestep_fs": timestep,
               "temperature": temperature, "pressure": pressure, "seed": seed, "hydrogen_mass_repartitioning": hmr}
     if include_solvent:
-        padding, salt = st.columns(2)
+        padding, salt = environment.columns(2)
         values["padding_nm"] = padding.number_input(
             "Solvent padding (nm)", min_value=0.6, max_value=3.0, value=float(initial.get("padding_nm", 1.0)),
             step=0.1, key=keys["padding_nm"], **widget_options,

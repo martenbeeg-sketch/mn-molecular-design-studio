@@ -10,7 +10,7 @@ from typing import Any, Callable
 import streamlit as st
 
 from mn_molecular_design_studio.dataset_structure_input import select_dataset_files
-from mn_molecular_design_studio.studio_layout import render_tool_header
+from mn_molecular_design_studio.studio_layout import render_request_summary, render_tool_header
 
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
@@ -268,9 +268,13 @@ def _render_complex_preparation_setup(
             st.error(f"Could not start complex preparation: {exc}")
 
 
-def render_nesso_settings(initial, *, key):
+def render_nesso_settings(initial, *, key, standalone=False):
     max_compounds = max(5000, initial.get("compound_limit", 0))
-    cycles, seed, limit = st.columns(3)
+    if standalone:
+        limit = st.container()
+        cycles, seed = st.expander("Advanced settings").columns(2)
+    else:
+        cycles, seed, limit = st.columns(3)
     return {
         "recycling_steps": cycles.number_input("Recycling steps", 1, 64, initial.get("recycling_steps", 5),
                                                 key=key + "-recycles"),
@@ -280,9 +284,13 @@ def render_nesso_settings(initial, *, key):
     }
 
 
-def render_ligand_generation_settings(initial, *, key):
-    count, batch, seed = st.columns(3)
-    gpu, cpu = st.columns(2)
+def render_ligand_generation_settings(initial, *, key, standalone=False):
+    if standalone:
+        count, batch = st.columns(2)
+        seed, gpu, cpu = st.expander("Compute settings and seed").columns(3)
+    else:
+        count, batch, seed = st.columns(3)
+        gpu, cpu = st.columns(2)
     return {
         "requested_count": count.number_input("Molecules to generate", 1, 10000, initial.get("requested_count", 64),
                                                step=8, key=key + "-count"),
@@ -292,6 +300,17 @@ def render_ligand_generation_settings(initial, *, key):
                                      help="Choose the device on the workstation running this job.").strip() or "0",
         "cpu_cores": cpu.number_input("CPU cores", 1, 256, initial.get("cpu_cores", 8), key=key + "-cpu"),
     }
+
+
+def _simulation_request(parameters):
+    count = parameters["replica_count"]
+    duration = parameters["production_ns"]
+    return (
+        f"{count} replica{'s' if count != 1 else ''}",
+        f"{duration:g} ns per replica" if count > 1 else f"{duration:g} ns production",
+        f"{count * duration:g} ns total production" if count > 1 else "",
+        "MM/GBSA" if parameters.get("mmgbsa_enabled") else "",
+    )
 
 
 def render_setup(
@@ -654,8 +673,9 @@ def render_setup(
             "seed": f"ligand-{engine_key}-seed", "hydrogen_mass_repartitioning": f"ligand-{engine_key}-hmr",
             "padding_nm": f"ligand-{engine_key}-padding", "ionic_strength": f"ligand-{engine_key}-ionic-strength",
         }
-        with st.expander("Simulation settings", expanded=True):
-            simulation, simulation_ready = render_simulation_options({}, key=f"ligand-{workflow_id}", widget_keys=simulation_keys)
+        st.markdown("**Simulation settings**")
+        simulation, simulation_ready = render_simulation_options({}, key=f"ligand-{workflow_id}", widget_keys=simulation_keys)
+        with st.expander("Preparation, reporting and compute settings"):
             protocol = None
             if is_openmm:
                 protocol, recipe = render_openmm_protocol("current_staged", key="openmm-preparation-protocol",
@@ -666,32 +686,53 @@ def render_setup(
             engine = render_engine_options({}, workflow=workflow_id, replicas=simulation["replica_count"],
                                            protocol=protocol)
         parameters = {**simulation, **engine, "ligand_key": selected_ligand_key}
+        render_request_summary(*_simulation_request(parameters))
     elif is_nesso:
-        with st.expander("Nesso settings", expanded=False):
-            parameters = render_nesso_settings({}, key="ligand-nesso")
+        parameters = render_nesso_settings({}, key="ligand-nesso", standalone=True)
         parameters["gpu_device"] = "0"
+        if selected_set:
+            available = selected_set["compound_count"]
+            count = min(available, parameters["compound_limit"] or available)
+            render_request_summary(f"{count:,} of {available:,} compounds" if count < available
+                                   else f"{count:,} compound{'s' if count != 1 else ''}", "Affinity scores")
     else:
-        with st.expander("Generation settings", expanded=False):
-            parameters = render_ligand_generation_settings({}, key=f"ligand-{workflow_id}")
-            from mn_molecular_design_studio import ligand_generation_settings
+        from mn_molecular_design_studio import ligand_generation_settings
 
+        st.markdown("**Generation settings**")
+        parameters = render_ligand_generation_settings({}, key=f"ligand-{workflow_id}", standalone=True)
+        advanced = st.expander("Advanced model settings") if ligand_generation_settings.CONTROLS.get(generator_engine) else st.container()
+        with advanced:
             parameters.update(ligand_generation_settings.render(generator_engine, {}, key=f"ligand-{generator_engine}"))
-    disabled = (
-        not project_id
-        or not (uploaded or database_md)
-        or (uses_compound_set and not selected_set)
-        or (needs_pocket and not uploaded_pocket)
-        or (needs_reference and not uploaded_reference)
-        or (is_pgmg and not uploaded_pharmacophore)
-        or (is_md and (not simulation_ready or not (uploaded_md_ligand or database_md) or not selected_ligand_key))
-        or (is_gromacs and ligand_tools.gromacs_md_runner_readiness()["ready"] is False)
-        or (is_openmm and ligand_tools.openmm_md_runner_readiness()["ready"] is False)
-        or (is_rosetta and ligand_tools.rosettaligand_runner_readiness()["ready"] is False)
-        or (is_rosetta and parameters.get("reference_mode") == "reference_guided" and not uploaded_reference)
-        or (is_docking and not is_rosetta and parameters.get("align_longest_axis_to_x") and not alignment_ligand_upload)
-        or (is_unidock and parameters.get("mode") in {"hybrid", "ligand_based"} and not alignment_ligand_upload)
-        or (is_nesso and not ligand_tools.nesso_readiness()["ready"])
-    )
+        count = parameters["requested_count"]
+        render_request_summary(f"{count:,} molecule{'s' if count != 1 else ''}", f"Batch size {parameters['batch_size']:,}")
+    # The docking workflows have already returned through their shared page.
+    missing = []
+    if not project_id:
+        missing.append("project")
+    if not (uploaded or database_md):
+        missing.append("complex structure" if is_md else "target structure")
+    if uses_compound_set and not selected_set:
+        missing.append("compounds")
+    if needs_pocket and not uploaded_pocket:
+        missing.append("pocket structure")
+    if needs_reference and not uploaded_reference:
+        missing.append("reference ligand")
+    if is_pgmg and not uploaded_pharmacophore:
+        missing.append("pharmacophore file")
+    if is_md:
+        if not simulation_ready:
+            missing.append("valid simulation settings")
+        if not (uploaded_md_ligand or database_md):
+            missing.append("ligand coordinates")
+        if not selected_ligand_key and (uploaded or database_md):
+            missing.append("bound ligand selection")
+        if not readiness["ready"]:
+            missing.append(f"available {engine_label} runtime")
+    if is_nesso and not readiness["ready"]:
+        missing.append("reference resources")
+    if missing:
+        st.caption("Still needed · " + " · ".join(missing))
+    disabled = bool(missing)
     if st.button("Run tool", type="primary", disabled=disabled, key=f"ligand-tool-run-{workflow_id}"):
         try:
             if is_md:

@@ -47,8 +47,11 @@ def _result_preview(workflow):
         "report": "Summary report",
     }
     # Keep the header short. Prefer the actual result types over bookkeeping files.
-    primary = [kind for kind in profile.outputs if kind not in {"manifest", "report", "candidates"}]
-    others = [kind for kind in profile.outputs if kind not in primary]
+    # The affinity family can include coordinates. Nesso returns scores for its inputs.
+    outputs = tuple(kind for kind in profile.outputs
+                    if not (workflow == "ligand.affinity.nesso" and kind == "structures"))
+    primary = [kind for kind in outputs if kind not in {"manifest", "report", "candidates"}]
+    others = [kind for kind in outputs if kind not in primary]
     kinds = primary[:3] if len(primary) >= 2 else (primary + others)[:3]
     return tuple(labels.get(kind, kind.capitalize()) for kind in kinds), REVIEWS[profile.key][1]
 
