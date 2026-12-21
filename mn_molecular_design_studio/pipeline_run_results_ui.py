@@ -119,15 +119,29 @@ def render_docked_pose_shortlist(path, key):
             if isinstance(passed, (int, float)) and isinstance(failed, (int, float)):
                 values.append(f"PoseBusters {passed:.0f}/{passed + failed:.0f} checks passed")
             st.caption(" · ".join([*values, preparation]))
+    from .bulk_screening_results import REVIEW_ROWS
+    from .result_evaluation_ui import evaluation_controls
+    from .specialist_results_ui import select_record
+
+    review = evaluation_controls(key)
+    limit = REVIEW_ROWS if review else pipeline_run_results.PREVIEW_LIMIT
     try:
-        preview = pd.read_csv(path, usecols=lambda name: name in columns, nrows=pipeline_run_results.PREVIEW_LIMIT)
+        preview = pd.read_csv(path, usecols=lambda name: name in columns, nrows=limit + 1,
+                              dtype={"compound_id": str, "target_contact_residue": str})
     except (OSError, ValueError, UnicodeError) as exc:
         st.warning(f"Could not read the shortlist preview. {exc}")
     else:
-        visible = preview[[name for name in columns if name in preview]].rename(columns=columns)
-        st.dataframe(visible, hide_index=True, width="stretch")
-        if len(preview) == pipeline_run_results.PREVIEW_LIMIT:
-            st.caption(f"Showing the first {len(preview)} ranked poses. The CSV includes all poses and structure references.")
+        visible = preview.head(limit)[[name for name in columns if name in preview]].rename(columns=columns)
+        if len(preview) > limit:
+            st.caption(f"Showing only the first {limit:,} ranked poses. The CSV includes all poses and structure references.")
+        if review and len(visible):
+            rows = visible.astype(object).where(visible.notna(), None).to_dict("records")
+            labels = [str(row.get("Compound") or f"Pose {i + 1}") for i, row in enumerate(rows)]
+            measures = [field for field in visible if field != "Rank" and pd.api.types.is_numeric_dtype(visible[field])
+                        and not pd.api.types.is_bool_dtype(visible[field])]
+            select_record("Ranked pose", labels, rows, key=key + "-record", measures=measures, evaluation=review)
+        else:
+            st.dataframe(visible, hide_index=True, width="stretch")
     st.download_button("Download all ranked poses (CSV)", data=path.read_bytes, file_name=path.name,
                        mime="text/csv", key=key)
 
@@ -286,6 +300,48 @@ def _decision_reports(owner_id, pipeline_id, steps, key):
                            mime="text/csv", key=key + "-decision-csv", on_click="ignore")
 
 
+def render_step_highlights(parent_ref, parent, graph, execution):
+    """Offer direct links when the outputs live on steps, without reading child jobs."""
+    from .result_workspace_ui import section_key
+
+    view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution)
+    steps = view["steps"]
+    if not steps:
+        st.caption("Step execution has not been recorded for this pipeline.")
+        return
+    groups = {g["id"]: g["name"] for g in view.get("target_groups", [])}
+    issues = [s for s in steps if _needs_review(s)]
+    outputs = [s for s in steps if s["output_summary"] and not _needs_review(s)]
+    # Keep the last outputs in pipeline order. A zero count is a real result.
+    limit = 5
+    remaining = max(0, limit - len(issues))
+    visible = issues[:limit] + (outputs[-remaining:] if remaining else [])
+    if not visible:
+        visible = steps[-limit:]
+    key = f"pipeline-run-step-{parent_ref}"
+    with st.container(border=True, gap="small"):
+        st.markdown("**Step results**")
+        for step in visible:
+            target = groups.get(step.get("target_group"))
+            label = str(step["label"])
+            if target:
+                label = f"{target} · {label}"
+            status = _status(step["status"])
+            if _needs_review(step) and status.lower() not in _ISSUES:
+                status += " · Check batches"
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.button(label, type="tertiary", icon=":material/arrow_forward:",
+                          key=key + "-jump-" + step["id"], on_click=st.session_state.update,
+                          args=({section_key(parent_ref): "Steps", key: step["id"],
+                                 key + "-search": "", key + "-status": [], key + "-target": ""},))
+                st.caption(" · ".join(filter(None, (status, step["output_summary"]))))
+        if len(steps) > len(visible):
+            st.button(f"See all {len(steps):,} steps", key=key + "-all-steps",
+                      on_click=st.session_state.update,
+                      args=({section_key(parent_ref): "Steps", key + "-search": "",
+                             key + "-status": [], key + "-target": ""},))
+
+
 def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None):
     key = f"pipeline-run-step-{parent_ref}"
     view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution, linked,
@@ -316,8 +372,8 @@ def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_d
     from mn_molecular_design_studio.pipeline_monitor import monitor_graph
     cards = {card["id"]: card for card in monitor_graph(parent_ref, parent, graph, execution, linked)["cards"]}
     rows = [{"Step": step["label"], "Status": cards[step["id"]]["status"],
-             "Progress": cards[step["id"]]["detail"],
-             "Outputs": step["ensemble_count"] or step["candidate_count"],
+             "Progress": (cards[step["id"]]["detail"] if cards[step["id"]]["detail"] != step["output_summary"] else ""),
+             "Outputs": step["output_summary"],
              "Batches": " · ".join(f"{count} {status.replace('_', ' ')}"
                                    for status, count in step["worker_batch_statuses"].items())}
             for step in steps]
@@ -436,14 +492,11 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     from mn_molecular_design_studio.pipeline_monitor import status_label, step_reason
 
     selected, label, direct = step["id"], step["label"], step["result_reference"]
-    st.subheader(label)
+    st.subheader(label, help=step.get("review"))
     state = (execution.get("nodes") or {}).get(selected) or {}
     caption = status_label(step["status"])
-    if ensemble_count := step["ensemble_count"]:
-        caption += f" · {ensemble_count:,} {'ensemble' if ensemble_count == 1 else 'ensembles'}"
-    elif step["candidate_count"] or (state.get("output") or {}).get("candidates_jsonl"):
-        caption += f" · {step['candidate_count'] or 0:,} collected candidate outputs"
-    st.caption(caption)
+    parts = [step.get("result_label"), step.get("output_summary")]
+    st.caption(" · ".join([caption, *dict.fromkeys(part for part in parts if part and part != label)]))
     _job_assignments(state, parent_ref, run_dir, label, key + "-" + selected)
     shown_inputs = _recorded_inputs(graph, execution, selected)
     if selection := step.get("refold_selection"):
@@ -467,7 +520,7 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     if selected in inputs:
         _render_saved_inputs(run_dir, execution, selected, key + "-" + selected)
     elif not (step["candidate_preview_available"] or step["batches"] or direct or step["error"] or reason
-              or shown_inputs or state.get("worker_nodes")):
+              or shown_inputs or state.get("worker_nodes") or step.get("output_summary")):
         st.caption("This step has no separate tool result.")
     graph_node = next((node for node in graph.get("nodes", []) if node.get("id") == selected), {})
     params = (graph_node.get("data") or {}).get("params")

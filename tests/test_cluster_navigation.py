@@ -34,6 +34,8 @@ def test_shared_results_view_uses_same_tab_job_route(monkeypatch, tmp_path):
     ).run()
 
     assert not app.exception
+    app.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not app.exception
     table = app.dataframe[0].value
     assert table.loc["job-123", "View"] == "View"
     calls = []

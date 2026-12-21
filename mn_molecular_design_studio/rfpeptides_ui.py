@@ -4,7 +4,6 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio.studio_layout import render_tool_header
@@ -194,13 +193,13 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
             "Topology": "Head-to-tail cyclic",
             "Sequence design": "Not run",
         })
-    frame = pd.DataFrame(rows)
-    st.dataframe(frame, hide_index=True, use_container_width=True, height=min(410, 38 * (len(frame) + 1) + 3))
-    selected = st.selectbox(
-        "Design to visualize", range(len(candidates)),
-        format_func=lambda index: f"{index + 1}. {candidates[index].get('candidate_id')}",
-        key=f"rfpeptides-result-{run_id}",
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    selected = select_design(
+        "Design to visualize", candidates, rows, run_dir=run_dir, key=f"rfpeptides-result-{run_id}",
+        labels=[f"{i + 1}. {item.get('candidate_id')}" for i, item in enumerate(candidates)],
     )
+    if selected is None:
+        return
     candidate = candidates[selected]
     complex_path = _result_path(candidate.get("complex_pdb"), run_dir)
     peptide_path = _result_path(candidate.get("binder_pdb"), run_dir)

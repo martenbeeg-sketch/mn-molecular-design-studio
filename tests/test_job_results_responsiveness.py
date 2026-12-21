@@ -89,27 +89,38 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     assert not any("Choose a file" in item.label or item.label in {"Log file", "Structure file"} for item in app.selectbox)
     assert not app.json
     assert not any(item.label == "Run result" for item in app.expander)
-    assert any(item.proto.label == "Download run record (JSON)" for item in app.get("download_button"))
+    assert not any(item.proto.label == "Download run record (JSON)" for item in app.get("download_button"))
+    assert not any("Step" in frame.value.columns for frame in app.dataframe)
     assert not any(item.value == "Job files" for item in app.subheader)
     assert parsed_collections == [run]
 
-    app.session_state[f"job-detail-tabs-{run.name}"] = "Files"
-    app.run()
+    workspace = f"job-detail-tabs-campaign/{run.name}"
+    step_key = f"pipeline-run-step-campaign/{run.name}"
+    app.button(key=step_key + "-jump-failed").click().run()
+    assert not app.exception
+    assert app.segmented_control(key=workspace).value == "Steps"
+    assert any("Worker configuration is unavailable" in item.value for item in app.error)
+    assert parsed_collections == [run]
+    app.segmented_control(key=workspace).set_value("Files").run()
+    assert any(item.proto.label == "Download run record (JSON)" for item in app.get("download_button"))
+    assert any(item.proto.label == "Download job ZIP" for item in app.get("download_button"))
     assert not app.exception
     assert any(item.value == "Job files" for item in app.subheader)
     assert any("Choose a file" in item.label for item in app.selectbox)
     assert not any("no published final candidates" in item.value for item in app.info)
 
-    app.session_state[f"job-detail-tabs-{run.name}"] = "Job settings"
-    app.run()
+    app.segmented_control(key=workspace).set_value("Logs").run()
+    assert not app.exception
+    assert any("Fixture worker log" in c.value for c in app.code)
+    app.segmented_control(key=workspace).set_value("Run details").run()
     assert not app.exception
     assert not app.json
     settings = next(table.value for table in app.dataframe if "Field" in table.value.columns)
     assert settings.set_index("Field").loc["Input › Params › Batch size", "Value"] == "50"
     assert parsed_collections == [run]
 
-    app.session_state[f"job-detail-tabs-{run.name}"] = "Results"
-    step_key = f"pipeline-run-step-campaign/{run.name}"
+    app.segmented_control(key=workspace).set_value("Steps").run()
+    assert not app.exception and parsed_collections == [run]
     steps = next(table.value for table in app.dataframe if "Step" in table.value.columns)
     assert list(steps["Step"]) == ["Local tool", "Batch step", "Failed check"]
     assert list(steps["Batches"])[-1] == "2 not submitted"
@@ -139,6 +150,7 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     app.button(key="job-details-back").click().run()
     assert not app.exception
     assert app.session_state["selected-job-reference"] == f"campaign/{run.name}"
+    assert app.segmented_control(key=workspace).value == "Steps"
     assert any(item.label == "Open tool results" for item in app.button)
 
     from mn_molecular_design_studio.pipeline_run_results import INLINE_CANDIDATE_BYTES
@@ -147,7 +159,7 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     large_output[0]["fixture_padding"] = "x" * INLINE_CANDIDATE_BYTES
     (output / "candidates.jsonl").write_text("".join(json.dumps(row) + "\n" for row in large_output))
     parsed_collections.clear()
-    app.run()
+    app.segmented_control(key=workspace).set_value("Results").run()
     assert not app.exception
     assert not parsed_collections
     assert any("1–50 of 55 matching" in item.value for item in app.caption)

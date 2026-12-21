@@ -316,6 +316,94 @@ def _rmsf_points(summary, load_text):
     ])}
 
 
+def _linked_samples(timeseries, archive, columns, count):
+    """Match the analysis CSV to the archive by analyzed position, not raw trajectory index."""
+    if (not _archive_available(archive) or archive["count"] != count
+            or len(timeseries) != min(20_000, archive["count"])):
+        return []
+    samples = []
+    previous = float("-inf")
+    for pos, row in enumerate(timeseries):
+        time = _finite(row.get("time_ns"))
+        if time is None or time <= previous or _finite(row.get("frame_index_after_stride")) != pos:
+            return []
+        values = {label: next((value for field in fields if (value := _finite(row.get(field))) is not None), None)
+                  for label, fields in columns.items()}
+        samples.append({"Frame": pos + 1, "Time (ns)": time, **values})
+        previous = time
+    return samples
+
+
+def _pick_frame(state, widget, key_prefix, length, *, plot):
+    from .specialist_results_ui import source_index
+
+    index = source_index(state.get(widget), range(length), plot=plot)
+    if index is not None:
+        state[key_prefix + "-inspect-frame"] = True
+        state[key_prefix + "-frame-number"] = index + 1
+
+
+def _frame_comparison(st, samples, measured, y_title, key_prefix, plot):
+    import plotly.graph_objects as go
+    from .specialist_results_ui import sync_table
+
+    selected = (st.session_state.get(key_prefix + "-frame-number", 1)
+                if st.session_state.get(key_prefix + "-inspect-frame") else None)
+    if selected and selected > len(samples):
+        selected = None
+    times = [s["Time (ns)"] for s in samples]
+    widget = f"{key_prefix}-samples-{plot}-{selected}"
+    st.caption("Select a point or a frame to inspect its saved structure and contacts.")
+    chart, table = st.columns([1.45, 1])
+    figure = go.Figure()
+    for name, color in zip(measured, ("#24836c", "#426eac", "#9659a3")):
+        figure.add_scatter(x=times, y=[s.get(name) for s in samples], mode="lines+markers",
+                           marker={"size": 6 if len(times) <= 500 else 3}, name=name,
+                           line={"color": color, "width": 1.6}, connectgaps=False,
+                           hovertemplate=name + " · %{y:.5g} Å<br>%{x:.6g} ns<extra></extra>")
+    if selected:
+        figure.add_vline(x=times[selected - 1], line_color="#d36c29", line_dash="dot")
+    figure.update_layout(
+        xaxis_title="Time (ns)", yaxis_title=y_title, height=266,
+        legend={"orientation": "h", "y": 1.02, "yanchor": "bottom"},
+        margin={"l": 8, "r": 14, "b": 8, "t": 8}, clickmode="event+select", dragmode=False,
+    )
+    chart.plotly_chart(figure, width="stretch", key=widget, selection_mode="points",
+                       on_select=lambda: _pick_frame(st.session_state, widget, key_prefix, len(samples), plot=True),
+                       config={"displayModeBar": False, "scrollZoom": False})
+    table_key = f"{key_prefix}-samples-{plot}-rows"
+    table.dataframe(samples, key=table_key, width="stretch", hide_index=True, height=266,
+                    column_order=["Frame", "Time (ns)", *measured],
+                    column_config={name: st.column_config.NumberColumn(format="%.4f") for name in measured},
+                    selection_default=sync_table(st.session_state, table_key, selected - 1 if selected else None),
+                    selection_mode="single-row",
+                    on_select=lambda: _pick_frame(st.session_state, table_key, key_prefix, len(samples), plot=False))
+    table.caption(f"{y_title} · {len(samples):,} analyzed frames")
+
+
+def _evaluate_samples(timeseries, controls, key, *, linked, default, y_title):
+    """Use one set across trajectory charts, keeping the original analyzed positions."""
+    from .specialist_results_ui import select_record
+
+    columns = {f"{value} · {name}": fields
+               for value, names in _TIME_PLOTS.values() for name, fields in names.items()}
+    rows, labels = [], []
+    for pos, entry in enumerate(timeseries, 1):
+        time = _finite(entry.get("time_ns"))
+        row = {"Frame" if linked else "Sample": pos, "Time (ns)": time}
+        for name, fields in columns.items():
+            value = next((v for field in fields if (v := _finite(entry.get(field))) is not None), None)
+            if value is not None:
+                row[name] = value
+        rows.append(row)
+        labels.append(f"{pos:,} · {time:.6g} ns" if time is not None else f"{pos:,} · time unavailable")
+    measures = [name for name in columns if name.startswith(y_title + " · ")]
+    selected = select_record("Analyzed frame" if linked else "Sample", labels, rows, key=key,
+                             measures=measures, evaluation=controls, horizontal="Time (ns)", default=default)
+    # Zero suppresses the independent frame viewer for an empty or unlinked evaluation.
+    return selected + 1 if linked and selected is not None else 0
+
+
 def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, *, load_text, run_root, key_prefix):
     """Show one trajectory plot while preserving the shared interaction filters."""
     archive = summary.get("interaction_frames") or {}
@@ -355,11 +443,11 @@ def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, 
         return
 
     st.markdown("**Trajectory plots**")
-    plot = st.selectbox("Trajectory plot", options, key=f"{key_prefix}-trajectory-plot")
+    plot = st.selectbox("Trajectory plot", options, key=f"{key_prefix}-trajectory-plot", persist_state="session")
     chart_key = f"{key_prefix}-trajectory-plot-chart"
     enabled = []
-    if has_interactions:
-        with st.expander("Interaction types", expanded=plot in _INTERACTION_PLOTS):
+    if has_interactions and plot in _INTERACTION_PLOTS:
+        with st.expander("Interaction types", expanded=True):
             enabled = trajectory_interaction_filters(st, reports, key_prefix=key_prefix)
     kinds = [kind for kind in recorded_kinds if kind in enabled]
     if plot == "Interaction occupancy comparison":
@@ -371,7 +459,23 @@ def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, 
         y_title, columns = _TIME_PLOTS[plot]
         samples = dynamics[plot]
         measured = [label for label in columns if any(row[label] is not None for row in samples)]
-        st.line_chart(samples, x="Time (ns)", y=measured, y_label=y_title)
+        linked = _linked_samples(timeseries, archive, columns, count) if has_frames else []
+        from .result_evaluation_ui import evaluation_controls
+
+        key = key_prefix + "-evaluated-samples"
+        controls = evaluation_controls(key)
+        can_link = bool(linked) and summary.get("ligand_present") is not False
+        if controls:
+            if not can_link:
+                st.caption("Reviewing time series only. No matching 3D frame archive is available.")
+            return _evaluate_samples(timeseries, controls, key, linked=can_link, y_title=y_title,
+                                     default=st.session_state.get(key_prefix + "-frame-number", 1) - 1)
+        if can_link:
+            _frame_comparison(st, linked, measured, y_title, key_prefix, plot)
+        else:
+            st.line_chart(samples, x="Time (ns)", y=measured, y_label=y_title)
+            if has_frames:
+                st.caption("The frame list could not be matched to the time series. Use the frame number below.")
         return
     if plot in rmsf:
         if semantics := summary.get("rmsf_semantics"):

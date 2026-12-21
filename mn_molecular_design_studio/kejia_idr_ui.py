@@ -189,13 +189,16 @@ def render_results(run_id, run_dir, candidates, parameters, result):
     if not candidates:
         st.info("No threaded candidates are available. Check the job logs and template filters.")
         return
-    st.dataframe([{
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    table = [{
         "Candidate": row["candidate_id"],
         "Target range": "–".join(map(str, row.get("raw_metadata", {}).get("target_fragment_range", []))),
         "Repulsive-energy increase": row.get("metrics", {}).get("delta_fa_rep"),
         "Template": Path(row.get("raw_metadata", {}).get("template", {}).get("path", "")).name,
-    } for row in candidates], hide_index=True, use_container_width=True)
-    selected = st.selectbox("Threaded candidate", range(len(candidates)), format_func=lambda index: candidates[index]["candidate_id"], key="kejia-result-" + run_id)
+    } for row in candidates]
+    selected = select_design("Threaded candidate", candidates, table, run_dir=run_dir, key="kejia-result-" + run_id)
+    if selected is None:
+        return
     row = candidates[selected]
     path = resolve_stored_path(row.get("complex_pdb"), run_dir=Path(run_dir), must_exist=True)
     if path:

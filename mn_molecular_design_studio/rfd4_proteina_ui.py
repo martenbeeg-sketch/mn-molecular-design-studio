@@ -832,7 +832,7 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
     if not candidates:
         st.info("No retained structures. Check the native metrics and run logs for filtering decisions or errors.")
         return
-    import pandas as pd
+    from mn_molecular_design_studio.specialist_results_ui import select_design
 
     rows = []
     for candidate in candidates:
@@ -845,8 +845,9 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
             "Target Chains": ", ".join(candidate.get("target_chains") or []) or "—",
             "Total Residues": metrics.get("generated_residue_count"),
         })
-    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
-    selected = st.selectbox("Design to view", range(len(candidates)), format_func=lambda i: candidates[i].get("candidate_id", f"Design {i + 1}"), key=f"rfd4-result-{run_id}")
+    selected = select_design("Design to view", candidates, rows, run_dir=run_dir, key=f"rfd4-result-{run_id}")
+    if selected is None:
+        return
     candidate = candidates[selected]
     path = Path(candidate.get("complex_pdb") or "")
     if path.is_file():

@@ -144,6 +144,8 @@ else:
     app.session_state['cluster-results-pending-remove-and-purge'] = [jobs[1]]
     app.button(key='projects-cleanup-results').click().run()
     assert not app.exception
+    app.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not app.exception
     assert app.selectbox(key='cluster-results-project').value == 'p'
     assert list(app.dataframe[0].value.index) == ['p']
     assert not app.session_state['cluster-results-selected']

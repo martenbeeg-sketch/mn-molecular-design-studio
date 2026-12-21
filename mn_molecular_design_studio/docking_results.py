@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import csv
+from collections.abc import Callable
+from math import isfinite
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import (
     ChainVisualization,
@@ -26,6 +29,101 @@ _PDBQT_ELEMENTS = {
 }
 _PROTEIN_COLOR = "0x318c70"
 _LIGAND_COLOR = "0xe08b3e"
+
+
+POSE_SUFFIXES = {".pdb", ".ent", ".pdbqt", ".cif", ".mmcif"}
+RECEPTOR_PATHS = (
+    "artifacts/prepared/receptor.pdbqt",
+    "prepared/receptor.pdb",
+    "artifacts/input/receptor.pdb",
+    "input/receptor.pdb",
+)
+
+
+def pose_label(row: dict[str, Any], path: Path) -> str:
+    compound_id = str(row.get("compound_id") or row.get("compound") or path.stem)
+    compound_name = str(row.get("compound_name") or "").strip()
+    compound = (
+        f"{compound_id} · {compound_name}"
+        if compound_name and compound_name != compound_id
+        else compound_name or compound_id
+    )
+    details = []
+    if row.get("replicate") not in (None, ""):
+        details.append(f"replicate {row['replicate']}")
+    if row.get("pose_rank") not in (None, ""):
+        details.append(f"pose {row['pose_rank']}")
+    for key, unit in (
+        ("estimated_dg_reu", "REU"),
+        ("best_score_kcal_mol", "kcal/mol"),
+    ):
+        try:
+            score = float(row.get(key))
+        except (TypeError, ValueError):
+            continue
+        if not isfinite(score):
+            continue
+        details.append(f"{score:g} {unit}")
+        break
+    return compound + (" · " + " · ".join(details) if details else "")
+
+
+def local_pose(run_dir: Path, raw: str) -> str | None:
+    try:
+        path = (run_dir / raw).resolve(strict=True)
+        path.relative_to(run_dir.resolve())
+        return str(path) if path.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def pose_rows(
+    stream: TextIO, resolve: Callable[[str], str | None], *,
+    identities: dict[str, dict] | None = None, canonical: bool = True,
+) -> list[dict[str, Any]]:
+    """Project the original score rows onto available poses, preserving source row indices.
+
+    Local callers resolve files inside the job. Peer callers validate run-relative
+    references and fetch only the selected structure through the authorized reader.
+    """
+    header = stream.readline()
+    stream.seek(0)
+    reader = csv.DictReader(stream, delimiter="\t" if "\t" in header else ",")
+    if reader.fieldnames:
+        reader.fieldnames[0] = reader.fieldnames[0].lstrip("\ufeff")
+    rows = []
+    for index, record in enumerate(reader):
+        raw = str(record.get("pose_path") or "").strip()
+        path = resolve(raw) if raw and "\x00" not in raw else None
+        if not path or Path(path).suffix.casefold() not in POSE_SUFFIXES:
+            continue
+        # Internal selection metadata must never be accepted from a CSV header.
+        row = {k: v for k, v in record.items() if k and not k.startswith("_")}
+        compound = str(row.get("compound_id") or row.get("compound") or "").strip()
+        identity = (identities or {}).get(compound, {})
+        row["compound_name"] = row.get("compound_name") or identity.get("compound_name") or compound
+        row["smiles"] = row.get("smiles") or identity.get("smiles") or ""
+        row["_pose_file"] = path
+        row["_pose_label"] = pose_label(row, Path(path))
+        if canonical:
+            row["_score_row_index"] = index
+        rows.append(row)
+    return rows
+
+
+def default_pose_index(rows: list[dict], result: dict) -> int:
+    metrics = result.get("metrics") if isinstance(result, dict) else None
+    best = str(metrics.get("best_compound_id") or "").casefold() if isinstance(metrics, dict) else ""
+    return next((i for i, row in enumerate(rows)
+                 if best and str(row.get("compound_id") or row.get("compound") or "").casefold() == best), 0)
+
+
+def pose_analysis_blocker(job: dict, row: dict) -> str | None:
+    if "_score_row_index" not in row:
+        return "This preview has no exact docking score row."
+    if job.get("status") not in {"completed", "succeeded"} or not job.get("project_id"):
+        return "The docking run must be completed and assigned to a project."
+    return None
 
 
 def display_docking_rows(

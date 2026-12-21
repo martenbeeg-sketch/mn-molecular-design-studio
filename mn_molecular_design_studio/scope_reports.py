@@ -235,10 +235,8 @@ def read_report(path, info):
     return pdb.decode(), pairs.decode()
 
 
-def retain_evaluation(root, run, candidate):
-    """Keep new native reports portable alongside their existing observation."""
-    from .cluster import config
-
+def evaluation_files(run, candidate):
+    """Verify the saved report against the exact analysis input without writing it."""
     artifacts = run.resolve() / "artifacts"
     metadata = candidate["raw_metadata"]
     manifest = json.loads(_read(artifacts / "analysis/batch_manifest.json"))
@@ -249,6 +247,17 @@ def retain_evaluation(root, run, candidate):
         return None
     info, pdb, pairs = _pairs(artifacts, matches[0], candidate["metrics"])
     identifier = files.key("evaluation-native-v1", run.name, candidate["candidate_id"], info)
+    return identifier, info, pdb, pairs
+
+
+def retain_evaluation(root, run, candidate):
+    """Keep new native reports portable alongside their existing observation."""
+    from .cluster import config
+
+    bundle = evaluation_files(run, candidate)
+    if not bundle:
+        return None
+    identifier, info, pdb, pairs = bundle
     files.write(files.location(root, config.identity(), identifier), [
         (info["digest"], pdb, info["digest"]), (info["pairs"], pairs, info["pairs"]),
         ("report.json", _encode(info), None)])

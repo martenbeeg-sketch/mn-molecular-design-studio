@@ -425,7 +425,8 @@ def render_classified_interactions(st, report, *, pairs_csv="", ligand_pdb="", l
             st.caption(source)
 
 
-def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_prefix, method="native_ligand_interactions"):
+def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_prefix,
+                                  method="native_ligand_interactions", timeseries=(), evaluated_frame=None):
     from mn_molecular_design_studio.engine.workflow_engine.tools.md_contact_frames import frame_pose
     from mn_molecular_design_studio.ligand_pose_interactions_ui import render_pose_interactions
 
@@ -438,10 +439,16 @@ def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_pre
     count, group = frames.get("count"), frames.get("frames_per_chunk")
     if type(count) is not int or count < 1 or type(group) is not int or group < 1:
         return
-    if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame"):
-        return
-    index = st.number_input("Analyzed frame", min_value=1, max_value=count, step=1,
-                            key=key_prefix + "-frame-number") - 1
+    if evaluated_frame is not None:
+        if not 1 <= evaluated_frame <= min(count, len(timeseries)):
+            return
+        index = evaluated_frame - 1
+        st.session_state[key_prefix + "-frame-number"] = evaluated_frame
+    else:
+        if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame", persist_state="session"):
+            return
+        index = st.number_input("Analyzed frame", min_value=1, max_value=count, step=1,
+                                key=key_prefix + "-frame-number", persist_state="session") - 1
     directory = frames.get("directory") or ""
     try:
         safe_relative_parts(directory)
@@ -452,8 +459,15 @@ def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_pre
         if template is None or raw is None:
             return
         frame = json.loads(raw)[index % group]
+        if index < len(timeseries):
+            time = _finite(timeseries[index].get("time_ns"))
+            stamp = _finite(frame.get("time_ns"))
+            if time is None or stamp is None or not math.isclose(stamp, time, rel_tol=1e-10, abs_tol=1e-9):
+                st.warning("The archived frame time does not match the saved time series. No structure is shown.")
+                return
         pdb, contacts = frame_pose(template, frame)
-        st.caption(f"Trajectory frame index {frame['source_index']} · {frame['time_ns']:.6g} ns")
+        st.caption(f"Analyzed frame {index + 1:,} of {count:,} · {frame['time_ns']:.6g} ns · "
+                   f"Original trajectory index {frame['source_index']} (zero-based)")
         if method != "native_ligand_interactions":
             from mn_molecular_design_studio.md_trajectory_interactions import contact_csv
 
@@ -482,7 +496,7 @@ def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_pre
     render_pose_interactions(method, pdb, contacts, numbering=numbering,
                              smiles=summary.get("ligand_smiles", ""), key=f"{key_prefix}-frame-{method}-{index}",
                              contact_filter_key=f"{key_prefix}-frame-contact-types-{method}",
-                             plip_archive_order=method == "plip")
+                             plip_archive_order=method == "plip", link_viewer=True)
 
 
 def _render_additional_trajectory_report(st, summary, method, report, run_root, *, text_loader, key_prefix):
@@ -548,23 +562,24 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
     source = summary.get("source") if isinstance(summary.get("source"), dict) else {}
     units = summary.get("units") if isinstance(summary.get("units"), dict) else {}
     parameters = summary.get("parameters") if isinstance(summary.get("parameters"), dict) else {}
-    st.markdown("**Trajectory analysis summary**")
-    render_result_details(st, {
-        "Analysis": summary.get("analysis", "not recorded"),
-        "Selected frames": summary.get("selected_frame_count", "not recorded"),
-        **({"Native frame workers": summary["native_frame_execution"]["workers"]}
-           if summary.get("native_frame_execution", {}).get("workers") else {}),
-        "Selected time range (ns)": summary.get("selected_time_range_ns", "not recorded"),
-        "Trajectory atoms": summary.get("trajectory_atom_count", "not recorded"),
-        "Units": units,
-        "Sampling and selections": {key: parameters.get(key) for key in (
-            "stride", "chunk_size", "start_ns", "end_ns", "contact_cutoff_angstrom", "pbc_mode_requested",
-        ) if key in parameters} | (summary.get("selection") if isinstance(summary.get("selection"), dict) else {}),
-        "Source topology": source.get("topology", {}),
-        "Source trajectory": source.get("trajectory", {}),
-        "Time origin and source": summary.get("source_time", {}),
-        "Source segments": summary.get("source_segments", []),
-    })
+    st.subheader("Trajectory analysis")
+    with st.expander("Sampling, units and source files"):
+        render_result_details(st, {
+            "Analysis": summary.get("analysis", "not recorded"),
+            "Selected frames": summary.get("selected_frame_count", "not recorded"),
+            **({"Native frame workers": summary["native_frame_execution"]["workers"]}
+               if summary.get("native_frame_execution", {}).get("workers") else {}),
+            "Selected time range (ns)": summary.get("selected_time_range_ns", "not recorded"),
+            "Trajectory atoms": summary.get("trajectory_atom_count", "not recorded"),
+            "Units": units,
+            "Sampling and selections": {key: parameters.get(key) for key in (
+                "stride", "chunk_size", "start_ns", "end_ns", "contact_cutoff_angstrom", "pbc_mode_requested",
+            ) if key in parameters} | (summary.get("selection") if isinstance(summary.get("selection"), dict) else {}),
+            "Source topology": source.get("topology", {}),
+            "Source trajectory": source.get("trajectory", {}),
+            "Time origin and source": summary.get("source_time", {}),
+            "Source segments": summary.get("source_segments", []),
+        })
     warnings = summary.get("warnings")
     if warnings:
         for warning in warnings if isinstance(warnings, list) else [warnings]:
@@ -594,9 +609,10 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
     contacts_path = artifacts.get("residue_contacts_csv") or "artifacts/md_analysis/residue_contacts.csv"
     contacts = _csv_rows(_artifact_text(run_root, contacts_path, text_loader=text_loader, description="MD residue contact CSV"))
 
-    render_trajectory_plots(st, summary, reports, method, timeseries, contacts,
-                            load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)
-    _render_trajectory_frame_view(st, summary, run_root, text_loader=text_loader, key_prefix=key_prefix, method=method)
+    evaluated = render_trajectory_plots(st, summary, reports, method, timeseries, contacts,
+                                         load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)
+    _render_trajectory_frame_view(st, summary, run_root, text_loader=text_loader, key_prefix=key_prefix, method=method,
+                                  timeseries=timeseries, evaluated_frame=evaluated)
     classified_report = reports.get("native_ligand_interactions")
     if classified_report and method == "native_ligand_interactions":
         try:

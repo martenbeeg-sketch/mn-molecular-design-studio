@@ -80,11 +80,12 @@ def _result_candidate_token(task_group, run_id, candidate_id, model_id=""):
     return _id("result-", _json([socket.gethostname(), str(task_group), str(run_id), str(candidate_id), str(model_id or "")]))
 
 
-def _candidate_for_explicit_selection(candidate, run_dir):
+def _candidate_for_explicit_selection(candidate, run_dir, *, record=None):
     """Resolve one authorized Results candidate into its selected library identity."""
     from mn_molecular_design_studio.molecular_database_ingest import _candidate_acceptance_state, _record
 
-    record = _record(candidate, run_dir)
+    if record is None:
+        record = _record(candidate, run_dir)
     if record is None:
         return None
     identity = dict(record)

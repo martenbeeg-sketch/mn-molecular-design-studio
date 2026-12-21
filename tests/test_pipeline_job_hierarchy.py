@@ -104,6 +104,8 @@ def test_graph_batch_receipts_group_retries_and_pending_jobs_in_results(isolated
     app = AppTest.from_string('from mn_molecular_design_studio.cluster.ui import render_runs\n'
         'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})').run()
     assert not app.exception
+    app.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not app.exception
     assert set(app.dataframe[0].value["Job"]) == {"Pipeline run", "Standalone refold"}
     pipeline = app.dataframe[0].value.set_index("Job").loc["Pipeline run"]
     assert pipeline["Steps"] == "2/3 finished"
@@ -122,6 +124,8 @@ def test_job_list_shows_campaign_then_iterations_then_opt_in_batches(isolated, m
     monkeypatch.setattr(workspace, "load_organization", lambda: {"projects": [{"id": "p", "name": "Project"}]})
     app = AppTest.from_string('from mn_molecular_design_studio.cluster.ui import render_runs\n'
         'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})').run()
+    assert not app.exception
+    app.segmented_control(key="cluster-results-view").set_value("Table").run()
     assert not app.exception
     assert len(app.dataframe) == 1 and len(app.dataframe[0].value) == 1
     assert app.dataframe[0].value.iloc[0]["Steps"] == "8 iterations"

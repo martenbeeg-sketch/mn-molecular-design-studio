@@ -807,3 +807,23 @@ def test_remote_active_learning_launcher_forces_external_only_before_dispatch(tm
     result = active_learning_worker.run(request)
     assert result["status"] == "completed"
     assert policy.policy_for_run(result["run_dir"]) == "manual"
+
+
+def test_evaluation_window_spans_row_groups_and_rechecks_access(bulk, monkeypatch):
+    from mn_molecular_design_studio import bulk_screening_results as results
+    run, _ = bulk
+    from mn_molecular_design_studio import job_catalog, workspace
+    (run / "molecular_design_studio.json").write_text(json.dumps({
+        "application": workspace.STUDIO_SOURCE_ID, "studio_owner_id": USER["id"]}))
+    job_catalog.reconcile(run.parents[1])
+    monkeypatch.setattr(results, "REVIEW_ROWS", 3)
+    window = results.review_window(run, USER, 1, 5)
+    assert [row["compound_id"] for row in window] == ["original-1", "original-2", "original-3"]
+    assert results.review_window(run, USER, 4, 5)[0]["score"] == -6
+    assert "pose_path" not in results.review_window(run, USER, 0, 5)[0]
+    with pytest.raises(ValueError, match="changed"):
+        results.review_window(run, USER, 0, 6)
+    with pytest.raises((PermissionError, FileNotFoundError)):
+        results.review_window(run, {"id": "b" * 32, "role": "student"}, 0, 5)
+    with pytest.raises(ValueError):
+        results.review_window(run, USER, -1, 5)

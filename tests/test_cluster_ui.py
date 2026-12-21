@@ -83,6 +83,34 @@ def test_execution_selector_without_cached_nodes_stays_available_without_network
     assert any("No saved workstation list yet" in item.value for item in at.caption)
 
 
+def test_quick_filters_count_matching_runs_once_and_use_the_root_status(isolated, monkeypatch):
+    from mn_molecular_design_studio import workspace
+
+    root = {"cluster_job_id": "root", "run_id": "parent", "node_id": "remote", "tool": "visual_pipeline",
+            "campaign_name": "Experiment", "status": "failed", "project_id": "p"}
+    rows = [root, *[{**root, "cluster_job_id": str(i), "run_id": str(i), "tool": "pose_redocking",
+                    "status": "completed", "campaign_step": "Check", "campaign_id": "parent"} for i in range(2)],
+            {**root, "cluster_job_id": "other", "run_id": "other", "tool": "md", "status": "completed"}]
+    monkeypatch.setattr(ui, "catalog", lambda *a, **kw: ({"items": rows}, False))
+    monkeypatch.setattr(workspace, "load_organization", lambda: {"projects": []})
+    app = AppTest.from_string(
+        'from mn_molecular_design_studio.cluster.ui import render_runs\n'
+        'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})'
+    ).run()
+    assert not app.exception
+    assert app.button(key="cluster-results-quick-All").label == "All · 2"
+    assert app.button(key="cluster-results-quick-Completed").label == "Completed · 1"
+    app.multiselect(key="cluster-results-tool-filter").set_value(["pose_redocking"]).run()
+    assert app.button(key="cluster-results-quick-All").label == "All · 1"
+    assert app.button(key="cluster-results-quick-Needs-attention").label == "Needs attention · 1"
+    app.button(key="cluster-results-quick-Needs-attention").click().run()
+    assert app.session_state["cluster-results-group"] == "Needs attention"
+    app.button(key="cluster-results-clear-filters").click().run()
+    assert not app.exception
+    assert app.button(key="cluster-results-quick-All").label == "All · 2"
+    assert app.session_state["cluster-results-group"] == "All"
+
+
 def test_shared_results_can_page_beyond_first_hundred_jobs(isolated, monkeypatch):
     rows = [{"cluster_job_id": f"job-{i}", "node_id": "remote", "node_name": "4032", "project_id": "p", "campaign_name": f"Design {i}",
              "status": "completed", "availability": "offline", "created_at": f"{i:05d}"} for i in range(121)]
@@ -90,6 +118,8 @@ def test_shared_results_can_page_beyond_first_hundred_jobs(isolated, monkeypatch
     from mn_molecular_design_studio import workspace
     monkeypatch.setattr(workspace, "load_organization", lambda: {"projects": [{"id": "p", "name": "Project"}]})
     at = AppTest.from_string('from mn_molecular_design_studio.cluster.ui import render_runs\nrender_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})').run()
+    assert not at.exception
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
     assert not at.exception
     assert len(at.dataframe) == 1
     table = at.dataframe[0].value
@@ -135,6 +165,8 @@ def test_pipeline_results_use_one_table_and_load_only_requested_steps(isolated, 
         'from mn_molecular_design_studio.cluster import ui\n'
         'ui.render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0}, elapsed_label=ui._test_elapsed)'
     ).run()
+    assert not at.exception
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
     assert not at.exception
     assert len(at.dataframe) == 1
     assert not at.expander
@@ -349,6 +381,8 @@ def test_legacy_campaign_batch_results_collapse_into_one_row(isolated, monkeypat
         'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})'
     ).run()
     assert not at.exception
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not at.exception
     table = at.dataframe[0].value
     assert len(table) == 2
     campaign = table[table["Job"] == "PD-L1 · RFD4 10-design · 2026-10-30"].iloc[0]
@@ -420,6 +454,8 @@ def test_selected_pipeline_includes_new_and_hidden_steps_and_blocks_active_purge
         'from mn_molecular_design_studio.cluster.ui import render_runs\n'
         'render_runs({"id":"scientist"}, "token", lambda **kw: {"items":[], "total":0})'
     ).run()
+    at.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not at.exception
     at.session_state["cluster-results-selected"] = {"parent": parent}
     at.session_state["cluster-results-pending-remove-and-purge"] = [parent]
     at.run()
@@ -562,6 +598,70 @@ def test_remote_job_displays_sequence_and_loads_a_representative_structure(isola
     assert visualization.representation_type == "cartoon"
     assert any("QVQLVESGGGLVQPGGSLRLSCAAS" in str(table.value) for table in at.dataframe)
     assert any("How to interpret these scores" in block.value for block in at.markdown)
+
+
+def test_remote_workspace_requests_only_selected_file_and_clears_stale_download(isolated, monkeypatch):
+    row = {
+        "cluster_job_id": "job", "tool": "visual_pipeline", "node_name": "peer",
+        "status": "completed", "availability": "online", "local_reference": "campaign/1",
+        "artifacts": [{"relative_path": name} for name in ("notes.csv", "logs/worker.log")],
+        "metrics": {"step_count": 1},
+    }
+    requests = []
+
+    def request(path, token, payload=None, method="GET", **kwargs):
+        if path == "/jobs/job":
+            return row
+        if path == "/jobs/job/actions":
+            requests.append(payload)
+            return {"command_id": payload["action"]}
+        if path == "/commands/artifact":
+            return {"status": "completed", "response": {"name": "worker.log"}}
+        if path == "/commands/artifact/file":
+            return b"remote worker report"
+        if path == "/commands/inspect":
+            return {"status": "completed", "response": {"job": {}, "result": {},
+                    "input": {"setting": "recorded value"}, "results": {}}}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(ui, "_request", request)
+    app = AppTest.from_string(
+        'from mn_molecular_design_studio.cluster.ui import render_job\n'
+        'render_job("cluster:job", {"id":"reader"}, "token", None)'
+    ).run()
+    assert not app.exception
+    control = "job-detail-tabs-cluster:job"
+    assert app.segmented_control(key=control).options == [
+        "Results", "Steps", "Files", "Logs", "Run details", "Use results",
+    ]
+    app.segmented_control(key=control).set_value("Logs").run()
+    assert not app.exception
+    assert not requests
+    app.button(key="cluster-file-load-job").click().run()
+    assert not app.exception
+    assert requests == [{"action": "artifact", "parameters": {"path": "logs/worker.log"}}]
+    assert app.code[0].value == "remote worker report"
+    assert app.get("download_button")[0].proto.label == "Download worker.log"
+    app.segmented_control(key=control).set_value("Files").run()
+    assert not app.exception
+    assert app.selectbox(key="cluster-file-job").value == "notes.csv"
+    assert not app.get("download_button") and not app.code
+    app.segmented_control(key=control).set_value("Steps").run()
+    assert len(requests) == 1
+    app.button(key="cluster-inspect-job").click().run()
+    assert not app.exception
+    assert any("Step execution has not been recorded" in item.value for item in app.caption)
+    app.segmented_control(key=control).set_value("Run details").run()
+    assert not app.exception
+    assert any("recorded value" in str(frame.value) for frame in app.dataframe)
+    assert requests[1:] == [{"action": "inspect"}]
+    row["availability"] = "offline"
+    app.run()
+    assert not app.exception
+    assert app.segmented_control(key=control).options == ["Results", "Run details"]
+    assert not any(b.key == "cluster-inspect-job" for b in app.button)
+    assert not any("recorded value" in str(frame.value) for frame in app.dataframe)
+    assert any("Reported measurements" == x.value for x in app.subheader)
 
 
 def test_services_use_the_app_conda_and_private_configuration_home(isolated, monkeypatch):

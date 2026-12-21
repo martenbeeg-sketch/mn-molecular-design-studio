@@ -57,6 +57,8 @@ def _work(state, step, sources):
         return _quantity(state["selection_count"], "selection"), None
     if output.get("screening_run"):
         return "Screening results", None
+    if step.get("output_summary") and not step["candidate_count"] and step["status"] in DONE:
+        return step["output_summary"], None
     if output.get("target") and not output.get("candidates_jsonl") and not step["candidate_count"]:
         return "Saved target", None
     if output.get("tile_artifact"):

@@ -307,29 +307,39 @@ def _campaign_batch_groups(rows, *, excluded_references=()):
     return groups, row_to_group, labels
 
 
+def _campaign_counts(members):
+    from collections import Counter
+    from mn_molecular_design_studio.run_listing_ui import status_group
+
+    def category(row):
+        state = str(row.get("status") or "unknown").casefold()
+        if state in {"partial", "mixed"}:
+            return "Partial"
+        return status_group(state)
+
+    return Counter(category(row) for row in members)
+
+
 def _campaign_group_status(members):
-    statuses = [str(row.get("status") or "unknown").casefold() for row in members]
-    active = sum(status not in _RESULTS_TERMINAL_STATUSES for status in statuses)
-    completed = sum(status in {"completed", "succeeded"} for status in statuses)
-    failed = sum(status in {"failed", "lost"} for status in statuses)
-    cancelled = sum(status in {"cancelled", "canceled"} for status in statuses)
-    if active:
+    counts = _campaign_counts(members)
+    completed = counts["Completed"]
+    if counts["Active"]:
         status = "Running"
-    elif failed:
-        status = "Partial" if completed or cancelled else "Failed"
-    elif cancelled:
-        status = "Partial" if completed else "Cancelled"
-    elif completed == len(members):
-        status = "Completed"
+    elif counts["Other"]:
+        status = "Mixed" if len(counts) > 1 else "Unknown"
+    elif counts["Partial"] or len(counts) > 1:
+        status = "Partial"
+    elif counts["Needs attention"]:
+        status = "Failed"
+    elif counts["Cancelled"]:
+        status = "Cancelled"
     else:
-        status = "Mixed"
+        status = "Completed"
     progress = f"{completed}/{len(members)} complete"
-    if active:
-        progress += f" · {active} active"
-    if failed:
-        progress += f" · {failed} failed"
-    if cancelled:
-        progress += f" · {cancelled} cancelled"
+    for group, label in (("Active", "active"), ("Needs attention", "failed"), ("Partial", "partial"),
+                         ("Cancelled", "cancelled"), ("Other", "unknown")):
+        if counts[group]:
+            progress += f" · {counts[group]} {label}"
     return status, progress
 
 
@@ -454,7 +464,7 @@ def _pipeline_iteration_status(root, number, children, highest):
     return "Completed"
 
 
-def _pipeline_step_count_label(root, children):
+def _pipeline_step_count_label(root, children, *, overview=False):
     iterations = _pipeline_iterations(children)
     if iterations:
         if str(root.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES:
@@ -463,7 +473,9 @@ def _pipeline_step_count_label(root, children):
     if not children:
         return "No jobs created yet" if str(root.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES else "No linked jobs"
     finished = sum(str(child.get("status") or "unknown").casefold() in _RESULTS_TERMINAL_STATUSES for child in children)
-    qualifier = " finished" if str(root.get("status") or "").casefold() in _RESULTS_TERMINAL_STATUSES else " created jobs finished"
+    qualifier = " jobs finished" if overview else " finished"
+    if str(root.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES:
+        qualifier = " created jobs finished"
     return f"{finished}/{len(children)}{qualifier}"
 
 
@@ -1039,18 +1051,16 @@ def _render_results_campaign_batches(members, elapsed_label=None, token=None):
     label = str(first.get("studio_run_name") or first.get("campaign_group_name") or (_campaign_batch_name(first) or {}).get("label")
                 or first.get("campaign_name") or "Campaign")
     status, progress = _campaign_group_status(progress_members)
-    completed = sum(str(row.get("status") or "").casefold() in {"completed", "succeeded"} for row in progress_members)
-    active = sum(str(row.get("status") or "").casefold() not in _RESULTS_TERMINAL_STATUSES for row in progress_members)
-    failed = sum(str(row.get("status") or "").casefold() in {"failed", "lost"} for row in progress_members)
+    counts = _campaign_counts(progress_members)
     st.markdown(f"**{config.display_text(label)}**")
     wall_elapsed = _campaign_wall_elapsed(members)
     job_label = "pipelines" if pipelines else "jobs"
     st.caption(f"{status} · {len(progress_members)} {job_label} · {len({row.get('node_id') for row in members if row.get('node_id')})} computers · {progress} · {wall_elapsed}")
     metric_columns = st.columns(4)
     metric_columns[0].metric("Pipelines" if pipelines else "Batch jobs", len(progress_members))
-    metric_columns[1].metric("Completed", completed)
-    metric_columns[2].metric("Active", active)
-    metric_columns[3].metric("Failed", failed)
+    metric_columns[1].metric("Completed", counts["Completed"])
+    metric_columns[2].metric("Active", counts["Active"])
+    metric_columns[3].metric("Needs attention", counts["Needs attention"] + counts["Partial"])
 
     from mn_molecular_design_studio.logical_runs import group_runs, apply_operation_links
     logical = group_runs(apply_operation_links(members))
@@ -1571,6 +1581,11 @@ def _remote_prediction_preview(structure_path, content, sidecars, has_confidence
         return prediction_viewer_html(structure, confidence), confidence
 
 
+def _selection_origin(row):
+    from mn_molecular_design_studio.result_peer import origin
+    return origin(row)
+
+
 def _render_remote_prediction_results(jid, row, data, candidates, user, token):
     import streamlit.components.v1 as components
     from mn_molecular_design_studio import cofolding_results as prediction
@@ -1590,10 +1605,14 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
     else:
         candidates = [{**item, "metrics": {}} for item in candidates]
     models, model_labels, selected = select_models(
-        candidates, key=f"cluster-cofolding-{jid}", input_labels=labels,
+        candidates, key=f"cluster-cofolding-{jid}", input_labels=labels, scores_available=manifest_available,
+        peer=_selection_origin(row) if manifest_available else None,
     )
+    if selected is None:
+        return
     candidate = models[selected]
     st.subheader("Predicted structure")
+    st.caption(f"{prediction.complex_label(candidate, input_labels=labels)} · {model_labels[selected]}")
     structure = _candidate_structure_path(candidate, data, prediction=True)
     if structure is None:
         st.info("The selected prediction has no available PDB or mmCIF structure file.")
@@ -1665,12 +1684,9 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
 
 
 def _render_remote_docking_preview(jid, row, data, token):
-    tool = " ".join(
-        str(value or "")
-        for value in (row.get("tool"), row.get("workflow"), row.get("job_type"), display_tool_label(row))
-    ).casefold().replace("-", "_")
-    if not any(name in tool for name in ("vina", "autodock_gpu", "gnina", "unidock_pro", "rosetta_ligand", "rosettaligand")):
-        return
+    from mn_molecular_design_studio import docking_results
+
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
 
     st.subheader("Docked protein–ligand complex")
     score_text = _fetch_remote_artifact_text(
@@ -1680,65 +1696,39 @@ def _render_remote_docking_preview(jid, row, data, token):
         f"cluster-docking-scores-{jid}",
         label="docking score table",
     )
-    pose_rows = []
-    if score_text:
-        score_text = score_text.lstrip("\ufeff")
-        header = score_text.partition("\n")[0]
-        reader = csv.DictReader(io.StringIO(score_text), delimiter="\t" if "\t" in header else ",")
-        for row_index, item in enumerate(reader):
-            pose_path = _safe_run_artifact_path(str(item.get("pose_path") or ""))
-            if not pose_path:
-                continue
-            item["pose_path"] = pose_path
-            item["_score_row_index"] = row_index
-            compound = str(item.get("compound_id") or Path(pose_path).stem)
-            details = []
-            if item.get("replicate"):
-                details.append(f"replicate {item['replicate']}")
-            if item.get("pose_rank"):
-                details.append(f"pose {item['pose_rank']}")
-            for key, unit in (("estimated_dg_reu", "REU"), ("best_score_kcal_mol", "kcal/mol")):
-                try:
-                    details.append(f"{float(item.get(key)):g} {unit}")
-                    break
-                except (TypeError, ValueError):
-                    continue
-            item["_label"] = compound + (" · " + " · ".join(details) if details else "")
-            pose_rows.append(item)
+    if score_text is None:
+        st.button("Refresh docking scores", key=f"refresh-docking-{jid}")
+        return
+    try:
+        pose_rows = docking_results.pose_rows(io.StringIO(score_text), _safe_run_artifact_path)
+    except csv.Error:
+        st.warning("The saved docking score table could not be read.")
+        return
     if not pose_rows:
         st.info("No docked pose is recorded in the saved score table.")
         return
 
-    result = data.get("result") if isinstance(data, dict) else {}
-    metrics = result.get("metrics") if isinstance(result, dict) and isinstance(result.get("metrics"), dict) else {}
-    best_compound = str(metrics.get("best_compound_id") or "").casefold()
-    default_index = next(
-        (index for index, item in enumerate(pose_rows)
-         if str(item.get("compound_id") or "").casefold() == best_compound),
-        0,
-    )
-    selected = st.selectbox(
-        "Docked pose",
-        range(len(pose_rows)),
-        index=default_index,
-        format_func=lambda index: pose_rows[index]["_label"],
-        key=f"cluster-docking-pose-{jid}",
-    )
+    saved = data.get("results") if isinstance(data.get("results"), dict) else {}
+    result = data.get("result") or saved.get("result")
+    from mn_molecular_design_studio.specialist_results_ui import select_pose
+    selected = select_pose(pose_rows, result, key=f"cluster-docking-pose-{jid}", peer=_selection_origin(row))
+    if selected is None:
+        return
     pose_row = pose_rows[selected]
-    pose_path = pose_row["pose_path"]
+    pose_path = pose_row["_pose_file"]
     pose_text = _fetch_remote_artifact_text(
         jid, pose_path, token, f"cluster-docking-pose-text-{jid}-{selected}", label="docked pose"
     )
     if pose_text is None:
         return
+    reason = docking_results.pose_analysis_blocker(row, pose_row)
     if st.button("Analyze this pose", key=f"cluster-analyze-docking-pose-{jid}",
-                 disabled=row.get("status") not in {"completed", "succeeded"} or not row.get("project_id")):
+                 disabled=reason is not None, help=reason):
         from mn_molecular_design_studio.results_followup_ui import open_followup
         inputs = {pose_path, "artifacts/input/receptor.pdb", "artifacts/input/target.pdb"}
         manifest = [item for item in row.get("artifacts", []) if isinstance(item, dict)
                     and any(str(item.get("relative_path") or "") == path
                             or str(item.get("relative_path") or "").endswith("/" + path) for path in inputs)]
-        metadata = data.get("metadata") or {}
         source_identity = str(metadata.get("source_job_reference") or
                               f"{metadata.get('task_group') or row['task_group']}:{metadata.get('run_id') or row['run_id']}")
         open_followup("dock", {**row, "cluster_job_id": jid}, {"row_index": pose_row["_score_row_index"],
@@ -1752,12 +1742,7 @@ def _render_remote_docking_preview(jid, row, data, token):
     ]
     artifacts = [path for path in artifacts if path]
     receptor_relative = None
-    for suffix in (
-        "artifacts/prepared/receptor.pdbqt",
-        "prepared/receptor.pdb",
-        "artifacts/input/receptor.pdb",
-        "input/receptor.pdb",
-    ):
+    for suffix in docking_results.RECEPTOR_PATHS:
         receptor_relative = next(
             (suffix for artifact in artifacts if artifact.casefold().endswith("/" + suffix.casefold()) or artifact.casefold() == suffix.casefold()),
             None,
@@ -1776,7 +1761,6 @@ def _render_remote_docking_preview(jid, row, data, token):
         if receptor_text is None:
             return
 
-    from mn_molecular_design_studio import docking_results
     pose_name = Path(pose_path).name
     structures = docking_results.pose_visualizations(
         pose_text,
@@ -2429,24 +2413,76 @@ def _rerun_results_app():
     st.rerun(scope="app")
 
 
+def _render_run_overview(entries, projects, *, stale, elapsed_label, user, token, submit):
+    from mn_molecular_design_studio import results_overview
+    from mn_molecular_design_studio.run_listing_ui import overview_pager
+
+    if not entries:
+        st.info("No matching runs. Try another status or clear the filters.")
+        return
+    size = 10
+    key = "cluster-results-overview-page"
+    page = max(1, min(int(st.session_state.get(key, 1)), (len(entries) + size - 1) // size))
+    start = (page - 1) * size
+    visible = entries[start:start + size]
+    items, identities = [], []
+    local_id = config.identity()
+    for entry in visible:
+        row = entry.get("root") or entry["row"]
+        members = entry.get("members") or [row]
+        identities.append((entry["kind"], [_results_job_reference(r) for r in members]))
+        workstation = config.display_name(row.get("node_name") or "")
+        collection = steps = ""
+        if entry["kind"] == "campaign":
+            units = _grouped_pipeline_roots(members) or members
+            _, collection = _campaign_group_status(units)
+            nodes = {r["node_id"] for r in members if r.get("node_id")}
+            if len(nodes) > 1:
+                workstation = f"{len(nodes)} workstations"
+        elif entry["kind"] == "pipeline" and len(members) > 1:
+            steps = _pipeline_step_count_label(row, members[1:], overview=True)
+        files = _campaign_files_label(members, stale=stale and any(r.get("node_id") != local_id for r in members))
+        items.append(results_overview.overview_item(
+            row, name=config.display_text(entry.get("label") or row.get("campaign_name") or ""),
+            project=projects.get(row.get("project_id"), "No project"), tool=display_tool_label(row),
+            status=_entry_status(entry), workstation=workstation, files="" if files == "Online" else files,
+            steps=steps, collection=collection, matched_tool=entry.get("matched_tool", ""),
+        ))
+    if choice := results_overview.render(items, identities, key="cluster-results-overview"):
+        index, action = choice
+        entry = visible[index]
+        if entry["kind"] == "campaign":
+            _render_results_campaign_batches(entry["members"], elapsed_label, token)
+        elif action == "steps":
+            _render_results_pipeline_steps(entry["members"], elapsed_label, user, token, submit)
+        else:
+            row = entry.get("root") or entry["row"]
+            _navigate_to_job_details(_job_details_reference(row), final_results=entry["kind"] == "pipeline")
+    overview_pager("cluster-results", start, size, len(entries))
+
+
 def _render_runs_content(user, token, local_search, *, elapsed_label=None, elapsed_since=None, submit=None):
     from collections import Counter
-    from mn_molecular_design_studio.run_listing_ui import clear_filters, status_summary
+    from mn_molecular_design_studio.run_listing_ui import (
+        ACTIVE, active_filters, listing_controls, producer, results_view, status_group,
+    )
 
     if st.session_state.pop("cluster-results-reset-selection", False):
         for key in list(st.session_state):
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):
                 st.session_state.pop(key, None)
         st.session_state["cluster-results-selected"] = {}
-    title_col, refresh_col, live_col = st.columns([0.66, 0.17, 0.17], vertical_alignment="center")
-    title_col.title("My results")
-    live_updates = live_col.toggle(
+    header = st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
+    header.title("My results", width="content")
+    switch = header.container(width="content")
+    actions = header.container(horizontal=True, vertical_alignment="center", width="content")
+    live_updates = actions.toggle(
         "Live updates",
         key="cluster-results-live-updates",
         help="Refresh the job list every 15 seconds while jobs are active.",
         on_change=_rerun_results_app,
     )
-    refresh_requested = refresh_col.button("Refresh", icon=":material/refresh:", key="cluster-results-refresh")
+    refresh_requested = actions.button("Refresh", icon=":material/refresh:", key="cluster-results-refresh")
     if message := st.session_state.pop("cluster-results-flash", None):
         st.success(message)
     if failures := st.session_state.pop("cluster-results-purge-errors", None):
@@ -2509,18 +2545,14 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("No complete workstation report is available. Only local jobs are shown.")
     elif stale:
         st.info("The workstation refresh was incomplete. Remote job statuses are from the last successful refresh.")
+    history = actions.popover("History", icon=":material/history:")
     if synced := snapshot.get("synchronized_at"):
-        st.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
+        history.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
     if snapshot.get("cache_write_failed"):
         st.warning("The current job list could not be saved for offline use.")
-    show_removed = st.toggle("Show removed jobs", key="cluster-results-show-removed")
+    show_removed = history.toggle("Show removed jobs", key="cluster-results-show-removed")
     old_has_active = bool(st.session_state.get("cluster-results-has-active-jobs", False))
-    active_statuses = {
-        "queued", "pending", "starting", "preparing", "running", "cancelling",
-        "cancel_requested", "submitted", "scheduled", "staging", "waiting", "waiting_for_workstation",
-        "paused", "holding",
-    }
-    has_active_jobs = any(str(row.get("status") or "").casefold() in active_statuses for row in rows)
+    has_active_jobs = any(str(row.get("status") or "").casefold() in ACTIVE for row in rows)
     st.session_state["cluster-results-has-active-jobs"] = has_active_jobs
     if purge_poll_finished or (live_updates and old_has_active != has_active_jobs):
         st.rerun(scope="app")
@@ -2529,40 +2561,27 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if snapshot:
         age_seconds = max(0, int(time.monotonic() - float(snapshot.get("refreshed_at") or time.monotonic())))
         age_label = "just now" if age_seconds < 5 else f"{age_seconds}s ago" if age_seconds < 60 else f"{age_seconds // 60}m ago"
-        st.caption(f"Job list refreshed {age_label}.")
+        history.caption(f"Job list refreshed {age_label}.")
     status_options = sorted({str(r.get("status") or "unknown").replace("_", " ").title() for r in rows}, key=str.casefold)
-    status_key = "cluster-results-status-filter"
-    if not set(st.session_state.get(status_key, [])).issubset(status_options):
-        st.session_state[status_key] = []
-    record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
+    with history:
+        record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
     history_view = record_kind != "Current"
     targets = result_history.replacements(rows) if history_view and not stale else {}
     group_pipeline_runs = not history_view
     group_campaign_batches = not history_view
     view = "Table"
-    if not history_view:
-        st.caption("One Run contains its distributed jobs and named result outputs. Individual jobs are available under Execution details.")
-        view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                    key="cluster-results-view", persist_state="session")
-    controls = st.columns([0.38, 0.21, 0.21] if view == "Calendar" else [0.38, 0.21, 0.21, 0.20])
-    search_col, machine_col, status_col = controls[:3]
-    query = search_col.text_input("Search runs", placeholder="Name, engine, or run ID", key="cluster-results-query",
-                                 persist_state="session").strip().casefold()
+    if history_view:
+        switch.subheader(record_kind + " jobs")
+    else:
+        view = results_view(switch, "cluster-results")
+    if show_removed:
+        st.caption("Includes removed jobs. Change this in History.")
     names = {r.get("node_id"): config.display_name(r.get("node_name") or "Not assigned") for r in rows if r.get("node_id")}
-    machine = machine_col.selectbox("Workstation", ["", *names], format_func=lambda v: names.get(v, "All workstations"),
-                                  key="cluster-results-machine", persist_state="session")
-    statuses = status_col.multiselect("Status", status_options, key=status_key, placeholder="All statuses", persist_state="session")
-    sort_by = "active_desc" if view == "Calendar" else controls[-1].selectbox(
-        "Sort runs",
-        ["active_desc", "finished_desc", "name_asc", "status_asc"],
-        format_func=lambda value: {
-            "active_desc": "Newest",
-            "finished_desc": "Finished (newest first)",
-            "name_asc": "Name (A–Z)",
-            "status_asc": "Status (A–Z)",
-        }[value],
-        key="cluster-results-sort-by-v2",
+    tools = sorted({str(r.get("tool") or r.get("job_type") or "Unknown") for r in rows})
+    query, project_col, filters, selected_tools, statuses, machine, sort_by, producers = listing_controls(
+        "cluster-results", status_options, tools, {producer(r) for r in rows}, machines=names,
     )
+    group = "All" if history_view else st.session_state.get("cluster-results-group", "All")
     from mn_molecular_design_studio.workspace import load_organization
     project_records = [p for p in load_organization().get("projects", []) if isinstance(p, dict) and p.get("id")]
     known_project_ids = {str(p["id"]) for p in project_records}
@@ -2578,8 +2597,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         updated_at = str(row.get("updated_at") or row.get("completed_at") or row.get("created_at") or "")
         if project_id and updated_at > project_activity.get(project_id, ""):
             project_activity[project_id] = updated_at
-    project_col, project_order_col = st.columns([0.72, 0.28])
-    project_order = project_order_col.selectbox(
+    project_order = filters.selectbox(
         "Project order",
         ["modified_desc", "created_desc", "name_asc"],
         format_func=lambda value: {
@@ -2587,7 +2605,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             "created_desc": "Created (newest first)",
             "name_asc": "Name (A–Z)",
         }[value],
-        key="cluster-results-project-order",
+        key="cluster-results-project-order", persist_state="session",
         help="Last modified is based on the newest updated job in each project; projects without jobs fall back to their creation date.",
     )
     if project_order == "name_asc":
@@ -2606,21 +2624,26 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             reverse=True,
         )
     project_options = ["", *[str(p["id"]) for p in project_records]]
+    if st.session_state.get("cluster-results-project", "") not in project_options:
+        st.session_state["cluster-results-project"] = ""
     project = project_col.selectbox(
         "Project",
         project_options,
         format_func=lambda value: project_names.get(value, "All projects"),
-        key="cluster-results-project",
+        key="cluster-results-project", label_visibility="collapsed",
         persist_state="session",
     )
-    if query or project or machine or statuses:
-        st.button("Clear filters", key="cluster-results-clear-filters", on_click=clear_filters, kwargs={"cluster": True})
-    filters_key = (query, machine, project, tuple(sorted(statuses)), sort_by, show_removed,
-                   record_kind)
+    if history_view:
+        active_filters("cluster-results", query, project, selected_tools, statuses, names.get(machine))
+    filters_key = (query, machine, project, tuple(sorted(statuses)), tuple(sorted(selected_tools)), group,
+                   producers, sort_by, show_removed, record_kind)
     if st.session_state.get("cluster-results-filter-state") != filters_key:
         st.session_state["cluster-results-filter-state"] = filters_key
         st.session_state["cluster-results-page"] = 1
         st.session_state["cluster-results-history-page"] = 1
+        st.session_state["cluster-results-overview-page"] = 1
+        st.session_state["cluster-results-selected"] = {}
+        st.session_state.pop("cluster-results-pending-remove-and-purge", None)
     rows = record_rows
     pipeline_groups, row_to_group = _visual_pipeline_groups(rows) if group_pipeline_runs else ({}, {})
     campaign_groups, row_to_campaign, campaign_labels = _logical_run_groups(
@@ -2632,6 +2655,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         values = [group_label, *(str(row.get(k) or "") for k in ("campaign_name", "pipeline_name", "run_id", "tool", "job_code"))]
         if history_view and (target := result_history.replacement(row, targets)):
             values.extend(str(target.get(key) or "") for key in ("campaign_name", "run_id"))
+        values.append(display_tool_label(row))
         text = " ".join(values)
         return query in (text + " " + config.display_text(text)).casefold()
 
@@ -2640,6 +2664,8 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                   and (not project or r.get("project_id") == project)]
     chosen = [r for r in scope_rows
               if (not statuses or str(r.get("status") or "unknown").replace("_", " ").title() in statuses)
+              and (producers is None or producer(r) in producers)
+              and (not selected_tools or (r.get("tool") or r.get("job_type") or "Unknown") in selected_tools)
               and (not query or matches_run_search(r))]
     page_sort_key = "cluster-results-last-sort"
     if st.session_state.get(page_sort_key) != sort_by:
@@ -2722,6 +2748,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         for root_ref, members in pipeline_groups.items():
             if root_ref in selected_jobs:
                 selected_jobs.update((_results_job_reference(member), member) for member in members)
+    matched = {_results_job_reference(row) for row in chosen}
     display_entries = []
     seen_groups = set()
     seen_campaigns = set()
@@ -2735,6 +2762,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             members = pipeline_groups[group_ref]
             display_entries.append({
                 "kind": "pipeline",
+                "matched_tool": display_tool_label(row) if group_ref not in matched else "",
                 "root": members[0],
                 "members": members,
             })
@@ -2753,6 +2781,11 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 })
             else:
                 display_entries.append({"kind": "job", "row": row})
+
+    active_filters("cluster-results", query, project, selected_tools, statuses, names.get(machine),
+                   counts=Counter(_entry_status(entry) for entry in display_entries))
+    if group != "All":
+        display_entries = [entry for entry in display_entries if status_group(_entry_status(entry)) == group]
 
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
@@ -2780,6 +2813,11 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
                 _navigate_to_job_details(target)
         return
 
+    if view == "Overview":
+        _render_run_overview(display_entries, project_names, stale=stale, elapsed_label=elapsed_label,
+                             user=user, token=token, submit=submit)
+        return
+
     grouped_count = sum(entry["kind"] == "pipeline" for entry in display_entries)
     caption = f"{len(display_entries)} Runs · Execution status and file availability are tracked separately."
     if grouped_count:
@@ -2787,13 +2825,11 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     campaign_count = sum(entry["kind"] == "campaign" for entry in display_entries)
     if campaign_count:
         caption += f" {campaign_count} result collection{'s' if campaign_count != 1 else ''}."
-    if statuses or machine or query:
+    if statuses or machine or query or selected_tools or producers:
         caption += " A matching job includes its whole run. Counts show the run status."
-    st.caption(caption)
+    summary, download = st.columns([3, 1], vertical_alignment="center")
+    summary.caption(caption)
     if display_entries:
-        summary, download = st.columns([3, 1], vertical_alignment="center")
-        with summary:
-            status_summary(Counter(_entry_status(entry) for entry in display_entries))
         download.download_button("Run summary CSV", lambda: _run_summary_csv(display_entries, project_names, stale=stale),
                                  file_name="run-summary.csv", mime="text/csv", key="cluster-results-summary-csv",
                                  on_click="ignore", help="Download all matching runs across pages, including job references.")
@@ -3116,59 +3152,95 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             st.rerun()
 
 
-def render_job(reference, user, token, submit):
-    jid = reference.removeprefix("cluster:")
+def _workspace_command(command_id, token, waiting):
+    """Poll pending work only. A finished viewer should keep its position and selection."""
+    path = "/commands/" + command_id
     try:
-        row = _request("/jobs/" + jid, token)
-    except transport.ClusterUnavailable:
-        cached, _ = catalog(user, token)
-        row = next((j for j in cached["items"] if j.get("cluster_job_id") == jid), None)
-        if not row:
-            st.info("The coordinator and this job's cached record are unavailable.")
+        operation = _request(path, token)
+    except (ValueError, transport.ClusterUnavailable) as exc:
+        st.info(str(exc))
+        return None
+    if operation["status"] == "completed":
+        return operation
+    if operation["status"] in {"failed", "cancelled", "canceled"}:
+        st.error(operation.get("error") or "This request was cancelled.")
+        return None
+
+    @st.fragment(run_every=2)
+    def wait_for_report():
+        try:
+            current = _request(path, token)
+        except (ValueError, transport.ClusterUnavailable) as exc:
+            st.info(str(exc))
             return
-        row = dict(row, availability="last known")
-    if (st.session_state.get("pipeline-final-results-reference") == reference and _is_visual_pipeline_row(row)
-            and "unique_docked_compounds" in (row.get("metrics") or {})):
-        _render_remote_pipeline_results(jid, row, token)
+        if current["status"] in {"completed", "failed", "cancelled", "canceled"}:
+            st.rerun(scope="app")
+        st.info(waiting)
+
+    wait_for_report()
+    return None
+
+
+def _remote_job_files(jid, artifacts, token, *, logs=False):
+    """Prepare only the explicitly selected path on the owning workstation."""
+    from mn_molecular_design_studio import result_workspace_ui as workspace
+
+    rows = []
+    for item in artifacts:
+        path = item.get("relative_path")
+        if not path or (logs and not workspace.is_log(path)):
+            continue
+        try:
+            size = workspace.format_bytes(item.get("size_bytes"))
+        except (ValueError, TypeError):
+            size = "Unknown"
+        rows.append({"File": path, "Type": workspace.file_kind(path), "Size": size})
+    if not logs:
+        st.subheader("Workstation files")
+    position = workspace.choose_file(rows, ("cluster-log-" if logs else "cluster-file-") + jid, logs=logs)
+    if position is None:
         return
-    st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
-    st.caption(f"Tool: {display_tool_label(row)} · Pipeline: {config.display_text(str(row.get('pipeline_name') or '').strip() or '—')}")
-    st.caption(f"Files stored on {config.display_name(row.get('node_name') or 'Not assigned')} · {row.get('location') or 'Waiting for placement'}")
-    a, b, c = st.columns(3)
-    a.metric("Job status", row.get("status", "unknown").replace("_", " ").title())
-    b.metric("Workstation", config.display_name(row.get("node_name") or "Not assigned"))
-    c.metric("Data availability", row.get("availability", "unknown").title())
+    path = rows[position]["File"]
+    key = "cluster-file-op-" + jid
+    if st.button("Load log" if logs else "Prepare file for viewing or download", key="cluster-file-load-" + jid):
+        try:
+            operation = _request("/jobs/" + jid + "/actions", token,
+                                 {"action": "artifact", "parameters": {"path": path}}, method="POST")
+        except (ValueError, transport.ClusterUnavailable) as exc:
+            st.warning(str(exc))
+            return
+        st.session_state[key] = (path, operation["command_id"])
+    requested = st.session_state.get(key)
+    if not requested or requested[0] != path:
+        return
+    command_id = requested[1]
+
+    try:
+        cache = "cluster-file-bytes-" + command_id
+        if cache not in st.session_state:
+            operation = _workspace_command(command_id, token, "Waiting for the workstation to serve this file.")
+            if not operation:
+                return
+            content = _request("/commands/" + command_id + "/file", token, raw=True, timeout=60)
+            st.session_state[cache] = (operation["response"].get("name") or Path(path).name, content)
+        name, content = st.session_state[cache]
+        st.download_button("Download " + name, content, file_name=name, key="cluster-download-" + command_id)
+        if workspace.is_log(path):
+            workspace.log_tail(content, len(content))
+        elif Path(name).suffix.lower() in {".pdb", ".cif", ".mmcif"} and len(content) < 50 * 1024 * 1024:
+            from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
+            from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
+            model = StructureVisualization(pdb=content.decode("utf-8", errors="replace"), color="plddt")
+            molstar_custom_component([model], key="cluster-viewer-" + command_id, height=520,
+                                     show_controls=False, show_structure_tools=False)
+    except (ValueError, transport.ClusterUnavailable) as exc:
+        st.info(str(exc))
+
+
+def _remote_job_actions(jid, row, user, token, submit):
     if _is_visual_pipeline_row(row) and row.get("status") == "completed" and row.get("node_id"):
         from mn_molecular_design_studio.screening_registration import render_registration
         render_registration(row.get("run_id"), user, node=row["node_id"])
-    if _is_bindcraft2_job(row):
-        _render_bindcraft2_progress(row, str(row.get("cluster_job_id") or jid), token)
-    if row.get("availability") != "online":
-        st.info("The saved job record remains available. Full files and live analysis will be available when the owning workstation reconnects.")
-    if row.get("wait_reason"):
-        st.info(row["wait_reason"])
-    from mn_molecular_design_studio.tool_presets_ui import result_guide
-    result_guide(row.get("status"), row.get("error"), remote=True)
-    transfer = row.get("library_transfer")
-    if transfer:
-        transferred = int(transfer.get("transferred_bytes") or 0)
-        total = int(transfer.get("total_bytes") or 0)
-        state = str(transfer.get("status") or "waiting").replace("_", " ").title()
-        st.caption(f"Fingerprint outputs to organizer: {state} · {transferred:,} / {total:,} bytes")
-        if total:
-            st.progress(min(1.0, transferred / total))
-        if transfer.get("error"):
-            st.warning(transfer["error"])
-    if row.get("status") not in {"completed", "succeeded", "failed", "cancelled"}:
-        st.caption("Cancellation includes recorded downstream jobs. Completed results and unrelated branches are preserved; offline workstations stop work when they reconnect.")
-        if st.button("Cancel job + downstream", key="cluster-cancel-" + jid):
-            response = _request("/jobs/" + jid + "/actions", token, {"action": "cancel"}, method="POST")
-            st.success(f"Cancellation requested, including {response.get('downstream_count', 0)} recorded downstream jobs. Workstations confirm when execution has stopped.")
-    if row.get("metrics"):
-        metrics_panel = st.expander("Run metrics", key=f"remote-metrics-{jid}", on_change="rerun")
-        if metrics_panel.open:
-            with metrics_panel:
-                render_result_details(st, row["metrics"])
     acceptance_counts = (row.get("candidate_summary") or {}).get("acceptance_counts") or {}
     accepted_count = int(acceptance_counts.get("accepted") or 0)
     if accepted_count and row.get("local_reference") and row.get("availability") == "online":
@@ -3220,12 +3292,115 @@ def render_job(reference, user, token, submit):
                 st.error(f"Could not finish accepted-design collection: {exc}")
 
         accepted_collection_operation()
-    if str(row.get("task_group") or "") in {"ligand-md", "ligand-mmgbsa", "md-analysis"} and row.get("availability") == "online":
-        from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
-        render_remote_md_results(st, jid, row, token, _fetch_remote_artifact_text)
     if row.get("local_reference"):
-        count = (row.get("candidate_summary") or {}).get("candidate_count") or 0
-        has_candidate_table = count > 0 and row.get("availability") == "online"
+        with st.expander("Use the whole source job"):
+            st.caption("This action uses the full job. For individual records, open a saved selection or "
+                       "choose Continue with… in Results.")
+            workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
+                                    format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
+            if workflow == "analysis.ipsae":
+                parameters = {"pae_cutoff": st.number_input("PAE cutoff", 1.0, 40.0, 10.0, key="cluster-pae-" + jid),
+                              "dist_cutoff": st.number_input("ipSAE contact distance cutoff (Å)", 1.0, 40.0, 10.0, key="cluster-dist-" + jid),
+                              "ipdae_contact_cutoff": st.number_input("i_pDAE Cα contact cutoff (Å)", 1.0, 40.0, 8.0, key="cluster-ipdae-dist-" + jid)}
+            elif workflow == "analysis.rosetta":
+                parameters = {"nprocs": st.number_input("CPU processes", 1, 64, 4, key="cluster-nprocs-" + jid)}
+            elif workflow == "sequence.mpnn":
+                parameters = {"model_type": st.selectbox("MPNN model", ["protein_mpnn", "ligand_mpnn", "soluble_mpnn", "hyper_mpnn", "ab_mpnn"], key="cluster-mpnn-" + jid),
+                              "num_seq_per_target": st.number_input("Sequences per design", 1, 1000, 2, key="cluster-sequences-" + jid),
+                              "fix_interface_residues": st.checkbox("Keep interface residues when a valid source sequence is available", key="cluster-interface-" + jid)}
+            else:
+                parameters = {"require_monomer_success": False, "recycling_steps": st.number_input("Recycles", 1, 20, 3, key="cluster-recycles-" + jid),
+                              "sampling_steps": st.number_input("Sampling steps", 1, 1000, 200, key="cluster-steps-" + jid),
+                              "diffusion_samples": st.number_input("Samples", 1, 20, 1, key="cluster-samples-" + jid)}
+            if st.button("Queue for whole job", key="cluster-next-" + jid):
+                result = submit("/api/v1/workflows", {"schema_version": 1, "workflow": workflow, "parameters": parameters,
+                                                     "project_id": row["project_id"], "source_job": "cluster:" + jid,
+                                                     "execution": {"placement": "auto", "idempotency_key": str(uuid.uuid4())}})
+                st.success("Queued with data locality preserved · " + result["job"].get("job_code", "submitted"))
+
+
+def render_job(reference, user, token, submit, *, projects=()):
+    jid = reference.removeprefix("cluster:")
+    try:
+        row = _request("/jobs/" + jid, token)
+    except transport.ClusterUnavailable:
+        cached, _ = catalog(user, token)
+        row = next((j for j in cached["items"] if j.get("cluster_job_id") == jid), None)
+        if not row:
+            st.info("The coordinator and this job's cached record are unavailable.")
+            return
+        row = dict(row, availability="last known")
+    from mn_molecular_design_studio import result_workspace_ui as workspace_ui
+    st.title(config.display_text(row.get("campaign_name") or row.get("tool") or "Job"))
+    from mn_molecular_design_studio.result_summary import summarize
+    from mn_molecular_design_studio.result_details_ui import render_summary
+    from mn_molecular_design_studio.results_calendar_ui import _submission_time
+    project = next((p["name"] for p in projects if p.get("id") == row.get("project_id")),
+                   "Project unavailable" if row.get("project_id") else "No project")
+    submitted = _submission_time(row.get("created_at"))
+    output_panel = st.empty()
+    output_context = dict(
+        tool=display_tool_label(row), pipeline=config.display_text(str(row.get("pipeline_name") or "")),
+        run_id=row.get("run_id") or jid, submitted=submitted.strftime("%d %b %Y · %H:%M") if submitted else "",
+        location=row.get("location") or "",
+        context=(("Status", str(row.get("status") or "unknown").replace("_", " ").title()),
+                 ("Project", project),
+                 ("Workstation", config.display_name(row.get("node_name") or "Not assigned")),
+                 ("Data availability", str(row.get("availability") or "unknown").replace("_", " ").title())),
+    )
+    run_summary = summarize(row)
+    render_summary(output_panel, run_summary, **output_context)
+    if row.get("availability") != "online":
+        st.info("Showing the last workstation report. Refresh after the workstation reconnects to open saved files and full results.")
+    if row.get("wait_reason"):
+        st.info(row["wait_reason"])
+    from mn_molecular_design_studio.tool_presets_ui import result_guide
+    result_guide(row.get("status"), row.get("error"), remote=True)
+    transfer = row.get("library_transfer")
+    if transfer:
+        transferred = int(transfer.get("transferred_bytes") or 0)
+        total = int(transfer.get("total_bytes") or 0)
+        state = str(transfer.get("status") or "waiting").replace("_", " ").title()
+        st.caption(f"Fingerprint outputs to organizer: {state} · {transferred:,} / {total:,} bytes")
+        if total:
+            st.progress(min(1.0, transferred / total))
+        if transfer.get("error"):
+            st.warning(transfer["error"])
+    if row.get("status") not in {"completed", "succeeded", "failed", "cancelled"}:
+        st.caption("Cancellation includes recorded downstream jobs. Completed results and unrelated branches are preserved; offline workstations stop work when they reconnect.")
+        if st.button("Cancel job + downstream", key="cluster-cancel-" + jid):
+            response = _request("/jobs/" + jid + "/actions", token, {"action": "cancel"}, method="POST")
+            st.success(f"Cancellation requested, including {response.get('downstream_count', 0)} recorded downstream jobs. Workstations confirm when execution has stopped.")
+
+    online = row.get("availability") == "online"
+    pipeline = _is_visual_pipeline_row(row)
+    inspectable = bool(online and row.get("local_reference"))
+    artifacts = [a for a in row.get("artifacts") or [] if a.get("relative_path")] if inspectable else []
+    can_register = online and pipeline and row.get("status") == "completed" and row.get("node_id")
+    view = workspace_ui.section(
+        reference, pipeline=pipeline and inspectable, files=bool(artifacts),
+        logs=any(workspace_ui.is_log(a["relative_path"]) for a in artifacts),
+        actions=bool(inspectable or can_register),
+    )
+    if view == "Use results":
+        workspace_ui.selection_link(reference, reference, job=_selection_origin(row))
+        _remote_job_actions(jid, row, user, token, submit)
+        return
+    if view in {"Files", "Logs"}:
+        _remote_job_files(jid, artifacts, token, logs=view == "Logs")
+        return
+    if view == "Results" and online:
+        if (st.session_state.get("pipeline-final-results-reference") == reference and pipeline
+                and "unique_docked_compounds" in (row.get("metrics") or {})):
+            _render_remote_pipeline_results(jid, row, token)
+            return
+        if _is_bindcraft2_job(row):
+            _render_bindcraft2_progress(row, jid, token)
+        if str(row.get("task_group") or "") in {"ligand-md", "ligand-mmgbsa", "md-analysis"}:
+            from mn_molecular_design_studio.md_remote_ui import render_remote_md_results
+            render_remote_md_results(st, jid, row, token, _fetch_remote_artifact_text)
+    if inspectable:
+        has_candidate_table = view == "Results" and run_summary.can_page
         if has_candidate_table:
             from mn_molecular_design_studio.candidate_table_ui import render_candidate_table
 
@@ -3236,45 +3411,64 @@ def render_job(reference, user, token, submit):
                 poll=lambda command: _request("/commands/" + command, token),
             )
         inspect_key = "cluster-details-op-" + jid
-        load_results = st.button("Load full results from workstation", key="cluster-inspect-" + jid)
+        if view == "Steps" and not st.session_state.get(inspect_key):
+            st.caption("Load the saved pipeline graph to explore each step and its outputs.")
+        load_results = st.button("Reload from workstation" if st.session_state.get(inspect_key)
+                                 else "Load full results from workstation", key="cluster-inspect-" + jid)
         step_link = st.session_state.get("pipeline-step-return") or {}
-        open_from_pipeline = step_link.get("child") == reference and row.get("availability") == "online"
+        open_from_pipeline = view == "Results" and step_link.get("child") == reference
         if load_results or (open_from_pipeline and not has_candidate_table and inspect_key not in st.session_state):
             try:
                 operation = _request("/jobs/" + jid + "/actions", token, {"action": "inspect"}, method="POST")
                 st.session_state[inspect_key] = operation["command_id"]
             except (ValueError, transport.ClusterUnavailable) as exc:
                 st.warning(str(exc))
-        @st.fragment(run_every=2)
+        if not st.session_state.get(inspect_key):
+            if view == "Run details":
+                st.caption("Load the run to see its inputs, settings and citations.")
+                if row.get("metrics"):
+                    st.subheader("Reported measurements")
+                    render_result_details(st, row["metrics"])
+            return
+
         def inspect_operation():
-            command_id = st.session_state.get("cluster-details-op-" + jid)
-            if not command_id:
+            op = _workspace_command(st.session_state[inspect_key], token,
+                                    "Waiting for the workstation to return the results.")
+            if not op:
                 return
-            try:
-                op = _request("/commands/" + command_id, token)
-            except (ValueError, transport.ClusterUnavailable) as exc:
-                st.info(str(exc)); return
-            if op["status"] == "failed":
-                st.error(op["error"]); return
-            if op["status"] != "completed":
-                st.info("Waiting for the owning workstation to return the results."); return
             data = op["response"]
-            if _is_visual_pipeline_row(row):
-                from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
+            try:
+                inspected = summarize(row, data)
+            except ValueError as exc:
+                st.warning(str(exc))
+                return
+            render_summary(output_panel, inspected, **output_context)
+            if view == "Run details":
+                record = data.get("result") or {}
+                metrics = {**(row.get("metrics") or {}), **(record.get("metrics") or {})}
+                workspace_ui.run_details(reference, data.get("input") or {}, data.get("metadata") or {},
+                                         {**record, "metrics": metrics}, campaign=data.get("distributed_campaign_context"))
+                return
+            if pipeline:
                 outputs = (data.get("result") or {}).get("outputs") or {}
                 graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
-                directory = (data.get("job") or {}).get("run_dir")
-                origin_links(reference, graph, row.get("project_id"), user["id"])
-                with st.expander("Pipeline steps", expanded=True):
-                    render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {}},
-                                          [], run_dir=Path(directory) if directory else None, user_id=user["id"])
+                execution = {"nodes": outputs.get("pipeline_nodes") or {},
+                             "target_groups": outputs.get("target_groups") or []}
+                if view == "Steps":
+                    from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
+                    directory = (data.get("job") or {}).get("run_dir")
+                    origin_links(reference, graph, row.get("project_id"), user["id"])
+                    render_pipeline_steps(reference, row, graph, execution, [],
+                                          run_dir=Path(directory) if directory else None, user_id=user["id"])
+                    return
                 md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]
                 if md_batch_analyses and row.get("node_id"):
                     from mn_molecular_design_studio.md_remote_ui import render_remote_pipeline_md_results
                     render_remote_pipeline_md_results(st, jid, row["node_id"], md_batch_analyses, token,
                                                       _fetch_remote_artifact_text)
-            from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
-            render_campaign_context(st, data.get("distributed_campaign_context"))
+                elif execution["nodes"] and not (data.get("results") or {}).get("candidates") and not has_candidate_table:
+                    from mn_molecular_design_studio.pipeline_run_results_ui import render_step_highlights
+                    render_step_highlights(reference, row, graph, execution)
             from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
 
             method = str(row.get("tool") or (data.get("metadata") or {}).get("tool") or "")
@@ -3284,7 +3478,10 @@ def render_job(reference, user, token, submit):
                 if not render_ligand_pose_results(None, method, f"remote-interactions-{jid}",
                         artifact_loader=remote_pose_artifact_loader(jid, token), user=user):
                     st.button("Refresh interaction files", key=f"remote-interactions-{jid}-refresh")
-            candidates = data.get("results", {}).get("candidates", [])
+            results = data.get("results") or {}
+            if view == "Results" and results.get("screening_results"):
+                _remote_ranking(jid, row, results, st.session_state[inspect_key])
+            candidates = results.get("candidates", [])
             from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes
             job_identity = {**(data.get("job") or {}), **row}
             render_binder_outcomes(job_identity, candidates, user,
@@ -3303,17 +3500,15 @@ def render_job(reference, user, token, submit):
                 ).casefold() + " " + display_tool_label(row).casefold()
                 if "rfpeptides" in tool:
                     st.info("RFpeptides generated cyclic peptide backbones. It does not design amino-acid sequences; run ProteinMPNN or another sequence-design tool as a follow-up.")
+                from mn_molecular_design_studio.specialist_results_ui import select_design
+                candidates = [item for item in candidates if isinstance(item, dict)]
+                if not candidates:
+                    st.caption("No readable candidates were recorded.")
+                    return
                 rows = _candidate_result_rows(candidates, tool=tool)
                 is_bindcraft2 = _is_bindcraft2_job(job_identity)
                 if is_bindcraft2:
                     st.caption("Scroll horizontally to see the ranked confidence, interface, clash, and developability metrics.")
-                st.dataframe(
-                    pd.DataFrame(rows),
-                    hide_index=True,
-                    use_container_width=True,
-                    height=min(410, 38 * (len(rows) + 1) + 3),
-                    column_config={"Sequence": st.column_config.TextColumn(width="large")},
-                )
                 parameter_rows, filter_rows = ([], [])
                 if is_bindcraft2:
                     parameter_rows, filter_rows = _bindcraft2_run_parameter_rows(data)
@@ -3323,13 +3518,14 @@ def render_job(reference, user, token, submit):
                      if str(candidate_row.get("candidate_id") or "") == str(requested_candidate)),
                     0,
                 )
-                selected = st.selectbox(
-                    "Design to visualize",
-                    range(len(candidates)),
-                    index=default_candidate_index,
-                    format_func=lambda index: f"{index + 1}. {candidates[index].get('candidate_id') or 'Design'}",
-                    key="cluster-candidate-" + jid,
+                selected = select_design(
+                    "Design to visualize", candidates, rows, key="cluster-candidate-" + jid, peer=_selection_origin(row),
+                    default=default_candidate_index,
+                    labels=[f"{i + 1}. {item.get('candidate_id') or 'Design'}"
+                            for i, item in enumerate(candidates)],
                 )
+                if selected is None:
+                    return
                 candidate = candidates[selected]
                 sequence = candidate.get("binder_sequence") or candidate.get("sequence")
                 if sequence:
@@ -3494,79 +3690,36 @@ def render_job(reference, user, token, submit):
                         use_container_width=True,
                         height=min(260, 35 * (len(filter_rows) + 1) + 3),
                     )
-            _render_remote_docking_preview(jid, row, data, token)
-            settings_panel = st.expander("Run settings and inputs", key=f"remote-inputs-{jid}", on_change="rerun")
-            if settings_panel.open:
-                with settings_panel:
-                    render_result_details(st, data.get("input") or {})
+            if inspected.profile.key == "docking":
+                _render_remote_docking_preview(jid, row, data, token)
             record = data.get("result") or {}
-            if isinstance(record, dict):
-                summary = {key: record[key] for key in ("success", "status", "error", "message", "warnings")
-                           if key in record}
-                if record.get("metrics") and record["metrics"] != row.get("metrics"):
-                    summary["Metrics"] = record["metrics"]
-                render_result_details(st, summary)
+            if not (candidates or has_candidate_table or pipeline) and workspace_ui.needs_report(inspected, row.get("status")):
+                workspace_ui.recorded_report(reference, inspected, record.get("metrics"),
+                                             (a["relative_path"] for a in artifacts), allow_files=bool(artifacts))
+            messages = {key: record[key] for key in ("error", "message", "warnings") if record.get(key)}
+            if messages:
+                render_result_details(st, messages)
             if candidates and not prediction_job and "rfantibody" in tool:
                 from mn_molecular_design_studio.rfantibody_ui import render_confidence_guide
                 render_confidence_guide()
         inspect_operation()
-        artifacts = row.get("artifacts", [])
-        if artifacts:
-            selected = st.selectbox("Saved file", range(len(artifacts)), format_func=lambda i: artifacts[i].get("relative_path", artifacts[i].get("name", "File")), key="cluster-file-" + jid)
-            if st.button("Prepare file for viewing or download", key="cluster-file-load-" + jid):
-                path = artifacts[selected].get("relative_path")
-                operation = _request("/jobs/" + jid + "/actions", token, {"action": "artifact", "parameters": {"path": path}}, method="POST")
-                st.session_state["cluster-file-op-" + jid] = operation["command_id"]
-            @st.fragment(run_every=2)
-            def file_operation():
-                command_id = st.session_state.get("cluster-file-op-" + jid)
-                if not command_id:
-                    return
-                try:
-                    operation = _request("/commands/" + command_id, token)
-                    if operation["status"] == "failed":
-                        st.error(operation["error"]); return
-                    if operation["status"] != "completed":
-                        st.info("Waiting for the owning workstation to serve this file."); return
-                    key = "cluster-file-bytes-" + command_id
-                    if key not in st.session_state:
-                        st.session_state[key] = _request("/commands/" + command_id + "/file", token, raw=True, timeout=60)
-                    content = st.session_state[key]
-                    name = operation["response"].get("name", "result")
-                    st.download_button("Download " + name, content, file_name=name, key="cluster-download-" + command_id)
-                    if Path(name).suffix.lower() in {".pdb", ".cif", ".mmcif"} and len(content) < 50 * 1024 * 1024:
-                        from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer import molstar_custom_component
-                        from mn_molecular_design_studio.engine.workflow_engine.app.components.molstar_viewer.dataclasses import StructureVisualization
-                        molstar_custom_component([StructureVisualization(pdb=content.decode("utf-8", errors="replace"), color="plddt")], key="cluster-viewer-" + command_id, height=520, show_controls=False, show_structure_tools=False)
-                except (ValueError, transport.ClusterUnavailable) as exc:
-                    st.info(str(exc))
-            file_operation()
-        with st.expander("Continue on the workstation that owns these results"):
-            workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
-                                    format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
-            if workflow == "analysis.ipsae":
-                parameters = {"pae_cutoff": st.number_input("PAE cutoff", 1.0, 40.0, 10.0, key="cluster-pae-" + jid),
-                              "dist_cutoff": st.number_input("ipSAE contact distance cutoff (Å)", 1.0, 40.0, 10.0, key="cluster-dist-" + jid),
-                              "ipdae_contact_cutoff": st.number_input("i_pDAE Cα contact cutoff (Å)", 1.0, 40.0, 8.0, key="cluster-ipdae-dist-" + jid)}
-            elif workflow == "analysis.rosetta":
-                parameters = {"nprocs": st.number_input("CPU processes", 1, 64, 4, key="cluster-nprocs-" + jid)}
-            elif workflow == "sequence.mpnn":
-                parameters = {"model_type": st.selectbox("MPNN model", ["protein_mpnn", "ligand_mpnn", "soluble_mpnn", "hyper_mpnn", "ab_mpnn"], key="cluster-mpnn-" + jid),
-                              "num_seq_per_target": st.number_input("Sequences per design", 1, 1000, 2, key="cluster-sequences-" + jid),
-                              "fix_interface_residues": st.checkbox("Keep interface residues when a valid source sequence is available", key="cluster-interface-" + jid)}
-            else:
-                parameters = {"require_monomer_success": False, "recycling_steps": st.number_input("Recycles", 1, 20, 3, key="cluster-recycles-" + jid),
-                              "sampling_steps": st.number_input("Sampling steps", 1, 1000, 200, key="cluster-steps-" + jid),
-                              "diffusion_samples": st.number_input("Samples", 1, 20, 1, key="cluster-samples-" + jid)}
-            if st.button("Queue using source data", type="primary", key="cluster-next-" + jid):
-                result = submit("/api/v1/workflows", {"schema_version": 1, "workflow": workflow, "parameters": parameters,
-                                                     "project_id": row["project_id"], "source_job": "cluster:" + jid,
-                                                     "execution": {"placement": "auto", "idempotency_key": str(uuid.uuid4())}})
-                st.success("Queued with data locality preserved · " + result["job"].get("job_code", "submitted"))
+    elif view == "Run details":
+        if row.get("metrics"):
+            st.subheader("Reported measurements")
+            render_result_details(st, row["metrics"])
+        st.caption("The full settings and citations require the original run on its workstation.")
+
+
+def _remote_ranking(jid, row, results, inspection):
+    from mn_molecular_design_studio.screening_results_ui import render_summary
+
+    render_summary(results.get("screening_results"), (results.get("result") or {}).get("metrics") or row.get("metrics") or {},
+                   name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown",
+                   embedded=True, review_key="cluster-screening-review-" + jid,
+                   peer=_selection_origin(row), inspection=inspection)
 
 
 def _render_remote_pipeline_results(jid, row, token):
-    from mn_molecular_design_studio.screening_results_ui import render_summary
     st.caption("Results are stored on " + config.display_name(row.get("node_name") or "the organizer"))
     key = "cluster-screening-inspect-" + jid
     if st.button("Refresh combined results", key=key + "-refresh"):
@@ -3574,8 +3727,7 @@ def _render_remote_pipeline_results(jid, row, token):
         st.session_state.pop(key + "-response", None)
     cached = st.session_state.get(key + "-response")
     if cached is not None:
-        render_summary(cached.get("screening_results"), (cached.get("result") or {}).get("metrics") or row.get("metrics") or {},
-                       name=row.get("campaign_name") or "Pipeline", status=row.get("status") or "unknown")
+        _remote_ranking(jid, row, cached, st.session_state.get(key))
         return
     if not st.session_state.get(key):
         try:

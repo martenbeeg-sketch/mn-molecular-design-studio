@@ -1288,6 +1288,8 @@ _render_runs_content({user!r}, "token", lambda **kwargs: {{"items": [], "total":
     app = AppTest.from_string(script, default_timeout=10).run()
 
     assert not app.exception
+    app.segmented_control(key="cluster-results-view").set_value("Table").run()
+    assert not app.exception
     assert app.multiselect(key="cluster-results-status-filter").options == ["Completed"]
     assert "Select" in app.dataframe[0].value.columns
     # AppTest cannot directly edit data_editor cells. Exercise the widget's

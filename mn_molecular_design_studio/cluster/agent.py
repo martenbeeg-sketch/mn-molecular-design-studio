@@ -364,13 +364,7 @@ class Agent:
                 ) if row.get("status") in {"completed", "succeeded"} else None
                 if output_policy == "accepted_candidates_only":
                     metrics = {}
-                jid = (
-                    metadata.get("cluster_job_id")
-                    or marker.get("cluster_job_id")
-                    or metadata.get("cluster_submission_id")
-                    or marker.get("cluster_submission_id")
-                    or config.job_id(self.node_id, reference)
-                )
+                jid = config.catalog_job_id(self.node_id, reference, metadata, marker)
                 if self._artifact_signatures.get(reference) != artifact_signature:
                     manifest = job_catalog.job_artifacts(row["task_group"], row["run_id"])
                     if output_policy == "accepted_candidates_only":
@@ -711,6 +705,13 @@ class Agent:
             log.warning("Library output transfer for job %s will retry: %s", job_id, exc)
 
     def execute(self, command):
+        if command["kind"] == "result_selection":
+            from mn_molecular_design_studio.result_peer import execute
+
+            try:
+                return execute(command), None
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError):
+                return {}, "Cannot verify the selected records and your current access."
         if command["kind"] == "pipeline_structure_preview":
             from mn_molecular_design_studio.pipeline_preview_transfer import execute
 

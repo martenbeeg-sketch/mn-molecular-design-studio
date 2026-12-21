@@ -258,8 +258,10 @@ def render_results(run_id,run_dir,candidates,parameters,result):
     def percentage(value):
         return value*100 if isinstance(value,(int,float)) and 0<=value<=1 else value
     table=[{"Design":c['candidate_id'],'Residues':len(c.get('binder_sequence') or ''),'Sequence':c.get('binder_sequence')} for c in rows] if generation_only else [{"Design":c["candidate_id"],"Filter pass":c.get("metrics",{}).get("pass_filters"),"Complex pLDDT (%)":percentage(c.get("metrics",{}).get("binder_plddt")),"ipTM":c.get("metrics",{}).get("iptm"),"Binder RMSD (Å)":c.get("metrics",{}).get("binder_rmsd"),"Sequence":c.get("binder_sequence")} for c in rows]
-    st.dataframe(table,hide_index=True,use_container_width=True)
-    chosen=st.selectbox("Design",range(len(rows)),format_func=lambda i:rows[i]["candidate_id"],key="complexa-result-"+run_id)
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    chosen = select_design("Design", rows, table, run_dir=run_dir, key="complexa-result-" + run_id)
+    if chosen is None:
+        return
     candidate=rows[chosen];path=resolve_stored_path(candidate.get("complex_pdb"),run_dir=Path(run_dir),must_exist=True)
     if (warning:=candidate.get('raw_metadata',{}).get('motif_mapping_warning')):st.warning(warning)
     if path:

@@ -234,7 +234,7 @@ def search_jobs(**kwargs):
     return _catalog_search_jobs(**_job_access_scope(), **kwargs)
 
 
-def job_list_facets() -> dict[str, list[str]]:
+def job_list_facets() -> dict[str, list]:
     return _catalog_job_list_facets(
         access_owner_id=str(CURRENT_USER["id"]),
         accessible_project_ids=accessible_project_ids(CURRENT_USER),
@@ -259,10 +259,11 @@ def _inspect_current_user_job(
             raise AutomationError("No accessible job matches that reference.") from exc
         raise
     _require_current_user_job_access(row)
-    tab = st.session_state.get(f"job-detail-tabs-{row['run_id']}", "Results")
+    from mn_molecular_design_studio.result_workspace_ui import section_key
+    tab = st.session_state.get(section_key(reference), "Results")
     load_candidates = inspect_results and tab == "Results"
     defer_candidates = False
-    if inspect_results and row.get("tool") == "visual_pipeline":
+    if load_candidates and row.get("tool") == "visual_pipeline":
         from mn_molecular_design_studio.pipeline_run_results import has_large_candidate_collection
         from mn_molecular_design_studio.foldseek_results_ui import inspect_clustering_pipeline
         from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
@@ -3617,7 +3618,8 @@ def _navigate_to_local_job_details(reference: str) -> None:
 
 def _render_runs() -> None:
     from mn_molecular_design_studio.run_listing_ui import (
-        clear_filters, clear_selection, local_job_table, review_selection, status_summary,
+        active_filters, clear_selection, group_statuses, listing_controls, local_job_table,
+        overview_pager, results_view, review_selection,
     )
 
     if cluster_config.enabled():
@@ -3631,30 +3633,27 @@ def _render_runs() -> None:
             submit=_post_local_api,
         )
         return
-    st.title("My results")
+    header = st.container(horizontal=True, vertical_alignment="center")
+    header.title("My results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
     for error in st.session_state.pop("results-action-errors", []):
         st.error(error)
-    view = st.segmented_control("Results view", ["Table", "Calendar"], default="Table", required=True,
-                                key="results-view", persist_state="session")
+    view = results_view(header, "results")
     try:
         facets = job_list_facets()
     except Exception as exc:
         st.error(f"Could not load jobs: {exc}")
         return
 
-    refresh_col, search_col, project_col, status_col, filter_col = st.columns([0.06, 0.34, 0.22, 0.2, 0.18], vertical_alignment="bottom")
-    if refresh_col.button("", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
+    if header.button("Refresh", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
         st.session_state.pop("results-export-data", None)
         st.session_state.pop("results-export-count", None)
-    query = search_col.text_input(
-        "Search jobs",
-        placeholder="Search job name, workflow, or job ID…",
-        label_visibility="collapsed",
-        key="results-search",
-        persist_state="session",
-    ).strip().casefold()
+    query, project_col, filters, chosen_tools, exact, _, sort_by, producers = listing_controls(
+        "results", facets["statuses"], facets["tools"], facets["producers"],
+    )
+    group = st.session_state.get("results-group", "All")
+    chosen_statuses = exact or group_statuses(group, facets["statuses"])
     projects = _studio_projects()
     project_options = ["", "__none__", *[str(project["id"]) for project in projects]]
     if st.session_state.get("results-project-filter") not in project_options:
@@ -3671,29 +3670,23 @@ def _render_runs() -> None:
         label_visibility="collapsed",
         persist_state="session",
     )
-    if not set(st.session_state.get("results-status-filter", [])).issubset(facets["statuses"]):
-        st.session_state["results-status-filter"] = []
-    chosen_statuses = status_col.multiselect(
-        "Status", facets["statuses"], key="results-status-filter", placeholder="All statuses",
-        label_visibility="collapsed", persist_state="session",
-    )
-    if not set(st.session_state.get("results-tool-filter", [])).issubset(facets["tools"]):
-        st.session_state["results-tool-filter"] = []
-    tool_count = len(st.session_state.get("results-tool-filter", []))
-    with filter_col.popover(f"Tools ({tool_count})" if tool_count else "Tools", icon=":material/filter_alt:", width="stretch"):
-        chosen_tools = st.multiselect("Tool", facets["tools"], key="results-tool-filter", persist_state="session")
     selected_project_id = selected_project if selected_project else None
-    if query or chosen_tools or chosen_statuses or selected_project_id:
-        st.button("Clear filters", key="results-clear-filters", on_click=clear_filters)
 
+    def show_status(counts):
+        active_filters("results", query, selected_project_id, chosen_tools, exact, counts=counts)
+
+    selection = dict(query=query, statuses=chosen_statuses, tools=chosen_tools, producers=producers,
+                     project_id=selected_project_id)
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
 
         rows = []
         try:
             while True:
-                page = search_jobs(query=query, statuses=chosen_statuses, tools=chosen_tools,
-                                   project_id=selected_project_id, limit=1000, offset=len(rows))
+                page = search_jobs(**selection, limit=1000, offset=len(rows),
+                                   include_status_counts=not rows, count_before_status_filter=True)
+                if not rows:
+                    show_status(page["status_counts"])
                 rows.extend(page["items"])
                 if not page["items"] or len(rows) >= page["total"]:
                     break
@@ -3713,23 +3706,9 @@ def _render_runs() -> None:
             st.rerun()
         return
 
-    sort_col, page_size_col = st.columns([0.58, 0.42])
-    sort_by = sort_col.selectbox(
-        "Sort jobs",
-        ["active_desc", "finished_desc", "name_asc", "status_asc"],
-        format_func=lambda value: {
-            "active_desc": "Newest",
-            "finished_desc": "Finished (newest first)",
-            "name_asc": "Name (A–Z)",
-            "status_asc": "Status (A–Z)",
-        }[value],
-        key="results-sort-by-v2",
-        persist_state="session",
-    )
-    page_size = page_size_col.selectbox("Rows per page", [10, 25, 50], index=0, key="results-page-size",
-                                       persist_state="session")
+    page_size = filters.selectbox("Rows per page", [10, 25, 50], key="results-page-size", persist_state="session")
     filters_key = (CURRENT_USER["id"], CURRENT_USER.get("role"), tuple(sorted(accessible_project_ids(CURRENT_USER))),
-                   query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), selected_project_id, page_size)
+                   query, tuple(sorted(chosen_statuses)), tuple(sorted(chosen_tools)), producers, selected_project_id, page_size)
     if st.session_state.get("results-filter-state") != filters_key:
         st.session_state["results-filter-state"] = filters_key
         st.session_state["results-page"] = 0
@@ -3743,38 +3722,54 @@ def _render_runs() -> None:
         st.session_state.pop("results-export-count", None)
     page_number = max(0, int(st.session_state.get("results-page", 0)))
     offset = page_number * page_size
+
+    def fetch_page(start):
+        return search_jobs(**selection, limit=page_size, offset=start, sort_by=sort_by, include_status_counts=True,
+                           count_before_status_filter=True)
+
     try:
-        result_page = search_jobs(
-            query=query,
-            statuses=chosen_statuses,
-            tools=chosen_tools,
-            project_id=selected_project_id,
-            limit=page_size,
-            offset=offset,
-            sort_by=sort_by,
-            include_status_counts=True,
-        )
+        result_page = fetch_page(offset)
+        total_jobs = result_page["total"]
+        page_count = max(1, (total_jobs + page_size - 1) // page_size)
+        if page_number >= page_count:
+            page_number = page_count - 1
+            st.session_state["results-page"] = page_number
+            offset = page_number * page_size
+            result_page = fetch_page(offset)
     except Exception as exc:
         st.error(f"Could not search jobs: {exc}")
         return
     page_rows = result_page["items"]
-    total_jobs = result_page["total"]
-    page_count = max(1, (total_jobs + page_size - 1) // page_size)
-    if page_number >= page_count:
-        page_number = page_count - 1
-        st.session_state["results-page"] = page_number
-        offset = page_number * page_size
-        result_page = search_jobs(
-            query=query,
-            statuses=chosen_statuses,
-            tools=chosen_tools,
-            project_id=selected_project_id,
-            limit=page_size,
-            offset=offset,
-            sort_by=sort_by,
-            include_status_counts=True,
-        )
-        page_rows = result_page["items"]
+    show_status(result_page["status_counts"])
+
+    if not total_jobs:
+        if facets["tools"]:
+            st.info("No matching runs. Try another status or clear the filters.")
+        else:
+            st.info("No jobs yet. Choose a workflow from All tools to get started.")
+        return
+
+    project_names = {str(project["id"]): str(project["name"]) for project in projects}
+    if view == "Overview":
+        from mn_molecular_design_studio import results_overview
+        from mn_molecular_design_studio.runtime import runs_root
+
+        root = runs_root().expanduser().resolve()
+        items = [results_overview.overview_item(
+            row, tool=display_tool_label(row), project=project_names.get(row.get("project_id"), "No project"),
+            local_root=root,
+        ) for row in page_rows]
+        references = [f"{row['task_group']}/{row['run_id']}" for row in page_rows]
+        if choice := results_overview.render(items, references, key="results-overview"):
+            index, _ = choice
+            reference = references[index]
+            st.session_state["pipeline-final-results-reference"] = (
+                reference if page_rows[index].get("tool") == "visual_pipeline" else None
+            )
+            _navigate_to_local_job_details(reference)
+            st.rerun()
+        overview_pager("results", offset, page_size, total_jobs)
+        return
 
     action_col, columns_col, count_col = st.columns([0.25, 0.25, 0.5], vertical_alignment="center")
     if action_col.button(
@@ -3790,8 +3785,7 @@ def _render_runs() -> None:
         try:
             with st.spinner("Preparing all matching jobs…"):
                 data, count = _jobs_csv(iter_jobs_for_export(
-                    query=query, statuses=chosen_statuses, tools=chosen_tools, project_id=selected_project_id,
-                    sort_by=sort_by, **_job_access_scope(),
+                    **selection, sort_by=sort_by, **_job_access_scope(),
                 ))
             st.session_state["results-export-data"] = data
             st.session_state["results-export-count"] = count
@@ -3830,20 +3824,12 @@ def _render_runs() -> None:
             label_visibility="collapsed",
         )
     count_col.caption(f"{total_jobs:,} job{'s' if total_jobs != 1 else ''} · Page {page_number + 1:,} of {page_count:,}")
-    status_summary(result_page.get("status_counts"))
 
-    if not total_jobs:
-        if facets["tools"]:
-            st.info("No jobs match your search and filters.")
-        else:
-            st.info("No jobs yet. Choose a workflow from All tools to get started.")
-        return
     if not visible_columns:
         st.warning("Choose at least one column to display jobs.")
         return
 
     start_index = offset
-    project_names = {str(project["id"]): str(project["name"]) for project in projects}
     display_rows = [
         {
             "Job name": row.get("campaign_name") or row.get("tool") or row.get("job_type") or "Job",
@@ -4018,31 +4004,10 @@ def _docking_pose_rows(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -
     if score_path is not None:
         try:
             with score_path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
-                header = handle.readline()
-                handle.seek(0)
-                reader = csv.DictReader(handle, delimiter="\t" if "\t" in header else ",")
-                for row_index, row in enumerate(reader):
-                    raw_pose = str(row.get("pose_path") or "").strip()
-                    if not raw_pose:
-                        continue
-                    candidate = Path(raw_pose)
-                    if not candidate.is_absolute():
-                        candidate = run_dir / candidate
-                    try:
-                        candidate = candidate.resolve(strict=True)
-                        candidate.relative_to(run_dir.resolve())
-                    except (OSError, ValueError):
-                        continue
-                    if not candidate.is_file() or candidate.suffix.casefold() not in {".pdb", ".ent", ".pdbqt", ".cif", ".mmcif"}:
-                        continue
-                    identity = compounds.get(str(row.get("compound_id") or "").strip(), {})
-                    row["compound_name"] = row.get("compound_name") or identity.get("compound_name") or row.get("compound_id") or ""
-                    row["smiles"] = row.get("smiles") or identity.get("smiles") or ""
-                    row["_pose_file"] = str(candidate)
-                    row["_pose_label"] = _docking_pose_label(row, candidate)
-                    if score_path.resolve() == (run_dir / "artifacts/docking_scores.csv").resolve():
-                        row["_score_row_index"] = row_index
-                    rows.append(row)
+                rows = docking_results.pose_rows(
+                    handle, lambda raw: docking_results.local_pose(run_dir, raw), identities=compounds,
+                    canonical=score_path.resolve() == (run_dir / "artifacts/docking_scores.csv").resolve(),
+                )
         except (OSError, UnicodeError, csv.Error):
             rows = []
     if rows:
@@ -4055,7 +4020,7 @@ def _docking_pose_rows(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -
         relative = str(item.get("relative_path") or "").replace("\\", "/")
         if "/artifacts/poses/" not in f"/{relative}" and "/poses/" not in f"/{relative}":
             continue
-        if path.suffix.casefold() not in {".pdb", ".ent", ".pdbqt", ".cif", ".mmcif"}:
+        if path.suffix.casefold() not in docking_results.POSE_SUFFIXES:
             continue
         try:
             resolved = path.resolve(strict=True)
@@ -4066,46 +4031,16 @@ def _docking_pose_rows(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -
         identity = compounds.get(str(row["compound_id"]).strip(), {})
         row["compound_name"] = identity.get("compound_name") or row["compound_id"]
         row["smiles"] = identity.get("smiles") or ""
-        row["_pose_label"] = _docking_pose_label(row, resolved)
+        row["_pose_label"] = docking_results.pose_label(row, resolved)
         rows.append(row)
     return rows
 
 
-def _docking_pose_label(row: dict[str, Any], path: Path) -> str:
-    compound_id = str(row.get("compound_id") or row.get("compound") or path.stem)
-    compound_name = str(row.get("compound_name") or "").strip()
-    compound = (
-        f"{compound_id} · {compound_name}"
-        if compound_name and compound_name != compound_id
-        else compound_name or compound_id
-    )
-    details = []
-    if row.get("replicate") not in (None, ""):
-        details.append(f"replicate {row['replicate']}")
-    if row.get("pose_rank") not in (None, ""):
-        details.append(f"pose {row['pose_rank']}")
-    for key, unit in (
-        ("estimated_dg_reu", "REU"),
-        ("best_score_kcal_mol", "kcal/mol"),
-    ):
-        try:
-            score = float(row.get(key))
-        except (TypeError, ValueError):
-            continue
-        details.append(f"{score:g} {unit}")
-        break
-    return compound + (" · " + " · ".join(details) if details else "")
-
-
 def _docking_receptor_file(run_dir: Path, artifact_paths: list[tuple[dict, Path]]) -> Path | None:
-    preferred = (
-        "artifacts/prepared/receptor.pdbqt",
-        "prepared/receptor.pdb",
-        "artifacts/input/receptor.pdb",
-        "input/receptor.pdb",
-    )
+    from mn_molecular_design_studio import docking_results
+
     root = run_dir.resolve()
-    for relative in preferred:
+    for relative in docking_results.RECEPTOR_PATHS:
         relative_suffix = relative.casefold()
         candidate = None
         for item, path in artifact_paths:
@@ -4143,25 +4078,13 @@ def _render_docking_pose_preview(
     if not poses:
         st.info("No saved docked poses are available to preview for this run.")
         return
-    metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
-    best_compound = str(metrics.get("best_compound_id") or "").casefold()
-    default_index = next(
-        (index for index, row in enumerate(poses)
-         if str(row.get("compound_id") or "").casefold() == best_compound),
-        0,
-    )
-    selected = st.selectbox(
-        "Docked pose",
-        range(len(poses)),
-        index=default_index,
-        format_func=lambda index: poses[index]["_pose_label"],
-        key=f"job-docking-pose-{run_id}",
-    )
+    from mn_molecular_design_studio.specialist_results_ui import select_pose
+    selected = select_pose(poses, result, key=f"job-docking-pose-{run_id}", run_dir=run_dir)
+    if selected is None:
+        return
     pose_row = poses[selected]
     pose_path = Path(pose_row["_pose_file"])
-    reason = ("This preview has no exact docking score row." if "_score_row_index" not in pose_row else
-              "The docking run must be completed and assigned to a project."
-              if job.get("status") not in {"completed", "succeeded"} or not job.get("project_id") else None)
+    reason = docking_results.pose_analysis_blocker(job, pose_row)
     if st.button("Analyze this pose", disabled=reason is not None, key=f"job-analyze-docking-pose-{run_id}", help=reason):
         from mn_molecular_design_studio.results_followup_ui import open_followup
         open_followup("dock", job, {"row_index": pose_row["_score_row_index"],
@@ -5402,31 +5325,6 @@ def _bindcraft2_trajectory_table(
     return table
 
 
-def _format_bytes(size: int) -> str:
-    value = max(0, int(size))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if value < 1024 or unit == "TB":
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-        value /= 1024
-    return f"{value:.1f} TB"
-
-
-def _citation_values(value: object, path: str = "") -> list[tuple[str, object]]:
-    found: list[tuple[str, object]] = []
-    if isinstance(value, dict):
-        for key, nested in value.items():
-            key_text = str(key)
-            key_path = f"{path}.{key_text}" if path else key_text
-            if any(marker in key_text.casefold() for marker in ("citation", "doi", "paper", "publication", "reference")):
-                if nested not in (None, "", [], {}):
-                    found.append((key_path, nested))
-            else:
-                found.extend(_citation_values(nested, key_path))
-    elif isinstance(value, list):
-        for index, nested in enumerate(value):
-            found.extend(_citation_values(nested, f"{path}[{index}]"))
-    return found
-
 
 def _af3_local_artifact(run_dir: Path, raw_path: object) -> Path | None:
     """Resolve an AF3 artifact path without allowing it to escape the job folder."""
@@ -5753,45 +5651,50 @@ def _render_cofolding_prediction_results(
             for item in all_candidates
         )
         if len(best_candidates) > 1 or has_compound_names:
-            batch_summary_rows = []
-            for index, item in enumerate(best_candidates):
-                identity = cofolding_results.compound_identity(item, input_labels)
-                scores = cofolding_results.model_scores(item)
-                item_scores = cofolding_results.summary_metrics({
-                    **((item.get("raw_metadata") or {}).get("confidence_outputs") or {}),
-                    **(item.get("metrics") or {}),
-                })
+            summary_panel = st.expander("Batch summary · best complex per input", on_change="rerun",
+                                        key=f"prediction-batch-{run_id}")
+            if summary_panel.open:
+                with summary_panel:
+                    batch_summary_rows = []
+                    for index, item in enumerate(best_candidates):
+                        identity = cofolding_results.compound_identity(item, input_labels)
+                        scores = cofolding_results.model_scores(item)
+                        item_scores = cofolding_results.summary_metrics({
+                            **((item.get("raw_metadata") or {}).get("confidence_outputs") or {}),
+                            **(item.get("metrics") or {}),
+                        })
 
-                structure = cofolding_results.structure_for(run_dir, item)
-                batch_summary_rows.append({
-                    "Compound ID": identity["compound_id"] or "—",
-                    "Compound name": identity["compound_name"] or cofolding_results.complex_label(item, f"Complex {index + 1}", input_labels),
-                    "SMILES": identity["smiles"] or "—",
-                    "Best model": f"Model {cofolding_results.model_index(item, 0)}",
-                    "Ranking score": scores.get("Ranking score"),
-                    "Mean pLDDT (%)": scores.get("Mean pLDDT (%)"),
-                    "pTM": scores.get("pTM"),
-                    "ipTM": scores.get("ipTM"),
-                    "Affinity prediction": next((item_scores[k] for k in ("affinity_pred_value", "affinity_prediction", "pic50_binding_affinity") if k in item_scores), None),
-                    "Binding probability": item_scores.get("affinity_probability_binary", item_scores.get("binding_probability")),
-                    "Best structure": structure.name if structure else "—",
-                })
-            batch_summary = pd.DataFrame(batch_summary_rows)
-            st.subheader("Batch summary · best complex per input")
-            st.dataframe(batch_summary, hide_index=True, use_container_width=True)
-            summary_download, _ = st.columns([1, 5])
-            summary_download.download_button(
-                "Download batch summary CSV",
-                data=batch_summary.to_csv(index=False).encode("utf-8"),
-                file_name=f"{run_id}_best_complexes.csv",
-                mime="text/csv",
-                key=f"cofolding-batch-summary-{run_id}",
-            )
-            st.caption("One top-ranked structure per input compound or sequence. The best model follows the saved engine rank or confidence score; interface confidence, pTM, then pLDDT are used when a rank is unavailable.")
+                        structure = cofolding_results.structure_for(run_dir, item)
+                        batch_summary_rows.append({
+                            "Compound ID": identity["compound_id"] or "—",
+                            "Compound name": identity["compound_name"] or cofolding_results.complex_label(item, f"Complex {index + 1}", input_labels),
+                            "SMILES": identity["smiles"] or "—",
+                            "Best model": f"Model {cofolding_results.model_index(item, 0)}",
+                            "Ranking score": scores.get("Ranking score"),
+                            "Mean pLDDT (%)": scores.get("Mean pLDDT (%)"),
+                            "pTM": scores.get("pTM"),
+                            "ipTM": scores.get("ipTM"),
+                            "Affinity prediction": next((item_scores[k] for k in ("affinity_pred_value", "affinity_prediction", "pic50_binding_affinity") if k in item_scores), None),
+                            "Binding probability": item_scores.get("affinity_probability_binary", item_scores.get("binding_probability")),
+                            "Best structure": structure.name if structure else "—",
+                        })
+                    batch_summary = pd.DataFrame(batch_summary_rows)
+                    st.dataframe(batch_summary, hide_index=True, use_container_width=True)
+                    summary_download, _ = st.columns([1, 5])
+                    summary_download.download_button(
+                        "Download batch summary CSV",
+                        data=batch_summary.to_csv(index=False).encode("utf-8"),
+                        file_name=f"{run_id}_best_complexes.csv",
+                        mime="text/csv",
+                        key=f"cofolding-batch-summary-{run_id}",
+                    )
+                    st.caption("One top-ranked structure per input compound or sequence. The best model follows the saved engine rank or confidence score; interface confidence, pTM, then pLDDT are used when a rank is unavailable.")
         candidates, labels, selected_index = select_models(
-            candidates, key=f"cofolding-{run_id}", input_labels=input_labels,
+            candidates, key=f"cofolding-{run_id}", input_labels=input_labels, run_dir=run_dir,
             input_label="Design" if comparison_report else "Input complex",
         )
+        if selected_index is None:
+            return
         candidate = candidates[selected_index]
         metrics = candidate.get("metrics") or {}
         raw_metadata = candidate.get("raw_metadata") or {}
@@ -5876,6 +5779,7 @@ def _render_cofolding_prediction_results(
         confidence_error = ""
         render_comparison(run_dir, candidate, key=f"validation-{run_id}-{candidate.get('candidate_id')}")
         st.subheader("Predicted structure")
+        st.caption(f"{cofolding_results.complex_label(candidate, 'Complex', input_labels)} · {labels[selected_index]}")
         if structure_path is None:
             st.info("The selected prediction has no available PDB or mmCIF structure file.")
             confidence_error = "The structure file is unavailable."
@@ -6256,23 +6160,24 @@ def _render_job_details() -> None:
 
     return_link = st.session_state.get("pipeline-step-return") or {}
     parent_reference = return_link.get("parent") if return_link.get("child") == reference else None
-    back_col, refresh_col = st.columns([4, 1], vertical_alignment="center")
+    navigation = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
     back_label = "← Back to pipeline run" if parent_reference else "← Back to My results"
-    if back_col.button(back_label, key="job-details-back"):
+    if navigation.button(back_label, key="job-details-back", type="tertiary"):
         if parent_reference:
             st.session_state["selected-job-reference"] = parent_reference
             st.session_state.pop("pipeline-step-return", None)
         else:
             st.session_state["page"] = "My runs"
         st.rerun()
-    refresh_workers = refresh_col.button("Refresh", icon=":material/refresh:", key="job-details-refresh",
+    refresh_workers = navigation.button("Refresh", icon=":material/refresh:", key="job-details-refresh",
                                          help="Refresh this run and check its linked workers.")
     if parent_reference and return_link.get("step"):
         st.caption(f"Pipeline step · {return_link['step']}")
 
     if reference.startswith("cluster:"):
         from mn_molecular_design_studio.cluster.ui import render_job
-        render_job(reference, CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"), _post_local_api)
+        render_job(reference, CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"),
+                   _post_local_api, projects=_studio_projects(include_archived=True))
         return
 
     try:
@@ -6287,25 +6192,16 @@ def _render_job_details() -> None:
     result = details.get("result") or {}
     run_id = str(job.get("run_id") or "job")
     run_dir = Path(job["run_dir"]).expanduser().resolve()
-    if (st.session_state.get("pipeline-final-results-reference") == reference
-            and str(job.get("tool")) == "visual_pipeline"
-            and (metadata.get("active_learning") or (input_payload.get("params") or {}).get("active_learning"))):
-        from mn_molecular_design_studio.screening_results_ui import render_local_results
-        render_local_results(run_dir, CURRENT_USER, result, name=str(job.get("campaign_name") or "Pipeline"),
-                             status=str(job.get("status") or "unknown"))
-        return
     surface_titles = {"pesto": "PeSTo", "scannet": "ScanNet", "masif_seed": "MaSIF-seed", "surf2spot": "Surf2Spot", "surface_analysis": "Protein Surface Analysis"}
     raw_title = str(job.get("tool") or job.get("job_type") or run_id)
     title = str(job.get("campaign_name") or surface_titles.get(raw_title.casefold()) or raw_title)
     st.title(title)
-    st.caption(f"Tool: {display_tool_label(job)} · Pipeline: {job.get('pipeline_name') or '—'}")
+    from mn_molecular_design_studio.result_summary import summarize
+    from mn_molecular_design_studio.result_details_ui import render_summary
+    run_summary = summarize(job, details)
     if metadata.get("demo_fixture"):
         st.info("Imported demo fixture · These results were copied from an existing ZIP and were not run by Molecular Design Studio.")
-    if run_dir.parent.name == "campaign" and job.get("status") == "completed":
-        from mn_molecular_design_studio.screening_registration import render_registration
-        render_registration(run_id, CURRENT_USER)
     submitted = _job_submitted_label(job.get("created_at"))
-    st.caption(f"{submitted} · Run ID: `{run_id}`")
     project_id = job.get("project_id") or metadata.get("project_id")
     if not project_id:
         try:
@@ -6315,58 +6211,132 @@ def _render_job_details() -> None:
         if isinstance(studio_marker, dict):
             project_id = studio_marker.get("project_id")
     project_name = next(
-        (str(project.get("name")) for project in _studio_projects() if project.get("id") == project_id),
-        "No project",
+        (str(project.get("name")) for project in _studio_projects(include_archived=True) if project.get("id") == project_id),
+        "Project unavailable" if project_id else "No project",
     )
     is_pipeline = str(job.get("tool")) == "visual_pipeline"
     foldseek_summary = details.get("foldseek_summary")
-    output_summary = ("Result records" if is_pipeline else "Candidates", str(details.get("candidate_count", 0)))
-    if foldseek_summary:
-        output_summary = ("Designs clustered", f'{sum(row["cluster"] is not None for row in foldseek_summary["rows"]):,}')
-    job_metrics = result.get("metrics") or {}
-    linked_analysis_count = (job_metrics.get("surface_analysis_count") or 0) + (job_metrics.get("md_analysis_count") or 0)
-    ensemble_count = sum(
-        len(tile.get("trajectory_paths") or []) for tile in (result.get("outputs") or {}).get("tile_runs") or []
-    )
-    if raw_title == "surface_analysis":
-        output_summary = ("Methods completed", f"{job_metrics.get('successful_tools', 0)} / {job_metrics.get('tool_count', 4)}")
-    elif raw_title in surface_titles:
-        output_summary = ("Output files", str(job_metrics.get("artifact_count", 0)))
-    elif raw_title == "visual_pipeline" and linked_analysis_count and not details.get("candidate_count"):
-        output_summary = ("Linked analyses", str(linked_analysis_count))
-    elif is_pipeline and ensemble_count and not details.get("candidate_count"):
-        output_summary = ("Ensembles", str(ensemble_count))
-    summary_values = (
-        ("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
-        ("Tool", display_tool_label(job)),
-        ("Pipeline", str(job.get("pipeline_name") or "—")),
-        output_summary,
-        ("Time elapsed", _job_elapsed_label(job)),
-        ("Project", project_name),
-    )
-    summary_items = "".join(
-        '<div style="display:flex;align-items:center;gap:.38rem;padding:.38rem .62rem;'
-        'border:1px solid #e2e8e4;border-radius:.55rem;background:#f8faf9;white-space:nowrap">'
-        f'<span style="font-size:.76rem;color:#68756e">{escape(label)}</span>'
-        f'<span style="font-size:.88rem;font-weight:600;color:#26352d">{escape(value)}</span></div>'
-        for label, value in summary_values
-    )
-    st.markdown(
-        '<div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;margin:.4rem 0 .8rem">'
-        f"{summary_items}</div>",
-        unsafe_allow_html=True,
-    )
+    ensemble_count = run_summary.trajectory_count
+    render_summary(st, run_summary, tool=display_tool_label(job), pipeline=job.get("pipeline_name"),
+                   run_id=run_id, submitted=submitted,
+                   context=(("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
+                            ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)
     tool_presets_ui.result_guide(job.get("status"), failure)
-    from mn_molecular_design_studio.distributed_campaign_ui import render_campaign_context
+    from mn_molecular_design_studio import result_workspace_ui as workspace_ui
     campaign_context = details.get("distributed_campaign_context")
-    render_campaign_context(st, campaign_context)
     from mn_molecular_design_studio.distributed_campaign_controls_ui import render_campaign_lifecycle_controls
     render_campaign_lifecycle_controls(
         st, reference=reference, run_dir=run_dir, status=str(job.get("status") or ""),
         context=campaign_context, user_id=CURRENT_USER["id"], owner_id=job.get("owner_id"),
         cancel=lambda value: _cancel_current_user_job(value, reason="Campaign cancelled from Results"),
     )
+    resubmit_notice = st.session_state.pop("job-resubmit-notice", None)
+    if resubmit_notice:
+        st.success(resubmit_notice)
+    view = workspace_ui.section(reference, pipeline=is_pipeline)
+    if view in {"Files", "Logs"}:
+        if view == "Files":
+            archive_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._-") or "job"
+            st.download_button(
+                "Download job ZIP",
+                data=lambda: build_run_zip(run_dir, user=CURRENT_USER),
+                file_name=f"{archive_stem}_{run_id}.zip",
+                mime="application/zip",
+                key=f"job-download-zip-{run_id}",
+            )
+        workspace_ui.local_files(reference, _job_artifact_paths(details), run_dir, details,
+                                 logs=view == "Logs", failure=failure)
+        return
+    if view == "Run details":
+        workspace_ui.run_details(reference, input_payload, metadata, result, campaign=campaign_context)
+        return
+    job_type = str(job.get("job_type") or input_payload.get("job_type") or "")
+    is_bindcraft2 = job_type.startswith(("bindcraft2", "turbocraft2")) or bool(metadata.get("demo_fixture"))
+    if view == "Use results":
+        workspace_ui.selection_link(reference, run_dir)
+        from mn_molecular_design_studio.molecular_database_results_ui import (
+            render_run_comparison, render_run_database_actions,
+        )
+        if not project_id:
+            st.warning("This existing job has no project assignment. Assign it before resubmitting or analyzing it.")
+            assignment_project_id = _render_project_selector(f"job-details-{run_id}", label="Assign project")
+            if st.button(
+                "Assign job to project",
+                type="primary",
+                disabled=not assignment_project_id,
+                key=f"job-assign-project-{run_id}",
+            ):
+                try:
+                    mark_studio_job(
+                        {"run_dir": str(job.get("run_dir") or "")},
+                        project_id=assignment_project_id,
+                        owner_id=str(CURRENT_USER["id"]),
+                    )
+                except (OSError, TypeError, ValueError) as exc:
+                    st.error(f"Could not assign this job to a project: {exc}")
+                else:
+                    st.success("Job assigned to the selected project.")
+                    st.rerun()
+        if run_dir.parent.name == "campaign" and job.get("status") == "completed":
+            from mn_molecular_design_studio.screening_registration import render_registration
+            render_registration(run_id, CURRENT_USER)
+        if is_bindcraft2:
+            standalone_engine = "TurboCraft2" if job_type == "turbocraft2_design" else "BindCraft2"
+            resubmit_parameters, resubmit_reason = _bindcraft2_resubmit_parameters(details)
+            if not project_id:
+                resubmit_reason = "Assign this job to a project before resubmitting it."
+            if st.button(
+                "Resubmit",
+                type="secondary",
+                disabled=resubmit_reason is not None,
+                help=resubmit_reason or f"Queue another {standalone_engine} run with the saved inputs and settings.",
+                key=f"job-resubmit-{run_id}",
+            ):
+                request_payload = {
+                    "schema_version": 1,
+                    "workflow": "design.turbocraft2" if job_type == "turbocraft2_design" else
+                                "design.bindcraft2_generator" if resubmit_parameters.get("trajectory_only") else "design.bindcraft2",
+                    "parameters": {key: value for key, value in resubmit_parameters.items() if key != "trajectory_only"},
+                    "project_id": project_id,
+                    "priority": 0,
+                }
+                try:
+                    validation = _post_local_api("/api/v1/workflows/validate", request_payload)
+                    if not validation.get("valid"):
+                        st.error(f"The saved {standalone_engine} inputs did not pass validation.")
+                    else:
+                        submission_result = _post_local_api("/api/v1/workflows", request_payload)
+                        submitted_job = submission_result.get("job", {})
+                        mark_studio_job(submission_result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
+                        new_group = str(submitted_job.get("task_group") or "design")
+                        new_run_id = str(submitted_job.get("run_id") or "")
+                        if new_run_id:
+                            st.session_state["selected-job-reference"] = f"{new_group}/{new_run_id}"
+                            st.session_state["job-resubmit-notice"] = f"Resubmitted as job {submitted_job.get('job_code') or new_run_id}."
+                            st.rerun()
+                        st.success(f"Resubmitted job {submitted_job.get('job_code') or 'successfully'}.")
+                except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                    st.error(f"Could not resubmit {standalone_engine}: {exc}")
+            if resubmit_reason:
+                st.caption(resubmit_reason)
+        st.subheader("Compare or save results")
+        from mn_molecular_design_studio.result_registration_ui import saved_groups
+
+        saved_groups(run_dir, CURRENT_USER)
+        render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
+        render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
+        return
+
+    if (view == "Results" and str(job.get("tool")) == "visual_pipeline"
+            and (metadata.get("active_learning") or (input_payload.get("params") or {}).get("active_learning"))
+            and (st.session_state.get("pipeline-final-results-reference") == reference
+                 or (run_dir / "artifacts/active_learning/docking_scores.parquet").is_file())):
+        from mn_molecular_design_studio.screening_results_ui import render_local_results
+        render_local_results(run_dir, CURRENT_USER, result, name=str(job.get("campaign_name") or "Pipeline"),
+                             status=str(job.get("status") or "unknown"), embedded=True)
+        return
+
     execution = {}
     saved_inputs = []
     if is_pipeline:
@@ -6378,9 +6348,9 @@ def _render_job_details() -> None:
         saved_graph = foldseek_summary["graph"] if foldseek_summary else read_json_raw(run_dir / "graph_snapshot.json")
         execution = foldseek_summary["execution"] if foldseek_summary else read_json_raw(run_dir / "graph_execution.json")
         origin_links(reference, saved_graph, project_id, CURRENT_USER["id"])
-        recovery_controls(job, saved_graph, execution, CURRENT_USER["id"], _post_local_api)
         saved_inputs = pipeline_run_results.saved_input_steps(saved_graph, execution)
-        with st.expander("Pipeline steps & saved graph", expanded=True):
+        if view == "Steps":
+            recovery_controls(job, saved_graph, execution, CURRENT_USER["id"], _post_local_api)
             states = execution.get("nodes") or {}
             cached_workers = st.session_state.get("job-linked-workers") or {}
             linked = cached_workers.get("jobs", []) if cached_workers.get("reference") == reference else []
@@ -6412,41 +6382,8 @@ def _render_job_details() -> None:
                 st.session_state["pipeline-workspace-view"] = "Node canvas"
                 st.session_state["page"] = "Pipelines"
                 st.rerun()
-    if not project_id:
-        st.warning("This existing job has no project assignment. Assign it before resubmitting or analyzing it.")
-        assignment_project_id = _render_project_selector(f"job-details-{run_id}", label="Assign project")
-        if st.button(
-            "Assign job to project",
-            type="primary",
-            disabled=not assignment_project_id,
-            key=f"job-assign-project-{run_id}",
-        ):
-            try:
-                mark_studio_job(
-                    {"run_dir": str(job.get("run_dir") or "")},
-                    project_id=assignment_project_id,
-                    owner_id=str(CURRENT_USER["id"]),
-                )
-            except (OSError, TypeError, ValueError) as exc:
-                st.error(f"Could not assign this job to a project: {exc}")
-            else:
-                st.success("Job assigned to the selected project.")
-                st.rerun()
-    resubmit_notice = st.session_state.pop("job-resubmit-notice", None)
-    if resubmit_notice:
-        st.success(resubmit_notice)
-    action_cols = st.columns([1.35, 1, 4.65], vertical_alignment="center")
-    archive_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._-") or "job"
-    action_cols[0].download_button(
-        "Download job ZIP",
-        data=lambda: build_run_zip(run_dir, user=CURRENT_USER),
-        file_name=f"{archive_stem}_{run_id}.zip",
-        mime="application/zip",
-        use_container_width=True,
-        key=f"job-download-zip-{run_id}",
-    )
-    job_type = str(job.get("job_type") or input_payload.get("job_type") or "")
-    is_bindcraft2 = job_type.startswith(("bindcraft2", "turbocraft2")) or bool(metadata.get("demo_fixture"))
+            return
+
     analysis_tool = str(metadata.get("tool") or job.get("tool") or input_payload.get("tool") or "").casefold()
     workflow_identity = " ".join(
         str(value or "")
@@ -6458,11 +6395,7 @@ def _render_job_details() -> None:
             input_payload.get("tool"),
         )
     ).casefold().replace("-", "_")
-    docking_tool_ids = {"vina", "autodock_gpu", "gnina", "unidock_pro", "rosetta_ligand"}
-    is_docking_job = (
-        analysis_tool in docking_tool_ids
-        or any(f"ligand.docking.{tool}" in workflow_identity for tool in docking_tool_ids)
-    )
+    is_docking_job = run_summary.profile.key == "docking"
     is_complex_preparation = any(
         marker in workflow_identity
         for marker in (
@@ -6495,132 +6428,7 @@ def _render_job_details() -> None:
     md_batch_analyses = [report for report in result.get("outputs", {}).get("md_analyses", [])
                          if report.get("pipeline_batch_id")]
     is_ipsae = analysis_tool in {"ipsae", "analysis.ipsae"} or analysis_tool.endswith(".ipsae")
-    if is_bindcraft2:
-        standalone_engine = "TurboCraft2" if job_type == "turbocraft2_design" else "BindCraft2"
-        resubmit_parameters, resubmit_reason = _bindcraft2_resubmit_parameters(details)
-        if not project_id:
-            resubmit_reason = "Assign this job to a project before resubmitting it."
-        if action_cols[1].button(
-            "Resubmit",
-            type="secondary",
-            disabled=resubmit_reason is not None,
-            help=resubmit_reason or f"Queue another {standalone_engine} run with the saved inputs and settings.",
-            use_container_width=True,
-            key=f"job-resubmit-{run_id}",
-        ):
-            request_payload = {
-                "schema_version": 1,
-                "workflow": "design.turbocraft2" if job_type == "turbocraft2_design" else
-                            "design.bindcraft2_generator" if resubmit_parameters.get("trajectory_only") else "design.bindcraft2",
-                "parameters": {key: value for key, value in resubmit_parameters.items() if key != "trajectory_only"},
-                "project_id": project_id,
-                "priority": 0,
-            }
-            try:
-                validation = _post_local_api("/api/v1/workflows/validate", request_payload)
-                if not validation.get("valid"):
-                    st.error(f"The saved {standalone_engine} inputs did not pass validation.")
-                else:
-                    submission_result = _post_local_api("/api/v1/workflows", request_payload)
-                    submitted_job = submission_result.get("job", {})
-                    mark_studio_job(submission_result, project_id=project_id, owner_id=str(CURRENT_USER["id"]))
-                    new_group = str(submitted_job.get("task_group") or "design")
-                    new_run_id = str(submitted_job.get("run_id") or "")
-                    if new_run_id:
-                        st.session_state["selected-job-reference"] = f"{new_group}/{new_run_id}"
-                        st.session_state["job-resubmit-notice"] = f"Resubmitted as job {submitted_job.get('job_code') or new_run_id}."
-                        st.rerun()
-                    st.success(f"Resubmitted job {submitted_job.get('job_code') or 'successfully'}.")
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                st.error(f"Could not resubmit {standalone_engine}: {exc}")
-        if resubmit_reason:
-            action_cols[2].caption(resubmit_reason)
-
-    st.divider()
-    results_tab, files_tab, settings_tab, logs_tab, citations_tab = st.tabs(
-        ["Results", "Files", "Job settings", "Logs", "Citations"],
-        key=f"job-detail-tabs-{run_id}", on_change="rerun",
-    )
-    if files_tab.open or logs_tab.open:
-        artifact_paths = _job_artifact_paths(details)
-
-    if files_tab.open:
-        with files_tab:
-            st.subheader("Job files")
-            if not artifact_paths:
-                st.info("No files are indexed for this job yet.")
-            else:
-                file_rows = [
-                    {
-                        "File": str(item.get("relative_path", path.name)),
-                        "Type": str(item.get("kind") or path.suffix.lstrip(".") or "file"),
-                        "Size": _format_bytes(int(item.get("size_bytes") or path.stat().st_size)),
-                        "Modified": str(item.get("modified_at") or "—"),
-                    }
-                    for item, path in artifact_paths
-                ]
-                st.dataframe(file_rows, hide_index=True, width="stretch")
-                file_index = st.selectbox(
-                    "Choose a file to download",
-                    range(len(artifact_paths)),
-                    format_func=lambda index: str(artifact_paths[index][0].get("relative_path", artifact_paths[index][1].name)),
-                    key=f"job-file-{run_id}",
-                )
-                _, path = artifact_paths[file_index]
-                st.download_button(
-                    f"Download {path.name}",
-                    data=path.read_bytes,
-                    file_name=path.name,
-                    mime="application/octet-stream",
-                    key=f"job-artifact-download-{run_id}",
-                )
-
-    if settings_tab.open:
-        with settings_tab:
-            st.subheader("Inputs and recorded settings")
-            render_result_details(st, {"input": input_payload, "metadata": metadata})
-
-    if logs_tab.open:
-        with logs_tab:
-            logs = [(item, path) for item, path in artifact_paths if path.suffix.casefold() in {".log", ".out", ".err"} or "log" in path.name.casefold()]
-            if not logs:
-                st.info("No log files are indexed for this job.")
-            else:
-                if failure:
-                    logs.sort(key=lambda pair: (
-                        not bool(pair[0].get("size_bytes")), "stderr" not in pair[1].name.casefold(),
-                        pair[1].parent != run_dir, pair[1].name,
-                    ))
-                log_index = st.selectbox(
-                    "Log file",
-                    range(len(logs)),
-                    format_func=lambda index: str(logs[index][0].get("relative_path", logs[index][1].name)),
-                    key=f"job-log-{run_id}",
-                )
-                log_path = logs[log_index][1]
-                try:
-                    with log_path.open("rb") as log_file:
-                        file_size = log_file.seek(0, io.SEEK_END)
-                        log_file.seek(max(0, file_size - 200_000))
-                        content = log_file.read(200_000).decode("utf-8", errors="replace")
-                    st.code(content, language="text")
-                    if file_size > 200_000:
-                        st.caption("Showing the last 200 KB.")
-                except OSError as exc:
-                    st.error(f"Could not read this log: {exc}")
-
-    if citations_tab.open:
-        with citations_tab:
-            citation_rows = _citation_values({"input": input_payload, "metadata": metadata, "result": result})
-            if citation_rows:
-                for label, citation in citation_rows:
-                    st.markdown(f"**{label}**")
-                    st.write(citation)
-            else:
-                st.info("This job does not have citation details recorded in its metadata or result files.")
-
-    if results_tab.open is False:
-        return
+    results_tab = st.container()
     from mn_molecular_design_studio.pipeline_run_results import docked_pose_shortlist_path
 
     shortlist_csv = docked_pose_shortlist_path(run_dir) if is_pipeline else None
@@ -6669,35 +6477,8 @@ def _render_job_details() -> None:
             from mn_molecular_design_studio.binderscope_ui import render_job_result
             render_job_result(run_dir)
         if analysis_tool == "validation_acceptance":
-            acceptance = result_metrics.get("validation_acceptance") if isinstance(result_metrics.get("validation_acceptance"), dict) else {}
-            st.subheader("Validation & Acceptance results")
-            columns = st.columns(5)
-            for column, label, key in zip(
-                columns, ("Candidates", "Accepted", "Rejected", "Unresolved", "Not evaluated"),
-                ("candidate_count", "accepted", "rejected", "unresolved", "not_evaluated"),
-            ):
-                column.metric(label, acceptance.get(key, 0))
-            source_tool = acceptance.get("source_tool") or "source workflow"
-            source_run_id = acceptance.get("source_run_id") or ""
-            st.caption(
-                f"Saved-evidence-only analysis from {source_tool} · source run {source_run_id}. "
-                f"Prediction performed: {'yes' if acceptance.get('prediction_performed') else 'no'}. "
-                "Native filter status is reported separately; an incomplete native PPI gate does not pass or fail these configured criteria."
-            )
-            measurements_path = run_dir / "artifacts/analysis/acceptance_measurements.csv"
-            if measurements_path.is_file():
-                try:
-                    measured = pd.read_csv(measurements_path, low_memory=False)
-                    st.dataframe(measured, hide_index=True, use_container_width=True)
-                except (OSError, ValueError, pd.errors.ParserError) as exc:
-                    st.warning(f"Could not display the acceptance measurements table: {exc}")
-            report_path = run_dir / "artifacts/validation/acceptance.csv"
-            if report_path.is_file():
-                st.download_button(
-                    "Download acceptance decisions and rejection reasons",
-                    report_path.read_bytes(), file_name=f"{run_id}_acceptance.csv",
-                    mime="text/csv", key=f"saved-evidence-acceptance-{run_id}",
-                )
+            from mn_molecular_design_studio.result_details_ui import render_acceptance
+            render_acceptance(st, run_dir, run_id, result_metrics)
         if ((run_dir / "artifacts/md/study.json").is_file() or job.get("task_group") == "ligand-md"
                 or job.get("tool") in {"md_analysis", "opengbsa_analysis"}):
             from mn_molecular_design_studio.md_results_ui import render_md_results
@@ -6745,8 +6526,13 @@ def _render_job_details() -> None:
                 snapshot = read_json(run_dir / "graph_snapshot.json")
                 node_labels = {node["id"]: node["data"].get("label", node["id"]) for node in snapshot.get("nodes", [])}
                 st.subheader("Pipeline analyses")
-                analysis_tabs = st.tabs([node_labels.get(node_id, node_id) for node_id, _analysis in surface_nodes])
+                analysis_tabs = st.tabs(
+                    [node_labels.get(node_id, node_id) for node_id, _analysis in surface_nodes],
+                    key=f"pipeline-analyses-{reference}", on_change="rerun",
+                )
                 for analysis_tab, (node_id, analysis) in zip(analysis_tabs, surface_nodes):
+                    if not analysis_tab.open:
+                        continue
                     with analysis_tab:
                         try:
                             child_reference = f"{analysis.get('task_group') or 'detection'}/{analysis.get('run_id') or ''}"
@@ -6917,6 +6703,9 @@ def _render_job_details() -> None:
                             },
                         )
 
+        if is_docking_job:
+            _render_docking_pose_preview(run_id, run_dir, artifact_paths, result, {**job, "project_id": project_id})
+
         csv_artifacts = (
             []
             if has_dedicated_prediction_results or has_dedicated_surface_results
@@ -6939,6 +6728,9 @@ def _render_job_details() -> None:
         )
         csv_loaded = False
         csv_df = None
+        if csv_artifacts and (is_docking_job or result_candidates or analysis_tool == "md_analysis"):
+            if not st.toggle("Show original output tables", key="job-raw-tables-" + reference):
+                csv_artifacts = []
         if csv_artifacts:
             selected_csv = st.selectbox(
                 "Tool output table",
@@ -7055,7 +6847,11 @@ def _render_job_details() -> None:
             except (OSError, ValueError, pd.errors.ParserError, UnicodeError) as exc:
                 st.warning(f"Could not read the tool's CSV output: {exc}")
 
-        candidates = [] if has_dedicated_prediction_results or has_dedicated_surface_results else result_candidates
+        dedicated_design = (is_generator_tool or is_beta_pairing or is_kejia_idr or is_peptide_trap
+                            or str(job.get("tool")) in {"proteina_complexa", "proteina_complexa_generator"})
+        candidates = ([] if has_dedicated_prediction_results or has_dedicated_surface_results
+                      or dedicated_design else result_candidates)
+        selected_record = None
         if candidates and not csv_loaded:
             accepted_ids = {path.stem.casefold() for _, path in accepted_structures}
             candidate_rows = []
@@ -7076,74 +6872,86 @@ def _render_job_details() -> None:
                     "Binder sequence": candidate.get("binder_sequence") or "—",
                     "Design Status": design_status,
                 }
-                row.update({str(key): value for key, value in metrics.items() if isinstance(value, (str, int, float, bool)) or value is None})
+                row.update({str(key): value for key, value in metrics.items() if str(key) not in row
+                            and (isinstance(value, (str, int, float, bool)) or value is None)})
                 candidate_rows.append(row)
-            st.subheader("Normalized candidates")
-            candidate_df = pd.DataFrame(candidate_rows)
-            if design_scope == "Accepted":
-                candidate_df = candidate_df[candidate_df["Design Status"] == "Accepted"].copy()
-                if candidate_df.empty:
-                    candidate_df = _structure_summary_rows(accepted_structures, candidate_df.columns)
-            elif design_scope == "Not accepted":
-                candidate_df = _structure_summary_rows(not_accepted_structures, candidate_df.columns)
-            else:
-                extra_structures = [*not_accepted_structures, *other_structures]
-                if extra_structures:
-                    candidate_df = pd.concat(
-                        [candidate_df, _structure_summary_rows(extra_structures, candidate_df.columns)],
-                        ignore_index=True,
-                    )
-            candidate_df["Length"] = candidate_df["Length"].astype("string")
-            if _sequence_column_name(candidate_df.columns) is not None:
-                import streamlit.components.v1 as components
+            st.subheader("Candidates")
+            from mn_molecular_design_studio import specialist_results_ui
 
-                components.html(
-                    _render_tool_output_table_css()
-                    + _render_tool_output_table(candidate_df),
-                    height=650,
-                    scrolling=False,
-                )
-                with st.expander("Interactive raw table", expanded=False):
-                    st.dataframe(candidate_df, hide_index=True, use_container_width=True)
-            else:
-                st.dataframe(candidate_df, hide_index=True, use_container_width=True)
-            candidate_labels = [str(item.get("candidate_id") or f"Candidate {index + 1}") for index, item in enumerate(candidates)]
-            selected_candidate_index = st.selectbox(
-                "Candidate details",
-                range(len(candidates)),
-                format_func=lambda index: candidate_labels[index],
-                key=f"job-candidate-{run_id}",
+            selected_candidate_index = specialist_results_ui.select_candidate(
+                candidates, candidate_rows, design_scope, key=f"job-candidate-{reference}-{design_scope}", run_dir=run_dir,
             )
-            candidate = candidates[selected_candidate_index]
-            sequence = candidate.get("binder_sequence")
-            if sequence:
-                st.text_area("Binder sequence", str(sequence), height=110, disabled=True, key=f"job-sequence-{run_id}")
-            metrics = candidate.get("metrics") if isinstance(candidate.get("metrics"), dict) else {}
-            if metrics:
-                st.markdown("**Metrics**")
-                render_result_details(st, metrics)
-            if candidate.get("raw_metadata"):
-                metadata_panel = st.expander(
-                    "Candidate provenance", key=f"candidate-provenance-{run_id}", on_change="rerun",
-                )
+            full_table = st.expander("Full table and sequences", key=f"job-all-candidates-{reference}", on_change="rerun")
+            if full_table.open:
+                with full_table:
+                    candidate_df = pd.DataFrame(candidate_rows)
+                    if design_scope == "Accepted":
+                        candidate_df = candidate_df[candidate_df["Design Status"] == "Accepted"].copy()
+                        if candidate_df.empty:
+                            candidate_df = _structure_summary_rows(accepted_structures, candidate_df.columns)
+                    elif design_scope == "Not accepted":
+                        candidate_df = _structure_summary_rows(not_accepted_structures, candidate_df.columns)
+                    else:
+                        extra_structures = [*not_accepted_structures, *other_structures]
+                        if extra_structures:
+                            candidate_df = pd.concat(
+                                [candidate_df, _structure_summary_rows(extra_structures, candidate_df.columns)],
+                                ignore_index=True,
+                            )
+                    candidate_df["Length"] = candidate_df["Length"].astype("string")
+                    if _sequence_column_name(candidate_df.columns) is not None:
+                        import streamlit.components.v1 as components
+
+                        components.html(
+                            _render_tool_output_table_css()
+                            + _render_tool_output_table(candidate_df),
+                            height=650,
+                            scrolling=False,
+                        )
+                        with st.expander("Interactive raw table", expanded=False):
+                            st.dataframe(candidate_df, hide_index=True, use_container_width=True)
+                    else:
+                        st.dataframe(candidate_df, hide_index=True, use_container_width=True)
+            if selected_candidate_index is not None:
+                selected_record = candidates[selected_candidate_index]
+                sequence = selected_record.get("binder_sequence") or selected_record.get("sequence")
+                if sequence:
+                    st.caption("Selected sequence")
+                    st.code(str(sequence), language=None, wrap_lines=True)
+                metadata_panel = st.expander("Candidate measurements and provenance",
+                    key=f"candidate-provenance-{reference}", on_change="rerun")
                 if metadata_panel.open:
                     with metadata_panel:
-                        render_result_details(st, candidate["raw_metadata"])
-        elif (not candidates and not csv_loaded and shortlist_csv is None and not is_complex_preparation
-              and not has_dedicated_prediction_results and not has_dedicated_surface_results):
-            if ensemble_count:
-                st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
-            elif no_final_candidates and saved_inputs:
-                st.info("This run has no published candidates. Select an input step in Pipeline steps to inspect the saved rows.")
-            elif no_final_candidates:
-                st.info("This pipeline has no published final candidates. Check Pipeline steps for completed and failed stages.")
-            else:
-                st.info("No normalized candidate records are available for this job yet.")
+                        render_result_details(st, {"metrics": selected_record.get("metrics") or {},
+                                                   "provenance": selected_record.get("raw_metadata") or {}})
+        elif (not candidates and not csv_loaded and shortlist_csv is None
+              and not (is_complex_preparation and str(job.get("status")).casefold() in {"completed", "succeeded"})
+              and not dedicated_design and not has_dedicated_prediction_results and not has_dedicated_surface_results):
+            if no_final_candidates:
+                from mn_molecular_design_studio.pipeline_run_results_ui import render_step_highlights
 
-        if is_docking_job:
-            _render_docking_pose_preview(run_id, run_dir, artifact_paths, result, {**job, "project_id": project_id})
-        elif (visible_structure_artifacts or trajectory_preview_artifacts) and not has_dedicated_prediction_results and not has_dedicated_surface_results:
-            preview = st.expander("Structure preview", key=f"job-structure-preview-{run_id}", on_change="rerun")
+                if ensemble_count:
+                    st.caption("Open the BioEmu-2 step and select a batch to view its trajectories.")
+                elif job.get("status") not in {"completed", "succeeded"}:
+                    st.info("This pipeline has no published final candidates. Review the steps that ran.")
+                render_step_highlights(reference, job, saved_graph, execution)
+            elif workspace_ui.needs_report(run_summary, job.get("status")):
+                workspace_ui.recorded_report(reference, run_summary, result_metrics,
+                                             (path.name for _, path in artifact_paths))
+            elif "candidates" in run_summary.profile.outputs:
+                st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
+
+        if not is_docking_job and (visible_structure_artifacts or trajectory_preview_artifacts) and not has_dedicated_prediction_results and not has_dedicated_surface_results:
+            match = None
+            if selected_record is not None:
+                allowed = {path.resolve(): i for i, (_, path) in enumerate(visible_structure_artifacts)}
+                match = specialist_results_ui.matching_structure(run_dir, selected_record, allowed)
+                if match is None:
+                    st.caption("No structure is linked to this candidate in the current set. Browse other files below.")
+            preview_id = f"{reference}-{design_scope}-{match}"
+            preview = st.expander("Structure preview" if match is not None or selected_record is None
+                                  else "Other structure files", expanded=match is not None,
+                                  key=f"job-structure-preview-{preview_id}", on_change="rerun")
             if preview.open:
                 with preview:
                     preview_options = [
@@ -7154,6 +6962,7 @@ def _render_job_details() -> None:
                     structure_index = st.selectbox(
                         "Structure file",
                         range(len(preview_options)),
+                        index=0 if match is None else len(trajectory_preview_artifacts) + match,
                         format_func=lambda index: (
                             (
                                 "[XTC trajectory] "
@@ -7165,9 +6974,11 @@ def _render_job_details() -> None:
                                 f"{preview_options[index][1].get('relative_path', preview_options[index][2].name)}"
                             )
                         ),
-                        key=f"job-structure-{run_id}-{design_scope.casefold().replace(' ', '-')}",
+                        key=f"job-structure-{preview_id}",
                     )
                     preview_kind, _structure_item, structure_path, topology_path = preview_options[structure_index]
+                    if match is not None and structure_index != len(trajectory_preview_artifacts) + match:
+                        st.caption("Showing a manually selected file instead of the candidate’s linked structure.")
                     linked_result = _structure_item.get("linked_result") if isinstance(_structure_item, dict) else None
                     if linked_result:
                         st.caption(
@@ -7226,8 +7037,9 @@ def _render_job_details() -> None:
                                 )
                     except OSError as exc:
                         st.warning(f"Could not load this structure preview: {exc}")
-        elif not (is_docking_job or has_dedicated_prediction_results or has_dedicated_surface_results
-                  or ensemble_count or (no_final_candidates and saved_inputs) or failure):
+        elif ("structures" in run_summary.profile.outputs or "structures" in run_summary.outputs) and not (
+                is_docking_job or dedicated_design or has_dedicated_prediction_results or has_dedicated_surface_results
+                or ensemble_count or (no_final_candidates and saved_inputs) or failure):
             scope_label = "" if design_scope.casefold() == "all" else design_scope.casefold() + " "
             st.info(f"No {scope_label}structure files were found in this job's Results folder.")
 
@@ -7237,32 +7049,6 @@ def _render_job_details() -> None:
         if is_bindcraft2:
             _render_bindcraft2_campaign_report(run_dir, input_payload, result)
 
-        result_files = []
-        for raw_path in (details.get("campaign_result_path"), str(Path(job["run_dir"]) / "result.json")):
-            if raw_path:
-                path = Path(raw_path)
-                if path.is_file() and path not in result_files:
-                    result_files.append(path)
-        if result_files:
-            st.markdown("**Download result data**")
-            download_cols = st.columns(min(len(result_files), 3))
-            for index, path in enumerate(result_files):
-                try:
-                    download_cols[index % len(download_cols)].download_button(
-                        "Download run record (JSON)" if path.name == "result.json" else f"Download {path.name}",
-                        data=path.read_bytes,
-                        file_name=path.name,
-                        mime="application/json" if path.suffix.lower() == ".json" else "application/octet-stream",
-                        key=f"job-result-download-{run_id}-{index}",
-                    )
-                except OSError as exc:
-                    st.caption(f"Could not read {path.name}: {exc}")
-
-        if st.toggle("Show Database actions and comparisons", key=f"job-database-actions-{run_id}"):
-            from mn_molecular_design_studio.molecular_database_results_ui import render_run_database_actions, render_run_comparison
-
-            render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
-            render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
 
 
 def _database_groups_file() -> Path:

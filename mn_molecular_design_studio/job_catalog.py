@@ -797,6 +797,7 @@ def search_jobs(
     query: str = "",
     statuses: list[str] | None = None,
     tools: list[str] | None = None,
+    producers: frozenset[tuple[str, str]] | None = None,
     task_group: str | None = None,
     owner_id: str | None = None,
     project_id: str | None = None,
@@ -811,6 +812,7 @@ def search_jobs(
     cursor: str | None = None,
     include_hidden: bool = False,
     include_status_counts: bool = False,
+    count_before_status_filter: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(query, str):
         raise ValueError("query must be a string")
@@ -827,11 +829,11 @@ def search_jobs(
             raise ValueError("cursor must be a non-negative offset returned by this endpoint")
         offset = cursor_offset
     with _job_selection(
-        query=query, statuses=statuses, tools=tools, task_group=task_group, owner_id=owner_id,
+        query=query, statuses=statuses, tools=tools, producers=producers, task_group=task_group, owner_id=owner_id,
         project_id=project_id, access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids,
         access_admin=access_admin, upstream_task_group=upstream_task_group, upstream_run_id=upstream_run_id,
         sort_by=sort_by, include_hidden=include_hidden, include_status_counts=include_status_counts,
-        limit=limit, offset=offset,
+        limit=limit, offset=offset, count_before_status_filter=count_before_status_filter,
     ) as (root, selected, total, counts):
         rows = selected.fetchall()
     items = [_catalog_item(row, root) for row in rows]
@@ -844,12 +846,12 @@ def search_jobs(
 
 
 def iter_jobs_for_export(
-    *, query="", statuses=None, tools=None, project_id=None, sort_by="created_desc",
+    *, query="", statuses=None, tools=None, producers=None, project_id=None, sort_by="created_desc",
     access_owner_id=None, accessible_project_ids=None, access_admin=False,
 ) -> Iterator[dict[str, Any]]:
     """Stream matching jobs in one SQLite snapshot, even during concurrent updates."""
     with _job_selection(
-        query=query, statuses=statuses, tools=tools, project_id=project_id, sort_by=sort_by,
+        query=query, statuses=statuses, tools=tools, producers=producers, project_id=project_id, sort_by=sort_by,
         access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids, access_admin=access_admin,
     ) as (root, selected, _, _):
         for row in selected:
@@ -859,8 +861,8 @@ def iter_jobs_for_export(
 @contextmanager
 def _job_selection(
     *, query, statuses, tools, project_id, sort_by, access_owner_id, accessible_project_ids, access_admin,
-    task_group=None, owner_id=None, upstream_task_group=None, upstream_run_id=None,
-    include_hidden=False, include_status_counts=False, limit=None, offset=0,
+    task_group=None, owner_id=None, producers=None, upstream_task_group=None, upstream_run_id=None,
+    include_hidden=False, include_status_counts=False, limit=None, offset=0, count_before_status_filter=False,
 ):
     order_by = {
         "created_desc": "j.created_at DESC, j.run_id DESC",
@@ -909,14 +911,25 @@ def _job_selection(
     elif project_id:
         clauses.append("j.project_id=?")
         params.append(project_id)
-    if statuses:
-        clauses.append("lower(j.status) IN (" + ",".join("?" for _ in statuses) + ")")
-        params.extend(value.casefold() for value in statuses)
+    count_all_states = include_status_counts and count_before_status_filter
+    status_values = [value.casefold() for value in statuses or ()]
+    status_clause = "lower(j.status) IN (" + ",".join("?" for _ in status_values) + ")"
+    if status_values and not count_all_states:
+        clauses.append(status_clause)
+        params.extend(status_values)
     if tools:
         placeholders = ",".join("?" for _ in tools)
         clauses.append(f"(j.tool IN ({placeholders}) OR (j.tool='' AND j.job_type IN ({placeholders})))")
         params.extend(tools)
         params.extend(tools)
+    if producers is not None:
+        # Keep the group and producer paired. One tool can generate different
+        # result types in different workflows. Apply before counts and paging.
+        clauses.append(
+            "(j.task_group, coalesce(nullif(j.tool,''), j.job_type)) IN "
+            "(SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?))"
+        )
+        params.append(json.dumps(sorted(producers)))
     expression = _search_expression(query)
     if expression:
         clauses.append("j.id IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)")
@@ -930,6 +943,12 @@ def _job_selection(
                 "SELECT coalesce(nullif(lower(j.status),''),'unknown') AS state, count(*) FROM jobs j WHERE "
                 + condition + " GROUP BY state", parameters))
             total = sum(counts.values())
+            if status_values and count_all_states:
+                # The quick filters share the same access scope, search and
+                # SQLite snapshot as the page, including during FTS fallback.
+                total = sum(counts.get(state, 0) for state in set(status_values))
+                condition += " AND " + status_clause
+                parameters = [*parameters, *status_values]
         elif limit is not None:
             total = int(connection.execute("SELECT count(*) FROM jobs j WHERE " + condition, parameters).fetchone()[0])
         sql = "SELECT j.* FROM jobs j WHERE " + condition + " ORDER BY " + order_by + ", j.id DESC"
@@ -987,7 +1006,7 @@ def job_list_facets(
     access_owner_id: str | None = None,
     accessible_project_ids: list[str] | None = None,
     access_admin: bool = False,
-) -> dict[str, list[str]]:
+) -> dict[str, list]:
     root = _results_root()
     _reconcile_for_read(root)
     params: list[Any] = [_root_id(root)]
@@ -998,10 +1017,12 @@ def job_list_facets(
         params.extend(values)
     with _connection() as connection:
         rows = connection.execute(
-            "SELECT DISTINCT status, tool, job_type FROM jobs j WHERE " + " AND ".join(clauses),
+            "SELECT DISTINCT status, task_group, tool, job_type FROM jobs j WHERE " + " AND ".join(clauses),
             params,
         ).fetchall()
     return {
+        "producers": sorted({(str(row["task_group"] or ""), str(row["tool"] or row["job_type"] or ""))
+                             for row in rows}),
         "statuses": sorted({str(row["status"] or "unknown").title() for row in rows}),
         "tools": sorted({str(row["tool"] or row["job_type"] or "Unknown") for row in rows}),
     }

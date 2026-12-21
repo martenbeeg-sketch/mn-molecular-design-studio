@@ -1,6 +1,49 @@
 from mn_molecular_design_studio.docking_results import display_docking_rows, pose_visualizations
 
 
+def test_pose_readers_keep_the_same_selection_units_and_original_source_indices(tmp_path):
+    from io import StringIO
+    from mn_molecular_design_studio import docking_results as docking
+    from mn_molecular_design_studio.cluster.ui import _safe_run_artifact_path
+
+    table = ("\ufeffcompound_id\tpose_path\tpose_rank\testimated_dg_reu\tbest_score_kcal_mol\t_score_row_index\n"
+             "bad\t../outside.pdb\t1\t\t-20\t81\n"
+             "bad\tfile.txt\t1\t\t-10\t82\n"
+             "A\tpose.pdbqt\t2\t\t-7.5\t83\n"
+             "B\tcomplex.pdb\t1\t-6.2\t\t84\n")
+    for name in ("pose.pdbqt", "complex.pdb", "file.txt"):
+        (tmp_path / name).touch()
+    local = docking.pose_rows(StringIO(table), lambda raw: docking.local_pose(tmp_path, raw))
+    remote = docking.pose_rows(StringIO(table), _safe_run_artifact_path)
+    for rows in (local, remote):
+        assert [row["_score_row_index"] for row in rows] == [2, 3]
+        assert [row["_pose_label"] for row in rows] == ["A · pose 2 · -7.5 kcal/mol", "B · pose 1 · -6.2 REU"]
+        assert docking.default_pose_index(rows, {"metrics": {"best_compound_id": "b"}}) == 1
+        assert docking.default_pose_index(rows, {}) == 0
+    assert remote[0]["_pose_file"] == "pose.pdbqt"
+    assert local[0]["_pose_file"] == str(tmp_path / "pose.pdbqt")
+    job = {"status": "completed", "project_id": "project"}
+    assert not docking.pose_analysis_blocker(job, remote[1])
+    assert docking.pose_analysis_blocker(dict(job, project_id=None), local[1])
+    preview = docking.pose_rows(StringIO(table), _safe_run_artifact_path, canonical=False)
+    assert docking.pose_analysis_blocker(job, preview[1])
+
+
+def test_local_pose_cannot_escape_job_and_remote_never_opens_local_path(tmp_path):
+    from io import StringIO
+    from mn_molecular_design_studio import docking_results as docking
+    from mn_molecular_design_studio.cluster.ui import _safe_run_artifact_path
+
+    run = tmp_path / "run"
+    run.mkdir()
+    other = tmp_path / "other.pdb"
+    other.touch()
+    (run / "s.pdb").symlink_to(other)
+    assert docking.local_pose(run, "s.pdb") is None
+    assert docking.local_pose(run, "gone.pdb") is None
+    assert not docking.pose_rows(StringIO(f"pose_path\n{other}\n"), _safe_run_artifact_path)
+
+
 def test_docking_score_display_resolves_id_name_and_smiles_from_compound_set():
     rows = display_docking_rows(
         [{"compound_id": "70701262", "best_score_kcal_mol": -8.4, "status": "completed"}],

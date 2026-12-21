@@ -7,7 +7,7 @@ import re
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
-from mn_molecular_design_studio import logical_runs
+from mn_molecular_design_studio import logical_runs, result_operations, result_views
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import candidates_jsonl_path
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
@@ -267,21 +267,35 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
     target_groups = execution.get("target_groups") or []
     labels = {}
     if target_groups:
+        from .grouped_dataset_inputs import runtime_node_id
+
         order = [step for group in target_groups for step in (group.get("step_order") or group["nodes"])]
         labels = {step: (group["id"], label) for group in target_groups for step, label in group["nodes"].items()}
+        expanded = {runtime: data for group in target_groups for key, data in nodes.items()
+                    if (runtime := runtime_node_id(group["id"], key)) in group["nodes"]}
+        nodes.update(expanded)
     summaries = {step["id"]: step for step in logical_runs.pipeline_step_summary(execution, parent, linked)}
     steps = []
     for node in order:
         summary = summaries.get(node) or {}
-        output = (states.get(node) or {}).get("output") or {}
-        ensemble_count = sum(len(tile.get("trajectory_paths") or []) for tile in output.get("tile_runs") or [])
+        state = states.get(node) or {}
+        output = state.get("output") or {}
+        ensemble_count = sum(len(tile["trajectory_paths"]) for tile in output.get("tile_runs") or []
+                             if isinstance(tile, dict) and isinstance(tile.get("trajectory_paths"), list))
+        kind = nodes.get(node, {}).get("kind") or state.get("kind") or ""
+        kind = kind if isinstance(kind, str) else ""
+        operation = result_operations.for_operation(kind)
+        count = summary.get("collected_candidate_count")
         target_group, grouped_label = labels.get(node, ("", ""))
         steps.append({
             "id": node, "label": grouped_label or nodes.get(node, {}).get("label") or summary.get("label") or node,
             "status": summary.get("status") or ("not_reached" if parent.get("status") in {
                 "cancelled", "canceled", "stopped", "failed", "lost"} else "pending"),
             "ensemble_count": ensemble_count,
-            "candidate_count": summary.get("collected_candidate_count"),
+            "candidate_count": count,
+            "result_label": operation.label if operation else "",
+            "review": result_views.operation_review(kind, operation) if operation else None,
+            "output_summary": result_operations.output_summary(kind, state, count, ensemble_count),
             "worker_batch_statuses": summary.get("worker_batch_statuses") or {},
             **({"target_group": target_group} if target_group else {}),
         })

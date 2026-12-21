@@ -326,7 +326,7 @@ def render_structure_preview(database, user, record, preferred, *, render_overla
             from mn_molecular_design_studio.dataset_health_ui import saved_structure_health
 
             saved_structure_health(database, user, structure, path, viewer_key)
-        elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "best_prediction"}:
+        elif record["type"] == "small_molecule" and context.get("database_structure_policy") in {"best_docking_pose", "selected_docking_pose", "best_prediction"}:
             from mn_molecular_design_studio.docking_results import pose_visualizations
             visualizations = pose_visualizations(path.read_text(errors="replace"), path.name,
                 include_pocket_sidechains=False)
@@ -525,8 +525,11 @@ def _render_details(database, user, cache, index, entry):
             st.markdown("**Attached post-analysis**")
             if not analyses:
                 st.caption("No post-analysis is recorded for this design / target context.")
-            for analysis in analyses:
-                with st.expander(tool_label(analysis["tool"]) + " · " + analysis["structure_relation"],
+            for analysis in sorted(analyses, key=lambda a: a["group_id"] != result["group_id"]):
+                title = tool_label(analysis["tool"]) + " · " + analysis["structure_relation"]
+                if len(analyses) > 1:
+                    title += " · " + run_label(analysis["run_id"])
+                with st.expander(title,
                                  expanded=analysis["tool"] == "binderscope" and len(analyses) == 1
                                  and analysis["structure_relation"] == "Selected structure"):
                     if analysis["tool"] == "binderscope":
@@ -539,6 +542,9 @@ def _render_details(database, user, cache, index, entry):
                         else:
                             st.caption("This assessment is no longer accessible.")
                     else:
+                        if analysis["tool"] == "native_ligand_interactions":
+                            from .result_registration_ui import saved_contacts
+                            saved_contacts(database, user, analysis)
                         _render_evaluation_measurements(analysis, compact=True)
             if validations:
                 with st.expander(f"Design-internal refolding ({len(validations)})"):
@@ -846,6 +852,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     st.session_state["data-browser-scope"] = scope_id
     scope = scopes[scope_id]
     protein = scope_id == "protein"
+    if scope_id.startswith("collection:"):
+        from .result_registration_ui import collection_origin
+        collection_origin(database, user, scope_id.removeprefix("collection:"))
     expand_scope(scopes, index, scope_id)
     st.session_state["data-browser-scope-path"] = scope_path(scopes, scope_id)
     collection_view = any(scopes[ancestor].get("route") == "collection" for ancestor in scope_path(scopes, scope_id))

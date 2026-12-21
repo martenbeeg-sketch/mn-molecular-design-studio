@@ -380,7 +380,7 @@ autosave recovery and versions.
    when a matching execution is unavailable. **Save decisions** keeps the
    reporting graph under your account on this workstation.
 5. In **My results**, open a run of that pipeline. Expand **Decision reports**
-   under **Pipeline steps**. Choose a report or all branches and download the
+   under **Steps**. Choose a report or all branches and download the
    CSV. The report uses the complete recorded run before any screen filters.
    Changing the saved decisions also changes how earlier runs are displayed.
 
@@ -393,12 +393,29 @@ are specific to its ID. A new copy starts with its own reporting setup.
 
 ## Investigate a run
 
-In **My results**, set a project or status filter and check the status counts.
-Use **View** to open a job. Returning to the list retains the page. A selection
-can span several pages, so review the listed job references before confirming
-a bulk action.
+Start in **My results → Overview**. Search by name or run ID, or select a
+project and **Result type**. Use **Filters** for a specific tool, job status,
+workstation or sort order. Select **Needs attention** to find failed, lost
+or partially completed runs. **All** clears the quick status choice.
+**Clear filters** also clears your search, project and result type.
 
-When a workstation reports missing job folders, **Job records** separates
+Open a row to inspect the run. Highlights show up to two recorded measurements
+or a progress summary. A completed run can include failed items. Check its
+details before interpreting the results. **Last known** identifies cached
+information when a workstation could not be reached.
+
+On shared workstations, a match in a child job includes its whole run. The
+status buttons count runs and use the overall status. **Steps** opens linked
+pipeline jobs, while **Jobs** opens a collection. Returning to the overview
+keeps your filters and page. For large lists you can enter a page number.
+
+Choose **Calendar** to browse submission dates or **Table** to export or
+manage the matching runs. A selection can span several pages, so review
+the listed job references before confirming a bulk action.
+
+On shared workstations, open **History** to see removed jobs or check when
+the list was last refreshed. When a workstation reports missing job folders,
+**Job records** separates
 historical entries from **Current** runs. The counts are individual jobs before
 filters. Search by original run ID or narrow the list by workstation or project.
 The original execution status stays visible.
@@ -419,7 +436,28 @@ Reopen **My results** or use **Refresh** to see changes. Only people with
 access to the job see its label. Files, job status and project access stay
 unchanged. A returning folder appears under **Current** on the next refresh.
 
-In the pipeline steps view, **Inspect first issue** opens the first step with
+### Inside a run
+
+Start with the status, project and headline measurements. Expand **What to
+review** for guidance where available. Open **All measurements and run info**
+or **Run info** for the run ID, times and other reported values.
+
+| What you want to do | Where to go |
+| --- | --- |
+| Review the outputs | **Results** opens the available viewer, plots or tables. If a pipeline saved outputs on individual steps, select a name under **Step results**. |
+| Trace a pipeline | **Steps** shows the recorded graph execution, batches and links to tool results. Return from a linked job to continue reviewing that step. |
+| Find or download data | **Files** lists indexed files. Larger lists support filename search and file type filters. Local runs also offer a ZIP and a run record when available. |
+| Investigate a problem | Expand **Technical details** for the error. **Logs** shows the last 200 KB of the chosen log. Find the full log in **Files**. |
+| Check how a run was configured | **Run details** shows recorded inputs and settings, with separate sections for metrics and citations. |
+| Compare, collect or continue | Open **Use results** to see actions available for this run. Review any selection before saving it in the Data Browser. |
+
+For a job on another workstation, **Load full results from workstation**
+requests its saved report. Select a file and choose **Prepare file for viewing
+or download** to request that file. When the workstation is offline you can
+still read the last reported measurements. Refresh after it reconnects to
+regain access to the full report and files.
+
+In **Steps**, **Inspect first issue** opens the first step with
 a recorded problem, including a failed worker batch. For five or more steps,
 use **Find a step** or **Step status**. Download the steps CSV to keep a record
 of the listing. A preview CSV contains only the preview rows.
@@ -436,14 +474,183 @@ The preview supports files up to 8 MiB and tables up to 500 columns and
 leaves missing or changed snapshots unavailable instead of substituting a
 newer database selection.
 
-When a run fails, look for the reported cause above the tabs. **Logs** opens
-a nonempty error log first when one is available. An interrupted process can
+For a failed local run, **Logs** prioritizes nonempty error logs.
+An interrupted process can
 leave some rows behind. Check the run status before using those rows.
+
+### Compare saved records in 3D
+
+When a run has several poses, models or designs, choose a record by name,
+select a row, or click a point. The table highlights the selection and the
+plot marks it in orange. The viewer follows the selected record when an
+accessible structure is linked. A missing measurement leaves an empty cell.
+The record stays in the table even when it has no point on the plot.
+
+- Use **Both** for the table and plot together. Choose **Plot** to compare
+  two measurements with **Horizontal axis**. **Focus** hides the comparison
+  so the viewer has more room. Go to **Files** or **Run details** and return
+  to **Results** to continue reviewing your selection.
+- Lists over 100 records support search and pages. The plot covers the
+  current page. For docking, a row identifies a saved pose. One compound
+  may have several poses. Energy units remain specific to each method.
+- In a prediction batch, choose **All inputs** or narrow to one input.
+  Model numbers can repeat across inputs. The selected input and model
+  appear beside the structure. Use **Batch summary** for the per-input
+  export and **Download metrics CSV** for the selected input.
+- In **Trajectory analysis**, select a time-series point or a frame row
+  to open the corresponding saved frame and contact map. Analyzed frame
+  numbers start at 1. The original trajectory index starts at 0 and may
+  skip frames when the analysis used a stride or time window. The link
+  requires a matching frame archive and time series. The inline table
+  covers up to 20,000 recorded rows.
+
+### Evaluate a result and keep a private selection
+
+Open **My results → Results** for a run and turn on **Evaluate** beside its
+records. A pose, model, cluster member or frame counts as one record.
+Select **All inputs** or **All designs** first if you want to review the
+whole batch. The current input, scope and ranked range determine which
+records can be compared.
+
+1. Choose **Add filter** and a measurement or property. For an interval,
+   add the same measurement twice and use **All**. Choose **Any** to keep
+   a record matching either condition. Each row reports its own matches
+   and missing values. Ordinary comparisons skip missing measurements.
+   Use **is missing** or **is present** to inspect them explicitly.
+2. Open **Score distribution** to compare measured and matching values.
+   The dashed lines show your thresholds. When extreme values would
+   flatten the chart, a caption counts values outside the focused range.
+   **Show full range** includes them on the plot. Filters always use all
+   records in the stated scope. Search and paging only narrow the display.
+3. Pick **Shortlist** or **Exclude** while inspecting a record. Turn on
+   **Pick several** to check rows or drag a box around points. **Shortlist
+   matches** adds matches across pages and respects explicit exclusions.
+   **Unreviewed** shows matches you have yet to decide on. **Shortlist**
+   and **Excluded** include your decisions outside the current filters.
+   **Clear list** affects only the current draft.
+4. Choose **Save evaluation** to name a snapshot and optionally add a note.
+   Check whether you are saving all matches except exclusions or the entire
+   shortlist. Both choices keep the filters and your decisions. Saving
+   leaves native acceptance, pipeline selections and Data Browser membership
+   unchanged. Unsaved changes last only for this session.
+5. Under **Saved**, inspect the selection, download the selected rows or
+   **Edit a copy**. This replaces the draft and keeps the original version.
+   With two versions, open **Compare** and pick **Both**, **Only A**,
+   **Only B** or **Either**. The table, plot and linked viewer follow this
+   choice. The CSV includes all pages in the chosen set.
+6. Use **Filter presets** to save criteria separately and apply them to
+   another compatible run. Only the conditions transfer. Check the meaning
+   and units of the measurements before reusing a preset.
+
+Evaluations and presets are private on the workstation serving this page.
+To reopen an evaluation, return to the same run and record scope. Studio
+checks the current source, order, labels and measurements before applying
+saved positions. Changed or unavailable records can make a snapshot
+unavailable.
+
+Local external screening rankings support ranges of 20,000 rows. A peer
+review covers only the returned ranking preview. Pipeline pose CSV review
+and MD time-series review cover up to the first 20,000 rows. Check the
+range before saving. For MD, switch between trajectory measurements to keep
+reviewing the same frame set. Without a matching frame archive only the
+measurements are available.
 
 **Prepare CSV export** captures all matching local jobs in one database read.
 Refresh and prepare again to include later changes. On a cluster, **Run
 summary CSV** includes job references and workstation IDs. A matching job can
 bring its whole group into the list. Counts describe the resulting runs.
+
+## Continue with selected results
+
+1. Open a completed result on any connected workstation. If you see a
+   summary, choose **Load full results from workstation**. In a supported
+   design, prediction or docking view, choose **Continue with…** on the
+   current record. For a ranked screen, turn on **Evaluate** first.
+   **Use results → Choose records** returns you to the selection. For
+   several records, turn on **Evaluate** and open **Shortlist**,
+   **Saved** or **Compare**. The action uses the entire selection across
+   pages. Open **Review selected records** to check the source IDs and
+   models, score rows or ranks.
+2. Choose a destination. **Analysis** keeps individual candidates or poses
+   in the source project. Choose a method and **Review analysis**. Check
+   the selection before **Queue analysis**. The shortcut uses the method's
+   standard settings. Methods requiring the whole run are omitted. Use
+   **Back to Results** to change the selection.
+3. For **Tool** or **Pipeline**, check the input counts and destination
+   project. Name a private dataset and choose **Prepare inputs**. Switching
+   between these destinations reuses the same dataset during the session.
+   Find it later in **Datasets → From results**. The source measurements
+   and private evaluation notes stay in Results.
+4. In **Tool**, choose a compatible input and tool. For a tool that takes a
+   single receptor, select its exact structure. Review the tool settings
+   before submitting. In **Pipeline**, choose input types. Add steps with
+   **+** and connect Results. If another canvas is open, you can add inputs
+   to a copy with its connections intact. Save any changes to the original
+   first.
+
+Two models of one molecule give two files and one molecular input. For
+designs, the sequence may describe the designed chains while the primary
+structure includes the target. For repeated docking poses, new calculations
+use distinct compounds and the saved receptor when available. Choose
+**Pipeline → Saved poses** to keep the exact positions in the original project.
+You can choose a first analysis to open a connected draft. This route uses a
+Run results node and requires no dataset. Opening a tool or pipeline never
+starts a job.
+
+### Pick up a selection on another workstation
+
+In **Continue with…**, choose **Save for later**, give the selection a name
+and choose **Save selection**. On the other workstation, sign in with the
+same account, open the same job and choose **Use results → Saved selections**.
+Pick a name and choose **Open selection**. You can do this before loading the
+full results. Check the records, then choose your next action.
+**Use the whole source job** applies to all records.
+
+The original workstation keeps the selection name and record fingerprints
+privately. Evaluation notes, filter presets and unsaved review decisions stay
+where you reviewed them. Saving the same records in the same order again
+updates the name. **Forget…** removes the selection and leaves the original
+job and any prepared datasets intact.
+
+Both workstations must be updated and online. Studio checks your current
+access and the original records before reuse. If a check fails, reconnect
+and refresh My Results. If the records changed, make a fresh selection.
+Only the job owner or an administrator with access can continue. **Prepare inputs**
+creates a personal dataset on the workstation you are using.
+
+Remote selections and ranked screens support up to 1,000 selected records
+at a time. Larger rankings show ranges of up to 20,000 rows. Filters and
+selections apply to the displayed range. A score alone cannot be analyzed as
+a pose. Use the existing trajectory analysis controls for MD.
+
+## Save selected results to the Data Browser
+
+1. Open a completed result on its owning workstation. In a supported design,
+   prediction or docking view, inspect a single record with **Evaluate** off.
+   To collect several records, turn on **Evaluate** and open **Shortlist**,
+   **Saved** or **Compare**. For ranked screens use the evaluation controls.
+2. Choose **Save to Data Browser**. Check the source, record count, unique
+   molecules and structures. Two models of one molecule keep separate
+   measurements. Review the selected records and any linked analyses.
+   A score without a retained pose has no 3D coordinates. Ranked screens
+   accept up to 1,000 exact compound IDs per save.
+3. Check who can see the collection. Project runs stay in their project.
+   Private review notes and evaluation names stay private. For a saved
+   evaluation or comparison you can include its criteria and date.
+   Choose **Save selection**. Repeating the same selection reopens it.
+   **Add analyses to saved collection** attaches newly available measurements.
+4. To return later, open **Use results** and choose the saved selection.
+   **Open in Data Browser** opens the collection. Under **Scores & analyses**
+   open a retained native interaction report and choose **Inspect saved
+   contacts** to see its diagram, Mol* view and contact pairs.
+5. In **Saved selection details**, choose **Check saved files** to verify this
+   workstation's copy, including the shared docking receptor. A pending copy
+   may still be synchronizing. **Back to source result** opens the original
+   job subject to your current access.
+
+The original files stay in Results. The full screening ranking, training
+data and MD or BioEmu trajectories stay outside these collections. The
+existing specialist import controls remain available for other output types.
 
 ## Check workstation reports
 

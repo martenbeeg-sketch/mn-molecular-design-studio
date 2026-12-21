@@ -382,9 +382,12 @@ def render_results(run_id,run_dir,candidates,parameters,result):
             st.session_state.setdefault('project-pending-selection',{})['visual-pipeline-project-id']=project
             st.session_state['page']='Pipelines';st.rerun()
     if not candidates:st.info('Structures will appear when generation finishes.');return
-    st.dataframe([{'Design':c['candidate_id'],'Designed chains':', '.join(c.get('binder_chains') or []),
-                   'Target chains':', '.join(c.get('target_chains') or []),'Stage':'Generated structure'} for c in candidates],hide_index=True,use_container_width=True)
-    index=st.selectbox('Design',range(len(candidates)),format_func=lambda i:candidates[i]['candidate_id'],key='generator-result-'+run_id)
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    table = [{'Design':c['candidate_id'],'Designed chains':', '.join(c.get('binder_chains') or []),
+                   'Target chains':', '.join(c.get('target_chains') or []),'Stage':'Generated structure'} for c in candidates]
+    index = select_design('Design', candidates, table, run_dir=run_dir, key='generator-result-'+run_id)
+    if index is None:
+        return
     candidate=candidates[index];path=resolve_stored_path(candidate.get('complex_pdb'),run_dir=Path(run_dir),must_exist=True)
     if warning:=candidate.get('raw_metadata',{}).get('motif_mapping_warning'):st.warning(warning)
     if path:
