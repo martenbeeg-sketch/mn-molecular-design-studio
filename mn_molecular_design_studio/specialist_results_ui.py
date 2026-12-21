@@ -218,11 +218,11 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
     return selected
 
 
-def candidate_source(run_dir, candidates, *, kind='candidate'):
-    if run_dir is not None:
+def candidate_source(run_dir, candidates, *, kind='candidate', peer=None):
+    if run_dir is not None or peer:
         from pathlib import Path
         from .result_registration import Source
-        return Source(Path(run_dir), kind, candidates)
+        return Source(None if peer else Path(run_dir), kind, candidates, peer)
 
 
 def candidate_fields(candidate, row):
@@ -243,7 +243,7 @@ def candidate_fields(candidate, row):
     return values
 
 
-def select_design(label, candidates, rows, *, key, labels=None, default=0, run_dir=None):
+def select_design(label, candidates, rows, *, key, labels=None, default=0, run_dir=None, peer=None):
     """Reuse the tool's table, labels and default without reordering its source objects."""
     labels = labels or [str(item.get("candidate_id") or f"Design {i + 1}") for i, item in enumerate(candidates)]
     if len(rows) == 1:
@@ -270,7 +270,7 @@ def select_design(label, candidates, rows, *, key, labels=None, default=0, run_d
         first = number(rows[0].get(field))
         return all(number(row.get(field)) == first for row in rows)
     return select_record(label, labels, rows, key=key, default=default, measures=sorted(fields, key=constant),
-                         registration=candidate_source(run_dir, candidates),
+                         registration=candidate_source(run_dir, candidates, peer=peer),
                          projection=lambda: [candidate_fields(c, r) for c, r in zip(candidates, rows, strict=True)])
 
 
@@ -317,7 +317,7 @@ def select_candidate(candidates, rows, scope, *, key, run_dir=None):
     return indexes[selection] if selection is not None else None
 
 
-def select_pose(poses, result, *, key, run_dir=None):
+def select_pose(poses, result, *, key, run_dir=None, peer=None):
     from .docking_results import default_pose_index
 
     scores = {"best_score_kcal_mol": "Score (kcal/mol)", "estimated_dg_reu": "Score (REU)",
@@ -331,7 +331,7 @@ def select_pose(poses, result, *, key, run_dir=None):
              **{title: number(row.get(field)) for field, title in columns.items()}} for row in poses]
     return select_record("Docked pose", [row["_pose_label"] for row in poses], rows,
                          key=key, default=default_pose_index(poses, result), measures=columns.values(),
-                         registration=(candidate_source(run_dir, poses, kind="pose")
+                         registration=(candidate_source(run_dir, poses, kind="pose", peer=peer)
                                        if all("_score_row_index" in p for p in poses) else None),
                          projection=lambda: [
                              {**r, "_source": [p.get("_score_row_index"), p.get("pose_path")],

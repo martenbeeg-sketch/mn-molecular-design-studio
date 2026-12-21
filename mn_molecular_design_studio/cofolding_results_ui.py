@@ -11,7 +11,7 @@ import streamlit as st
 from mn_molecular_design_studio import cofolding_results as results
 
 
-def select_models(candidates, *, key, input_labels=None, input_label="Input complex", scores_available=True, run_dir=None):
+def select_models(candidates, *, key, input_labels=None, input_label="Input complex", scores_available=True, run_dir=None, peer=None):
     """Compare across a batch while keeping model quality scoped to the selected input."""
     from .specialist_results_ui import candidate_source, select_record
 
@@ -46,7 +46,8 @@ def select_models(candidates, *, key, input_labels=None, input_label="Input comp
         return projected
 
     position = select_record("Model", labels, rows, key=f"{key}-model-{restrict}",
-                             registration=candidate_source(run_dir, [groups[g][i] for g, i in origins], kind='prediction'),
+                             registration=candidate_source(run_dir, [groups[g][i] for g, i in origins],
+                                                           kind='prediction', peer=peer),
                              measures=("Mean pLDDT (%)", "Ranking score", "pTM", "ipTM"), projection=projection)
     if position is None:
         return [], [], None

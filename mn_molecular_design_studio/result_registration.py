@@ -15,14 +15,23 @@ from .result_evaluation_store import digest
 
 @dataclass(frozen=True)
 class Source:
-    run_dir: Path
+    run_dir: Path | None
     kind: str
     rows: list[dict]
+    peer: object | None = None
+
+    @property
+    def location(self):
+        return "cluster:" + self.peer.jid if self.peer else str(self.run_dir)
+
+    @property
+    def label(self):
+        return f"{self.peer.name} · {self.peer.reference.split('/')[-1]}" if self.peer else self.run_dir.name
 
     def subset(self, order):
         if not order or any(type(i) is not int or not 0 <= i < len(self.rows) for i in order):
             raise ValueError("Choose records from this result.")
-        return Source(self.run_dir, self.kind, [self.rows[i] for i in order])
+        return Source(self.run_dir, self.kind, [self.rows[i] for i in order], self.peer)
 
 
 @dataclass
@@ -155,6 +164,8 @@ def _authorize(source, user):
     from .auth import require_project_access
     from .project_lifecycle import require_mutable_project
 
+    if source.peer or source.run_dir is None:
+        raise ValueError("Check this selection on its owning workstation.")
     if not user.get("id") or user.get("disabled"):
         raise PermissionError("Sign in to save results.")
     root, _, _, owner, project = results._authorized_run(source.run_dir, user)

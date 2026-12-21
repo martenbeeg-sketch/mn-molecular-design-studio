@@ -15,7 +15,7 @@ def _summary(plan, title, labels):
     count = len(plan.entries)
     molecules = len({entry.molecule for entry in plan.entries})
     st.subheader(f"{title} · {count:,} {'record' if count == 1 else 'records'}")
-    st.caption(f"{plan.source.run_dir.name} · {molecules:,} distinct "
+    st.caption(f"{plan.source.label} · {molecules:,} distinct "
                f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved structures")
     field = {"pose": "Score row", "ranking": "Final rank"}.get(plan.source.kind, "Model")
     with st.expander("Review selected records"):
@@ -45,9 +45,12 @@ def dialog(plan, title, labels):
         st.warning("Open your writable Studio workspace to continue.")
         return
     _summary(plan, title, labels)
-    options = ["Tool", "Pipeline"]
+    options = [] if plan.source.peer else ["Tool", "Pipeline"]
     if plan.source.kind != "ranking" and plan.project:
         options.insert(0, "Analysis")
+    if not options:
+        st.info("Assign the source job to a project before starting an analysis.")
+        return
     destination = st.segmented_control("Continue in", options, default=options[0], required=True,
                                        key="continue-destination-" + plan.revision)
     try:
@@ -67,7 +70,8 @@ def analyze(selection, user, workflow_schema, submit):
         st.warning("Open your writable Studio workspace to continue.")
         return
     try:
-        plan = continuation.current(selection["source"], selection["revision"], user)
+        plan = continuation.current(selection["source"], selection["revision"], user,
+                                    token=st.session_state.get("studio-session-token"))
         params, methods = _methods(plan, user)
         workflow = selection["workflow"]
         if workflow not in methods:

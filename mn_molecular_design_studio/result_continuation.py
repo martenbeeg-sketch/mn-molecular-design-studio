@@ -6,7 +6,11 @@ from . import result_registration as registration
 from .quality_tools import WORKFLOWS
 
 
-def current(source, revision, user):
+def current(source, revision, user, *, token=""):
+    if source.peer:
+        from .result_peer import review
+
+        return review(source, user, token, revision)
     plan = registration.review(source, user)
     if plan.revision != revision:
         raise ValueError("The selection or its source changed. Reopen it from My Results.")
@@ -36,6 +40,11 @@ def _poses(plan, **reference):
 
 def analysis(plan, visible):
     """Use native job references and identities. Never send an empty filter or infer a subset."""
+    if plan.source.peer:
+        methods = {w: WORKFLOWS[w]["name"] for w in plan.methods if w in visible and w in WORKFLOWS}
+        if not methods or not all(plan.ids) or len(set(plan.ids)) != len(plan.entries) or len(plan.ids) != len(plan.entries):
+            raise ValueError("No compatible analysis is available for this selection and tool menu.")
+        return {"source_job": plan.source.location, "candidate_ids": plan.ids}, methods
     root = plan.source.run_dir
     if not plan.entries or not plan.project:
         raise ValueError("Choose results from a completed project job for analysis.")

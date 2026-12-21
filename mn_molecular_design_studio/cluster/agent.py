@@ -711,6 +711,13 @@ class Agent:
             log.warning("Library output transfer for job %s will retry: %s", job_id, exc)
 
     def execute(self, command):
+        if command["kind"] == "result_selection":
+            from mn_molecular_design_studio.result_peer import execute
+
+            try:
+                return execute(command), None
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError):
+                return {}, "Cannot verify the selected records and your current access."
         if command["kind"] == "pipeline_structure_preview":
             from mn_molecular_design_studio.pipeline_preview_transfer import execute
 

@@ -136,6 +136,9 @@ class Store:
                 CREATE INDEX IF NOT EXISTS cluster_commands_candidate_page_expiry
                     ON commands(created_at)
                     WHERE kind='candidate_table' AND status IN ('completed','failed','cancelled');
+                CREATE INDEX IF NOT EXISTS cluster_commands_selection_expiry
+                    ON commands(created_at)
+                    WHERE kind='result_selection' AND status IN ('completed','failed','cancelled');
                 CREATE INDEX IF NOT EXISTS cluster_commands_pipeline_preview_expiry
                     ON commands(created_at)
                     WHERE kind='pipeline_structure_preview' AND status IN ('completed','failed','cancelled');
@@ -917,7 +920,7 @@ class Store:
 
     def action(self, jid, kind, payload, user):
         if kind not in {"inspect", "artifact", "cancel", "hide", "restore", "retry", "change_gpu", "purge", "md_source_options",
-                        "collect_accepted_designs", "candidate_table", "pipeline_structure_preview"}:
+                        "collect_accepted_designs", "candidate_table", "pipeline_structure_preview", "result_selection"}:
             raise ValueError("Unsupported workstation action.")
         job = self.job(jid, user)
         if kind == "cancel":
@@ -1012,6 +1015,14 @@ class Store:
             from mn_molecular_design_studio.candidate_table import TableQuery
 
             payload = TableQuery.model_validate(payload).model_dump()
+        if kind == "result_selection":
+            from mn_molecular_design_studio.result_peer import Query
+
+            if (job["owner_id"] != user["id"] and user.get("role") != "admin"):
+                raise PermissionError("Only the owner or an administrator can continue with saved results.")
+            if job.get("availability") != "online" or job.get("status") not in {"completed", "succeeded"}:
+                raise ValueError("Open a completed result on an online workstation.")
+            payload = Query.model_validate(payload).model_dump(exclude_none=True)
         if kind == "pipeline_structure_preview":
             from mn_molecular_design_studio.pipeline_preview_transfer import PreviewQuery
 
@@ -1057,7 +1068,7 @@ class Store:
         command_id = str(uuid.uuid4())
         with self.connect() as db:
             body = encoded(payload | {"local_reference": job["local_reference"]})
-            if kind in {"candidate_table", "pipeline_structure_preview"}:
+            if kind in {"candidate_table", "pipeline_structure_preview", "result_selection"}:
                 db.execute("BEGIN IMMEDIATE")
                 pending = db.execute(
                     "SELECT id,status FROM commands WHERE job_id=? AND node_id=? AND owner_id=? AND kind=? "
@@ -1344,8 +1355,14 @@ class Store:
             row = db.execute("SELECT * FROM commands WHERE id=?", (command_id,)).fetchone()
         if not row or not visible(dict(row), user):
             raise LookupError("Operation not found.")
-        if row["kind"] == "pipeline_structure_preview" and row["owner_id"] != user["id"]:
+        if row["kind"] in {"pipeline_structure_preview", "result_selection"} and row["owner_id"] != user["id"]:
             raise LookupError("Operation not found.")
+        if row["kind"] == "result_selection":
+            job = self.job(row["job_id"], user)
+            if (job["node_id"] != row["node_id"] or job.get("project_id") != row["project_id"]
+                    or job.get("availability") != "online"
+                    or job["owner_id"] != user["id"] and user.get("role") != "admin"):
+                raise LookupError("Operation not found.")
         return {"command_id": row["id"], "status": row["status"], "response": json.loads(row["response"] or "{}"), "error": row["error"]}
 
     def cleanup_transfers(self, *, max_age_seconds=86400):
@@ -1353,7 +1370,7 @@ class Store:
         with self.connect() as db:
             pending = db.execute("SELECT s.request FROM submissions s LEFT JOIN commands c ON c.id=s.command_id WHERE s.cancelled=0 AND (s.command_id IS NULL OR c.status IN ('queued','claimed'))").fetchall()
             cutoff = (stamp(self.clock() - max_age_seconds),)
-            for kind in ("candidate_table", "pipeline_structure_preview"):
+            for kind in ("candidate_table", "pipeline_structure_preview", "result_selection"):
                 query = f"WHERE kind='{kind}' AND status IN ('completed','failed','cancelled') AND created_at < ?"
                 if db.execute("SELECT 1 FROM commands " + query + " LIMIT 1", cutoff).fetchone():
                     db.execute("DELETE FROM commands " + query, cutoff)

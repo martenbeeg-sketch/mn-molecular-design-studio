@@ -135,11 +135,18 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
 
         try:
             with st.spinner("Checking the selected records…"):
-                plan = registration.review(source.subset(order), user)
+                if source.peer:
+                    from .result_peer import review
+
+                    plan = review(source.subset(order), user, st.session_state.get("studio-session-token"))
+                else:
+                    plan = registration.review(source.subset(order), user)
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
         else:
             dialog(plan, title, [labels[i] for i in order])
+    if source.peer:
+        return
     if panel.button("Save to Data Browser", key=key + "-collect", icon=":material/database:",
                     disabled=locked,
                     help=f"{title} · Review before saving."):

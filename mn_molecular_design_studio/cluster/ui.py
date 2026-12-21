@@ -1581,6 +1581,11 @@ def _remote_prediction_preview(structure_path, content, sidecars, has_confidence
         return prediction_viewer_html(structure, confidence), confidence
 
 
+def _selection_origin(row):
+    from mn_molecular_design_studio.result_peer import origin
+    return origin(row)
+
+
 def _render_remote_prediction_results(jid, row, data, candidates, user, token):
     import streamlit.components.v1 as components
     from mn_molecular_design_studio import cofolding_results as prediction
@@ -1601,6 +1606,7 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
         candidates = [{**item, "metrics": {}} for item in candidates]
     models, model_labels, selected = select_models(
         candidates, key=f"cluster-cofolding-{jid}", input_labels=labels, scores_available=manifest_available,
+        peer=_selection_origin(row) if manifest_available else None,
     )
     if selected is None:
         return
@@ -1690,8 +1696,11 @@ def _render_remote_docking_preview(jid, row, data, token):
         f"cluster-docking-scores-{jid}",
         label="docking score table",
     )
+    if score_text is None:
+        st.button("Refresh docking scores", key=f"refresh-docking-{jid}")
+        return
     try:
-        pose_rows = docking_results.pose_rows(io.StringIO(score_text or ""), _safe_run_artifact_path)
+        pose_rows = docking_results.pose_rows(io.StringIO(score_text), _safe_run_artifact_path)
     except csv.Error:
         st.warning("The saved docking score table could not be read.")
         return
@@ -1702,7 +1711,7 @@ def _render_remote_docking_preview(jid, row, data, token):
     saved = data.get("results") if isinstance(data.get("results"), dict) else {}
     result = data.get("result") or saved.get("result")
     from mn_molecular_design_studio.specialist_results_ui import select_pose
-    selected = select_pose(pose_rows, result, key=f"cluster-docking-pose-{jid}")
+    selected = select_pose(pose_rows, result, key=f"cluster-docking-pose-{jid}", peer=_selection_origin(row))
     if selected is None:
         return
     pose_row = pose_rows[selected]
@@ -3372,6 +3381,7 @@ def render_job(reference, user, token, submit, *, projects=()):
         actions=bool(inspectable or can_register),
     )
     if view == "Use results":
+        workspace_ui.selection_link(reference, reference)
         _remote_job_actions(jid, row, user, token, submit)
         return
     if view in {"Files", "Logs"}:
@@ -3504,7 +3514,7 @@ def render_job(reference, user, token, submit, *, projects=()):
                     0,
                 )
                 selected = select_design(
-                    "Design to visualize", candidates, rows, key="cluster-candidate-" + jid,
+                    "Design to visualize", candidates, rows, key="cluster-candidate-" + jid, peer=_selection_origin(row),
                     default=default_candidate_index,
                     labels=[f"{i + 1}. {item.get('candidate_id') or 'Design'}"
                             for i, item in enumerate(candidates)],
