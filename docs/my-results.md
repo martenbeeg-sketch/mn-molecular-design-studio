@@ -60,6 +60,13 @@ python -m pytest -q tests/test_result_{profiles,summary,producers,operations,vie
 
 ## Regression checks on an isolated preview
 
+See [Compare saved records in 3D](manual-workflows.md#compare-saved-records-in-3d).
+For a new specialist view, keep the authorized source list intact and pass
+matching display rows and labels to `specialist_results_ui.select_record`.
+Use the returned source index for the existing viewer and downloads. Keep
+separate rows for repeated names. Expose measured numeric fields with their
+units and leave absent values empty.
+
 Use a private, authenticated test root. Verify that home, database, Results, cluster and scheduler settings are isolated before loading samples. Compare saved counts against the detail header and the same inspection wrapped by `saved_job_results`. Check at least the following cases.
 
 | Saved output | What to check |

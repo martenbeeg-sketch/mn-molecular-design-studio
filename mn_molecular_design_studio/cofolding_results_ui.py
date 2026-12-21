@@ -24,7 +24,8 @@ def select_models(candidates, *, key, input_labels=None, input_label="Input comp
     restrict = 0
     if len(groups) > 1:
         choices = [f"All inputs · {len(groups):,}"] + [f"{i + 1}. {name}" for i, name in enumerate(names)]
-        restrict = st.selectbox(input_label, range(len(choices)), format_func=choices.__getitem__, key=key + "-input")
+        restrict = st.selectbox(input_label, range(len(choices)), format_func=choices.__getitem__,
+                                key=key + "-input", persist_state="session")
     rows, labels, origins = [], [], []
     for group_index, models in enumerate(groups):
         if restrict and group_index != restrict - 1:

@@ -50,7 +50,15 @@ def _choose(widget, order, destination, plot=False):
         st.session_state[destination] = index
 
 
-def _figure(rows, order, labels, selected, x_field, y_field, *, line=False):
+def sync_table(state, key, position):
+    """Update an existing table in place so sorting and scrolling survive a selection."""
+    desired = {"selection": {"rows": [position] if position is not None else []}}
+    if key in state and (state[key].get("selection") or {}).get("rows") != desired["selection"]["rows"]:
+        state[key] = desired
+    return desired
+
+
+def _figure(rows, order, labels, selected, x_field, y_field):
     import plotly.graph_objects as go
 
     xs = [number(rows[i].get(x_field)) if x_field else i + 1 for i in order]
@@ -58,17 +66,14 @@ def _figure(rows, order, labels, selected, x_field, y_field, *, line=False):
     points = [(i, x, y) for i, x, y in zip(order, xs, ys) if x is not None and y is not None]
     ids = [i for i, _, _ in points]
     figure = go.Figure()
-    # Do not draw a continuous line across missing observations.
-    if line:
-        figure.add_scatter(x=xs, y=ys, mode="lines", line=dict(width=1.5, color="#77a89a"),
-                           hoverinfo="skip", connectgaps=False)
     figure.add_scatter(
         x=[x for _, x, _ in points], y=[y for _, _, y in points], mode="markers",
         marker=dict(color=["#d36c29" if i == selected else "#27816c" for i in ids],
                     size=[13 if i == selected else 8 for i in ids],
                     line=dict(width=1, color="white")),
         text=[escape(str(labels[i])[:140]) for i in ids],
-        hovertemplate="%{text}<br>" + escape(y_field) + " · %{y:.6g}<extra></extra>",
+        hovertemplate=("%{text}<br>" + escape(x_field or "Record number") + " · %{x:.6g}<br>"
+                       + escape(y_field) + " · %{y:.6g}<extra></extra>"),
     )
     figure.update_layout(
         height=214, margin=dict(l=12, r=20, t=10, b=12), showlegend=False,
@@ -83,7 +88,7 @@ def _unique_labels(labels):
     return [label if counts[label] == 1 else f"{label} · row {i + 1}" for i, label in enumerate(labels)]
 
 
-def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=None, line=False):
+def select_record(label, labels, rows, *, key, measures=(), default=0):
     """Show one selector, a bounded table and a linked scatter plot over one page."""
     if not labels or len(labels) != len(rows):
         raise ValueError("A result label is required for every row.")
@@ -102,7 +107,7 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=N
     if total > PAGE_SIZE:
         toolbar = st.container(horizontal=True, vertical_alignment="bottom")
         search = toolbar.text_input(f"Find {label.lower()}", key=key + "-find", icon=":material/search:",
-                                    placeholder="Search by name or ID").strip().casefold()
+                                    placeholder="Search by name or ID", persist_state="session").strip().casefold()
         if search:
             order = [i for i, text in enumerate(labels) if search in text.casefold()]
             if not order:
@@ -117,7 +122,7 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=N
         if st.session_state.get(page_key, 0) >= pages:
             st.session_state.pop(page_key, None)
         matches = len(order)
-        page = toolbar.selectbox("Page", range(pages), index=start, key=page_key,
+        page = toolbar.selectbox("Page", range(pages), index=start, key=page_key, persist_state="session",
                                  format_func=lambda i: f"{i + 1} of {pages} · {matches:,} records")
         order = order[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
     if current not in order:
@@ -125,23 +130,33 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=N
         st.session_state.pop(key, None)
     available = [name for name in measures if any(number(rows[i].get(name)) is not None for i in order)]
     bar = st.container(horizontal=True, vertical_alignment="bottom")
-    selected = bar.selectbox(label, order, index=order.index(current), format_func=labels.__getitem__, key=key)
+    selected = bar.selectbox(label, order, index=order.index(current), format_func=labels.__getitem__,
+                             key=key, persist_state="session")
     modes = ["Both", "Table", "Plot", "Focus"] if available else ["Table", "Focus"]
+    if st.session_state.get(key + "-display", modes[0]) not in modes:
+        st.session_state.pop(key + "-display", None)
     mode = bar.segmented_control("Show", modes, default=modes[0], required=True, key=key + "-display",
+                                 persist_state="session",
                                  help="Focus hides the comparison while keeping the selected record.")
     if mode == "Focus":
         return selected
-    y_field = None
+    x_field = y_field = None
     if mode in {"Both", "Plot"}:
         y_field = available[0]
         if len(available) > 1:
-            y_field = bar.selectbox("Plot measurement", available, key=key + "-measure")
+            y_field = bar.selectbox("Plot measurement", available, key=key + "-measure", persist_state="session")
+            if mode == "Plot":
+                x_options = ["Record number", *(name for name in available if name != y_field)]
+                axis = bar.selectbox("Horizontal axis", x_options, key=key + "-x", persist_state="session")
+                if axis != "Record number":
+                    x_field = axis
     st.caption("Select a row or a point to inspect it. Orange marks the current record."
                if mode == "Both" else "Select a point to inspect it." if mode == "Plot"
                else "Select a row to inspect it.")
     table, chart = st.columns([1.13, 1]) if mode == "Both" else (st, st)
-    # A new page, measurement or selection invalidates old widget selection events.
-    stamp = hashlib.sha256(repr((list(order), [labels[i] for i in order], selected, y_field)).encode()).hexdigest()[:14]
+    # The table identity changes only for a new page or projection.
+    context = (list(order), [labels[i] for i in order], y_field)
+    stamp = hashlib.sha256(repr(context).encode()).hexdigest()[:14]
     if mode in {"Table", "Both"}:
         widget = key + "-rows-" + stamp
         fields = dict.fromkeys(field for i in order for field in rows[i])
@@ -156,11 +171,11 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=N
             [{field: rows[i].get(field) for field in names} for i in order],
             key=widget, width="stretch", hide_index=True, height=min(214, 38 + 35 * len(order)),
             selection_mode="single-row-required", on_select=lambda: _choose(widget, order, key),
-            selection_default={"selection": {"rows": [order.index(selected)]}},
+            selection_default=sync_table(st.session_state, widget, order.index(selected)),
         )
     if y_field:
-        figure, ids = _figure(rows, order, labels, selected, x_field, y_field, line=line)
-        plot_key = key + "-points-" + stamp
+        figure, ids = _figure(rows, order, labels, selected, x_field, y_field)
+        plot_key = f"{key}-points-{stamp}-{x_field}-{selected}"
         if ids:
             chart.plotly_chart(figure, key=plot_key, width="stretch", selection_mode="points",
                                on_select=lambda: _choose(plot_key, ids, key, True),

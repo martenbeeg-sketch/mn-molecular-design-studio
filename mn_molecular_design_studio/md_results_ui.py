@@ -438,10 +438,10 @@ def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_pre
     count, group = frames.get("count"), frames.get("frames_per_chunk")
     if type(count) is not int or count < 1 or type(group) is not int or group < 1:
         return
-    if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame"):
+    if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame", persist_state="session"):
         return
     index = st.number_input("Analyzed frame", min_value=1, max_value=count, step=1,
-                            key=key_prefix + "-frame-number") - 1
+                            key=key_prefix + "-frame-number", persist_state="session") - 1
     directory = frames.get("directory") or ""
     try:
         safe_relative_parts(directory)

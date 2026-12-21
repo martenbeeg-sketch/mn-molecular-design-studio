@@ -345,6 +345,7 @@ def _pick_frame(state, widget, key_prefix, length, *, plot):
 
 def _frame_comparison(st, samples, measured, y_title, key_prefix, plot):
     import plotly.graph_objects as go
+    from .specialist_results_ui import sync_table
 
     selected = (st.session_state.get(key_prefix + "-frame-number", 1)
                 if st.session_state.get(key_prefix + "-inspect-frame") else None)
@@ -370,11 +371,11 @@ def _frame_comparison(st, samples, measured, y_title, key_prefix, plot):
     chart.plotly_chart(figure, width="stretch", key=widget, selection_mode="points",
                        on_select=lambda: _pick_frame(st.session_state, widget, key_prefix, len(samples), plot=True),
                        config={"displayModeBar": False, "scrollZoom": False})
-    table_key = widget + "-rows"
+    table_key = f"{key_prefix}-samples-{plot}-rows"
     table.dataframe(samples, key=table_key, width="stretch", hide_index=True, height=266,
                     column_order=["Frame", "Time (ns)", *measured],
                     column_config={name: st.column_config.NumberColumn(format="%.4f") for name in measured},
-                    selection_default={"selection": {"rows": [selected - 1]}} if selected else None,
+                    selection_default=sync_table(st.session_state, table_key, selected - 1 if selected else None),
                     selection_mode="single-row",
                     on_select=lambda: _pick_frame(st.session_state, table_key, key_prefix, len(samples), plot=False))
     table.caption(f"{y_title} · {len(samples):,} analyzed frames")
@@ -419,7 +420,7 @@ def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, 
         return
 
     st.markdown("**Trajectory plots**")
-    plot = st.selectbox("Trajectory plot", options, key=f"{key_prefix}-trajectory-plot")
+    plot = st.selectbox("Trajectory plot", options, key=f"{key_prefix}-trajectory-plot", persist_state="session")
     chart_key = f"{key_prefix}-trajectory-plot-chart"
     enabled = []
     if has_interactions and plot in _INTERACTION_PLOTS:

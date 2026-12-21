@@ -162,3 +162,42 @@ def test_wrong_frame_time_cannot_show_a_different_structure():
     assert not app.exception
     assert any("frame time does not match" in item.value for item in app.warning)
     assert not app.get("component_instance")
+
+
+def test_focus_and_selection_survive_a_visit_to_files():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.specialist_results_ui import select_record
+        if st.toggle("Files", key="files"):
+            return
+        rows = [{"Item": i, "Value": 2 * i} for i in range(4)]
+        st.session_state["picked"] = select_record("Record", list("abcd"), rows, key="browse",
+                                                   measures=("Item", "Value"))
+
+    app = AppTest.from_function(viewer).run()
+    app.selectbox(key="browse").select(2).run()
+    app.segmented_control(key="browse-display").set_value("Focus").run()
+    app.toggle(key="files").set_value(True).run()
+    app.toggle(key="files").set_value(False).run()
+    assert not app.exception
+    assert app.session_state["picked"] == 2
+    assert app.segmented_control(key="browse-display").value == "Focus"
+
+
+def test_pair_plot_skips_only_points_missing_one_of_the_axes():
+    rows = [{"x": 1, "y": None}, {"x": 0, "y": -3}, {"y": 2}, {"x": 2, "y": 0}]
+    plot, ids = ui._figure(rows, range(4), list("abcd"), 1, "x", "y")
+    assert ids == [1, 3]
+    assert list(plot.data[0].x) == [0, 2]
+    assert list(plot.data[0].y) == [-3, 0]
+
+
+def test_table_sync_keeps_widget_state_until_an_external_selection_changes():
+    original = {"selection": {"rows": [5], "columns": []}}
+    state = {"table": original}
+    ui.sync_table(state, "table", 5)
+    assert state["table"] is original
+    ui.sync_table(state, "table", 0)
+    assert state["table"]["selection"]["rows"] == [0]
+    ui.sync_table(state, "table", None)
+    assert state["table"]["selection"]["rows"] == []

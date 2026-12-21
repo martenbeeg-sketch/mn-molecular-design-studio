@@ -478,6 +478,32 @@ For a failed local run, **Logs** prioritizes nonempty error logs.
 An interrupted process can
 leave some rows behind. Check the run status before using those rows.
 
+### Compare saved records in 3D
+
+When a run has several poses, models or designs, choose a record by name,
+select a row, or click a point. The table highlights the selection and the
+plot marks it in orange. The viewer follows the selected record when an
+accessible structure is linked. A missing measurement leaves an empty cell.
+The record stays in the table even when it has no point on the plot.
+
+- Use **Both** for the table and plot together. Choose **Plot** to compare
+  two measurements with **Horizontal axis**. **Focus** hides the comparison
+  so the viewer has more room. Go to **Files** or **Run details** and return
+  to **Results** to continue reviewing your selection.
+- Lists over 100 records support search and pages. The plot covers the
+  current page. For docking, a row identifies a saved pose. One compound
+  may have several poses. Energy units remain specific to each method.
+- In a prediction batch, choose **All inputs** or narrow to one input.
+  Model numbers can repeat across inputs. The selected input and model
+  appear beside the structure. Use **Batch summary** for the per-input
+  export and **Download metrics CSV** for the selected input.
+- In **Trajectory analysis**, select a time-series point or a frame row
+  to open the corresponding saved frame and contact map. Analyzed frame
+  numbers start at 1. The original trajectory index starts at 0 and may
+  skip frames when the analysis used a stride or time window. The link
+  requires a matching frame archive and time series. The inline table
+  covers up to 20,000 recorded rows.
+
 **Prepare CSV export** captures all matching local jobs in one database read.
 Refresh and prepare again to include later changes. On a cluster, **Run
 summary CSV** includes job references and workstation IDs. A matching job can
