@@ -13,7 +13,7 @@ import streamlit as st
 from mn_molecular_design_studio.dataset_structure_input import pipeline_dataset_picker, readable_input_path, select_dataset_files
 from mn_molecular_design_studio.bioemu2_results import BIOEMU2_WORKFLOWS
 from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
-from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
+from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS
 
 from mn_molecular_design_studio.pipeline_graph import (
     NODE_CATALOG, RFD4_DESIGN_NODES, RFD4_FOLDING_NODES, RFD4_ORIGINAL_DESIGN_NODES, rfd4_node_options,
@@ -1162,22 +1162,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             managed_fields.update(("preparation_protocol", "preparation_recipe"))
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in managed_fields]
     if tile.workflow in {*OPENMM_MD_WORKFLOWS, "ligand.md.gromacs"}:
-        from mn_molecular_design_studio.md_pipeline_inputs_ui import render_simulation_options
+        from mn_molecular_design_studio.md_pipeline_inputs_ui import render_engine_options, render_simulation_options
 
         with st.expander("Simulation settings", expanded=True):
             simulation, simulation_ready = render_simulation_options(values, key=key, include_solvent=not amber_source)
+            simulation.update(render_engine_options(
+                values, workflow=tile.workflow, replicas=simulation["replica_count"], key=key,
+                protocol=values.get("preparation_protocol"), prepared=bool(amber_source),
+            ))
         values.update(simulation)
         ready = ready and simulation_ready
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in simulation]
-        if tile.workflow == OMM_CUDA_WORKFLOW:
-            values["use_gpu"] = True
-            descriptors = [parameter for parameter in descriptors if parameter["name"] != "use_gpu"]
-        if values["replica_count"] > 1:
-            for parameter in descriptors:
-                if parameter["name"] == "gpu_device":
-                    parameter["default"] = "auto"
-            if tile.workflow in OPENMM_MD_WORKFLOWS and not amber_source:
-                st.caption("Choose AmberTools MM/GBSA backend, GAFF2 ligand parameters and an Amber protein force field for replicas.")
     shared = {}
     if tile.workflow == "detection.pesto":
         from mn_molecular_design_studio.surface_ui import render_pesto_interface

@@ -15,9 +15,8 @@ from mn_molecular_design_studio.studio_layout import render_tool_header
 from mn_molecular_design_studio.auth import user_input_root
 from mn_molecular_design_studio.docking_structure_check import render_receptor_check
 from mn_molecular_design_studio.engine.workflow_engine.workflows import ligand_tools
-from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_simulation_options
+from mn_molecular_design_studio.md_pipeline_inputs_ui import bound_ligand_label, render_engine_options, render_simulation_options
 from mn_molecular_design_studio.md_repetition import OPENMM_MD_WORKFLOWS, OMM_CUDA_WORKFLOW
-from mn_molecular_design_studio.md_settings import AMBER_PROTEIN_FORCE_FIELDS, WATER_MODELS
 from mn_molecular_design_studio.openmm_protocol_ui import render_openmm_protocol
 from mn_molecular_design_studio.target_editor import TargetSource
 
@@ -678,61 +677,16 @@ def render_setup(
         }
         with st.expander("Simulation settings", expanded=True):
             simulation, simulation_ready = render_simulation_options({}, key=f"ligand-{workflow_id}", widget_keys=simulation_keys)
-            replica_count = simulation["replica_count"]
-            md_cols = st.columns(3)
-            openmm_settings = {}
-            amber = not is_openmm
+            protocol = None
             if is_openmm:
                 protocol, recipe = render_openmm_protocol("current_staged", key="openmm-preparation-protocol",
-                                                            owner_id=owner_id)
-                amber = st.checkbox("Use AmberTools topology", value=replica_count > 1 or protocol == "roe_brooks_2020",
-                                    disabled=replica_count > 1, key=f"openmm-amber-{protocol}-{replica_count > 1}",
-                                    persist_state="session")
-                openmm_settings = {
-                    "preparation_protocol": protocol,
-                    **({"preparation_recipe": recipe} if recipe is not None else {}),
-                    "mmgbsa_backend": "ambertools_mmpbsa" if amber else "openmm_gbsa",
-                    "mmgbsa_enabled": st.checkbox("Calculate MM/GBSA", key="openmm-mmgbsa", persist_state="session"),
-                    "replica_equilibration_ns": st.number_input(
-                        "Independent replica equilibration (ns)", min_value=0.0, max_value=10.0,
-                        value=1.0 if protocol == "roe_brooks_2020" else 0.0, step=0.1,
-                        key=f"openmm-replica-equilibration-{protocol}", persist_state="session",
-                    ),
-                    "report_interval_ps": st.number_input(
-                        "Save production frames every (ps)", min_value=0.1, max_value=1000.0,
-                        value=10.0, step=1.0, key="openmm-production-report-interval", persist_state="session",
-                    ),
-                    "box_shape": st.selectbox("Solvent box", ["octahedron", "dodecahedron", "cube"]
-                                              if protocol == "roe_brooks_2020" else ["dodecahedron", "octahedron", "cube"],
-                                              key=f"openmm-box-{protocol}", persist_state="session"),
-                    "charge_method": st.selectbox("Ligand partial charges", ["am1bcc", "gasteiger"]
-                                                  if amber else ["gasteiger", "am1bcc"], key=f"openmm-charges-{amber}",
-                                                  persist_state="session"),
-                }
-            ligand_forcefields = (["gaff2"] if amber else ["openff-2.2.0", "gaff2"]) if is_openmm else ["gaff2", "gaff"]
-            protein_forcefields = AMBER_PROTEIN_FORCE_FIELDS if amber else ("amber14-all", "amber19-all")
-            forcefield_method = md_cols[0].selectbox("Ligand force field", ligand_forcefields,
-                key=f"ligand-{engine_key}-ligand-ff-{amber}", persist_state="session")
-            protein_forcefield_method = md_cols[1].selectbox("Protein force field", protein_forcefields,
-                key=f"ligand-{engine_key}-protein-ff-{amber}", persist_state="session")
-            water_model = md_cols[2].selectbox("Water model", list(WATER_MODELS), format_func=WATER_MODELS.get,
-                key=f"ligand-{engine_key}-water", persist_state="session")
-            use_gpu = is_omm_cuda or st.checkbox("Use GPU acceleration", value=True,
-                key=f"ligand-{engine_key}-use-gpu", persist_state="session")
-            gpu_device = st.text_input("GPU device", value="auto" if replica_count > 1 else "0",
-                key=f"ligand-{engine_key}-gpu-{replica_count > 1}", persist_state="session") if use_gpu else "none"
-            cpu_cores = int(st.number_input("CPU cores", min_value=1, max_value=256, value=8, step=1,
-                key=f"ligand-{engine_key}-cpu", persist_state="session"))
-        parameters = {
-            **simulation, **openmm_settings,
-            "ligand_key": selected_ligand_key,
-            "forcefield_method": forcefield_method,
-            "protein_forcefield_method": protein_forcefield_method,
-            "water_model": water_model,
-            "use_gpu": use_gpu,
-            "gpu_device": gpu_device.strip() or "0",
-            "cpu_cores": cpu_cores,
-        }
+                                                          owner_id=owner_id)
+                simulation["preparation_protocol"] = protocol
+                if recipe is not None:
+                    simulation["preparation_recipe"] = recipe
+            engine = render_engine_options({}, workflow=workflow_id, replicas=simulation["replica_count"],
+                                           protocol=protocol)
+        parameters = {**simulation, **engine, "ligand_key": selected_ligand_key}
     elif is_nesso:
         with st.expander("Nesso settings", expanded=False):
             parameters = render_nesso_settings({}, key="ligand-nesso", max_compounds=5000)

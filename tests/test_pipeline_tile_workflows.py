@@ -834,14 +834,22 @@ st.session_state["values"], _ = _render_tile_workflow_settings(
     assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
     assert any("10 · NPT density stabilization" in entry.value for entry in app.markdown)
     assert any("checks for a plateau every 1 ns" in entry.value for entry in app.caption)
-    assert app.text_input(key="md-mmgbsa_backend").value == "openmm_gbsa"
+    assert app.checkbox(key="md-amber-roe_brooks_2020-False").value
+    assert app.session_state["values"]["mmgbsa_backend"] == "ambertools_mmpbsa"
+    assert app.session_state["values"]["replica_equilibration_ns"] == 1.0
+    assert app.session_state["values"]["report_interval_ps"] == 10.0
+    assert app.selectbox(key="md-water_model").options == ["TIP3P", "OPC", "SPC/E", "TIP4P-Ew"]
+    app.selectbox(key="md-water_model").set_value("opc").run()
+    assert app.session_state["values"]["water_model"] == "opc"
 
     app.session_state["connected"] = True
     app.run()
     assert not app.exception
     assert any("Connected step · Amber preparation" == entry.value for entry in app.caption)
     assert not any(field.label == "Bound ligand residue" for field in app.selectbox)
-    assert not {"md-mmgbsa_backend", "md-water_model"} & {field.key for field in app.text_input}
+    assert not any(field.label == "Use AmberTools topology" for field in app.checkbox)
+    assert not any(field.label == "Water model" for field in app.selectbox)
+    assert not {"mmgbsa_backend", "water_model", "box_shape", "charge_method"} & app.session_state["values"].keys()
     assert app.session_state["values"]["preparation_protocol"] == "roe_brooks_2020"
 
 
