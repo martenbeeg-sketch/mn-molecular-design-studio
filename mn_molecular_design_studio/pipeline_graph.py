@@ -1037,6 +1037,22 @@ for _engine, _profile in _optimized_prediction.ENGINE_PROFILES.items():
     NODE_CATALOG[_kind]['engine_profile'] = _engine
     OPTIMIZED_PREDICTION_NODE_ENGINES[_kind] = _engine
 
+# One saved RF3 node serves two input modes. Keep the saved candidate
+# field names and project the molecular tile's bounds onto those same keys.
+RF3_MOLECULE_NAMES = {"samples": "diffusion_batch_size", "num_recycles": "n_recycles",
+                      "target_use_msa": "use_target_msa"}
+RF3_MOLECULE_FIELDS = [
+    dict(item, name=RF3_MOLECULE_NAMES.get(item["name"], item["name"]))
+    for item in _prediction_profile_fields("rf3_foundry", _optimized_prediction.ENGINE_PROFILES["rf3_foundry"])
+]
+RF3_MOLECULE_ONLY = frozenset(
+    item["name"] for item in RF3_MOLECULE_FIELDS
+    if item["name"] not in {f["name"] for f in NODE_CATALOG["rf3"]["fields"]}
+)
+NODE_CATALOG["rf3"]["fields"].extend(
+    dict(item, molecular_input_only=True) for item in RF3_MOLECULE_FIELDS if item["name"] in RF3_MOLECULE_ONLY
+)
+
 for _kind in ("boltz2", "af3"):
     _profile = _optimized_prediction.ENGINE_PROFILES["alphafold3" if _kind == "af3" else _kind]
     _fields = NODE_CATALOG[_kind]["fields"]

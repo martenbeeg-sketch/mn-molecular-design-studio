@@ -1725,7 +1725,13 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
     kind = node["data"]["kind"]
     spec = NODE_CATALOG[kind]
     level = pipeline_level(tool_preset)
-    shared_prediction = prediction_form(kind, spec["fields"])
+    molecular_input = False
+    if kind == "rf3":
+        parents, _ = _connected_inputs(graph, node["id"])
+        molecular_input = any(parent["data"]["kind"] == "cofold_input" for parent in parents)
+        if not molecular_input:
+            spec = dict(spec, fields=[f for f in spec["fields"] if not f.get("molecular_input_only")])
+    shared_prediction = prediction_form(kind, spec["fields"], molecular_input=molecular_input)
     prediction_defaults = {field["name"]: field["default"] for field in shared_prediction[1].values()} if shared_prediction else {}
     values = node_form_defaults(kind)
     saved_params = node["data"]["params"]

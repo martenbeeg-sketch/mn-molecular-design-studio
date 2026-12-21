@@ -12,7 +12,7 @@ from mn_molecular_design_studio.engine.workflow_engine.workflows.optimized_predi
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, OPTIMIZED_PREDICTION_NODE_ENGINES
 
 
-def prediction_form(kind, node_fields):
+def prediction_form(kind, node_fields, *, molecular_input=False):
     if kind == "tile_af3_jax":
         return _colabfold_form()
     engine = {"af3": "alphafold3", "boltz2": "boltz2", "rf3": "rf3_foundry"}.get(
@@ -23,7 +23,14 @@ def prediction_form(kind, node_fields):
 
     aliases = {"use_msa": "target_use_msa", "accept_terms": "accept_alphafold3_terms"}
     if kind == "rf3":
-        aliases.update(samples="diffusion_batch_size", num_recycles="n_recycles")
+        from mn_molecular_design_studio.pipeline_graph import RF3_MOLECULE_FIELDS, RF3_MOLECULE_NAMES
+
+        aliases.update(RF3_MOLECULE_NAMES)
+        if molecular_input:
+            aliases["use_msa"] = RF3_MOLECULE_NAMES["target_use_msa"]
+            node_fields = RF3_MOLECULE_FIELDS
+        else:
+            node_fields = [field for field in node_fields if not field.get("molecular_input_only")]
     node_fields = {field["name"]: field for field in node_fields}
     if engine == "localfold":
         profiles, sources = {}, {}
