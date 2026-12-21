@@ -5,7 +5,6 @@ import hashlib
 import shutil
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio.studio_layout import render_tool_header
@@ -756,18 +755,12 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
             "Interaction PAE": score.get("interaction_pae"),
             "RF2 model": score.get("rf2_repeat"),
         })
-    frame = pd.DataFrame(rows)
-    st.dataframe(frame, hide_index=True, use_container_width=True, height=min(410, 38 * (len(frame) + 1) + 3), column_config={"Sequence": st.column_config.TextColumn(width="large")})
-    default_index = rf2_indices[0] if rf2_indices else 0
-    selected = st.selectbox(
-        "Design to visualize",
-        range(len(candidates)),
-        index=default_index,
-        format_func=lambda index: (
-            f"{rf2_rank[index]}. RF2 · {candidates[index].get('candidate_id')}"
-            if index in rf2_rank else f"Generated backbone · {candidates[index].get('candidate_id')}"
-        ),
-        key=f"rfab-result-{run_id}",
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    selected = select_design(
+        "Design to visualize", candidates, rows, key=f"rfab-result-{run_id}",
+        default=rf2_indices[0] if rf2_indices else 0,
+        labels=[f"{rf2_rank[i]}. RF2 · {item.get('candidate_id')}" if i in rf2_rank
+                else f"Generated backbone · {item.get('candidate_id')}" for i, item in enumerate(candidates)],
     )
     candidate = candidates[selected]
     structure_path = Path(str(candidate.get("complex_pdb") or ""))

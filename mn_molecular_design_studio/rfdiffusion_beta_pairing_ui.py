@@ -190,7 +190,8 @@ def render_results(run_id, run_dir, candidates, parameters, result):
     if not candidates:
         st.info("Generated structures will appear here when the job finishes.")
         return
-    st.dataframe([
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    table = [
         {
             "Design": candidate["candidate_id"],
             "Binder chain": ", ".join(candidate.get("binder_chains") or []),
@@ -199,8 +200,8 @@ def render_results(run_id, run_dir, candidates, parameters, result):
             "Stage": "Backbone generated",
         }
         for candidate in candidates
-    ], hide_index=True, use_container_width=True)
-    selected_index = st.selectbox("Design", range(len(candidates)), format_func=lambda index: candidates[index]["candidate_id"], key="beta-pairing-result-" + run_id)
+    ]
+    selected_index = select_design("Design", candidates, table, key="beta-pairing-result-" + run_id)
     candidate = candidates[selected_index]
     path = resolve_stored_path(candidate.get("complex_pdb"), run_dir=Path(run_dir), must_exist=True)
     if path:

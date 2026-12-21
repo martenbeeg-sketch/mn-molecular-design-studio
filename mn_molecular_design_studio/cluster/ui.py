@@ -3481,17 +3481,15 @@ def render_job(reference, user, token, submit, *, projects=()):
                 ).casefold() + " " + display_tool_label(row).casefold()
                 if "rfpeptides" in tool:
                     st.info("RFpeptides generated cyclic peptide backbones. It does not design amino-acid sequences; run ProteinMPNN or another sequence-design tool as a follow-up.")
+                from mn_molecular_design_studio.specialist_results_ui import select_design
+                candidates = [item for item in candidates if isinstance(item, dict)]
+                if not candidates:
+                    st.caption("No readable candidates were recorded.")
+                    return
                 rows = _candidate_result_rows(candidates, tool=tool)
                 is_bindcraft2 = _is_bindcraft2_job(job_identity)
                 if is_bindcraft2:
                     st.caption("Scroll horizontally to see the ranked confidence, interface, clash, and developability metrics.")
-                st.dataframe(
-                    pd.DataFrame(rows),
-                    hide_index=True,
-                    use_container_width=True,
-                    height=min(410, 38 * (len(rows) + 1) + 3),
-                    column_config={"Sequence": st.column_config.TextColumn(width="large")},
-                )
                 parameter_rows, filter_rows = ([], [])
                 if is_bindcraft2:
                     parameter_rows, filter_rows = _bindcraft2_run_parameter_rows(data)
@@ -3501,12 +3499,11 @@ def render_job(reference, user, token, submit, *, projects=()):
                      if str(candidate_row.get("candidate_id") or "") == str(requested_candidate)),
                     0,
                 )
-                selected = st.selectbox(
-                    "Design to visualize",
-                    range(len(candidates)),
-                    index=default_candidate_index,
-                    format_func=lambda index: f"{index + 1}. {candidates[index].get('candidate_id') or 'Design'}",
-                    key="cluster-candidate-" + jid,
+                selected = select_design(
+                    "Design to visualize", candidates, rows, key="cluster-candidate-" + jid,
+                    default=default_candidate_index,
+                    labels=[f"{i + 1}. {item.get('candidate_id') or 'Design'}"
+                            for i, item in enumerate(candidates)],
                 )
                 candidate = candidates[selected]
                 sequence = candidate.get("binder_sequence") or candidate.get("sequence")

@@ -144,8 +144,16 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=N
     stamp = hashlib.sha256(repr((list(order), [labels[i] for i in order], selected, y_field)).encode()).hexdigest()[:14]
     if mode in {"Table", "Both"}:
         widget = key + "-rows-" + stamp
+        fields = dict.fromkeys(field for i in order for field in rows[i])
+        if y_field and fields:
+            names = list(fields)
+            first = names[0]
+            names.remove(y_field)
+            names.insert(0 if y_field == first else 1, y_field)
+        else:
+            names = list(fields)
         table.dataframe(
-            [rows[i] for i in order],
+            [{field: rows[i].get(field) for field in names} for i in order],
             key=widget, width="stretch", hide_index=True, height=min(214, 38 + 35 * len(order)),
             selection_mode="single-row-required", on_select=lambda: _choose(widget, order, key),
             selection_default={"selection": {"rows": [order.index(selected)]}},
@@ -160,6 +168,35 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, x_field=N
         if len(ids) < len(order):
             chart.caption(f"{len(order) - len(ids):,} records have no plotted value.")
     return selected
+
+
+def select_design(label, candidates, rows, *, key, labels=None, default=0):
+    """Reuse the tool's table, labels and default without reordering its source objects."""
+    labels = labels or [str(item.get("candidate_id") or f"Design {i + 1}") for i, item in enumerate(candidates)]
+    if len(rows) == 1:
+        st.dataframe(rows, hide_index=True, width="stretch")
+    elif rows:
+        # Some design tables contain only identifiers. Offer existing numeric
+        # fields when recorded, leaving unavailable measurements empty.
+        extra = {"binder_length": "Length", "generated_residue_count": "Total Residues",
+                 "binder_ca_count": "Binder Cα count", "binder_ca_radius_of_gyration": "Binder Cα radius of gyration"}
+        rows = [dict(row) for row in rows]
+        existing = set().union(*(row.keys() for row in rows))
+        for field, column in extra.items():
+            if column in existing:
+                continue
+            values = [number((item.get("metrics") or {}).get(field, item.get(field))) for item in candidates]
+            if any(value is not None for value in values):
+                for row, value in zip(rows, values):
+                    row[column] = value
+    fields = dict.fromkeys(field for row in rows for field, value in row.items()
+                           if field not in {"Rank", "Design", "Candidate", "RF2 model"}
+                           and type(value) in (int, float) and number(value) is not None)
+    # Initially show a measurement that varies if the entire run has the same length.
+    def constant(field):
+        first = number(rows[0].get(field))
+        return all(number(row.get(field)) == first for row in rows)
+    return select_record(label, labels, rows, key=key, default=default, measures=sorted(fields, key=constant))
 
 
 def select_pose(poses, result, *, key):

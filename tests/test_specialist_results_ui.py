@@ -87,3 +87,21 @@ def test_prediction_browsing_preserves_input_identity_and_model_labels():
     assert not app.exception
     assert "Mean pLDDT (%)" not in app.dataframe[0].value
     assert not app.get("plotly_chart")
+
+
+def test_design_table_retains_missing_measurements_and_selected_record():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.specialist_results_ui import select_design
+        items = [{"candidate_id": "same"}, {"candidate_id": "same"}]
+        rows = [{"Design": "a", "Sequence": "—", "Length": 4},
+                {"Design": "b", "Sequence": "—", "Length": 4, "Measured": 0.3}]
+        selected = select_design("Design", items, rows, key="design", default=1)
+        st.session_state["current_row"] = rows[selected]["Design"]
+
+    app = AppTest.from_function(viewer).run()
+    assert not app.exception
+    assert app.session_state["current_row"] == "b"
+    assert app.selectbox(key="design").options == ["same · row 1", "same · row 2"]
+    assert list(app.dataframe[0].value) == ["Design", "Measured", "Sequence", "Length"]
+    assert app.dataframe[0].value["Measured"].isna().tolist() == [True, False]

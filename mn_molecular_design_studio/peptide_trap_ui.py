@@ -110,12 +110,13 @@ def render_results(run_id, run_dir, candidates, parameters, result):
     if not candidates:
         st.info("No candidates passed the template-geometry check. Inspect the job logs and retained raw structures.")
         return
-    st.dataframe([{"Candidate": row["candidate_id"], "Scaffold": row.get("raw_metadata", {}).get("scaffold"),
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    table = [{"Candidate": row["candidate_id"], "Scaffold": row.get("raw_metadata", {}).get("scaffold"),
                    "Target fragment": row.get("raw_metadata", {}).get("threaded_target_sequence"),
                    "Rosetta score": row.get("metrics", {}).get("rosetta_total_score"),
                    "Complex backbone RMSD": row.get("metrics", {}).get("template_complex_backbone_rmsd")}
-                  for row in candidates], hide_index=True, use_container_width=True)
-    index = st.selectbox("Candidate", range(len(candidates)), format_func=lambda i: candidates[i]["candidate_id"], key="peptide-trap-result-" + run_id)
+                  for row in candidates]
+    index = select_design("Candidate", candidates, table, key="peptide-trap-result-" + run_id)
     row = candidates[index]
     path = resolve_stored_path(row["complex_pdb"], run_dir=Path(run_dir), must_exist=True)
     if path:

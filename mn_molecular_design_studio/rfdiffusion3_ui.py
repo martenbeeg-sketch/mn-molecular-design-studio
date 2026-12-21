@@ -182,11 +182,12 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
     if not candidates:
         st.info("Design structures will appear here when RFdiffusion3 finishes.")
         return
-    st.dataframe(pd.DataFrame([{"Design": c.get("candidate_id"), "Input": (c.get("raw_metadata") or {}).get("specification_name"),
-                                 "Designed chains": ",".join(c.get("binder_chains") or []),
-                                 "Designed residues": (c.get("metrics") or {}).get("generated_residue_count"),
-                                 "Stage": "Backbone generation"} for c in candidates]), hide_index=True, height=min(360, 35*(len(candidates)+1)+3))
-    selected = st.selectbox("Design", range(len(candidates)), format_func=lambda i: candidates[i]["candidate_id"], key=f"rfd3-result-{run_id}")
+    from mn_molecular_design_studio.specialist_results_ui import select_design
+    table = [{"Design": c.get("candidate_id"), "Input": (c.get("raw_metadata") or {}).get("specification_name"),
+              "Designed chains": ",".join(c.get("binder_chains") or []),
+              "Designed residues": (c.get("metrics") or {}).get("generated_residue_count"),
+              "Stage": "Backbone generation"} for c in candidates]
+    selected = select_design("Design", candidates, table, key=f"rfd3-result-{run_id}")
     candidate = candidates[selected]
     path = Path(candidate.get("complex_pdb") or "")
     if path.is_file():
