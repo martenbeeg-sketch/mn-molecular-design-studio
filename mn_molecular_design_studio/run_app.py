@@ -8454,8 +8454,8 @@ def _render_settings() -> None:
 
     st.subheader("MN Compute Scheduler")
     st.caption(
-        "Molecular Design Studio sends new workflow runs to the shared scheduler. "
-        "This check is manual and read-only; it does not submit jobs or change scheduler state."
+        "Check this computer’s shared queue across all apps. "
+        "For a breakdown across connected computers, open Workstations."
     )
     if st.button("Check scheduler connection", key="settings-check-scheduler"):
         try:
@@ -8466,6 +8466,10 @@ def _render_settings() -> None:
             st.caption(f"Molecular Design Studio workers online: {len(scheduler['workers'])}.")
         except Exception as exc:
             st.error(f"Could not connect to the scheduler: {exc}")
+        else:
+            from mn_molecular_design_studio.cluster.scheduler_queue_ui import render_queues
+
+            render_queues([(cluster_config.display_name(cluster_config.load()["name"]), scheduler["queue"])])
 
 
 page = st.session_state["page"]

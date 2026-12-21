@@ -369,6 +369,19 @@ def install(app, current_user, admin_user):
 
     from mn_molecular_design_studio import analysis_sync, screening_sync
 
+    @router.get("/node/peer/scheduler-queue")
+    def peer_scheduler_queue(actor=Depends(node)):
+        from ..engine.workflow_engine.core.central_scheduler import scheduler_status
+
+        current = config.load()
+        if current["mode"] != "peer" or not any(p["id"] == actor["id"] for p in current["peers"]):
+            raise HTTPException(403, "A configured peer is required.")
+        try:
+            queue = scheduler_status()["queue"]
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(503, "Scheduler status unavailable.") from None
+        return {"node_id": config.identity(), "queue": queue}
+
     @router.get("/node/peer/analysis-files")
     def peer_analysis_files(actor=Depends(node)):
         return call(analysis_sync.inventory, actor["id"])

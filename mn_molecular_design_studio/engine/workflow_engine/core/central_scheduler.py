@@ -97,18 +97,23 @@ def _alive(pid: object) -> bool:
 
 
 def scheduler_status() -> dict[str, Any]:
+    from .scheduler_queue import read_queue
+
     client = _client(timeout=2.0)
     health = client.health()
     status = client.status()
+    if not isinstance(status, dict) or not isinstance(status.get("workers", []), list):
+        raise RuntimeError("The scheduler returned an invalid status report.")
     app_workers = [
         worker
         for worker in status.get("workers", [])
-        if worker.get("app_id") == APP_ID and worker.get("online")
+        if isinstance(worker, dict) and worker.get("app_id") == APP_ID and worker.get("online")
     ]
     return {
         "url": client.base_url,
         "health": health,
         "workers": app_workers,
+        "queue": read_queue(client, status.get("job_counts"), preferred_app_id=APP_ID),
     }
 
 

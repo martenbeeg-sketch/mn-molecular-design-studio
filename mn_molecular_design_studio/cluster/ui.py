@@ -2029,7 +2029,7 @@ def _workstation_rows(nodes):
         rows.append({
             "Workstation": config.display_name(str(node.get("name") or node.get("id") or "Unknown")),
             "Connection": node.get("availability") or "unknown",
-            "Activity": _activity(node), "Active jobs": node.get("active_jobs"),
+            "Activity": _activity(node), "Active Studio jobs": node.get("active_jobs"),
             "Your access": issue or "Allowed",
             "Policy": "Updating" if node.get("access_current") is False else "Current",
             "Scheduler": {True: "Online", False: "Offline"}.get(snapshot.get("scheduler_online"), "Not reported"),
@@ -2316,6 +2316,8 @@ def settings(user, token):
         st.caption("Molecular Database sharing is enabled." if current.get("share_molecular_database", True)
                    else "Molecular Database sharing is disabled on this workstation.")
         return
+    from .scheduler_queue_ui import queue_panel
+    queue_panel(current)
     if current["mode"] != "disabled":
         _live_inventory(token)
         _access_editor(user, token)
