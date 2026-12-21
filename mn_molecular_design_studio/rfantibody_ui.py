@@ -762,6 +762,8 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
         labels=[f"{rf2_rank[i]}. RF2 · {item.get('candidate_id')}" if i in rf2_rank
                 else f"Generated backbone · {item.get('candidate_id')}" for i, item in enumerate(candidates)],
     )
+    if selected is None:
+        return
     candidate = candidates[selected]
     structure_path = Path(str(candidate.get("complex_pdb") or ""))
     binder_path = Path(str(candidate.get("binder_pdb") or ""))

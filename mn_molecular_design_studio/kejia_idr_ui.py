@@ -197,6 +197,8 @@ def render_results(run_id, run_dir, candidates, parameters, result):
         "Template": Path(row.get("raw_metadata", {}).get("template", {}).get("path", "")).name,
     } for row in candidates]
     selected = select_design("Threaded candidate", candidates, table, key="kejia-result-" + run_id)
+    if selected is None:
+        return
     row = candidates[selected]
     path = resolve_stored_path(row.get("complex_pdb"), run_dir=Path(run_dir), must_exist=True)
     if path:

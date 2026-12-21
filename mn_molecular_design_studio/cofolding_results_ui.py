@@ -37,8 +37,18 @@ def select_models(candidates, *, key, input_labels=None, input_label="Input comp
             labels.append(f"{name} · {label}" if row else label)
             rows.append({**row, "Model": label, **scores})
             origins.append((group_index, index))
+    def projection():
+        projected = []
+        for row, (g, i) in zip(rows, origins, strict=True):
+            model = groups[g][i]
+            identity = [results.complex_group_key(model), model.get("candidate_id"), model.get("complex_pdb")]
+            projected.append({**row, "_source": identity})
+        return projected
+
     position = select_record("Model", labels, rows, key=f"{key}-model-{restrict}",
-                             measures=("Mean pLDDT (%)", "Ranking score", "pTM", "ipTM"))
+                             measures=("Mean pLDDT (%)", "Ranking score", "pTM", "ipTM"), projection=projection)
+    if position is None:
+        return [], [], None
     group_index, selected = origins[position]
     models = groups[group_index]
     selection = (models[selected].get("raw_metadata") or {}).get("legacy_model_selection") or {}

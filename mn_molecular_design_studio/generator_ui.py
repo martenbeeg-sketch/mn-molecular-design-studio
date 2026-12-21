@@ -386,6 +386,8 @@ def render_results(run_id,run_dir,candidates,parameters,result):
     table = [{'Design':c['candidate_id'],'Designed chains':', '.join(c.get('binder_chains') or []),
                    'Target chains':', '.join(c.get('target_chains') or []),'Stage':'Generated structure'} for c in candidates]
     index = select_design('Design', candidates, table, key='generator-result-'+run_id)
+    if index is None:
+        return
     candidate=candidates[index];path=resolve_stored_path(candidate.get('complex_pdb'),run_dir=Path(run_dir),must_exist=True)
     if warning:=candidate.get('raw_metadata',{}).get('motif_mapping_warning'):st.warning(warning)
     if path:

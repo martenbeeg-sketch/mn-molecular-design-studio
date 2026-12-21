@@ -198,6 +198,8 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
         "Design to visualize", candidates, rows, key=f"rfpeptides-result-{run_id}",
         labels=[f"{i + 1}. {item.get('candidate_id')}" for i, item in enumerate(candidates)],
     )
+    if selected is None:
+        return
     candidate = candidates[selected]
     complex_path = _result_path(candidate.get("complex_pdb"), run_dir)
     peptide_path = _result_path(candidate.get("binder_pdb"), run_dir)

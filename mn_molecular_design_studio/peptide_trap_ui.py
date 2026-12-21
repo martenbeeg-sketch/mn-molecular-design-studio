@@ -117,6 +117,8 @@ def render_results(run_id, run_dir, candidates, parameters, result):
                    "Complex backbone RMSD": row.get("metrics", {}).get("template_complex_backbone_rmsd")}
                   for row in candidates]
     index = select_design("Candidate", candidates, table, key="peptide-trap-result-" + run_id)
+    if index is None:
+        return
     row = candidates[index]
     path = resolve_stored_path(row["complex_pdb"], run_dir=Path(run_dir), must_exist=True)
     if path:

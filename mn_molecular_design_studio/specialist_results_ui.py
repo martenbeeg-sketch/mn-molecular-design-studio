@@ -8,22 +8,13 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 from html import escape
-from math import isfinite
 
 import streamlit as st
 
 
+from .result_evaluation import number
+
 PAGE_SIZE = 100
-
-
-def number(value):
-    if isinstance(value, bool):
-        return None
-    try:
-        result = float(value)
-    except (ValueError, TypeError, OverflowError):
-        return None
-    return result if isfinite(result) else None
 
 
 def source_index(state, order, *, plot=False):
@@ -88,7 +79,7 @@ def _unique_labels(labels):
     return [label if counts[label] == 1 else f"{label} · row {i + 1}" for i, label in enumerate(labels)]
 
 
-def select_record(label, labels, rows, *, key, measures=(), default=0):
+def select_record(label, labels, rows, *, key, measures=(), default=0, projection=None):
     """Show one selector, a bounded table and a linked scatter plot over one page."""
     if not labels or len(labels) != len(rows):
         raise ValueError("A result label is required for every row.")
@@ -99,25 +90,30 @@ def select_record(label, labels, rows, *, key, measures=(), default=0):
     if type(current) is not int or not 0 <= current < total:
         st.session_state.pop(key, None)
         current = default
+    from .result_evaluation_ui import filter_records
+
+    order = filter_records(rows, labels, measures, key=key, projection=projection)
+    if not order:
+        return None
     if total == 1:
         return st.selectbox(label, [0], format_func=labels.__getitem__, key=key)
 
     # A large run sends only one page of labels and values to the browser.
-    order = range(total)
     if total > PAGE_SIZE:
         toolbar = st.container(horizontal=True, vertical_alignment="bottom")
         search = toolbar.text_input(f"Find {label.lower()}", key=key + "-find", icon=":material/search:",
                                     placeholder="Search by name or ID", persist_state="session").strip().casefold()
         if search:
-            order = [i for i, text in enumerate(labels) if search in text.casefold()]
+            order = [i for i in order if search in labels[i].casefold()]
             if not order:
-                st.caption("No matches. Showing the unfiltered records.")
-                order = range(total)
+                st.info("No matches in this selection. Clear the search or change your filters.")
+                return None
         page_key = key + "-page"
         pages = (len(order) + PAGE_SIZE - 1) // PAGE_SIZE
         start = order.index(current) // PAGE_SIZE if current in order else 0
-        if st.session_state.get(key + "-last-query") != search:
-            st.session_state[key + "-last-query"] = search
+        query = (search, len(order), order[0], order[-1])
+        if st.session_state.get(key + "-last-query") != query:
+            st.session_state[key + "-last-query"] = query
             st.session_state.pop(page_key, None)
         if st.session_state.get(page_key, 0) >= pages:
             st.session_state.pop(page_key, None)
@@ -185,6 +181,24 @@ def select_record(label, labels, rows, *, key, measures=(), default=0):
     return selected
 
 
+def candidate_fields(candidate, row):
+    """Include saved scalar properties for evaluation without filling the table with columns."""
+    metrics = candidate.get("metrics") or {}
+    fields = {k: v for k, v in metrics.items() if isinstance(k, str) and type(v) in (str, float, int, bool)}
+    values = {**fields, **row}
+    if "Design Status" not in values:
+        passed = fields.get("native_pass_filters")
+        if passed is False or fields.get("backbone_integrity_status") == "rejected":
+            values["Design Status"] = "Not accepted"
+        elif passed is True:
+            values["Design Status"] = "Accepted"
+    sequence = candidate.get("binder_sequence") or candidate.get("sequence")
+    if sequence:
+        values.setdefault("Sequence", sequence)
+    values["_source"] = [candidate.get(k) for k in ("candidate_id", "model_id", "complex_pdb", "binder_pdb")]
+    return values
+
+
 def select_design(label, candidates, rows, *, key, labels=None, default=0):
     """Reuse the tool's table, labels and default without reordering its source objects."""
     labels = labels or [str(item.get("candidate_id") or f"Design {i + 1}") for i, item in enumerate(candidates)]
@@ -211,7 +225,8 @@ def select_design(label, candidates, rows, *, key, labels=None, default=0):
     def constant(field):
         first = number(rows[0].get(field))
         return all(number(row.get(field)) == first for row in rows)
-    return select_record(label, labels, rows, key=key, default=default, measures=sorted(fields, key=constant))
+    return select_record(label, labels, rows, key=key, default=default, measures=sorted(fields, key=constant),
+                         projection=lambda: [candidate_fields(c, r) for c, r in zip(candidates, rows, strict=True)])
 
 
 def matching_structure(run_dir, candidate, allowed):
@@ -250,8 +265,10 @@ def select_candidate(candidates, rows, scope, *, key):
     table = [{**{k: rows[i].get(k) for k in fields},
               **{name: rows[i].get(k) for k, name in headings.items()}} for i in indexes]
     selection = select_record("Candidate details", labels, table, key=key,
-                              measures=[*headings.values(), "Length"])
-    return indexes[selection]
+                              measures=[*headings.values(), "Length"],
+                              projection=lambda: [candidate_fields(candidates[i], {**rows[i], **table[j]})
+                                                  for j, i in enumerate(indexes)])
+    return indexes[selection] if selection is not None else None
 
 
 def select_pose(poses, result, *, key):
@@ -267,4 +284,8 @@ def select_pose(poses, result, *, key):
              **{title: row.get(field) for field, title in fields},
              **{title: number(row.get(field)) for field, title in columns.items()}} for row in poses]
     return select_record("Docked pose", [row["_pose_label"] for row in poses], rows,
-                         key=key, default=default_pose_index(poses, result), measures=columns.values())
+                         key=key, default=default_pose_index(poses, result), measures=columns.values(),
+                         projection=lambda: [
+                             {**r, "_source": [p.get("_score_row_index"), p.get("pose_path")],
+                              "Name": p.get("compound_name"), "SMILES": p.get("smiles")}
+                             for r, p in zip(rows, poses, strict=True)])

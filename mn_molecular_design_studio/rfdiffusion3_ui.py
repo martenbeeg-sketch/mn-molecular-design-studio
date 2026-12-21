@@ -188,6 +188,8 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
               "Designed residues": (c.get("metrics") or {}).get("generated_residue_count"),
               "Stage": "Backbone generation"} for c in candidates]
     selected = select_design("Design", candidates, table, key=f"rfd3-result-{run_id}")
+    if selected is None:
+        return
     candidate = candidates[selected]
     path = Path(candidate.get("complex_pdb") or "")
     if path.is_file():

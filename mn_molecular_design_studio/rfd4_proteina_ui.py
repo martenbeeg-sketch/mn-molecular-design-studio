@@ -846,6 +846,8 @@ def render_results(run_id: str, run_dir: Path, candidates: list[dict], parameter
             "Total Residues": metrics.get("generated_residue_count"),
         })
     selected = select_design("Design to view", candidates, rows, key=f"rfd4-result-{run_id}")
+    if selected is None:
+        return
     candidate = candidates[selected]
     path = Path(candidate.get("complex_pdb") or "")
     if path.is_file():

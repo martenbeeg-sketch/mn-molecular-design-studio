@@ -4080,6 +4080,8 @@ def _render_docking_pose_preview(
         return
     from mn_molecular_design_studio.specialist_results_ui import select_pose
     selected = select_pose(poses, result, key=f"job-docking-pose-{run_id}")
+    if selected is None:
+        return
     pose_row = poses[selected]
     pose_path = Path(pose_row["_pose_file"])
     reason = docking_results.pose_analysis_blocker(job, pose_row)
@@ -5691,6 +5693,8 @@ def _render_cofolding_prediction_results(
             candidates, key=f"cofolding-{run_id}", input_labels=input_labels,
             input_label="Design" if comparison_report else "Input complex",
         )
+        if selected_index is None:
+            return
         candidate = candidates[selected_index]
         metrics = candidate.get("metrics") or {}
         raw_metadata = candidate.get("raw_metadata") or {}

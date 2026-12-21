@@ -1602,6 +1602,8 @@ def _render_remote_prediction_results(jid, row, data, candidates, user, token):
     models, model_labels, selected = select_models(
         candidates, key=f"cluster-cofolding-{jid}", input_labels=labels, scores_available=manifest_available,
     )
+    if selected is None:
+        return
     candidate = models[selected]
     st.subheader("Predicted structure")
     st.caption(f"{prediction.complex_label(candidate, input_labels=labels)} · {model_labels[selected]}")
@@ -1701,6 +1703,8 @@ def _render_remote_docking_preview(jid, row, data, token):
     result = data.get("result") or saved.get("result")
     from mn_molecular_design_studio.specialist_results_ui import select_pose
     selected = select_pose(pose_rows, result, key=f"cluster-docking-pose-{jid}")
+    if selected is None:
+        return
     pose_row = pose_rows[selected]
     pose_path = pose_row["_pose_file"]
     pose_text = _fetch_remote_artifact_text(
@@ -3505,6 +3509,8 @@ def render_job(reference, user, token, submit, *, projects=()):
                     labels=[f"{i + 1}. {item.get('candidate_id') or 'Design'}"
                             for i, item in enumerate(candidates)],
                 )
+                if selected is None:
+                    return
                 candidate = candidates[selected]
                 sequence = candidate.get("binder_sequence") or candidate.get("sequence")
                 if sequence:
