@@ -135,7 +135,12 @@ def workspace_style():
     .shortlist-info {display:flex;gap:.85rem;align-items:center;overflow-wrap:anywhere;line-height:1.4}
     .shortlist-info strong {font-weight:600}
     .shortlist-info .detail {opacity:.78;font-size:.88rem;margin-top:.18rem}
-    .shortlist-info.other::before {display:none}
+    .shortlist-info.other::before,.shortlist-info.preview::before {display:none}
+    .shortlist-info img {width:96px;height:70px;object-fit:contain;background:white;border-radius:9px;
+        border:1px solid #87978b38;flex:none}
+    .shortlist-info .facts {display:flex;flex-wrap:wrap;gap:.32rem;margin-top:.32rem}
+    .shortlist-info .facts span {background:var(--tint,#85958515);font-size:.8rem;border-radius:5px;
+        padding:.1rem .42rem;font-variant-numeric:tabular-nums}
     @container (max-width:855px) {
         :is(.st-key-browser-heading,.st-key-browser-navigation) > div > .stHorizontalBlock > .stColumn {
             flex:1 1 100%;min-width:0}
@@ -143,6 +148,7 @@ def workspace_style():
         .st-key-browser-heading .stHorizontalBlock .stColumn .stHorizontalBlock {justify-content:flex-start}
     }
     @container (max-width:620px) {
+        .shortlist-info img {width:68px;height:56px}
         .st-key-shortlist-rows [data-testid="stHorizontalBlock"] {grid-template-columns:26px minmax(0,1fr) 36px;gap:.4rem}
         .st-key-shortlist-rows [data-testid="stColumn"]:nth-child(3) {grid-column:2;grid-row:2}
         .st-key-shortlist-rows [data-testid="stColumn"]:last-child {grid-column:3;grid-row:1}

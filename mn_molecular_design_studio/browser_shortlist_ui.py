@@ -1,6 +1,5 @@
 """One private working list across the three Data Browser scopes."""
 from collections import Counter
-from html import escape
 import sqlite3
 
 import streamlit as st
@@ -89,12 +88,95 @@ def _open(route):
     st.session_state[_RETURN] = True
 
 
-def _saved(database, user, picks, items):
-    saved, invalid, identities = lists.snapshots(database, user)
+def _details(projects, key, meta):
+    labels = {"": "No project", **{p["id"]: p["name"] for p in projects}}
+    project = meta.get("project", "")
+    labels.setdefault(project, "Project unavailable")
+    group = st.selectbox("Organize under", list(labels), format_func=labels.get,
+                         index=list(labels).index(project), key=key + "-project",
+                         help="A private label for finding this list. Project members gain no access.")
+    question = st.text_input("Research question", value=meta.get("question", ""), max_chars=240,
+                             placeholder="What are you investigating?", key=key + "-question")
+    return dict(project=group, question=question)
+
+
+def _manage(database, user, name, meta, links, picks, projects, shared):
+    token = "browser-shortlist-edit-" + meta["revision"].split(":")[-1]
+    with st.popover("Manage", icon=":material/tune:"):
+        st.markdown("**" + _plain(name) + "**")
+        mode = st.radio("Manage shortlist", ["Edit details", "Duplicate", "Replace items", "Delete"],
+                        label_visibility="collapsed", key=token + "-mode")
+        try:
+            if mode == "Delete":
+                where = " on all your workstations" if shared else ""
+                st.write("Delete **" + _plain(name) + "**" + where + "? The results and working list stay unchanged.")
+                if st.button("Delete shortlist", key=token + "-delete"):
+                    lists.delete(database, user, name, expected=meta["revision"])
+                    st.session_state["browser-shortlist-notice"] = "Deleted **" + _plain(name) + "**."
+                    st.rerun()
+                return
+            duplicate = mode == "Duplicate"
+            if mode == "Replace items":
+                target = name
+                details = {k: meta[k] for k in ("project", "question") if k in meta}
+                replacement = picks
+                if not picks:
+                    st.caption("Load a list or add items first.")
+                    return
+                removed = len(set(links) - set(picks))
+                added = len(set(picks) - set(links))
+                st.write(f"Use all {len(picks):,} working items, including hidden ones. "
+                         f"Add {added:,} and remove {removed:,}. Filters and checks are ignored.")
+                if removed and not st.checkbox(f"Remove {removed:,} saved items from this list", key=token + "-confirm"):
+                    return
+                label = "Replace with working list"
+            else:
+                target = st.text_input("List name", value=(name[:73] + " (copy)" if duplicate else name),
+                                       max_chars=80, key=token + "-name-" + mode)
+                details = _details(projects, token, meta)
+                replacement = None
+                label = "Create copy" if duplicate else "Save changes"
+            if st.button(label, key=token + "-apply", type="primary"):
+                lists.save(database, user, target, replacement, original=name, expected=meta["revision"],
+                           duplicate=duplicate, **details)
+                _saved_notice(target)
+        except FileExistsError:
+            st.warning("That name is already in use. Choose another name.")
+        except ValueError as exc:
+            st.warning(str(exc))
+        except (OSError, sqlite3.Error):
+            st.error("Could not change your shortlist. Reopen it and try again.")
+
+
+def _saved_notice(name):
+    st.session_state["browser-shortlist-saved"] = name.strip()
+    st.session_state["browser-shortlist-notice"] = "Saved **" + _plain(name.strip()) + "**."
+    st.rerun()
+
+
+def _saved(database, user, picks, items, projects):
+    metadata = {}
+    saved, invalid, identities = lists.snapshots(database, user, metadata=metadata)
     if invalid:
         st.warning("Some shortlists could not be read. The original results are unchanged.")
     if saved:
-        options = {identities.get(n, n): n for n in sorted(saved, key=str.casefold)}
+        labels = {p["id"]: p["name"] for p in projects}
+        def title(name):
+            project = labels.get(metadata[name].get("project"))
+            return " · ".join(filter(None, (name, project, f"{len(saved[name]):,}")))
+
+        if st.session_state.get("browser-shortlist-saved"):
+            st.session_state.pop("browser-shortlist-find", None)
+        query = ""
+        if len(saved) >= 4:
+            query = st.text_input("Find a saved list", key="browser-shortlist-find",
+                                  placeholder="Find by name, project or question", icon=":material/search:",
+                                  label_visibility="collapsed").strip().casefold()
+        options = {identities.get(n, n): n for n in sorted(saved, key=str.casefold)
+                   if query in (title(n) + " " + metadata[n].get("question", "")).casefold()}
+        if not options:
+            st.caption("No saved list matches. Clear the search to see them all.")
+            return
         if saved_name := st.session_state.pop("browser-shortlist-saved", ""):
             st.session_state["browser-shortlist-name"] = identities.get(saved_name, saved_name)
         if st.session_state.get("browser-shortlist-name") not in options:
@@ -103,7 +185,7 @@ def _saved(database, user, picks, items):
             st.session_state["browser-shortlist-name"] = next(iter(options))
         with st.container(horizontal=True, vertical_alignment="bottom"):
             choice = st.selectbox("Saved shortlists", list(options),
-                                  format_func=lambda k: f"{options[k]} · {len(saved[options[k]]):,}",
+                                  format_func=lambda k: title(options[k]),
                                   key="browser-shortlist-name")
             name = options[choice]
             links = lists.sync.local_models(saved[name], items) if identities else saved[name]
@@ -112,19 +194,9 @@ def _saved(database, user, picks, items):
             st.button(label if picks else "Load", on_click=_set, args=([*picks, *links],),
                       key="browser-shortlist-load", icon=":material/playlist_add:", disabled=not additions,
                       help="Combine without duplicating exact picks. Saved shortlists stay unchanged.")
-            with st.popover("Delete", icon=":material/delete:"):
-                identity = identities.get(name)
-                where = " on all your workstations" if identity else ""
-                st.write("Delete **" + _plain(name) + "**" + where + "? The results and working list stay unchanged.")
-                token = identity.rsplit(":", 1)[-1] if identity else lists._file(database, user, name).stem
-                if st.button("Delete shortlist", key="browser-shortlist-delete-" + token):
-                    try:
-                        lists.delete(database, user, name, expected=identity)
-                        st.rerun()
-                    except ValueError as exc:
-                        st.warning(str(exc))
-                    except (OSError, sqlite3.Error):
-                        st.error("Could not delete the shortlist.")
+            _manage(database, user, name, metadata[name], links, picks, projects, bool(identities))
+        if question := metadata[name].get("question"):
+            st.caption(_plain(question))
 
 
 def _filter(rows):
@@ -152,7 +224,7 @@ def _filter(rows):
 
 
 def render(database, user, filters, items, groups, projects=()):
-    from . import browser_shortlist_compare, browser_shortlist_reuse
+    from . import browser_shortlist_cards, browser_shortlist_compare, browser_shortlist_reuse
     from .browser_home import VIEWS
 
     picks = st.session_state.get(_KEY, [])
@@ -164,7 +236,7 @@ def render(database, user, filters, items, groups, projects=()):
     else:
         st.caption("Private on this workstation · Shortlists keep links to saved data. Project filters and access still apply.")
     try:
-        _saved(database, user, picks, items)
+        _saved(database, user, picks, items, projects)
     except (OSError, sqlite3.Error, ValueError):
         st.warning("Could not open your saved shortlists. Your working list is unchanged.")
     browser_shortlist_reuse.created(database, user, projects)
@@ -197,12 +269,11 @@ def render(database, user, filters, items, groups, projects=()):
             unit = "item" if len(selected) == 1 else "items"
             st.caption(f"Save {len(selected):,} {'checked' if checked else 'matching'} {unit} under a new name.")
             name = st.text_input("Shortlist name", max_chars=80, key="browser-shortlist-new")
+            details = _details(projects, "browser-shortlist-new", {})
             if st.button("Save", type="primary", key="browser-shortlist-save"):
                 try:
-                    lists.save(database, user, name, selected)
-                    st.session_state["browser-shortlist-saved"] = name.strip()
-                    st.session_state["browser-shortlist-notice"] = "Saved **" + _plain(name.strip()) + "**."
-                    st.rerun()
+                    lists.save(database, user, name, selected, **details)
+                    _saved_notice(name)
                 except FileExistsError:
                     st.warning("That name is already in use. Choose another name.")
                 except ValueError as exc:
@@ -222,17 +293,18 @@ def render(database, user, filters, items, groups, projects=()):
         else:
             st.caption("Check 2–4 items of the same type to compare models, poses or MD studies.")
     page = min(st.session_state.get("browser-shortlist-page", 0), (len(matches)-1)//_PAGE)
+    visible = list(matches)[page*_PAGE:page*_PAGE+_PAGE]
+    previews = browser_shortlist_cards.previews(visible, database, user, filters, groups, items)
     with st.container(key="shortlist-rows", gap="xsmall"):
-        for i, (pick, row) in enumerate(list(matches.items())[page*_PAGE:page*_PAGE+_PAGE], page*_PAGE):
+        for i, pick in enumerate(visible, page*_PAGE):
+            row = matches[pick]
             select, info, action, remove = st.columns([.4, 6, 2.5, .5], vertical_alignment="center")
             view = row.scope
             widget = f"browser-shortlist-check-{i}"
             st.session_state[widget] = pick in checked
             select.checkbox(f"Select {_plain(row.label)} · {_plain(row.detail)}", key=widget, label_visibility="collapsed",
                             on_change=_check, args=(pick,))
-            info.html(f'<div class="shortlist-info {view}"><div>'
-                      f'<strong>{escape(row.label)}</strong><div class="detail">{escape(row.detail)}</div>'
-                      '</div></div>')
+            info.html(browser_shortlist_cards.card(row, previews.get(pick)))
             action.button(VIEWS[view][0] if view in VIEWS else "Open result", key=f"shortlist-view-{i}",
                           icon=":material/arrow_outward:", on_click=_open, args=(row.route,), width="stretch",
                           help=_plain(pick.ref[1] if pick.kind in {"model", "screen"} and pick.ref[1] else pick.key))

@@ -8351,7 +8351,7 @@ def _render_database() -> None:
                        "ensemble_comparison", "ensemble_dynamics_ui", "ensemble_comparison_ui", "ensemble_energy_ui",
                        "bioemu_ensemble_ui", "ensemble_scope_ui",
                        "browser_screen_links", "browser_shortlist_sync", "browser_shortlist", "browser_shortlist_compare", "browser_shortlist_dataset",
-                       "dataset_handoff_ui", "browser_shortlist_reuse", "browser_shortlist_ui", "browser_connections_ui",
+                       "dataset_handoff_ui", "browser_shortlist_reuse", "browser_shortlist_cards", "browser_shortlist_ui", "browser_connections_ui",
                        "scope_workspace", "screening_browser_ui", "data_browser_ui"):
             reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio.data_browser_ui import render_data_browser

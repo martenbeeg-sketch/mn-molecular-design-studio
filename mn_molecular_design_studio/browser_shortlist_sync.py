@@ -16,7 +16,7 @@ import uuid
 from .cluster import config
 
 KIND = "browser_shortlist"
-FEATURE = "browser-shortlists.v1"
+FEATURE = "browser-shortlists.v2"
 
 # The same original identifiers are used by molecular_database_peer.apply_record.
 _FIELDS = {
@@ -52,13 +52,21 @@ def _identifier(value):
     return isinstance(value, str) and 0 < len(value) <= 512 and value.isprintable() and "/" not in value and "\\" not in value
 
 
+def details(project, question):
+    if (not isinstance(project, str) or (project and not _identifier(project))
+            or not isinstance(question, str) or len(question) > 240 or not question.isprintable()):
+        raise ValueError("Check the project and enter a question of up to 240 characters.")
+    return {k: v for k, v in (("project", project), ("question", question)) if v}
+
+
 def validate(key, value):
     if not re.fullmatch(KIND + r":[0-9a-f]{64}:[0-9a-f]{32}", key):
         raise ValueError("Invalid shortlist identity.")
     if value is None:
         return
-    if not isinstance(value, dict) or set(value) != {"name", "items"}:
+    if not isinstance(value, dict) or not {"name", "items"} <= value.keys() <= {"name", "items", "project", "question"}:
         raise ValueError("Invalid shortlist.")
+    details(value.get("project", ""), value.get("question", ""))
     name, items = value["name"], value["items"]
     if (not isinstance(name, str) or not name.strip() or name.strip() != name or len(name) > 80
             or not name.isprintable() or not isinstance(items, list) or not items):
@@ -216,11 +224,13 @@ def _migrate(replica, database, user):
     with replica.db() as db:
         pending = [path for path, key in keys.items() if not db.execute(
             "SELECT 1 FROM records WHERE key=?", (key,)).fetchone()]
-    legacy, invalid = lists._local_lists(database, user, paths=pending)
+    metadata = {}
+    legacy, invalid = lists._local_lists(database, user, paths=pending, metadata=metadata)
     for name, picks in legacy.items():
         key = keys[lists._file(database, user, name)]
         try:
-            value = _encode(database, name, picks)
+            meta = metadata[name]
+            value = _encode(database, name, picks) | details(meta.get("project", ""), meta.get("question", ""))
             with locked(), replica.db() as db:
                 if not db.execute("SELECT 1 FROM records WHERE key=?", (key,)).fetchone():
                     _write(replica, db, key, value)
@@ -246,7 +256,7 @@ def migrate_local_lists(replica):
         logging.getLogger(__name__).warning("Could not import previous Data Browser shortlists. Will retry.")
 
 
-def load(database, user):
+def load(database, user, *, metadata=None):
     from .cluster.replication import Replica
 
     prefix = _prefix(user)
@@ -255,21 +265,35 @@ def load(database, user):
     invalid = _migrate(replica, database, user)
     with replica.db() as db:
         entries = _entries(db, prefix)
+    if metadata is not None:
+        for label, (key, value) in entries.items():
+            metadata[label] = dict(details(value.get("project", ""), value.get("question", "")), revision=key)
     return ({label: _decode(value["items"], here) for label, (_, value) in entries.items()}, invalid,
             {label: key for label, (key, _) in entries.items()})
 
 
-def save(database, user, name, picks):
+def save(database, user, name, picks, metadata, original, expected, duplicate):
     from .cluster.replication import Replica, locked
 
     prefix = _prefix(user)
-    value = _encode(database, name, picks)
+    value = _encode(database, name, picks) if picks is not None else None
     replica = Replica()
     _migrate(replica, database, user)
     with locked(), replica.db() as db:
-        if any(label.casefold() == name.casefold() for label in _entries(db, prefix)):
+        entries = _entries(db, prefix)
+        if original:
+            key, old = entries.get(original, (None, None))
+            if not key or key != expected:
+                raise ValueError("This list changed on another workstation. Reopen it before editing.")
+            if value is None:
+                value = {"name": name, "items": old["items"]}
+        if any(label.casefold() == name.casefold() for label in entries if duplicate or label != original):
             raise FileExistsError(name)
-        _write(replica, db, prefix + uuid.uuid4().hex, value)
+        # Fork and retire within one transaction. Two offline edits preserve
+        # both versions when the peers reconnect, even under the same name.
+        _write(replica, db, prefix + uuid.uuid4().hex, value | metadata)
+        if original and not duplicate:
+            _write(replica, db, key, None)
 
 
 def delete(user, name, expected):
