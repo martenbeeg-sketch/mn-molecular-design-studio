@@ -6575,35 +6575,8 @@ def _render_job_details() -> None:
             from mn_molecular_design_studio.binderscope_ui import render_job_result
             render_job_result(run_dir)
         if analysis_tool == "validation_acceptance":
-            acceptance = result_metrics.get("validation_acceptance") if isinstance(result_metrics.get("validation_acceptance"), dict) else {}
-            st.subheader("Validation & Acceptance results")
-            columns = st.columns(5)
-            for column, label, key in zip(
-                columns, ("Candidates", "Accepted", "Rejected", "Unresolved", "Not evaluated"),
-                ("candidate_count", "accepted", "rejected", "unresolved", "not_evaluated"),
-            ):
-                column.metric(label, acceptance.get(key, 0))
-            source_tool = acceptance.get("source_tool") or "source workflow"
-            source_run_id = acceptance.get("source_run_id") or ""
-            st.caption(
-                f"Saved-evidence-only analysis from {source_tool} · source run {source_run_id}. "
-                f"Prediction performed: {'yes' if acceptance.get('prediction_performed') else 'no'}. "
-                "Native filter status is reported separately; an incomplete native PPI gate does not pass or fail these configured criteria."
-            )
-            measurements_path = run_dir / "artifacts/analysis/acceptance_measurements.csv"
-            if measurements_path.is_file():
-                try:
-                    measured = pd.read_csv(measurements_path, low_memory=False)
-                    st.dataframe(measured, hide_index=True, use_container_width=True)
-                except (OSError, ValueError, pd.errors.ParserError) as exc:
-                    st.warning(f"Could not display the acceptance measurements table: {exc}")
-            report_path = run_dir / "artifacts/validation/acceptance.csv"
-            if report_path.is_file():
-                st.download_button(
-                    "Download acceptance decisions and rejection reasons",
-                    report_path.read_bytes(), file_name=f"{run_id}_acceptance.csv",
-                    mime="text/csv", key=f"saved-evidence-acceptance-{run_id}",
-                )
+            from mn_molecular_design_studio.result_details_ui import render_acceptance
+            render_acceptance(st, run_dir, run_id, result_metrics)
         if ((run_dir / "artifacts/md/study.json").is_file() or job.get("task_group") == "ligand-md"
                 or job.get("tool") in {"md_analysis", "opengbsa_analysis"}):
             from mn_molecular_design_studio.md_results_ui import render_md_results

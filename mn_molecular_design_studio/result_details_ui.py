@@ -21,6 +21,8 @@ _METRIC_LABELS = {
 
 def render_summary(panel, summary, *, tool, pipeline="", context=()):
     """Same compact, escaped output strip for a catalog preview and a full inspection."""
+    from .result_views import REVIEWS
+
     heading = " · ".join(dict.fromkeys(str(s) for s in (summary.profile.label, tool, pipeline) if s))
     values = [(m.label, m.display) for m in summary.measurements]
     if not values and summary.profile.key == "preparation" and "study" in summary.outputs:
@@ -31,11 +33,53 @@ def render_summary(panel, summary, *, tool, pipeline="", context=()):
         f'<span style="opacity:.8">{escape(label)}</span><strong>{escape(str(value))}</strong></span>'
         for label, value in [*values, *context] if value != ""
     )
+    guide = ""
+    if values and summary.profile.key != "generic":
+        question = REVIEWS[summary.profile.key][1]
+        guide = (f'<details style="font-size:.85rem;margin-top:.4rem">'
+                 f'<summary style="cursor:pointer">What to review</summary>{escape(question)}</details>')
     panel.html(
         f'<div class="result-summary" style="overflow-wrap:anywhere">'
         f'<div style="font-size:.9rem;opacity:.85">{escape(heading)}</div>'
-        f'<div style="display:flex;flex-wrap:wrap;gap:.4rem;font-size:.84rem;margin-top:.5rem">{chips}</div></div>'
+        f'<div style="display:flex;flex-wrap:wrap;gap:.4rem;font-size:.84rem;margin-top:.5rem">{chips}</div>{guide}</div>'
     )
+
+
+def render_acceptance(st, run_dir, run_id, metrics):
+    """Keep unknown decisions distinct from measured zeroes in older validation runs."""
+    import pandas as pd
+
+    acceptance = metrics.get("validation_acceptance")
+    acceptance = acceptance if isinstance(acceptance, dict) else {}
+    st.subheader("Validation & Acceptance results")
+    if acceptance:
+        for column, label, key in zip(
+            st.columns(5), ("Candidates", "Accepted", "Rejected", "Unresolved", "Not evaluated"),
+            ("candidate_count", "accepted", "rejected", "unresolved", "not_evaluated"),
+        ):
+            value = acceptance.get(key)
+            column.metric(label, value if type(value) is int and value >= 0 else "—")
+        source = " · ".join(str(acceptance[k]) for k in ("source_tool", "source_run_id") if acceptance.get(k))
+        if source:
+            st.text("Source · " + source)
+        prediction = acceptance.get("prediction_performed")
+        if isinstance(prediction, bool):
+            st.caption("Prediction performed" if prediction else "Evaluated saved evidence without a new prediction.")
+        st.caption("An incomplete native interface check leaves the configured acceptance decision unchanged.")
+    measurements_path = run_dir / "artifacts/analysis/acceptance_measurements.csv"
+    if measurements_path.is_file():
+        try:
+            measured = pd.read_csv(measurements_path, low_memory=False)
+            st.dataframe(measured, hide_index=True, width="stretch")
+        except (OSError, ValueError, pd.errors.ParserError) as exc:
+            st.warning(f"Could not display the acceptance measurements table: {exc}")
+    report_path = run_dir / "artifacts/validation/acceptance.csv"
+    if report_path.is_file():
+        st.download_button(
+            "Download acceptance decisions and rejection reasons",
+            report_path.read_bytes(), file_name=f"{run_id}_acceptance.csv",
+            mime="text/csv", key=f"saved-evidence-acceptance-{run_id}",
+        )
 
 
 def job_failure_reason(status, metadata, result):

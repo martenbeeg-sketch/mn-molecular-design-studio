@@ -189,6 +189,9 @@ def _specialists():
         for workflow in workflows.split():
             viewers[workflow] = module + ".render_results"
     return {**viewers, "analysis.binderscope": "binderscope_ui.render_job_result",
+            "analysis.validation_acceptance": "result_details_ui.render_acceptance",
+            "simulation.bioemu2": "bioemu2_results.trajectory_preview_artifacts",
+            "simulation.bioemu2_cuda": "bioemu2_results.trajectory_preview_artifacts",
             "analysis.foldseek": "foldseek_results_ui.render_clustering_results"}
 
 
@@ -267,6 +270,7 @@ def inventory():
     """Audit the installed registry without launching tools or reading result files."""
     from .engine.workflow_engine.services.workflow_automation import WORKFLOWS
     from .output_vocabulary import measure_capabilities
+    from .result_views import REVIEWS, view_keys
 
     for workflow, spec in sorted(WORKFLOWS.items()):
         profile = WORKFLOW_PROFILES[workflow]
@@ -274,6 +278,7 @@ def inventory():
         yield dict(workflow=workflow, task_group=spec.task_group, tool=spec.tool,
                    job_type=spec.job_type, family=profile.key, outputs=profile.outputs,
                    output_types={name: asdict(KINDS[name]) for name in profile.outputs},
+                   views=view_keys(profile.key, workflow), review=REVIEWS[profile.key][1],
                    run_metrics=profile.measurements, candidate_metrics=measure_capabilities(spec.tool),
                    viewers=profile.viewers + ((specialist,) if specialist else ()))
 
