@@ -263,7 +263,7 @@ def _inspect_current_user_job(
     tab = st.session_state.get(section_key(reference), "Results")
     load_candidates = inspect_results and tab == "Results"
     defer_candidates = False
-    if inspect_results and row.get("tool") == "visual_pipeline":
+    if load_candidates and row.get("tool") == "visual_pipeline":
         from mn_molecular_design_studio.pipeline_run_results import has_large_candidate_collection
         from mn_molecular_design_studio.foldseek_results_ui import inspect_clustering_pipeline
         from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
@@ -6519,8 +6519,13 @@ def _render_job_details() -> None:
                 snapshot = read_json(run_dir / "graph_snapshot.json")
                 node_labels = {node["id"]: node["data"].get("label", node["id"]) for node in snapshot.get("nodes", [])}
                 st.subheader("Pipeline analyses")
-                analysis_tabs = st.tabs([node_labels.get(node_id, node_id) for node_id, _analysis in surface_nodes])
+                analysis_tabs = st.tabs(
+                    [node_labels.get(node_id, node_id) for node_id, _analysis in surface_nodes],
+                    key=f"pipeline-analyses-{reference}", on_change="rerun",
+                )
                 for analysis_tab, (node_id, analysis) in zip(analysis_tabs, surface_nodes):
+                    if not analysis_tab.open:
+                        continue
                     with analysis_tab:
                         try:
                             child_reference = f"{analysis.get('task_group') or 'detection'}/{analysis.get('run_id') or ''}"
@@ -6905,16 +6910,16 @@ def _render_job_details() -> None:
                         render_result_details(st, candidate["raw_metadata"])
         elif (not candidates and not csv_loaded and shortlist_csv is None and not is_complex_preparation
               and not has_dedicated_prediction_results and not has_dedicated_surface_results):
-            if ensemble_count:
-                st.info("Open the BioEmu-2 step and select a batch to view its trajectories.")
-            elif no_final_candidates and job.get("status") in {"completed", "succeeded"}:
-                st.caption("Select a step in Pipeline steps to review its saved outputs and linked tool results.")
-            elif no_final_candidates and saved_inputs:
-                st.info("This run has no published candidates. Select an input step in Pipeline steps to inspect the saved rows.")
-            elif no_final_candidates:
-                st.info("This pipeline has no published final candidates. Check Pipeline steps for completed and failed stages.")
-            elif "candidates" in run_summary.profile.outputs:
-                st.info("No normalized candidate records are available for this job yet.")
+            if no_final_candidates:
+                from mn_molecular_design_studio.pipeline_run_results_ui import render_step_highlights
+
+                if ensemble_count:
+                    st.caption("Open the BioEmu-2 step and select a batch to view its trajectories.")
+                elif job.get("status") not in {"completed", "succeeded"}:
+                    st.info("This pipeline has no published final candidates. Review the steps that ran.")
+                render_step_highlights(reference, job, saved_graph, execution)
+            elif "candidates" in run_summary.profile.outputs and not failure:
+                st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
 
         if is_docking_job:
             _render_docking_pose_preview(run_id, run_dir, artifact_paths, result, {**job, "project_id": project_id})

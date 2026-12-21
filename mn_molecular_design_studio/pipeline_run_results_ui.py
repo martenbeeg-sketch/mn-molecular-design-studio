@@ -286,6 +286,48 @@ def _decision_reports(owner_id, pipeline_id, steps, key):
                            mime="text/csv", key=key + "-decision-csv", on_click="ignore")
 
 
+def render_step_highlights(parent_ref, parent, graph, execution):
+    """Offer direct links when the outputs live on steps, without reading child jobs."""
+    from .result_workspace_ui import section_key
+
+    view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution)
+    steps = view["steps"]
+    if not steps:
+        st.caption("Step execution has not been recorded for this pipeline.")
+        return
+    groups = {g["id"]: g["name"] for g in view.get("target_groups", [])}
+    issues = [s for s in steps if _needs_review(s)]
+    outputs = [s for s in steps if s["output_summary"] and not _needs_review(s)]
+    # Keep the last outputs in pipeline order. A zero count is a real result.
+    limit = 5
+    remaining = max(0, limit - len(issues))
+    visible = issues[:limit] + (outputs[-remaining:] if remaining else [])
+    if not visible:
+        visible = steps[-limit:]
+    key = f"pipeline-run-step-{parent_ref}"
+    with st.container(border=True, gap="small"):
+        st.markdown("**Step results**")
+        for step in visible:
+            target = groups.get(step.get("target_group"))
+            label = str(step["label"])
+            if target:
+                label = f"{target} · {label}"
+            status = _status(step["status"])
+            if _needs_review(step) and status.lower() not in _ISSUES:
+                status += " · Check batches"
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.button(label, type="tertiary", icon=":material/arrow_forward:",
+                          key=key + "-jump-" + step["id"], on_click=st.session_state.update,
+                          args=({section_key(parent_ref): "Steps", key: step["id"],
+                                 key + "-search": "", key + "-status": [], key + "-target": ""},))
+                st.caption(" · ".join(filter(None, (status, step["output_summary"]))))
+        if len(steps) > len(visible):
+            st.button(f"See all {len(steps):,} steps", key=key + "-all-steps",
+                      on_click=st.session_state.update,
+                      args=({section_key(parent_ref): "Steps", key + "-search": "",
+                             key + "-status": [], key + "-target": ""},))
+
+
 def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None):
     key = f"pipeline-run-step-{parent_ref}"
     view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution, linked,

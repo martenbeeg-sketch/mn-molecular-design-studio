@@ -380,7 +380,7 @@ autosave recovery and versions.
    when a matching execution is unavailable. **Save decisions** keeps the
    reporting graph under your account on this workstation.
 5. In **My results**, open a run of that pipeline. Expand **Decision reports**
-   under **Pipeline steps**. Choose a report or all branches and download the
+   under **Steps**. Choose a report or all branches and download the
    CSV. The report uses the complete recorded run before any screen filters.
    Changing the saved decisions also changes how earlier runs are displayed.
 
@@ -436,7 +436,28 @@ Reopen **My results** or use **Refresh** to see changes. Only people with
 access to the job see its label. Files, job status and project access stay
 unchanged. A returning folder appears under **Current** on the next refresh.
 
-In the pipeline steps view, **Inspect first issue** opens the first step with
+### Inside a run
+
+Start with the status, project and headline measurements. Expand **What to
+review** for guidance where available. Open **All measurements and run info**
+or **Run info** for the run ID, times and other reported values.
+
+| What you want to do | Where to go |
+| --- | --- |
+| Review the outputs | **Results** opens the available viewer, plots or tables. If a pipeline saved outputs on individual steps, select a name under **Step results**. |
+| Trace a pipeline | **Steps** shows the recorded graph execution, batches and links to tool results. Return from a linked job to continue reviewing that step. |
+| Find or download data | **Files** lists indexed files. Larger lists support filename search and file type filters. Local runs also offer a ZIP and a run record when available. |
+| Investigate a problem | Expand **Technical details** for the error. **Logs** shows the last 200 KB of the chosen log. Find the full log in **Files**. |
+| Check how a run was configured | **Run details** shows recorded inputs and settings, with separate sections for metrics and citations. |
+| Compare, collect or continue | Open **Use results** to see actions available for this run. Review any selection before saving it in the Data Browser. |
+
+For a job on another workstation, **Load full results from workstation**
+requests its saved report. Select a file and choose **Prepare file for viewing
+or download** to request that file. When the workstation is offline you can
+still read the last reported measurements. Refresh after it reconnects to
+regain access to the full report and files.
+
+In **Steps**, **Inspect first issue** opens the first step with
 a recorded problem, including a failed worker batch. For five or more steps,
 use **Find a step** or **Step status**. Download the steps CSV to keep a record
 of the listing. A preview CSV contains only the preview rows.
@@ -453,8 +474,8 @@ The preview supports files up to 8 MiB and tables up to 500 columns and
 leaves missing or changed snapshots unavailable instead of substituting a
 newer database selection.
 
-When a run fails, look for the reported cause above the tabs. **Logs** opens
-a nonempty error log first when one is available. An interrupted process can
+For a failed local run, **Logs** prioritizes nonempty error logs.
+An interrupted process can
 leave some rows behind. Check the run status before using those rows.
 
 **Prepare CSV export** captures all matching local jobs in one database read.

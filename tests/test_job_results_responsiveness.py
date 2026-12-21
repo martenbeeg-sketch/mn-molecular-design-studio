@@ -95,6 +95,12 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
     assert parsed_collections == [run]
 
     workspace = f"job-detail-tabs-campaign/{run.name}"
+    step_key = f"pipeline-run-step-campaign/{run.name}"
+    app.button(key=step_key + "-jump-failed").click().run()
+    assert not app.exception
+    assert app.segmented_control(key=workspace).value == "Steps"
+    assert any("Worker configuration is unavailable" in item.value for item in app.error)
+    assert parsed_collections == [run]
     app.segmented_control(key=workspace).set_value("Files").run()
     assert any(item.proto.label == "Download run record (JSON)" for item in app.get("download_button"))
     assert any(item.proto.label == "Download job ZIP" for item in app.get("download_button"))
@@ -115,7 +121,6 @@ def test_partial_pipeline_results_defers_details_and_ignores_empty_evidence(tmp_
 
     app.segmented_control(key=workspace).set_value("Steps").run()
     assert not app.exception and parsed_collections == [run]
-    step_key = f"pipeline-run-step-campaign/{run.name}"
     steps = next(table.value for table in app.dataframe if "Step" in table.value.columns)
     assert list(steps["Step"]) == ["Local tool", "Batch step", "Failed check"]
     assert list(steps["Batches"])[-1] == "2 not submitted"

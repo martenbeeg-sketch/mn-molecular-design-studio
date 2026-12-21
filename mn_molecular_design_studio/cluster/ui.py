@@ -3439,20 +3439,24 @@ def render_job(reference, user, token, submit, *, projects=()):
                 return
             if pipeline:
                 outputs = (data.get("result") or {}).get("outputs") or {}
+                graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
+                execution = {"nodes": outputs.get("pipeline_nodes") or {},
+                             "target_groups": outputs.get("target_groups") or []}
                 if view == "Steps":
                     from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
-                    graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
                     directory = (data.get("job") or {}).get("run_dir")
                     origin_links(reference, graph, row.get("project_id"), user["id"])
-                    render_pipeline_steps(reference, row, graph, {"nodes": outputs.get("pipeline_nodes") or {},
-                                                                  "target_groups": outputs.get("target_groups") or []},
-                                          [], run_dir=Path(directory) if directory else None, user_id=user["id"])
+                    render_pipeline_steps(reference, row, graph, execution, [],
+                                          run_dir=Path(directory) if directory else None, user_id=user["id"])
                     return
                 md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]
                 if md_batch_analyses and row.get("node_id"):
                     from mn_molecular_design_studio.md_remote_ui import render_remote_pipeline_md_results
                     render_remote_pipeline_md_results(st, jid, row["node_id"], md_batch_analyses, token,
                                                       _fetch_remote_artifact_text)
+                elif execution["nodes"] and not (data.get("results") or {}).get("candidates") and not has_candidate_table:
+                    from mn_molecular_design_studio.pipeline_run_results_ui import render_step_highlights
+                    render_step_highlights(reference, row, graph, execution)
             from mn_molecular_design_studio.ligand_pose_contacts import POSE_METHODS
 
             method = str(row.get("tool") or (data.get("metadata") or {}).get("tool") or "")

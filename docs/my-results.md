@@ -22,7 +22,9 @@ The inventory includes all tool modes regardless of the current user's menu pref
 
 View entries describe reusable components. Their prerequisites, authorization and local or peer reader determine what opens for an individual run. A workflow with several possible views may produce only a subset of the supporting files. The inventory never loads a result or changes a menu.
 
-In My Results, expand **What to review** under the recorded measurements for guidance. In **Pipeline steps**, the Outputs column reports the actual units saved for each step. Select a step and use the help beside its heading for the corresponding review question. A recorded zero on a filter branch is different from a missing output. These summaries leave the underlying job counts and worker receipts intact.
+In My Results, expand **What to review** under the recorded measurements for guidance. In **Steps**, the Outputs column reports the actual units saved for each step. Select a step and use the help beside its heading for the corresponding review question. A recorded zero on a filter branch is different from a missing output. These summaries leave the underlying job counts and worker receipts intact.
+
+See [Inside a run](manual-workflows.md#inside-a-run) for navigation, workstation reports and file downloads. The local and workstation views share the same section selector. Each run keeps its selection during the session. If a section becomes unavailable, the view returns to **Results**.
 
 ## Inspect registered workflows
 
