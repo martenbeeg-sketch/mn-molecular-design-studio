@@ -627,7 +627,10 @@ def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
     if workflow_id == "analysis.pharmit_pose_match" and name == "pharmacophore_query":
         return st.file_uploader("Pharmit query", type=["json"], key=widget_key,
                                 help="Use a positional pharmacophore saved in the selected poses’ receptor coordinates.")
-    return render_workflow_input(parameter, parameter.get("default"), key=widget_key, standalone=True)
+    from mn_molecular_design_studio.tool_settings import registered_parameter
+
+    return render_workflow_input(registered_parameter(workflow_id, parameter), parameter.get("default"),
+                                 key=widget_key, standalone=True)
 
 
 def _studio_projects(*, include_archived=False) -> list[dict]:
@@ -1457,17 +1460,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
     mimosa_resampling_interval = 3
     if mimosa_only:
         st.subheader("MIMOSA condition")
-        st.session_state.setdefault("boltzgen-mimosa-condition", "sequence_fixed")
-        mimosa_condition = st.selectbox(
-            "Condition",
-            ["geometry_only", "sequence_fixed", "unconstrained"],
-            format_func={
-                "geometry_only": "Geometry-only · steer motif geometry; redesign its sequence",
-                "sequence_fixed": "Sequence-fixed · steer geometry; keep placed motif identities",
-                "unconstrained": "Unconstrained · baseline BoltzGen, no MIMOSA guidance",
-            }.get,
-            key="boltzgen-mimosa-condition",
-        )
+        mimosa_condition = settings_ui.render_mimosa_condition(key="boltzgen-mimosa-condition")
         if mimosa_condition != "unconstrained":
             st.subheader("Source interaction motif")
             st.caption("Choose amino acids from any protein partner chain in a source interaction complex. The selected residues form the geometric motif; the other chain is aligned to your design target.")
@@ -1506,12 +1499,7 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                 Path(mimosa_complex_path).write_bytes(content)
             elif st.session_state.get("boltzgen-mimosa-loaded-source"):
                 mimosa_complex_path = str(st.session_state["boltzgen-mimosa-loaded-source"])
-            st.session_state.setdefault("boltzgen-mimosa-contact-cutoff", 8.0)
-            mimosa_contact_cutoff = st.number_input(
-                "Source interface contact cutoff (Å)", min_value=1.0, max_value=20.0, step=0.5,
-                key="boltzgen-mimosa-contact-cutoff",
-                help="A source partner residue is listed when any heavy atom is within this distance of the other source chain.",
-            )
+            mimosa_contact_cutoff = settings_ui.render_mimosa_cutoff(key="boltzgen-mimosa-contact-cutoff")
             if mimosa_complex_path:
                 from mn_molecular_design_studio.mimosa_ui import contacting_partner_residues, source_complex_chains
 
@@ -1581,43 +1569,14 @@ def _render_boltzgen_setup(schema: dict, *, generator_only: bool = False, mimosa
                     st.error(f"Could not inspect the source interaction complex: {exc}")
             else:
                 st.info("Choose a source interaction complex from Datasets to choose its interacting amino acids.")
-            design_loop_col, guide_col2, guide_col3 = st.columns(3)
-            with design_loop_col:
-                design_loop_options = ["CDR1", "CDR2", "CDR3", "all_cdrs"]
-                design_loop_key = "boltzgen-mimosa-design-cdr"
-                if st.session_state.get(design_loop_key) not in design_loop_options:
-                    st.session_state[design_loop_key] = "CDR3"
-                mimosa_design_loop = st.selectbox(
-                    "Generated VHH region(s) to guide",
-                    design_loop_options,
-                    format_func=lambda value: {
-                        "CDR1": "CDR1",
-                        "CDR2": "CDR2",
-                        "CDR3": "CDR3",
-                        "all_cdrs": "All three CDRs · scattered motifs",
-                    }.get(value, value),
-                    key=design_loop_key,
-                )
-            defaults = {
-                "boltzgen-mimosa-guidance-v2": 0.3,
-                "boltzgen-mimosa-particles-v2": 4,
-                "boltzgen-mimosa-fk-lambda-v2": 4.0,
-                "boltzgen-mimosa-resampling-interval-v2": 3,
-            }
-            for key, value in defaults.items():
-                st.session_state.setdefault(key, value)
-            if st.button("Restore paper defaults", key="boltzgen-mimosa-restore-defaults"):
-                for key, value in defaults.items():
-                    st.session_state[key] = value
-            with guide_col2:
-                mimosa_guidance_scale = st.number_input("Maximum coordinate guidance", 0.0, 2.0, step=0.05, key="boltzgen-mimosa-guidance-v2")
-            with guide_col3:
-                mimosa_num_particles = int(st.number_input("Particle trajectories", 1, 64, step=1, key="boltzgen-mimosa-particles-v2"))
-            guide_col4, guide_col5 = st.columns(2)
-            with guide_col4:
-                mimosa_fk_lambda = st.number_input("Feynman–Kac lambda", 0.0, 20.0, step=0.25, key="boltzgen-mimosa-fk-lambda-v2")
-            with guide_col5:
-                mimosa_resampling_interval = int(st.number_input("Resampling interval (steps)", 1, 50, step=1, key="boltzgen-mimosa-resampling-interval-v2"))
+            mimosa_design_loop = settings_ui.render_mimosa_loop(key="boltzgen-mimosa-design-cdr")
+            from mn_molecular_design_studio.rfantibody_ui import render_mimosa_sampling
+
+            sampling = render_mimosa_sampling({}, key="boltzgen-mimosa", standalone=True)
+            mimosa_guidance_scale = sampling["mimosa_guidance_scale"]
+            mimosa_num_particles = sampling["mimosa_num_particles"]
+            mimosa_fk_lambda = sampling["mimosa_fk_lambda"]
+            mimosa_resampling_interval = sampling["mimosa_resampling_interval"]
             st.caption("The nanobody scaffold above stays selectable. The chosen motif is guided during diffusion; sequence-fixed mode locks only identities whose final Cα placement is within 2 Å.")
     if selected_task == "cyclotide":
         st.subheader("Cyclotide sequence")

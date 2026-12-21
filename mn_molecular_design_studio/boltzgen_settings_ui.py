@@ -91,7 +91,7 @@ def render_task(initial, *, key, allowed=None):
     return render_design_task(labels, initial, key=key)
 
 
-def render_protein_length(initial, *, key, upper_limit=None):
+def render_protein_length(initial, *, key, upper_limit=2000):
     """Keep the saved notation when the selected bounds are unchanged."""
     try:
         lengths = parse_binder_lengths(initial)
@@ -105,7 +105,8 @@ def render_protein_length(initial, *, key, upper_limit=None):
             return value, str(exc)
         return value, None
     lower, upper = render_length_bounds(
-        minimum, maximum, label="binder length", keys=(key + "-min", key + "-max"), upper_limit=upper_limit,
+        minimum, maximum, label="binder length", keys=(key + "-min", key + "-max"),
+        upper_limit=max(upper_limit, maximum) if upper_limit else None,
     )
     value = initial if (lower, upper) == (minimum, maximum) else f"{lower}-{upper}"
     return value, "Maximum binder length must be at least the minimum binder length." if lower > upper else None
@@ -120,8 +121,35 @@ def render_design_count(initial, *, key, maximum):
     return st.number_input("Number of designs", 1, maximum, int(initial), key=key)
 
 
+def render_mimosa_cutoff(initial=8.0, *, key):
+    value = float(initial)
+    return st.number_input("Source interface contact cutoff (Å)", min_value=min(1.0, value),
+                           max_value=max(20.0, value), value=value, step=0.5, key=key,
+                           help="List source partner residues with a heavy atom within this distance of the other chain.")
+
+
+def render_mimosa_loop(initial="CDR3", *, key):
+    labels = {"CDR1": "CDR1", "CDR2": "CDR2", "CDR3": "CDR3", "all_cdrs": "All three CDRs · scattered motifs"}
+    labels.setdefault(initial, initial)
+    return st.selectbox("Generated VHH region(s) to guide", list(labels), index=list(labels).index(initial),
+                        format_func=labels.get, key=key)
+
+
+def render_mimosa_condition(initial=None, *, key):
+    from mn_molecular_design_studio.tool_settings import initial_settings
+
+    options = {
+        "geometry_only": "Geometry-only · steer motif geometry and redesign its sequence",
+        "sequence_fixed": "Sequence-fixed · steer geometry and keep placed motif identities",
+        "unconstrained": "Unconstrained · baseline BoltzGen without MIMOSA guidance",
+    }
+    default = initial_settings("design.boltzgen_mimosa")["mimosa_condition"]
+    st.session_state.setdefault(key, initial if initial in options else default)
+    return st.selectbox("Condition", list(options), format_func=options.get, key=key)
+
+
 def render_sampling_steps(initial, *, key, maximum=1000):
-    return st.number_input("Sampling steps", 1, maximum, int(initial), key=key,
+    return st.number_input("Sampling steps", 1, max(maximum, int(initial)) if maximum else None, int(initial), key=key,
                            help="Diffusion sampling steps used during design.")
 
 

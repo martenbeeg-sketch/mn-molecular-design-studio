@@ -67,16 +67,19 @@ def render_sampling_options(initial, *, task, key, generation_only=False, search
             modes = search_options or (["single-pass"] if task == "motif_ligand" else ["best-of-n", "single-pass"])
             labels = {"auto": "Automatic", "best-of-n": "Best of N", "single-pass": "Single Pass"}
             current = initial.get("search_strategy", modes[0])
+            if current == "auto" and current not in modes:
+                modes = [current, *modes]
             settings["search_strategy"] = st.selectbox(
                 "Search strategy", modes, index=modes.index(current) if current in modes else 0,
                 format_func=labels.get, key=key + "-search",
             )
             settings["replicas"] = st.number_input(
-                "Candidates per design", 1, max_replicas, int(initial.get("replicas", 2)),
+                "Candidates per design", 1, max(max_replicas, int(initial.get("replicas", 2))), int(initial.get("replicas", 2)),
                 disabled=settings["search_strategy"] == "single-pass", key=key + "-replicas",
             )
         settings["n_steps"] = st.number_input("Sampling steps", 50, 1000, int(initial.get("n_steps", 400)), key=key + "-steps")
-        settings["batch_size"] = st.number_input("GPU batch size", 1, max_batch_size, int(initial.get("batch_size", 1)), key=key + "-batch")
+        settings["batch_size"] = st.number_input("GPU batch size", 1, max(max_batch_size, int(initial.get("batch_size", 1))),
+                                                 int(initial.get("batch_size", 1)), key=key + "-batch")
     with right:
         settings["guidance_weight"] = st.number_input("Guidance weight", 0., 1., float(initial.get("guidance_weight", 1.)), .1, key=key + "-guidance")
         settings["sampling_noise"] = st.number_input("Sampling noise", 0., 1., float(initial.get("sampling_noise", .1)), .05, key=key + "-noise")

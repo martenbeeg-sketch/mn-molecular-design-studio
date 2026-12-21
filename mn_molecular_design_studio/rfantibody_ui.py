@@ -239,7 +239,11 @@ def render_mimosa_enabled(initial, *, key):
 def render_mimosa_condition(initial, *, key, allow_unconstrained, labels=None):
     choices = {"geometry_only": "Geometry-only", "sequence_fixed": "Sequence-fixed"}
     if allow_unconstrained:
-        choices["unconstrained"] = "Unconstrained"
+        choices = {
+            "geometry_only": "Geometry-only · guide motif geometry and redesign all CDR identities",
+            "sequence_fixed": "Sequence-fixed · guide geometry and keep placed motif identities",
+            "unconstrained": "Unconstrained · BoltzGen/RFantibody baseline without motif guidance",
+        }
     if st.session_state.get(key) not in choices:
         st.session_state[key] = initial if initial in choices else "sequence_fixed"
     return st.selectbox("MIMOSA condition", list(choices), format_func=(labels or choices).get, key=key)
@@ -271,8 +275,10 @@ def render_mimosa_sampling(initial, *, key, standalone=False):
             # Canvas drafts can contain values outside the standalone picker bounds.
             value = initial.get(name, default)
             allowed = (int,) if type(default) is int else (int, float)
-            options = {"value": type(default)(value) if type(value) in allowed else None,
-                       "step": 1 if type(default) is int else 0.1}
+            saved = type(default)(value) if type(value) in allowed else None
+            options = {"value": saved, "step": step,
+                       "min_value": min(minimum, saved) if saved is not None else minimum,
+                       "max_value": max(maximum, saved) if saved is not None else maximum}
         settings[name] = columns[index % 2].number_input(label, key=f"{key}-{suffix}", **options)
     return settings
 
@@ -359,7 +365,6 @@ def render_gpu_device(initial, *, key, allow_custom=False):
     choices = ["0", "1", "all"]
     if allow_custom:
         initial = str(initial or "")
-        choices.append("")
         if initial not in choices:
             choices.append(initial)
     return st.selectbox(
@@ -476,11 +481,6 @@ def _render_setup_content(schema: dict, *, owner_id: str, project_selector, subm
         if mimosa_only:
             condition = render_mimosa_condition(
                 "sequence_fixed", key="rfab-mimosa-condition-only", allow_unconstrained=True,
-                labels={
-                    "geometry_only": "Geometry-only · guide motif geometry; redesign all CDR identities",
-                    "sequence_fixed": "Sequence-fixed · guide geometry; keep placed motif identities",
-                    "unconstrained": "Unconstrained · BoltzGen/RFantibody baseline without motif guidance",
-                },
             )
             settings["mimosa_condition"] = condition
             settings["mimosa_enabled"] = condition != "unconstrained"

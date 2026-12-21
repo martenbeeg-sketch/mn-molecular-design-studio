@@ -1706,7 +1706,7 @@ def _template_graph(template) -> dict[str, Any]:
         positions = [(70, 70), (390, 70), (390, 290), (70, 290), (70, 510)]
         x, y = positions[index] if index<len(positions) else (710,290+220*(index-5))
         nodes.append({"id": f"{kind}-{index}", "type": "studio", "position": {"x": x, "y": y},
-                      "data": {"kind": kind, "label": spec["label"], "params": {f["name"]: f["default"] for f in spec["fields"]}}})
+                      "data": {"kind": kind, "label": spec["label"], "params": {f["name"]: copy.deepcopy(f["default"]) for f in spec["fields"]}}})
     if template == "esmfold2_binder":
         for node, x in zip(nodes, (50, 360, 670, 980, 1290)):
             node["position"] = {"x": x, "y": 180}
@@ -2144,7 +2144,10 @@ def clean_graph(graph: dict, *, execution_graph=False) -> dict:
                     or len({(item["source_job_reference"], item["pose_id"]) for item in selected_docking_poses}) != len(selected_docking_poses)):
                 raise ValueError("Explicit docking selections must contain unique source job and pose identities.")
         for f in NODE_CATALOG[kind]["fields"]:
-            value = params.setdefault(f["name"], f["default"])
+            if f["name"] not in params:
+                # A nested override belongs to this step, never to the catalog.
+                params[f["name"]] = copy.deepcopy(f["default"])
+            value = params[f["name"]]
             if f["type"] == "number":
                 if value is None and f.get("nullable"):
                     continue

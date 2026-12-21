@@ -17,7 +17,7 @@ _GROUPS = (
 )
 
 
-def render_analysis_cutoffs(initial, *, key, maximum=None):
+def render_analysis_cutoffs(initial, *, key, maximum=100.0):
     values = {}
     with st.expander("Analysis cutoffs"):
         for heading, description, fields in _GROUPS:

@@ -323,3 +323,47 @@ st.session_state["edited"] = values
     assert wired.session_state["edited"]["size_x"] == 10.0
     empty.number_input(key="step-center_y").set_value(4.0).run()
     assert empty.session_state["edited"] == dict(EMPTY_BOX, center_y=4.0)
+
+
+def test_step_edits_cannot_leak_into_another_graph_or_reset_defaults():
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+
+    for kind in ("tile_md_openmm", "tile_bioemu2", "tile_design_boltzgen_mimosa"):
+        before = node_form_defaults(kind)
+        first, _ = add_block(blank_program(), kind)
+        first["nodes"][0]["data"]["params"]["workflow_parameters"]["seed"] = 123
+        second, _ = add_block(blank_program(), kind)
+        assert second["nodes"][0]["data"]["params"] == node_form_defaults(kind) == before
+
+
+def test_new_task_nodes_open_in_the_registered_mode_even_before_editing():
+    from mn_molecular_design_studio.pipeline_blocks import add_block, blank_program
+    from mn_molecular_design_studio.pipeline_graph import clean_graph
+
+    for kind, task in (("tile_design_rfd3_tasks", "ligand_binder"),
+                       ("tile_design_boltzgen_tasks", "small_molecule"),
+                       ("tile_design_boltzgen_mimosa", "nanobody"),
+                       ("tile_design_rfantibody_mimosa", "nanobody")):
+        graph, _ = add_block(blank_program(), kind)
+        settings = graph["nodes"][0]["data"]["params"]["workflow_parameters"]
+        assert settings["task"] == task
+        if kind.endswith("_mimosa"):
+            assert settings["mimosa_condition"] == "sequence_fixed"
+            settings["mimosa_condition"] = "unconstrained"
+            assert clean_graph(graph)["nodes"][0]["data"]["params"]["workflow_parameters"] == settings
+
+
+def test_registered_parameter_bounds_are_shared_without_mutating_the_api():
+    from mn_molecular_design_studio.tool_settings import registered_parameter
+
+    for kind in SHARED_SCHEMA_NODE_KINDS:
+        spec = NODE_CATALOG[kind]
+        parameters = {p["name"]: p for p in parameter_descriptors(spec["workflow"])}
+        for field in spec["fields"]:
+            schema = parameters[field["name"]]
+            original = schema.copy()
+            widget = registered_parameter(spec["workflow"], schema)
+            for prop in ("label", "min", "max"):
+                if prop in field:
+                    assert widget[prop] == field[prop], (kind, field)
+            assert schema == original
