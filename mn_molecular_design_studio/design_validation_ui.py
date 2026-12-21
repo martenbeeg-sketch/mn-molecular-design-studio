@@ -395,6 +395,7 @@ def _render_collection_inputs(engine_id, profile, project_id, job_name, schema, 
         prediction_settings=config, settings_only=kind != "Compound collection",
         supports_templates=bool(profile.get("supports_templates")), project_id=project_id,
         modes=tuple(profile["modes"]), can_submit=bool(count and count <= batching.MAX_PREDICTION_ITEMS),
+        input_count=count,
     )
     if not submitted:
         return

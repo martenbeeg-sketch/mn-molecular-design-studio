@@ -300,6 +300,7 @@ def render_molecule_editor(
     localfold: bool = False,
     modes: tuple[str, ...] = ("off", "fast", "big"), can_submit: bool = False,
     prediction_settings: dict[str, Any] | None = None, settings_only: bool = False,
+    input_count: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     state_key = f"{key_prefix}-editor-model"
     database_user = st.session_state.get("_molecular_database_user")
@@ -371,7 +372,7 @@ def render_molecule_editor(
         "restraints": supports_restraints, "msa": supports_msa_upload,
         "templates": supports_templates, "dataset_inputs": bool(database_user),
         "boltz": boltz_settings, "modes": modes, "can_submit": can_submit,
-        "prediction": prediction_settings, "settings_only": settings_only,
+        "prediction": prediction_settings, "settings_only": settings_only, "input_count": input_count,
     }
     if localfold:
         from mn_molecular_design_studio.localfold import CROSSLINKERS

@@ -2228,7 +2228,7 @@ def _render_boltz_prediction_setup(profile: dict[str, Any], schema: dict[str, An
                 settings, submitted = item_settings, item_submitted
     if task_count > 1:
         _, settings, submitted = render_molecule_editor(
-            "optimized-boltz2-batch-settings", (), boltz_settings=True, settings_only=True,
+            "optimized-boltz2-batch-settings", (), boltz_settings=True, settings_only=True, input_count=task_count,
             modes=tuple(profile["modes"]), can_submit=bool(project_id))
     if not submitted:
         return
@@ -2392,7 +2392,7 @@ def _render_optimized_prediction_setup(engine_id: str) -> None:
     if task_count > 1:
         _, settings, submitted = render_molecule_editor(
             f"optimized-{editor_engine_key}-batch-settings", (), modes=tuple(profile["modes"]), can_submit=bool(project_id),
-            prediction_settings=config, settings_only=True, localfold=engine_id == "localfold",
+            prediction_settings=config, settings_only=True, localfold=engine_id == "localfold", input_count=task_count,
         )
     if not submitted:
         return

@@ -19,3 +19,20 @@
 .localfold-main-row .type-button,.localfold-main-row .localfold-copies{height:52px}
 .localfold-main-row .localfold-copies{font-size:14px}
 .localfold-main-row>.localfold-options-wrap,.localfold-main-row>.localfold-remove{margin-top:18px}
+
+.advanced-settings {margin:16px 0}
+.advanced-settings h3 {font-size:14px;margin:0 0 6px}
+.advanced-settings details {border-top:1px solid #dfe6e2}
+.advanced-settings summary {display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none;padding:10px 4px;font-size:14px;font-weight:500}
+.advanced-settings summary::-webkit-details-marker {display:none}
+.advanced-settings summary::before {content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.advanced-settings details[open] summary::before {transform:rotate(45deg)}
+.advanced-settings summary:hover,.advanced-settings details[open] summary {color:#265d48;background:#f4f8f6}
+.advanced-settings .section-count {margin-left:auto;font-size:12px;color:#51665e;padding-right:6px}
+.advanced-settings .section-warning {font-size:12px;color:#a03928}
+.advanced-settings .section-body {padding:0 12px}
+.advanced-settings .setting:last-child {border-bottom:0}
+.advanced-settings .setting-title {font-size:13px}
+.advanced-settings .setting-description,.advanced-settings .small-note {font-size:12px;color:#566566}
+.request-preview:not([hidden]) {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;color:#204e3e;padding:10px 14px;border-left:3px solid #36745d;background:#f2f7f4;font-size:14px}
+.request-preview + .submit-area {margin-top:14px}

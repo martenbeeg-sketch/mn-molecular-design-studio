@@ -111,6 +111,65 @@
   function setting(title,description,content,toggle=false){return `<section class="setting ${toggle?'toggle-setting':''}"><h3 class="setting-title">${title}</h3><p class="setting-description">${description}</p>${content}</section>`;}
   const sampleControl=(min,max,label='Number of Samples')=>`<label class="samples">${esc(label)} *${control('settings.samples',state.settings.samples,'number',`min="${min}" max="${max??''}"`)}</label>`;
   const toggle=(key)=>`<input class="toggle" type="checkbox" role="switch" aria-label="${fields[key]||key}" data-path="settings.${key}" ${state.settings[key]?'checked':''}>`;
+  function settingsGroup(key){
+    if(['cpu_cores','prioritize','gpu_device','max_parallel_samples','gpu_count','num_workers'].includes(key))return 'Compute and scheduling';
+    if(['use_yaml','templates','initial_structure','template_distance_threshold'].includes(key)||key.includes('msa'))return 'Input files and alignments';
+    if(key.startsWith('output_')||key.startsWith('save_')||key.startsWith('write_')||key.startsWith('generate_'))return 'Output options';
+    return 'Model settings';
+  }
+  function advancedSettings(entries,fixed=[]){
+    // Use the existing controls, including currently collapsed values. No form data owns these disclosures.
+    const groups=new Map(['Model settings','Input files and alignments','Output options','Compute and scheduling']
+      .map(name=>[name,[]]));
+    for(const [key,html] of entries){
+      if(!html)continue;
+      const name=settingsGroup(key);
+      groups.get(name).push(html);
+    }
+    if(fixed.length)groups.set('Fixed settings',fixed.map(note=>`<p class="small-note">${esc(note)}</p>`));
+    const populated=Array.from(groups).filter(([,items])=>items.length);
+    if(!populated.length)return '';
+    const open=new Set(Array.from(root.querySelectorAll('details[data-section][open]'),node=>node.dataset.section));
+    const sections=populated.map(([name,items])=>
+      `<details data-section="${name}" ${open.has(name)?'open':''}>
+        <summary><span>${name}</span><span class="section-warning" hidden>Check value</span><span class="section-count">${items.length}</span></summary>
+        <div class="section-body">${items.join('')}</div>
+      </details>`);
+    return `<div class="advanced-settings"><h3>Advanced settings</h3>${sections.join('')}</div>`;
+  }
+  function invalidNumber(field){
+    if(['bool','select','text'].includes(field.type))return false;
+    const value=state.settings[field.key]??field.default,number=Number(value);
+    return !Number.isFinite(number)||value===''||(field.min!=null&&number<field.min)||
+      (field.max!=null&&number>field.max)||(field.type==='int'&&!Number.isInteger(number));
+  }
+  function refreshRequest(){
+    // Increment sizes need not divide the range. Match the editor's submit validation.
+    const invalid=new Set((cap.prediction?.fields||[]).filter(invalidNumber).map(field=>'settings.'+field.key));
+    for(const section of root.querySelectorAll('details[data-section]')){
+      const warn=Array.from(section.querySelectorAll('[data-path]')).some(node=>invalid.has(node.dataset.path));
+      section.querySelector('.section-warning').hidden=!warn;
+    }
+    const preview=root.querySelector('.request-preview');
+    if(!preview)return;
+    const field=key=>root.querySelector(`[data-path="settings.${key}"]`);
+    const value=key=>{
+      const node=field(key);
+      return node&&node.value&&!invalid.has(node.dataset.path)&&!node.validity.rangeUnderflow&&
+        !node.validity.rangeOverflow&&Number.isInteger(Number(node.value))?Number(node.value):0;
+    };
+    const pieces=[];
+    const count=cap.input_count;
+    if(count)pieces.push(`${count.toLocaleString('en-US')} input${count===1?'':'s'}`);
+    const samples=value('samples'),seeds=value('seed_count');
+    if(samples)pieces.push(`${samples} sample${samples===1?'':'s'}${count>1?' per input':''}`);
+    if(seeds)pieces.push(`${seeds} seed${seeds===1?'':'s'}`);
+    const format=field('output_format')?.selectedOptions?.[0]?.textContent;
+    if(format)pieces.push(({mmcif:'mmCIF',pdb:'PDB'})[format]||format);
+    if(field('prioritize')?.checked)pieces.push('Priority requested');
+    preview.hidden=!pieces.length||count===0;
+    preview.querySelector('span').textContent=pieces.join(' · ');
+  }
   function boltzOptions(){
     const s=state.settings;
     const config=cap.pipeline_settings?cap.prediction:null;
@@ -135,8 +194,8 @@
       ["max_parallel_samples",setting('Parallel Samples','Maximum samples evaluated concurrently. Lower values reduce GPU memory use.',control('settings.max_parallel_samples',s.max_parallel_samples,'number','min="1" max="5"'))],
       ["cpu_cores",setting('CPU cores','Number of CPU cores to use for this prediction.',control('settings.cpu_cores',s.cpu_cores,'number','min="1" max="256"'))],
       ["prioritize",setting('Prioritize in scheduler queue','Move this job ahead of normal queued work when resources are available.',toggle('prioritize'),true)],
-    ].filter(([key])=>!config||config.fields.some(field=>field.key===key&&!field.hidden)).map(([,html])=>html).join('');
-    return `${sampleControl(config?.sample_min??1,config?.sample_max??5,config?.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}</details>`;
+    ].filter(([key])=>!config||config.fields.some(field=>field.key===key&&!field.hidden));
+    return sampleControl(config?.sample_min??1,config?.sample_max??5,config?.sample_label)+advancedSettings(options);
   }
   function restraintError(row){
     const kind=Object.keys(row)[0],d=row[kind],known=new Set(catalog().map(chain=>chain.id));
@@ -146,7 +205,11 @@
   }
   const minimumSamples=()=>cap.prediction.sample_min_modes?.[state.settings.optimization_mode]??cap.prediction.sample_min??1;
   const maximumSamples=()=>cap.prediction.sample_max===undefined?5:cap.prediction.sample_max;
-  const validationMessage=()=>error()||(!cap.can_submit&&!cap.pipeline_settings?'Select a project to submit.':'');
+  const validationMessage=()=>{
+    if(cap.input_count===0)return 'Choose inputs from Datasets to continue.';
+    return error()||(!cap.can_submit&&!cap.pipeline_settings?
+      (cap.input_count?'Check the project and selected inputs above.':'Select a project to submit.'):'');
+  };
   function predictionOptions(){
     const config=cap.prediction,s=state.settings;
     const min=minimumSamples();
@@ -162,6 +225,8 @@
     };
     const fields=config.fields.filter(field=>!field.required&&!field.hidden);
     const templates=cap.templates&&!cap.pipeline_settings?templateControls():'';
+    const required=config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('');
+    const controls=entries=>entries.map(field=>[field.key,renderField(field)]);
     if(cap.localfold){
       const model=String(s.model||'alphafold3'),meta=cap.localfold_models?.[model]||{};
       const isEsm=model.startsWith('esmfold2'),isAf2=model.startsWith('af2_'),isBioemu=model==='bioemu2';
@@ -213,13 +278,13 @@
       const bioemuSamples=isBioemu&&!cap.pipeline_settings?`<label class="localfold-control" data-setting="samples"><span>Samples</span><select aria-label="BioEmu2 samples" data-path="settings.samples">${[1,2,3,5,8,10,25,50,100].map(value=>`<option value="${value}" ${Number(s.samples||1)===value?'selected':''}>${value}</option>`).join('')}</select></label>`:'';
       const msaFiles=cap.msa&&globalMsa&&!cap.settings_only?setting('Custom A3M files','Upload an alignment and assign it to a protein chain. This skips MSA search for that chain.',upload('msa_files','your a3m files','.a3m,.txt')+files('msa_files',state.msa_files)):'';
       const propagationUpload=isBioemu&&!cap.pipeline_settings?setting('Initial structure for propagation (optional)',cap.dataset_inputs?'Choose an initial mmCIF from Datasets above.':'Upload an mmCIF of this input to propagate it in equilibrium mode.',(cap.dataset_inputs?'':upload('bioemu_structure','an initial mmCIF','.cif,.mmcif',false))+(s.bioemu2_structure_text?`<div class="file-row"><span>${esc(state.bioemu_structure_name||'Initial mmCIF')}</span><button data-action="remove-bioemu-structure">×</button></div>`:'')):'';
-      const advancedOptions=advanced.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!advanced.some(field=>field.key==='use_msa')?templates:'');
+      const entries=[['templates',templates],['msa_files',msaFiles],['initial_structure',propagationUpload],...controls(advanced)];
       const outputSamples=(cap.pipeline_settings||(!isAf2&&!isBioemu))?setting(esc(config.sample_label||'Output samples'),'Number of structures to generate for this model and seed.',control('settings.samples',s.samples,'number',`min="${min}" max="${max}"`)):'';
-      const requiredOptions=config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('');
-      return `<div class="localfold-primary-settings">${modelControl}${primaryControls}${variantControl}${bioemuSamples}${alignmentControl}${depthControls}</div>${requiredOptions}<details class="optional" ${state.optional_open?'open':''}><summary>Advanced settings</summary>${outputSamples}${msaFiles}${propagationUpload}${advancedOptions}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>`;
+      return `<div class="localfold-primary-settings">${modelControl}${primaryControls}${variantControl}${bioemuSamples}${alignmentControl}${depthControls}</div>`
+        +outputSamples+required+advancedSettings(entries,config.fixed_settings);
     }
-    const options=fields.map(field=>(field.key==='use_msa'?templates:'')+renderField(field)).join('')+(!fields.some(field=>field.key==='use_msa')?templates:'');
-    return `${sampleControl(min,max,config.sample_label)}<details class="optional" ${state.optional_open?'open':''}><summary>Optional settings</summary>${options}${(config.fixed_settings||[]).map(text=>`<p class="small-note">${esc(text)}</p>`).join('')}</details>${config.fields.filter(field=>field.required&&!field.hidden).map(renderField).join('')}`;
+    return sampleControl(min,max,config.sample_label)+required+
+      advancedSettings([['templates',templates],...controls(fields)],config.fixed_settings);
   }
   function templateControls(){
     if(cap.dataset_inputs) return state.templates.length ? setting('Templates','Choose templates from Datasets above.',files('templates',state.templates)) : '';
@@ -234,10 +299,7 @@
       for(const field of cap.prediction.fields){
         const value=s[field.key]??field.default;
         if(field.required&&!value)return field.key==='accept_helixfold3_terms'?'Review and accept HelixFold3’s published non-commercial weight terms.':'Review and accept AlphaFold3’s published weight terms.';
-        if(['bool','select','text'].includes(field.type))continue;
-        const number=Number(value);
-        if(!Number.isFinite(number)||value===''||(field.min!=null&&number<field.min)||(field.max!=null&&number>field.max)
-          ||(field.type==='int'&&!Number.isInteger(number)))return `Enter a valid ${field.label.toLowerCase()}.`;
+        if(invalidNumber(field))return `Enter a valid ${field.label.toLowerCase()}.`;
       }
     }
     if(cap.settings_only)return '';
@@ -270,10 +332,13 @@
       html+=cap.boltz?boltzOptions():predictionOptions();
       // The pipeline dialog owns its single Save step button and validation.
       if(!cap.pipeline_settings){
+        html+='<div class="request-preview" role="status"><strong>Requested</strong><span></span></div>';
         html+=`<div class="submit-area"><button class="submit" data-action="submit" ${error()||!cap.can_submit?'disabled':''}>${esc(cap.submit_label||'Submit')}</button><div class="validation">${esc(validationMessage())}</div></div>`;
       }
     }
     root.innerHTML=html;
+    refreshRequest();
+    root.querySelectorAll('[data-section]').forEach(section=>section.addEventListener('toggle',fit));
     root.querySelector('.optional')?.addEventListener('toggle',event=>{state.optional_open=event.target.open;notify();fit();});
     root.querySelectorAll('[data-sequence]').forEach(input=>input.addEventListener('blur',event=>{const card=state.cards[Number(input.dataset.sequence)];card.value=card.value.replace(/\s/g,'').toUpperCase();card.editing=false;notify();if(!cap.localfold&&!card.plain&&!root.contains(event.relatedTarget))render();}));
     root.querySelectorAll('[data-upload]').forEach(zone=>{zone.addEventListener('dragover',event=>{event.preventDefault();zone.classList.add('drag-over');});zone.addEventListener('dragleave',()=>zone.classList.remove('drag-over'));zone.addEventListener('drop',event=>{event.preventDefault();zone.classList.remove('drag-over');readFiles(zone.dataset.upload,[...event.dataTransfer.files]);});});
@@ -344,6 +409,7 @@
     root.querySelectorAll('[data-restraint-card]').forEach(section=>{const index=Number(section.dataset.restraintCard),message=restraintError(state.restraints[index]);section.style.borderColor=message?'#ef5555':'';section.querySelector('[data-restraint-error]').textContent=message;});
     const validation=root.querySelector('.validation'),submit=root.querySelector('.submit');
     if(validation)validation.textContent=validationMessage();if(submit)submit.disabled=Boolean(error()||!cap.can_submit);
+    refreshRequest();
     // External Save can be clicked before the standalone editor's debounce expires.
     notify(Boolean(cap.pipeline_settings));
   }

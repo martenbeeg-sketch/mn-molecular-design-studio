@@ -32,26 +32,26 @@ function editor(t, capabilities, settings) {
   return {events, render, control, apply, input, find: selector => window.document.querySelector(selector)};
 }
 
-test('Save step sends the latest pipeline input and preserves numeric choices', t => {
+test('Pipeline editor sends each edit to the parent Save step and preserves numeric choices', t => {
   const form = editor(t, {settings_only: true, pipeline_settings: true, can_submit: true, prediction: {
     sample_min: 2, sample_max: 8, sample_label: 'Samples per candidate', fields: [
       {key: 'mode', label: 'Mode', type: 'select', default: 1, choices: [[1, 'One'], [2, 'Two']]},
       {key: 'num_recycles', label: 'Recycles', type: 'int', default: 3, min: 1, max: 10},
     ],
   }}, {samples: 2, mode: 1, num_recycles: 3});
-  assert.equal(form.apply().textContent, 'Save step');
+  assert.equal(form.apply(), null);
+  assert.equal(form.find('.request-preview'), null);
   assert.equal(form.control('samples').min, '2');
   form.input('mode', '2', 'change');
   form.input('num_recycles', '3.5');
-  assert.equal(form.apply().disabled, true);
+  assert.equal(form.events.at(-1).settings.num_recycles, 3.5);
   form.input('num_recycles', '4');
   form.input('samples', '6');
   form.render({can_submit: false});
-  assert.equal(form.apply().disabled, true);
+  assert.equal(form.apply(), null);
   form.render({can_submit: true});
-  form.apply().click();
   assert.deepEqual(form.events.at(-1).settings, {samples: 6, mode: 2, num_recycles: 4});
-  assert.ok(form.events.at(-1).submit_token);
+  assert.equal(form.events.at(-1).submit_token, undefined);
 });
 
 test('Boltz uses the same sampling controls and reserves YAML input for the tile', t => {
@@ -64,7 +64,7 @@ test('Boltz uses the same sampling controls and reserves YAML input for the tile
     ]},
   }, settings);
   assert.equal(tile.apply().textContent, 'Submit');
-  assert.equal(canvas.apply().textContent, 'Save step');
+  assert.equal(canvas.apply(), null);
   assert.ok(tile.control('use_yaml'));
   assert.equal(canvas.control('use_yaml'), null);
   for (const setting of ['sampling_steps', 'seed_count']) {
@@ -73,7 +73,7 @@ test('Boltz uses the same sampling controls and reserves YAML input for the tile
   }
 });
 
-test('LocalFold canvas switches models without resetting saved numbers or showing upload controls', t => {
+test('LocalFold retains saved values on rerender and loads the new defaults on an explicit model switch', t => {
   const numeric = (key, min, max) => ({key, label: key, type: 'int', default: min, min, max});
   const af2Models = {key: 'af2_num_models', label: 'AF2 models', type: 'select', default: 1,
     choices: [[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, 'All 5']]};
@@ -89,15 +89,17 @@ test('LocalFold canvas switches models without resetting saved numbers or showin
     },
   }, {model: 'openfold3', samples: 1, num_recycles: 17, max_msa_seqs: 400, num_sampling_steps: 52, af2_num_models: 1});
   assert.equal(form.find('[data-upload="templates"]'), null);
-  form.input('model', 'af2_ptm', 'change');
-  assert.equal(form.control('num_sampling_steps'), null);
+  form.render({can_submit: false});
+  assert.equal(form.control('num_sampling_steps').value, '52');
   assert.equal(form.control('num_recycles').value, '17');
   assert.equal(form.control('max_msa_seqs').value, '400');
+  form.input('model', 'af2_ptm', 'change');
+  assert.equal(form.control('num_sampling_steps'), null);
+  assert.equal(form.control('num_recycles').value, '3');
+  assert.equal(form.control('max_msa_seqs').value, '512');
   form.input('af2_num_models', '3', 'change');
-  form.apply().click();
   assert.equal(form.events.at(-1).settings.af2_num_models, 3);
-  assert.equal(form.events.at(-1).settings.num_sampling_steps, 52);
-  assert.ok(form.events.at(-1).submit_token);
+  assert.equal(form.events.at(-1).submit_token, undefined);
 });
 
 test('legacy RosettaFold3 submits shared settings with its own limits and action', t => {
@@ -114,4 +116,58 @@ test('legacy RosettaFold3 submits shared settings with its own limits and action
   form.apply().click();
   assert.deepEqual(form.events.at(-1).settings, {samples: 110, num_recycles: 2});
   assert.ok(form.events.at(-1).submit_token);
+});
+
+test('Required controls stay visible and advanced sections retain edits and open state', t => {
+  const form = editor(t, {settings_only: true, input_count: 2, can_submit: true, prediction: {
+    sample_max: 10, fields: [
+      {key: 'accept_terms', type: 'bool', label: 'Terms', required: true, default: false},
+      {key: 'hidden', label: 'Hidden', default: 10, hidden: true},
+      {key: 'seed_count', label: 'Seeds', type: 'int', default: 1, min: 1},
+      {key: 'output_format', label: 'Format', type: 'select', default: 'pdb', choices: [['pdb', 'PDB'], ['mmcif', 'mmCIF']]},
+      {key: 'cpu_cores', label: 'Cores', type: 'int', default: 4},
+    ]}}, {samples: 2});
+  assert.equal(form.control('samples').closest('details'), null);
+  assert.equal(form.control('accept_terms').closest('details'), null);
+  assert.equal(form.control('hidden'), null);
+  assert.equal(form.apply().disabled, true);
+  form.control('accept_terms').click();
+  assert.equal(form.apply().disabled, false);
+  assert.equal(form.control('cpu_cores').closest('details').dataset.section, 'Compute and scheduling');
+  assert.equal(form.control('seed_count').closest('details').open, false);
+  form.control('seed_count').closest('details').open = true;
+  form.input('seed_count', '3');
+  form.input('samples', '4');
+  form.input('output_format', 'mmcif', 'change');
+  assert.equal(form.control('seed_count').closest('details').open, true);
+  form.control('seed_count').closest('details').open = false;
+  assert.equal(form.find('.request-preview span').textContent, '2 inputs · 4 samples per input · 3 seeds · mmCIF');
+  form.apply().click();
+  assert.deepEqual(form.events.at(-1).settings, {
+    samples: 4, accept_terms: true, hidden: 10, seed_count: 3, output_format: 'mmcif', cpu_cores: 4,
+  });
+});
+
+test('Empty collections need inputs and do not show a requested output count', t => {
+  const form = editor(t, {settings_only: true, input_count: 0, can_submit: false,
+    prediction: {fields: []}}, {samples: 5});
+  assert.equal(form.find('.request-preview').hidden, true);
+  assert.match(form.find('.validation').textContent, /Choose inputs/);
+  assert.equal(form.find('.advanced-settings'), null);
+  form.render({input_count: 1, can_submit: true});
+  assert.equal(form.find('.request-preview span').textContent, '1 input · 5 samples');
+});
+
+test('Section warnings use the same bounds as Submit even when step and minimum differ', t => {
+  const form = editor(t, {settings_only: true, can_submit: true, prediction: {fields: [
+    {key: 'size', type: 'int', label: 'Size', default: 20, min: 1, max: 30, step: 10},
+  ]}}, {samples: 1});
+  assert.equal(form.find('.section-warning').hidden, true);
+  assert.equal(form.apply().disabled, false);
+  form.input('size', '31');
+  assert.equal(form.find('.section-warning').hidden, false);
+  assert.equal(form.apply().disabled, true);
+  form.input('size', '30');
+  assert.equal(form.find('.section-warning').hidden, true);
+  assert.equal(form.apply().disabled, false);
 });
