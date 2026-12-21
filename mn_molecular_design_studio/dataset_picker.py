@@ -158,7 +158,52 @@ _BROWSER_STYLE = """
     max-height: 92vh !important;
     overflow: auto;
     box-shadow: 0 0 0 100vmax #14251e59, 0 12px 64px #162c233b;
-    padding: 1.25rem !important;
+    --picker-inset: clamp(.75rem, 2.2vw, 1.25rem);
+    padding: 0 var(--picker-inset) var(--picker-inset) !important;
+    scroll-padding-top: 7rem;
+    overscroll-behavior: contain;
+}
+/* The picker can span several screens when its three columns stack.
+   Keep the same confirmation controls reachable above the member preview. */
+[data-testid="stPopoverBody"]:has(.studio-dataset-browser) > [data-testid="stVerticalBlock"] {
+    background: inherit;
+}
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-picker-actions-"]) {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: inherit;
+    padding-block: .8rem;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+.studio-picker-title {
+    font-size: 1.2rem;
+    line-height: 1.3;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+.studio-picker-hint {
+    margin-top: .12rem;
+    font-size: .86rem;
+    color: color-mix(in srgb, currentColor 74%, transparent);
+}
+@media (max-width: 700px) {
+    [data-testid="stPopoverBody"]:has(.studio-dataset-browser) {
+        scroll-padding-top: 9rem;
+    }
+    [class*="st-key-picker-actions-"][data-testid="stHorizontalBlock"] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: .45rem .65rem;
+    }
+    [class*="st-key-picker-actions-"] > :first-child { grid-column: 1 / -1; }
+    .studio-picker-title { font-size: 1.08rem; }
+    [data-testid="stPopoverBody"]:has(.studio-dataset-browser) [data-testid="stButtonGroup"] button {
+        padding-inline: .5rem;
+    }
+}
+@media (max-height: 480px) {
+    .studio-picker-hint { display: none; }
 }
 [data-testid="stElementContainer"]:has(.studio-dataset-browser) { display:none; }
 /* Keep the table toolbar clear of paging and selection controls. */
@@ -205,6 +250,16 @@ def _folders(database, groups, kind, key, draft):
     return lookup, entry
 
 
+def _reset_view(key):
+    """Clear only the open browser's filters. Keep pending picks and their order."""
+    for suffix, value in (("-query", ""), ("-find-dataset", ""), ("-access-mine", False),
+                          ("-access-visibility", "all"), ("-source", "Library")):
+        if key + suffix in st.session_state:
+            st.session_state[key + suffix] = value
+    draft = st.session_state[key+"-dataset-draft"]
+    draft.update(node="all", group="", page=0, review=False, revision=draft["revision"] + 1)
+
+
 def _change_page(key, delta, page_key="page"):
     st.session_state[key+"-dataset-draft"][page_key] += delta
 
@@ -237,10 +292,29 @@ def _display_record(record):
     return {**record, "member_kind": kind, "components": chains}
 
 
+def _change_selection(draft, ids, operation):
+    if ids != draft["ids"]:
+        draft["undo"] = (operation, draft["ids"], set(draft.get("unavailable", ())))
+        draft.update(ids=ids, revision=draft["revision"] + 1)
+
+
+def _undo_selection(key):
+    draft = st.session_state[key+"-dataset-draft"]
+    _, ids, blocked = draft.pop("undo")
+    # Resolve the restored identifiers against current permissions on the next render.
+    draft.update(ids=ids, revision=draft["revision"] + 1)
+    draft.setdefault("unavailable", set()).update(blocked)
+
+
+def _undo_button(key, draft):
+    if undo := draft.get("undo"):
+        st.button("Undo " + undo[0], key=key+"-undo", icon=":material/undo:", type="tertiary",
+                  on_click=_undo_selection, args=(key,))
+
+
 def _exclude(key, identifier):
     draft = st.session_state[key+"-dataset-draft"]
-    draft["ids"] = [i for i in draft["ids"] if i != identifier]
-    draft["revision"] += 1
+    _change_selection(draft, [i for i in draft["ids"] if i != identifier], "removal")
 
 
 def _review_selection(key, draft, valid, groups):
@@ -271,6 +345,7 @@ def _review_selection(key, draft, valid, groups):
                           key=f"{key}-review-table-{page}-{draft['revision']}")
     st.button("Remove from selection", disabled=not picked, key=key+"-exclude",
               on_click=_exclude, args=(key, picked[0] if picked else None))
+    _undo_button(key, draft)
     return valid[picked[0]] if picked else valid[shown[0]]
 
 
@@ -306,8 +381,7 @@ def _members(database, user, project_id, kind, key, formats, multiple, groups, e
         for record in records.values():
             record.setdefault("details", {})["Dataset"] = groups[record["group_id"]]["display_label"]
     if multiple and not preview_only and actions.button("Select page", key=key+"-select-page"):
-        draft["ids"] = list(dict.fromkeys([*draft["ids"], *records]))
-        draft["revision"] += 1
+        _change_selection(draft, list(dict.fromkeys([*draft["ids"], *records])), "page selection")
     signature = hashlib.sha256(repr((context, list(records), draft["revision"], preview_only)).encode()).hexdigest()[:16]
     picked = member_table(
         [_display_record(row) for row in records.values()], [] if preview_only else draft["ids"],
@@ -320,7 +394,10 @@ def _members(database, user, project_id, kind, key, formats, multiple, groups, e
     # A table event describes only the visible page. Retain the pick order across folders and searches.
     selected = set(picked)
     previous = [i for i in draft["ids"] if i not in records or i in selected]
-    draft["ids"] = picked[-1:] if picked and not multiple else list(dict.fromkeys(previous + picked))
+    ids = picked[-1:] if picked and not multiple else list(dict.fromkeys(previous + picked))
+    if ids != draft["ids"]:
+        draft.pop("undo", None)
+        draft["ids"] = ids
     focus = picked[-1] if picked else next(iter(records))
     return records[focus], records.keys()
 
@@ -414,10 +491,11 @@ def _blocked_structures(draft, selected_ids, focus, unavailable):
 def _browse(database, user, project_id, kind, label, key, formats, multiple, current, allow_whole, cache, group_only,
             max_items):
     st.html(_BROWSER_STYLE)
-    with st.container(horizontal=True, vertical_alignment="center"):
+    with st.container(horizontal=True, vertical_alignment="center", key="picker-actions-" + key):
         title = st.container(gap=None)
-        title.subheader(label, anchor=False)
-        title.caption(_selection_hint(kind, formats, multiple, group_only, max_items))
+        hint = _selection_hint(kind, formats, multiple, group_only, max_items)
+        title.html(f'<div class="studio-picker-title" role="heading" aria-level="3">{escape(label)}</div>'
+                   f'<div class="studio-picker-hint">{escape(hint)}</div>')
         use = st.container(width="content")
         st.button("Cancel", key=key+"-back", on_click=_finish, args=(key,))
     groups = _datasets(database, user, project_id, cache=cache) if database.path.is_file() else {}
@@ -451,7 +529,8 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
     all_groups = groups
     from mn_molecular_design_studio.dataset_sharing_ui import visibility_filter, with_owners
 
-    with st.container(horizontal=True, vertical_alignment="center"):
+    filters = st.container(horizontal=True, vertical_alignment="center")
+    with filters:
         if any(g["source_kind"] == "results" for g in groups.values()):
             source = st.segmented_control("Dataset source", ["Library", "From results"], default="Library",
                                           required=True, key=key+"-source", label_visibility="collapsed")
@@ -463,6 +542,11 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
     with left:
         lookup, entry = _folders(database, groups, kind, key, draft)
     group = lookup.get(entry.get("group_id"))
+    if (len(groups) != len(all_groups) or st.session_state.get(key+"-find-dataset")
+            or st.session_state.get(key+"-query") or (group and len(groups) > 1)):
+        filters.button("Reset view", icon=":material/filter_alt_off:", key=key+"-reset-view", type="tertiary",
+                       help="Clear searches and filters while keeping selected inputs.",
+                       on_click=_reset_view, args=(key,))
     whole = False
     if not draft["ids"]:
         draft["review"] = False
@@ -503,8 +587,10 @@ def _browse(database, user, project_id, kind, label, key, formats, multiple, cur
                             draft.update(review=True, review_page=0)
                             st.rerun()
                         if st.button("Clear all", key=key+"-clear", type="tertiary"):
-                            draft.update(ids=[], revision=draft["revision"] + 1)
+                            _change_selection(draft, [], "clear")
                             st.rerun()
+                with actions:
+                    _undo_button(key, draft)
     with right:
         selected = focus and (focus["id"] in selection.get("ids", ()) or selection.get("group") == focus["group_id"])
         unavailable = _preview(database, user, all_groups, focus, key, selected)

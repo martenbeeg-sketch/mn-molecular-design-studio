@@ -222,3 +222,45 @@ st.session_state["picked"] = render_molecule_picker({A!r}, key=prefix, project_i
     assert not app.exception
     assert not app.session_state["picked"]
     assert len(app.session_state[prefix + "-molecules"]) == 2
+
+
+def test_undo_bulk_actions_and_reset_filters_preserve_draft_order(database, monkeypatch):
+    database.import_records(A, [_protein("First", "ACDE"), _protein("Second", "ASDF"),
+                                _protein("Third", "GGGG")], name="One folder")
+    app = _sequences(database, monkeypatch)
+    _open(app, "demo")
+    _pick(app, "demo", 1, 0)
+    initial = list(app.session_state["demo-dataset-draft"]["ids"])
+    assert len(initial) == 2
+
+    def click(suffix):
+        app.button(key="demo-" + suffix).click()
+        _open(app, "demo")
+
+    click("select-page")
+    assert len(app.session_state["demo-dataset-draft"]["ids"]) == 3
+    click("undo")
+    assert app.session_state["demo-dataset-draft"]["ids"] == initial
+    click("clear")
+    assert app.button(key="demo-use").disabled
+    click("undo")
+    app.text_input(key="demo-query").set_value("unmatched")
+    _open(app, "demo")
+    assert any("2 outside this view" in c.value for c in app.caption)
+    click("reset-view")
+    assert app.text_input(key="demo-query").value == ""
+    assert app.session_state["demo-dataset-draft"]["ids"] == initial
+    assert not app.session_state["picked"]
+    _use(app, "demo")
+    assert [row["name"] for row in app.session_state["picked"]] == ["Second", "First"]
+
+
+def test_undo_restores_a_known_unavailable_selection_for_revalidation(monkeypatch):
+    draft = {"ids": ["a", "missing"], "revision": 0, "unavailable": {"missing"}}
+    monkeypatch.setattr(picker.st, "session_state", {"key-dataset-draft": draft})
+    picker._exclude("key", "missing")
+    assert not picker._blocked_structures(draft, draft["ids"], None, None)
+    picker._undo_selection("key")
+    assert draft["ids"] == ["a", "missing"]
+    assert picker._blocked_structures(draft, draft["ids"], None, None) == {"missing"}
+    assert "undo" not in draft
