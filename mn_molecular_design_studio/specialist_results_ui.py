@@ -83,7 +83,8 @@ def _unique_labels(labels):
     return [label if counts[label] == 1 else f"{label} · row {i + 1}" for i, label in enumerate(labels)]
 
 
-def select_record(label, labels, rows, *, key, measures=(), default=0, projection=None):
+def select_record(label, labels, rows, *, key, measures=(), default=0, projection=None,
+                  evaluation=None, horizontal=None):
     """Show one selector, a bounded table and a linked scatter plot over one page."""
     if not labels or len(labels) != len(rows):
         raise ValueError("A result label is required for every row.")
@@ -96,7 +97,7 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
         current = default
     from .result_evaluation_ui import filter_records, pick_records
 
-    order, review = filter_records(rows, labels, measures, key=key, projection=projection)
+    order, review = filter_records(rows, labels, measures, key=key, projection=projection, controls=evaluation)
     if not order:
         return None
     picking = review and review.picking
@@ -146,16 +147,19 @@ def select_record(label, labels, rows, *, key, measures=(), default=0, projectio
         review.actions(selected)
     if mode == "Focus":
         return selected
-    x_field = y_field = None
+    x_field = horizontal
+    y_field = None
     if mode in {"Both", "Plot"}:
         y_field = available[0]
         if len(available) > 1:
+            if st.session_state.get(key + "-measure", y_field) not in available:
+                st.session_state.pop(key + "-measure", None)
             y_field = bar.selectbox("Plot measurement", available, key=key + "-measure", persist_state="session")
             if mode == "Plot":
-                x_options = ["Record number", *(name for name in available if name != y_field)]
+                x_options = [*([horizontal] if horizontal else []), "Record number",
+                             *(name for name in available if name != y_field)]
                 axis = bar.selectbox("Horizontal axis", x_options, key=key + "-x", persist_state="session")
-                if axis != "Record number":
-                    x_field = axis
+                x_field = None if axis == "Record number" else axis
     if not picking:
         st.caption("Select a row or a point to inspect it. Orange marks the current record."
                    if mode == "Both" else "Select a point to inspect it." if mode == "Plot"

@@ -425,7 +425,8 @@ def render_classified_interactions(st, report, *, pairs_csv="", ligand_pdb="", l
             st.caption(source)
 
 
-def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_prefix, method="native_ligand_interactions", timeseries=()):
+def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_prefix,
+                                  method="native_ligand_interactions", timeseries=(), evaluated_frame=None):
     from mn_molecular_design_studio.engine.workflow_engine.tools.md_contact_frames import frame_pose
     from mn_molecular_design_studio.ligand_pose_interactions_ui import render_pose_interactions
 
@@ -438,10 +439,16 @@ def _render_trajectory_frame_view(st, summary, run_root, *, text_loader, key_pre
     count, group = frames.get("count"), frames.get("frames_per_chunk")
     if type(count) is not int or count < 1 or type(group) is not int or group < 1:
         return
-    if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame", persist_state="session"):
-        return
-    index = st.number_input("Analyzed frame", min_value=1, max_value=count, step=1,
-                            key=key_prefix + "-frame-number", persist_state="session") - 1
+    if evaluated_frame is not None:
+        if not 1 <= evaluated_frame <= min(count, len(timeseries)):
+            return
+        index = evaluated_frame - 1
+        st.session_state[key_prefix + "-frame-number"] = evaluated_frame
+    else:
+        if not st.toggle("Inspect an analyzed frame", key=key_prefix + "-inspect-frame", persist_state="session"):
+            return
+        index = st.number_input("Analyzed frame", min_value=1, max_value=count, step=1,
+                                key=key_prefix + "-frame-number", persist_state="session") - 1
     directory = frames.get("directory") or ""
     try:
         safe_relative_parts(directory)
@@ -602,10 +609,10 @@ def _render_md_analysis_summary(st, summary: dict[str, Any], *, run_root: Path |
     contacts_path = artifacts.get("residue_contacts_csv") or "artifacts/md_analysis/residue_contacts.csv"
     contacts = _csv_rows(_artifact_text(run_root, contacts_path, text_loader=text_loader, description="MD residue contact CSV"))
 
-    render_trajectory_plots(st, summary, reports, method, timeseries, contacts,
-                            load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)
+    evaluated = render_trajectory_plots(st, summary, reports, method, timeseries, contacts,
+                                         load_text=load_plot_artifact, run_root=run_root, key_prefix=key_prefix)
     _render_trajectory_frame_view(st, summary, run_root, text_loader=text_loader, key_prefix=key_prefix, method=method,
-                                  timeseries=timeseries)
+                                  timeseries=timeseries, evaluated_frame=evaluated)
     classified_report = reports.get("native_ligand_interactions")
     if classified_report and method == "native_ligand_interactions":
         try:

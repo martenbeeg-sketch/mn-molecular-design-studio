@@ -99,14 +99,22 @@ def _distribution(rows, rules, matches, key):
     panel.plotly_chart(fig, key=key + "-hist", width="stretch", config={"displayModeBar": False})
 
 
-def filter_records(rows, labels, measures, *, key, projection=None):
-    """Filter before pagination. Keep additional source fields off the default table."""
+def evaluation_controls(key):
     user = (st.session_state.get("_molecular_database_user") or {}).get("id")
     scope = "evaluate-" + store.digest([user, key])[:24]
     tools = st.container(horizontal=True, vertical_alignment="center")
-    if not tools.toggle("Evaluate", key=scope, persist_state="session",
-                     help="Filter all available records in this view before search and paging."):
+    if tools.toggle("Evaluate", key=scope, persist_state="session",
+                    help="Filter all available records in this view before search and paging."):
+        return tools, user, scope
+    return None
+
+
+def filter_records(rows, labels, measures, *, key, projection=None, controls=None):
+    """Filter before pagination. Keep additional source fields off the default table."""
+    controls = controls or evaluation_controls(key)
+    if not controls:
         return range(len(rows)), None
+    tools, user, scope = controls
     records = projection() if projection else rows
     source = store.digest([key, records, labels])
     prefix = scope + "-" + source[:24]
@@ -361,7 +369,8 @@ def _saved_view(items, mode, key, rows, labels):
                                            default="Both", required=True, key=key + "-comparison")
         order = groups[choice]
     if order:
-        actions.download_button(f"Download {len(order):,} records", data=lambda: _csv(rows, labels, order),
+        title = "Download 1 record" if len(order) == 1 else f"Download {len(order):,} records"
+        actions.download_button(title, data=lambda: _csv(rows, labels, order),
                                 file_name="evaluation.csv", mime="text/csv", key=key + "-csv",
                                 on_click="ignore", help="All selected rows, before search or paging.")
     else:

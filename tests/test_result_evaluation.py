@@ -198,3 +198,36 @@ def test_loaded_evaluation_sets_viewer_by_source_and_duplicate_edit_keeps_origin
     app.run().toggle[0].set_value(True).run()
     assert not app.exception
     assert all(c.label != "Evaluations" for c in app.segmented_control)
+
+
+def test_md_filter_across_measures_keeps_original_frame_and_no_empty_fallback():
+    def viewer():
+        import streamlit as st
+        from mn_molecular_design_studio.md_trajectory_plots import render_trajectory_plots
+        summary = {"interaction_frames": {"directory": "frames", "count": 5, "frames_per_chunk": 5},
+                   "selected_frame_count": 5}
+        samples = [{"frame_index_after_stride": i, "time_ns": i / 2, "ligand_rmsd_angstrom": i,
+                    "protein_rg_angstrom": 6 + i, "ligand_rg_angstrom": 2 + i} for i in range(5)]
+        st.session_state["frame"] = render_trajectory_plots(
+            st, summary, {}, "native_ligand_interactions", samples, [],
+            load_text=lambda *_: None, run_root=None, key_prefix="md")
+
+    app = AppTest.from_function(viewer).run()
+    app.toggle[0].set_value(True).run()
+    next(s for s in app.selectbox if s.label == "Add filter").select("RMSD (Å) · Ligand").run()
+    app.number_input[0].set_value(2).run()
+    assert app.session_state["frame"] == 3
+    app.selectbox(key="md-trajectory-plot").select("Radius of gyration").run()
+    assert not app.exception
+    assert app.session_state["frame"] == 3
+    assert app.selectbox(key="md-evaluated-samples-measure").value == "Radius of gyration (Å) · Protein"
+    app.number_input[0].set_value(50).run()
+    assert not app.exception and app.session_state["frame"] == 0
+
+
+def test_md_frame_empty_or_out_of_range_never_requests_files():
+    from mn_molecular_design_studio.md_results_ui import _render_trajectory_frame_view
+    for value in (0, 3):
+        _render_trajectory_frame_view(None, {"interaction_frames": {"count": 2, "frames_per_chunk": 2}}, None,
+                                      text_loader=lambda *_: pytest.fail("unexpected read"), key_prefix="tests",
+                                      timeseries=[{}, {}], evaluated_frame=value)

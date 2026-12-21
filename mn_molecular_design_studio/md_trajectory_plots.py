@@ -381,6 +381,29 @@ def _frame_comparison(st, samples, measured, y_title, key_prefix, plot):
     table.caption(f"{y_title} · {len(samples):,} analyzed frames")
 
 
+def _evaluate_samples(timeseries, controls, key, *, linked, default, y_title):
+    """Use one set across trajectory charts, keeping the original analyzed positions."""
+    from .specialist_results_ui import select_record
+
+    columns = {f"{value} · {name}": fields
+               for value, names in _TIME_PLOTS.values() for name, fields in names.items()}
+    rows, labels = [], []
+    for pos, entry in enumerate(timeseries, 1):
+        time = _finite(entry.get("time_ns"))
+        row = {"Frame" if linked else "Sample": pos, "Time (ns)": time}
+        for name, fields in columns.items():
+            value = next((v for field in fields if (v := _finite(entry.get(field))) is not None), None)
+            if value is not None:
+                row[name] = value
+        rows.append(row)
+        labels.append(f"{pos:,} · {time:.6g} ns" if time is not None else f"{pos:,} · time unavailable")
+    measures = [name for name in columns if name.startswith(y_title + " · ")]
+    selected = select_record("Analyzed frame" if linked else "Sample", labels, rows, key=key,
+                             measures=measures, evaluation=controls, horizontal="Time (ns)", default=default)
+    # Zero suppresses the independent frame viewer for an empty or unlinked evaluation.
+    return selected + 1 if linked and selected is not None else 0
+
+
 def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, *, load_text, run_root, key_prefix):
     """Show one trajectory plot while preserving the shared interaction filters."""
     archive = summary.get("interaction_frames") or {}
@@ -437,7 +460,17 @@ def render_trajectory_plots(st, summary, reports, method, timeseries, contacts, 
         samples = dynamics[plot]
         measured = [label for label in columns if any(row[label] is not None for row in samples)]
         linked = _linked_samples(timeseries, archive, columns, count) if has_frames else []
-        if linked and summary.get("ligand_present") is not False:
+        from .result_evaluation_ui import evaluation_controls
+
+        key = key_prefix + "-evaluated-samples"
+        controls = evaluation_controls(key)
+        can_link = bool(linked) and summary.get("ligand_present") is not False
+        if controls:
+            if not can_link:
+                st.caption("Reviewing time series only. No matching 3D frame archive is available.")
+            return _evaluate_samples(timeseries, controls, key, linked=can_link, y_title=y_title,
+                                     default=st.session_state.get(key_prefix + "-frame-number", 1) - 1)
+        if can_link:
             _frame_comparison(st, linked, measured, y_title, key_prefix, plot)
         else:
             st.line_chart(samples, x="Time (ns)", y=measured, y_label=y_title)
