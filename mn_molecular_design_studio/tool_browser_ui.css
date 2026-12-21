@@ -44,6 +44,11 @@ svg { flex: none; width: 1.15rem; height: 1.15rem; stroke: currentColor; fill: n
   padding: 1rem; margin-top: .75rem; background: var(--paper); border: 1px solid var(--rule);
   border-radius: .75rem; gap: 1rem; font-size: .9rem;
 }
+.filter-actions {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: flex-end; gap: .75rem; padding-top: .75rem; border-top: 1px solid var(--rule);
+}
+.filter-actions .primary { margin: 0; padding: .5rem .85rem; }
 fieldset { min-width: 0; border: none; margin: 0; padding: 0; }
 legend { font-weight: 600; padding: 0; margin-bottom: .35rem; }
 .options { max-height: 11rem; overflow: auto; scrollbar-width: thin; }
@@ -51,7 +56,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: .35rem; }
 .options input { accent-color: var(--accent); margin: 0 0 0 .25rem; }
 .chips { flex-wrap: wrap; font-size: .88rem; gap: .5rem; }
 .chips:not(:empty) { margin: 0 0 .95rem; }
-.chip { background: var(--tint); border-radius: 1rem; padding: .3rem .6rem; }
+.chip { max-width: 100%; overflow-wrap: anywhere; text-align: left; background: var(--tint); border-radius: 1rem; padding: .3rem .6rem; }
 .chip svg { width: .9rem; height: .9rem; }
 .link { font-weight: 500; padding: .25rem .4rem; }
 .link:hover, .details:hover { text-decoration: underline; }
@@ -93,12 +98,13 @@ legend { font-weight: 600; padding: 0; margin-bottom: .35rem; }
   border-top: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); gap: .4rem;
 }
 .foot svg { width: .95rem; height: .95rem; }
-.inputs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.details { position: relative; margin-left: auto; font-size: .88rem; font-weight: 600; padding: .25rem 0 .25rem .38rem; }
+.inputs { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.details { position: relative; flex: none; white-space: nowrap; min-height: 2rem; margin-left: auto; font-size: .88rem; font-weight: 600; padding: .25rem 0 .25rem .38rem; }
 .details, .link, a { color: var(--accent); }
 .footer { justify-content: center; color: var(--muted); font-size: .92rem; }
 .footer:not(:empty) { margin-top: 1.25rem; }
 .empty { padding: 1.4rem; text-align: center; }
+.empty .control { margin: 0 auto; height: auto; min-height: 2.85rem; padding-block: .4rem; }
 .empty strong { font-size: 1.13rem; color: var(--ink); }
 dialog {
   width: min(34rem, 94vw); max-height: 88vh; overflow-y: auto;
@@ -135,7 +141,11 @@ a { display: block; font-size: .92rem; margin-top: .35rem; }
   .control { padding: 0 .65rem; }
   .search { font-size: .9rem; padding: 0 .55rem; gap: .3rem; }
   .filters { padding: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); font-size: .82rem; }
-  .options label { overflow-wrap: anywhere; }
+  .options label { overflow-wrap: anywhere; padding-block: .35rem; }
+  .details { min-height: 2.25rem; }
+  .tab { min-height: 2.2rem; }
+  dialog article { padding: 1rem; }
+  .empty { padding: 1rem .25rem; }
 }
 @container (max-width: 20rem) {
   .search { flex-basis: 100%; }

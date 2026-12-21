@@ -187,3 +187,20 @@
     font-size: .86rem;
     margin-top: .15rem;
 }
+
+/* Keep the catalog controls on one line below the title in a narrow workspace. */
+.st-key-tools-directory-controls { container-type: inline-size; }
+
+@container (max-width: 38rem) {
+    .st-key-tools-directory-controls [data-testid="stHorizontalBlock"] {
+        display: grid;
+        grid-template-columns: minmax(0, 3fr) minmax(7rem, 2fr);
+        gap: .55rem;
+    }
+    .st-key-tools-directory-controls [data-testid="stColumn"] {
+        min-width: 0;
+        width: 100%;
+    }
+    .st-key-tools-directory-controls [data-testid="stColumn"]:first-child { grid-column: 1 / -1; }
+    .st-key-tools-directory-controls h1 { font-size: 1.75rem; padding: 0 0 .55rem; }
+}

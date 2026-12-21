@@ -95,6 +95,13 @@ export default function({data, parentElement, setTriggerValue}) {
     filter.setAttribute("aria-expanded", String(!panel.hidden));
   }
   const filter = button("Filters", "control", toggleFilters, "filters");
+  panel.onkeydown = event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      toggleFilters();
+      filter.focus();
+    }
+  };
   filter.setAttribute("aria-expanded", "false");
   bar.append(search, filter);
   if (data.compare) bar.append(button("Compare capabilities", "control compare",
@@ -137,6 +144,19 @@ export default function({data, parentElement, setTriggerValue}) {
     if (key === "update") section.append(el("small", "", "Last " + data.days + " days"));
     panel.append(section);
   }
+  const filterActions = el("div", "filter-actions");
+  function clearFilters() {
+    for (const group of Object.values(selected)) group.clear();
+    refresh();
+  }
+  const resetFilters = button("Clear filters", "link", () => {clearFilters(); filter.focus();});
+  const done = button("Done", "primary", () => {
+    toggleFilters();
+    focusResults();
+  });
+  filterActions.append(resetFilters, done);
+  panel.append(filterActions);
+
   const taskButtons = ["", ...families.filter(f => items.some(i => i.family === f))].map(task => {
     const btn = button(task === "Sites" ? "Binding sites" : task || "All", "tab", () => { family = task; refresh(); });
     const badge = el("span", "number");
@@ -198,18 +218,27 @@ export default function({data, parentElement, setTriggerValue}) {
     tile.append(launch,foot);
     return tile;
   }
+  function focusResults() {
+    const target = results.querySelector(".launch") || footer.querySelector("button");
+    if (target) {
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"nearest"});
+    }
+  }
   function clear() {
     query.value = "";
     family = "";
-    for (const group of Object.values(selected)) group.clear();
-    refresh();
+    clearFilters();
     query.focus();
   }
   function refresh(resetLimit=true) {
     if (resetLimit) limit = pageSize;
     const terms = words(query.value);
-    const matches = indexed.filter(({item,text}) => terms.every(t => text.includes(t)) &&
-      Object.entries(selected).every(([key,set]) => !set.size || tags(item,key).some(v => set.has(v))));
+    const searched = indexed.filter(({text}) => terms.every(t => text.includes(t)));
+    const matchesFilters = ({item}) =>
+      Object.entries(selected).every(([key,set]) => !set.size || tags(item,key).some(v => set.has(v)));
+    const matches = searched.filter(matchesFilters);
+    const inTask = ({item}) => !family || item.family === family;
     for (const {task,btn,badge} of taskButtons) {
       btn.setAttribute("aria-pressed", String(task === family));
       badge.textContent = task ? matches.filter(x => x.item.family === task).length : matches.length;
@@ -224,9 +253,11 @@ export default function({data, parentElement, setTriggerValue}) {
         chips.append(chip);
       }
     }
+    resetFilters.hidden = !chips.childElementCount;
     if (chips.childElementCount)
       chips.append(button("Clear all","link",clear));
-    const rows = matches.filter(x => !family || x.item.family === family);
+    const rows = matches.filter(inTask);
+    done.textContent = rows.length ? "Show " + countLabel(rows.length) : "Review search";
     if (terms.length) {
       const score = row => row.name === terms.join("") ? 0 : row.name.startsWith(terms[0]) ? 1 :
         terms.every(term => row.name.includes(term)) ? 2 : 3;
@@ -237,9 +268,29 @@ export default function({data, parentElement, setTriggerValue}) {
     footer.replaceChildren();
     if (!rows.length) {
       const empty = el("div","empty");
-      empty.append(el("strong","","No matching tools"),
-        el("p","",data.compact ? "Try another search, change the preset or switch to Full for more options." :
-          "Try a shorter search or choose a different preset."), button("Clear search and filters","control", clear));
+      empty.append(el("strong","","No matching tools"));
+      // Relax only the scope blocking matches. Never look beyond the supplied menu.
+      if (matches.length) {
+        empty.append(el("p","","Your search matches tools in other tasks."),
+          button("Show " + countLabel(matches.length) + " across tasks", "control", () => {
+            family = "";
+            refresh();
+            focusResults();
+          }));
+      } else if (searched.some(inTask)) {
+        empty.append(el("p","","The selected filters hide all matches."),
+          button("Clear filters only", "control", () => {
+            clearFilters();
+            focusResults();
+          }));
+      } else if (terms.length && indexed.some(row => inTask(row) && matchesFilters(row))) {
+        empty.append(el("p","",data.compact ? "Try a shorter search or switch to Full for more options." :
+          "Try a shorter search or browse this view."),
+          button("Clear search only", "control", () => {query.value = ""; refresh(); query.focus();}));
+      } else {
+        empty.append(el("p","",data.compact ? "Try another search or switch to Full for more options." :
+          "Try a different search or preset."), button("Clear search and filters","control", clear));
+      }
       footer.append(empty);
     } else if (limit < rows.length) {
       const more = button("Show more", "control", () => {

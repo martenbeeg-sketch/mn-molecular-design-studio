@@ -137,7 +137,9 @@ def _return_view(action, items):
 
 
 def render_catalog(*, highlight_days):
-    heading, picker, level = st.columns([1.25, 1.1, .85], vertical_alignment="center")
+    heading, picker, level = st.container(key="tools-directory-controls").columns(
+        [1.25, 1.1, .85], vertical_alignment="center",
+    )
     heading.title("Tools")
     with picker:
         preset = tool_presets_ui.selector(level_column=level)
