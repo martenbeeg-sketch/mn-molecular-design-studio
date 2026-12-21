@@ -147,9 +147,8 @@ def comparison_kind(checked, rows, items):
     return ""
 
 
-def comparison_models(checked, items, cache, database, index):
-    """Recheck the exact model and evaluation, even for two versions of one outcome."""
-    from .browser_selection import model_reference
+def selection_entries(checked, items, cache, database, index):
+    """Fetch summaries and every exact version for just the requested outcomes."""
     from .data_browser import _subject, listed_results, scientific_inventory
 
     subject = _subject(index, set(index["groups"]))
@@ -162,6 +161,14 @@ def comparison_models(checked, items, cache, database, index):
                 if "result:" + o["id"] in wanted]
     summaries = {e["id"]: e for e in listed_results(outcomes)}
     versions = {(e["outcome"]["id"], e["structure_id"]): e for e in listed_results(outcomes, structures=True)}
+    return summaries, versions
+
+
+def comparison_models(checked, items, cache, database, index):
+    """Recheck the exact model and evaluation, even for two versions of one outcome."""
+    from .browser_selection import model_reference
+
+    summaries, versions = selection_entries(checked, items, cache, database, index)
     models = []
     for pick in checked:
         identifier = pick.key.removeprefix("result:")

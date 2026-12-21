@@ -186,6 +186,12 @@ def workspace_view(actor):
     return level
 
 
+def current_preset(actor):
+    """Resolve the same menu outside Tools, without rendering a second selector."""
+    doc, _, _ = _preset_context(actor)
+    return levels.view(doc, st.session_state[_KEY], current_level(), actor, _inventory())
+
+
 def selector(*, level_column=None):
     """Use the authenticated account's menu, with a personal level per preset."""
     actor = st.session_state.get("_molecular_database_user") or {}

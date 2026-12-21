@@ -153,7 +153,7 @@ def result_provenance(entries):
 
 
 def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None,
-                   source_structures=(), result_sources=(), member_origins=None):
+                   source_structures=(), result_sources=(), member_origins=None, extra_records=(), expected_digests=None):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
@@ -170,7 +170,8 @@ def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), fro
             origin["dataset_registration"]["result_sources"] = sorted({
                 result_source_key(run, originals[group]) for run, group in sources})
     group_id = writable.create_group_with_members(user, name, molecule_ids, origin=origin, source_groups=source_groups,
-                                                  source_structures=source_structures, member_origins=member_origins)
+                                                  source_structures=source_structures, member_origins=member_origins,
+                                                  extra_records=extra_records, expected_digests=expected_digests)
     return writable.group(group_id, user)
 
 
@@ -496,7 +497,11 @@ class DatasetView:
             raise PermissionError("Some selected molecules are not in this dataset or are inaccessible.")
         return records
 
-    def structure_file(self, user, structure_id):
+    def compound_snapshot(self, user, ids, *, project_id, name=""):
+        return self.database.compound_member_snapshot(user, [(self.group_id, mid) for mid in ids],
+                                                      project_id=project_id)
+
+    def structure_file(self, user, structure_id, *, materialize=False):
         from mn_molecular_design_studio import dataset_inventory as inventory
 
         group = self.database.group(self.group_id, user)
@@ -506,6 +511,8 @@ class DatasetView:
             if not connection.execute("SELECT 1 FROM molecule_structures s WHERE id=? AND group_id=?" + scope,
                                       (structure_id, self.group_id, *parameters)).fetchone():
                 raise PermissionError("This structure is outside the selected input view.")
+        if materialize:
+            return self.database.structure_file(user, structure_id, materialize=True)
         return self.database.structure_file(user, structure_id)
 
 

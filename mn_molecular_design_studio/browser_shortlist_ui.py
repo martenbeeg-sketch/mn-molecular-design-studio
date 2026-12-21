@@ -137,8 +137,8 @@ def _filter(rows):
     return lists.matching(rows, category, query)
 
 
-def render(database, user, filters, items, groups):
-    from . import browser_shortlist_compare
+def render(database, user, filters, items, groups, projects=()):
+    from . import browser_shortlist_compare, browser_shortlist_reuse
     from .browser_home import VIEWS
 
     picks = st.session_state.get(_KEY, [])
@@ -146,6 +146,7 @@ def render(database, user, filters, items, groups):
     if saved_name := st.session_state.pop("browser-shortlist-saved", ""):
         st.session_state["browser-shortlist-name"] = saved_name
     _saved(database, user, picks)
+    browser_shortlist_reuse.created(database, user, projects)
     if message := st.session_state.pop("browser-shortlist-notice", ""):
         st.success(message)
     if not picks:
@@ -169,8 +170,9 @@ def render(database, user, filters, items, groups):
         if checked:
             st.button(f"Uncheck {len(checked):,}", key="browser-shortlist-uncheck", type="tertiary",
                       on_click=st.session_state.update, args=({"browser-shortlist-checked": []},))
+        selected = checked or list(matches)
+        browser_shortlist_reuse.action(database, user, filters, items, matches, selected, bool(checked))
         with st.popover("Save checked" if checked else "Save shortlist", icon=":material/bookmark_add:", disabled=not matches):
-            selected = checked or list(matches)
             unit = "item" if len(selected) == 1 else "items"
             st.caption(f"Save {len(selected):,} {'checked' if checked else 'matching'} {unit} under a new name.")
             name = st.text_input("Shortlist name", max_chars=80, key="browser-shortlist-new")

@@ -731,7 +731,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             return
     if not database.path.is_file():
         if mode == "Saved selections":
-            shortlist.render(database, user, filters, {}, groups)
+            shortlist.render(database, user, filters, {}, groups, projects)
         elif mode == "Home" and groups:
             from .screening_browser_ui import shortcuts
             shortcuts(groups, "", latest_only=False)
@@ -751,7 +751,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 return
         st.session_state["data-browser-home-catalogue"] = (None, items, counts)
         if mode == "Saved selections":
-            shortlist.render(database, user, filters, items, groups)
+            shortlist.render(database, user, filters, items, groups, projects)
             return
         render_home(database, user, home, items, counts, groups, has_docking=docking,
                     projects={p["id"]: p["name"] for p in projects})
@@ -780,7 +780,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     scopes = st.session_state["data-browser-scopes"]
     if mode == "Saved selections":
         items = resolve_home(database, user, home, False, cache, index, scopes, scopes_key, groups, shortlist=True)
-        shortlist.render(database, user, filters, items, groups)
+        shortlist.render(database, user, filters, items, groups, projects)
         return
     resolve_home(database, user, home, mode == "Home", cache, index, scopes, scopes_key, groups)
     if mode == "Home":
