@@ -1,5 +1,10 @@
 // Search and sort the authorized summaries locally. Indices always refer to the original page.
 const paths = {
+  results: "M4 4v16h17M8 16v-4m5 4V6m5 10V9",
+  database: "M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
+  datasets: "M4 6v14h14M8 3h12v13H8zM11 7h6m-6 4h6",
+  tools: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  pipelines: "M3 3h7v7H3zM14 4h7v6h-7zM14 15h7v6h-7zM10 7h4M7 10v8h7",
   folder: "M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18",
   search: "M17 17l4 4M3 10.5a7.5 7.5 0 1 1 15 0 7.5 7.5 0 1 1-15 0",
   arrow: "M4 12h16m-7-7 7 7-7 7",
@@ -39,7 +44,7 @@ const filters = {
   active: ["In progress", p => !p.archived && active(p.counts)],
   attention: ["Needs attention", p => !p.archived && p.counts["Needs attention"]],
   paused: ["Paused jobs", p => !p.archived && p.counts.Paused],
-  empty: ["No runs yet", p => !p.archived && !p.runs],
+  empty: ["No current runs", p => !p.archived && !p.runs],
   archived: ["Archived", p => p.archived],
   all: ["All incl. archived", () => true],
 };
@@ -63,19 +68,25 @@ function dateLabel(value, detailed = false) {
   return label;
 }
 
+function attention(count) {
+  return count === 1 ? "1 job needs attention" : count + " jobs need attention";
+}
+
 function status(p) {
   const c = p.counts;
   if (p.archived) return ["muted", "Archived"];
-  if (!p.jobs) return ["muted", "No runs yet"];
+  if (!p.jobs) return ["muted", "No current runs"];
   if (c.Running) return ["active", c.Running + " running"];
   if (c.Cancelling) return ["active", c.Cancelling + " cancelling"];
   if (c.Waiting) return ["active", c.Waiting + " waiting"];
   if (c.Paused) return ["paused", c.Paused + " paused"];
-  if (c["Needs attention"]) return ["attention", c["Needs attention"] + " to review"];
+  if (c["Needs attention"]) return ["attention", attention(c["Needs attention"])];
   if (c.Completed === p.jobs) return ["done", "Completed"];
   if (c.Cancelled === p.jobs) return ["muted", "Cancelled"];
   return ["muted", c.Other ? "Mixed status" : "Finished"];
 }
+
+const destinations = {results:"Results", database:"Data browser", datasets:"Datasets", tools:"Tools", pipelines:"Pipelines"};
 
 function projectCard(p, choose) {
   const card = node("article", "card");
@@ -85,19 +96,28 @@ function projectCard(p, choose) {
   folder.append(icon("folder"));
   const [tone, label] = status(p);
   top.append(folder, node("span", "tag " + tone, label));
-  const title = node("h3", "", p.name);
-  title.title = p.name;
+  const title = node("h3");
+  const open = button(p.name, "open", () => choose("open", p.index));
+  open.setAttribute("aria-label", "Open project " + p.name);
+  open.append(icon("arrow"));
+  title.append(open);
   const text = node("p", "description", p.description);
   text.title = p.description;
   const stats = node("div", "stats");
   stats.append(node("strong", "", quantity(p.runs,"run")), node("span", "", quantity(p.jobs,"job")));
-  if (p.counts["Needs attention"] && tone === "active")
-    stats.append(node("span", "warning", p.counts["Needs attention"] + " to review"));
+  if (p.counts["Needs attention"] && (tone === "active" || tone === "paused"))
+    stats.append(node("span", "warning", attention(p.counts["Needs attention"])));
+  stats.append(dateLabel(p.updated));
   const foot = node("div", "foot");
-  const open = button("Open project", "open", () => choose("open", p.index));
-  open.setAttribute("aria-label", "Open project " + p.name);
-  open.append(icon("arrow"));
-  foot.append(dateLabel(p.updated), open);
+  foot.setAttribute("role", "group");
+  foot.setAttribute("aria-label", "Continue in " + p.name);
+  for (const kind of p.shortcuts) {
+    const link = button(destinations[kind], "shortcut", () => choose(kind, p.index));
+    link.dataset.action = kind;
+    link.setAttribute("aria-label", destinations[kind] + " for " + p.name);
+    link.prepend(icon(kind));
+    foot.append(link);
+  }
   card.append(top, title);
   if (p.description) card.append(text);
   card.append(stats, foot);

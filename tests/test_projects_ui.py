@@ -371,3 +371,41 @@ def test_recent_group_uses_latest_job_and_keeps_remote_reference(monkeypatch):
     navigation.open_project_job(state, "p", target)
     assert state["selected-job-reference"] == "cluster:peer-job" and state["cluster-results-project"] == "p"
     assert state["pipeline-final-results-reference"] is None
+
+
+def test_card_shortcuts_dispatch_only_to_the_chosen_project(monkeypatch):
+    calls = setup_ui(monkeypatch)
+    pages, actions = _capture_directory(monkeypatch)
+    app = AppTest.from_string(SCRIPT).run()
+    assert pages[-1]["cards"][1]["shortcuts"] == ["results", "database"]
+    for kind in ("results", "database", "tools", "pipelines", "datasets", "cleanup"):
+        actions.append({"kind": kind, "scope": pages[-1]["scope"], "index": 1})
+        app.run()
+        assert not app.exception
+    assert calls == ["load", ("results", "q"), ("database", "q")]
+    assert "projects-detail" not in app.session_state
+    assert "tools-project" not in app.session_state
+    assert "project-pending-selection" not in app.session_state
+
+
+def test_archived_and_locked_projects_keep_data_links_and_cannot_start_new_work(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, actions = _capture_directory(monkeypatch)
+    app = AppTest.from_string(SCRIPT.replace(
+        "read_only=True", "on_datasets=lambda p: None, preset_selector=lambda: None")).run()
+    assert pages[-1]["cards"][0]["shortcuts"] == ["results", "database", "datasets", "tools", "pipelines"]
+    scope = pages[-1]["scope"]
+    monkeypatch.setattr(projects_ui, "_test_projects", [
+        dict(PROJECTS[0], archived_at="2026-12-01"), dict(PROJECTS[1], lifecycle={"status": "running"})])
+    for index in (0, 1):
+        for kind in ("pipelines", "tools"):
+            actions.append({"kind": kind, "scope": scope, "index": index})
+            app.run()
+            assert not app.exception
+            assert pages[-1]["cards"][index]["shortcuts"] == ["results", "database", "datasets"]
+            assert "tools-project" not in app.session_state
+            assert "project-pending-selection" not in app.session_state
+    actions.append({"kind": "open", "scope": scope, "index": 0})
+    app.run()
+    assert app.button(key="projects-pipelines").disabled and app.button(key="projects-browse-tools").disabled
+    assert not app.button(key="projects-results").disabled

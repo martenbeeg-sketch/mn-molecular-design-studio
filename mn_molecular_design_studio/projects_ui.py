@@ -112,15 +112,32 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     except ValueError as exc:
         st.error(f"Project run relationships need review: {exc}. No cleanup scope has been inferred.")
         return
+
+    def launch_workspace(kind, pid):
+        from .navigation import open_project_pipelines, open_tools
+
+        if kind == "tools":
+            open_tools(st.session_state)
+            st.session_state["tools-project"] = (viewer, pid)
+        elif kind == "pipelines":
+            open_project_pipelines(st.session_state, pid, st.query_params)
+        st.rerun()
+
+    launch = bool(preset_selector) and not read_only
     if not selected:
-        if choice := project_browser.render(items, viewer):
+        if choice := project_browser.render(items, viewer, datasets=on_datasets is not None, launch=launch):
             kind, pid, job = choice
             if kind == "recent":
                 from .navigation import open_project_job
                 open_project_job(st.session_state, pid, job)
-            else:
+                st.rerun()
+            elif kind == "open":
                 st.session_state["projects-detail"] = pid
-            st.rerun()
+                st.rerun()
+            elif kind in ("tools", "pipelines"):
+                launch_workspace(kind, pid)
+            else:
+                {"results": on_results, "database": on_database, "datasets": on_datasets}[kind](pid)
         return
 
     def project_label(value):
@@ -148,17 +165,13 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         with st.container(horizontal=True):
             render_project_rename(user, project, on_rename, read_only=read_only)
             if preset_selector:
-                from .navigation import open_project_pipelines, open_tools
                 from .project_lifecycle import project_writable
 
-                if st.button("Browse tools", icon=":material/apps:", key="projects-browse-tools",
-                             disabled=not project_writable(project)):
-                    open_tools(st.session_state)
-                    st.session_state["tools-project"] = (viewer, selected)
-                    st.rerun()
-                if st.button("Pipelines", icon=":material/account_tree:", key="projects-pipelines"):
-                    open_project_pipelines(st.session_state, selected, st.query_params)
-                    st.rerun()
+                disabled = not launch or not project_writable(project)
+                if st.button("Browse tools", icon=":material/apps:", key="projects-browse-tools", disabled=disabled):
+                    launch_workspace("tools", selected)
+                if st.button("Pipelines", icon=":material/account_tree:", key="projects-pipelines", disabled=disabled):
+                    launch_workspace("pipelines", selected)
         st.write(project.get("description") or "No research description yet.")
         if (project.get("library_admission_review") or {}).get("status") == "pending":
             st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed. Input targets and reference molecules are separate from admitted results.")

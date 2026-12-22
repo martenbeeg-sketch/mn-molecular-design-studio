@@ -10,6 +10,7 @@ import streamlit as st
 
 from mn_molecular_design_studio import logical_runs
 from mn_molecular_design_studio.cluster.ui import display_tool_label
+from mn_molecular_design_studio.project_lifecycle import project_writable
 from mn_molecular_design_studio.results_calendar_ui import _submission_time
 from mn_molecular_design_studio.run_listing_ui import status_group
 
@@ -104,7 +105,16 @@ def _view(value):
     }
 
 
-def render(items, viewer):
+def shortcuts(project, *, datasets, launch):
+    actions = ["results", "database"]
+    if datasets:
+        actions.append("datasets")
+    if launch and project_writable(project):
+        actions.extend(("tools", "pipelines"))
+    return actions
+
+
+def render(items, viewer, *, datasets=False, launch=False):
     """Client-side sorting and search keep their original, access-scoped indices."""
     ids = list(items)
     scope = sha256(repr((viewer, ids)).encode()).hexdigest()[:24]
@@ -112,7 +122,8 @@ def render(items, viewer):
     for pid, item in items.items():
         recent = list(_recent(item["activity"]))
         summary = card(item, recent[0][0]["updated"] if recent else None)
-        cards.append(dict(summary, recent=[row for row, _ in recent]))
+        available = shortcuts(item["project"], datasets=datasets, launch=launch)
+        cards.append(dict(summary, recent=[row for row, _ in recent], shortcuts=available))
         for row, job in recent:
             targets[pid, row["key"]] = job
     result = _browser(key="projects-browser", on_action_change=lambda: None,
@@ -132,7 +143,7 @@ def render(items, viewer):
         if not job:
             st.warning("Recent activity changed. Choose a run from the updated list.")
             return None
-    elif kind != "open":
+    elif kind != "open" and kind not in cards[index]["shortcuts"]:
         return None
     st.session_state["projects-browser-view"] = _view(action.get("view"))
     return kind, pid, job
