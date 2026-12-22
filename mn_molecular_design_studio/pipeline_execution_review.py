@@ -74,7 +74,7 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
     if step["status"] in {"Disabled", "Reusing results"}:
         return "—", "—", "Disabled" if step["status"] == "Disabled" else "Reuse saved run", ""
     if step["issues"]:
-        return source, "—", "Needs attention", ""
+        return selection.summary if selection else source, "—", step["status"], ""
     if selection and selection.unavailable:
         return source, "—", "Preview unavailable", ""
     card = facts.get(node_id, {})

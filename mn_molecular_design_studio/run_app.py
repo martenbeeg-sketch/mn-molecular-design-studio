@@ -2763,6 +2763,8 @@ def _render_workflow_setup() -> None:
 
     analysis_source_workflow = workflow_id in ANALYSIS_SOURCE_WORKFLOWS
     source_jobs: list[dict] = []
+    source_count = None
+    source_placement = ""
     selected_source_job: str | None = None
     selected_source_analysis_profile: dict | None = None
     selected_source_candidate_ids: list[str] | None = None
@@ -2812,12 +2814,15 @@ def _render_workflow_setup() -> None:
                 None,
             )
             selected_row = (selected_source or {}).get("row") or {}
+            source_count = selected_row.get("candidate_count")
             if selected_row.get("_run_sources"):
+                source_placement = "Each part runs where its source files are stored"
                 st.caption("Each workstation processes the files it owns. The analysis is saved with the run.")
             elif selected_source_job.startswith("cluster:") or str(selected_row.get("run_dir") or "").startswith("cluster://"):
                 owner_name = cluster_config.display_name(
                     selected_row.get("node_name") or selected_row.get("node_id") or "the owning workstation"
                 )
+                source_placement = "Source workstation · " + owner_name
                 st.info(
                     f"This source run's files are stored on {owner_name}. The analysis will be scheduled on that workstation, "
                     "so PAE matrices, MD trajectories, and other source-run artifacts are read in place. "
@@ -2962,11 +2967,13 @@ def _render_workflow_setup() -> None:
                     missing.append("valid analysis settings")
                 if workflow_id == "analysis.pharmit_pose_match" and raw_values.get("pharmacophore_query") is None:
                     missing.append("Pharmit query")
-                render_request_summary(parameters=raw_values, priority=prioritize_job, missing=missing)
+                render_request_summary(parameters={**raw_values, "source_job": selected_source_job,
+                    "candidate_ids": selected_source_candidate_ids or source_count}, priority=prioritize_job,
+                    missing=missing, placement=source_placement)
                 submitted = st.button("Run workflow", type="primary", key=f"workflow-run-{workflow_id}",
                                       use_container_width=True, disabled=bool(missing))
             else:
-                render_request_summary(missing=missing)
+                render_request_summary(parameters=raw_values, priority=prioritize_job, missing=missing)
                 submitted = st.form_submit_button("Run workflow", type="primary", use_container_width=True,
                                                   disabled=bool(missing))
 
@@ -5938,7 +5945,8 @@ def _render_job_details() -> None:
                    context=(("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
                             ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)
-    tool_presets_ui.result_guide(job.get("status"), failure)
+    tool_presets_ui.result_guide(job.get("status"), failure, reference=reference, job=job, metadata=metadata,
+                                 project=project_id, user=CURRENT_USER, pipeline=is_pipeline)
     from mn_molecular_design_studio import result_workspace_ui as workspace_ui
     campaign_context = details.get("distributed_campaign_context")
     from mn_molecular_design_studio.distributed_campaign_controls_ui import render_campaign_lifecycle_controls
@@ -6653,7 +6661,7 @@ def _render_job_details() -> None:
                 render_step_highlights(reference, job, saved_graph, execution)
             elif workspace_ui.needs_report(run_summary, job.get("status")):
                 workspace_ui.recorded_report(reference, run_summary, result_metrics,
-                                             (path.name for _, path in artifact_paths))
+                                             (path.name for _, path in artifact_paths), recovery=bool(failure))
             elif "candidates" in run_summary.profile.outputs:
                 st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
 

@@ -2762,6 +2762,7 @@ class PipelineIssue:
     message: str
     action: str = "configure"
     invalid: bool = False
+    unfinished: bool = False
 
 
 def inspect_graph(graph):
@@ -2971,9 +2972,9 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                 raise PipelineInputError(node_id, str(exc)) from exc
         for input_port in NODE_CATALOG[kind]["inputs"]:
             if kind not in SCREENING_STAGES and not allow_incomplete and not input_port.get("optional") and not any(edge.get("targetHandle", "in") == input_port.get("id", "in") for edge in incoming_edges[node_id]):
-                report(PipelineIssue(node_id, f"Connect {input_port.get('label', 'an input')} to {node['data']['label']}.", "connections"))
+                report(PipelineIssue(node_id, f"Connect {input_port.get('label', 'an input')} to {node['data']['label']}.", "connections", unfinished=True))
         if not allow_incomplete and kind not in {"results", "active_results"} and not any(e["source"] == node_id for e in graph["edges"]):
-            report(PipelineIssue(node_id, f"Connect {node['data']['label']} to a downstream step or Results node.", "connections"))
+            report(PipelineIssue(node_id, f"Connect {node['data']['label']} to a downstream step or Results node.", "connections", unfinished=True))
         if kind == "target":
             params = node["data"]["params"]
             if params.get("target_input") == "idr":
@@ -3279,7 +3280,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             problems.append(PipelineIssue(getattr(exc, "node_id", node_id), str(exc),
                                           invalid=not isinstance(exc, PipelineInputError)))
     if not allow_incomplete and not any(n["data"]["kind"] in {"results", "active_results"} for n in nodes.values()):
-        report(PipelineIssue(None, "Add a Results node to collect the pipeline outputs.", "connections"))
+        report(PipelineIssue(None, "Add a Results node to collect the pipeline outputs.", "connections", unfinished=True))
     shared_campaign = _validate_shared_campaign(graph, nodes, incoming) if not allow_incomplete else None
     if shared_campaign:
         graph["shared_campaign"] = shared_campaign

@@ -557,3 +557,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .canvas-guide strong { color:var(--studio-accent); }
 .canvas-guide span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .canvas-guide button { max-width:48%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+
+.flow-card .step-readiness[data-status="Choose next step"] { color:light-dark(#2266a0,#8dccff); }
+.flow-card[data-status="Choose next step"] { border-top-color:light-dark(#4089c5,#8dccff); }
+.flow-card .step-readiness[data-status="Invalid"] { color:light-dark(#b32636,#ff9b9b); }
+.flow-card[data-status="Invalid"] { border-top-color:light-dark(#b32636,#ff9b9b); }

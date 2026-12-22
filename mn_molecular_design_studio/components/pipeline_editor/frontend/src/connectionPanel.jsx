@@ -18,7 +18,7 @@ function StepList({nodes, pending, generalIssues, locate, catalog, close, readin
       }}/>
     {generalIssues.map(message=><p key={message} className="missing-input">{message}</p>)}
     {pending.size>0 && <button aria-pressed={issuesOnly} onClick={()=>setIssuesOnly(!issuesOnly)}>
-      {issuesOnly?'Show all steps':'Needs attention · '+pending.size}
+      {issuesOnly?'Show all steps':'To finish · '+pending.size}
     </button>}
     {visible.map(node => <button key={node.id} onClick={() => locate(node.id)} className="step-choice"
         style={{'--tool-color':catalog[node.data.kind].color}}>

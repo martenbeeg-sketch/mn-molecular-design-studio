@@ -1954,6 +1954,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
     from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
     from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+    from mn_molecular_design_studio.tool_submission_ui import validation_message, _open_results
     from mn_molecular_design_studio.pipeline_run_review_ui import (
         show_problems, show_readiness, show_review, show_workstations,
     )
@@ -2043,7 +2044,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 check = {key: result[key] for key in ("valid", "ready_to_run", "file_validation", "warnings")
                          if key in result}
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
-                check = {"error": str(exc) or "The pipeline did not pass validation."}
+                check = {"error": validation_message(exc)}
             st.session_state[check_key] = {"signature": signature, "result": check}
         with readiness:
             show_readiness(check)
@@ -2051,6 +2052,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             try:
                 with st.spinner("Queueing pipeline…"):
                     job = submit_api("/api/v1/pipelines/run", request)["job"]
+                    if not isinstance(job, dict) or not (job.get("cluster_job_id") or
+                                                        job.get("task_group") and job.get("run_id")):
+                        raise ValueError("No pipeline job reference was returned.")
                 st.session_state[prefix + "-last-job"] = job
                 st.session_state[prefix + "-last-job-graph"] = graph["id"]
                 st.session_state["last_submitted_job"] = job
@@ -2059,7 +2063,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 st.session_state[prefix + "-run-notice"] = job.get("job_code") or _job_details_reference(job)
                 st.rerun()
             except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
-                st.error(str(exc))
+                st.error("Submission could not be confirmed. Check My Results before retrying.")
+                st.text(validation_message(exc))
+                _open_results("", project_id)
 
 
 def _decision_event(event, owner_id, graph, execution):
@@ -2341,7 +2347,10 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
     names = graph_structure_names(graph, project_id)
     facts = canvas_facts(review, read_path=readable_input_path, names=names)
-    readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
+    readiness = {key: {"status": step["status"], "issues": []} for key, step in review.steps.items()}
+    for issue in review.issues:
+        if issue.node_id in readiness and not issue.unfinished:
+            readiness[issue.node_id]["issues"].append(issue.message)
     step_batches = {node_id: labels for node_id, step in review.steps.items() if (labels := batch_labels(step))}
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
@@ -2364,7 +2373,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          guided_setup=not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
                          execution=execution, step_batches=step_batches, readiness=readiness, step_facts=facts,
-                         general_issues=[issue.message for issue in review.issues if not issue.node_id],
+                         general_issues=[i.message for i in review.issues if not i.node_id and not i.unfinished],
                          locate_step=st.session_state.pop(prefix + "-locate-step", None),
                          settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
@@ -2587,7 +2596,10 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         st.button("Refresh runs", key=prefix + "-refresh-runs", icon=":material/refresh:")
     submitted = st.session_state.pop(prefix + "-run-notice", None)
     if submitted:
-        st.success(f"Run submitted · {submitted}")
+        from .tool_submission_ui import _receipt
+        receipt = st.session_state.get(prefix + "-last-job")
+        if receipt and (not graph or st.session_state.get(prefix + "-last-job-graph") == graph["id"]):
+            _receipt({"job": receipt}, "Pipeline", project_id, pipeline=True)
     if not project_id:
         st.info("Choose a project to view pipeline runs.")
         return

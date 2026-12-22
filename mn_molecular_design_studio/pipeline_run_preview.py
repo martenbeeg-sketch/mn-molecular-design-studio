@@ -59,6 +59,14 @@ class PipelineReview:
     screening: list
 
     @property
+    def guidance(self):
+        if any(issue.invalid for issue in self.issues):
+            return "Cannot run", "red"
+        if self.issues and all(issue.unfinished for issue in self.issues):
+            return "Choose your next step", "blue"
+        return "Needs attention", "orange"
+
+    @property
     def ready(self):
         return self.plan is not None and not self.issues
 
@@ -176,6 +184,8 @@ def review_pipeline(graph):
         active = [source for source in parents if nodes[source].get("enabled", True)]
         if not data.get("enabled", True):
             status = "Disabled"
+        elif problems and all(item.unfinished for item in problems):
+            status = "Choose next step"
         elif problems:
             status = "Invalid" if any(item.invalid for item in problems) else "Needs attention"
         elif not plan:

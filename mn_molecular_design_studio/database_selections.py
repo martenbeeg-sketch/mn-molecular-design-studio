@@ -334,7 +334,7 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
         reference = source.parent.name + "/" + source.name
         label = f"Database selection · {len(ids):,} {'molecule' if len(ids) == 1 else 'molecules'}"
         st.session_state["quality-source-selection-" + workflow] = {
-            "reference": reference, "label": label, "row": {"run_dir": str(source)}}
+            "reference": reference, "label": label, "row": {"run_dir": str(source), "candidate_count": len(ids)}}
         st.session_state[f"analysis-source-job-{workflow}-{project_id}"] = reference
         st.session_state.setdefault("project-pending-selection", {})[f"workflow-{workflow}-project-id"] = project_id
         st.session_state["selected_workflow"] = workflow

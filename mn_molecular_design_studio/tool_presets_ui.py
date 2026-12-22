@@ -471,23 +471,10 @@ def category_settings(actor):
             st.rerun()
 
 
-def result_guide(status, failure=None, *, remote=False):
-    """Keep diagnostics available without pushing the saved outputs off screen."""
-    state = str(status or "").casefold()
-    if failure or state in {"failed", "error", "interrupted", "aborted", "lost", "timed_out"}:
-        hint = "Review the recorded error and saved files." if remote else "Open Logs for the recorded output."
-        st.error(f"This run reported a problem. {hint}")
-        if failure:
-            with st.expander("Technical details"):
-                st.code(str(failure), language="text", wrap_lines=True)
-    elif state in {"cancelled", "canceled", "partial", "mixed"}:
-        st.warning("Some outputs may be incomplete. Check which items finished before using these results.")
-    elif state in {"running", "preparing", "starting", "staging"}:
-        st.caption("Work is in progress. Refresh to see the latest saved outputs.")
-    elif state in {"queued", "pending", "waiting", "waiting_for_workstation"}:
-        st.caption("Waiting for resources. You can leave this page and return from My results.")
-    elif state in {"completed", "succeeded"} and current_level() == levels.BASIC:
-        st.caption("Review the saved results and any warnings before drawing conclusions.")
+def result_guide(status, failure=None, **context):
+    from .calculation_ui import guide
+
+    guide(status, failure, compact=current_level() == levels.BASIC, **context)
 
 
 def _student_checklist(options, private, selection, prefix):

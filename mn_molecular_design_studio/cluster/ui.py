@@ -3565,7 +3565,6 @@ def render_job(reference, user, token, submit, *, projects=()):
     if row.get("wait_reason"):
         st.info(row["wait_reason"])
     from mn_molecular_design_studio.tool_presets_ui import result_guide
-    result_guide(row.get("status"), row.get("error"), remote=True)
     transfer = row.get("library_transfer")
     if transfer:
         transferred = int(transfer.get("transferred_bytes") or 0)
@@ -3587,9 +3586,12 @@ def render_job(reference, user, token, submit, *, projects=()):
     inspectable = bool(online and row.get("local_reference"))
     artifacts = [a for a in row.get("artifacts") or [] if a.get("relative_path")] if inspectable else []
     can_register = online and pipeline and row.get("status") == "completed" and row.get("node_id")
+    logs = any(workspace_ui.is_log(a["relative_path"]) for a in artifacts)
+    result_guide(row.get("status"), row.get("error"), remote=True, reference=reference, job=row,
+                 project=row.get("project_id"), user=user, pipeline=pipeline and inspectable, logs=logs)
     view = workspace_ui.section(
         reference, pipeline=pipeline and inspectable, files=bool(artifacts),
-        logs=any(workspace_ui.is_log(a["relative_path"]) for a in artifacts),
+        logs=logs,
         actions=bool(inspectable or can_register),
     )
     if view == "Use results":

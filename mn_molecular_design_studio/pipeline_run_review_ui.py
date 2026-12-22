@@ -155,12 +155,18 @@ def show_problems(prefix, review, graph, open_editor, locate):
             add(key, detail, "configure")
     for issue in review.issues:
         add(issue.node_id, issue.message, issue.action)
-    st.subheader("Needs attention", anchor=False)
+    st.subheader(review.guidance[0], anchor=False)
     for index, (node_id, problem) in enumerate(problems.items()):
         title, reason, fixes = st.columns([1.2, 3, 1.15], vertical_alignment="center")
         title.text(labels.get(node_id, "Pipeline"))
         for message in problem["messages"]:
-            reason.warning(message)
+            issue = next((i for i in review.issues if i.node_id == node_id and i.message == message), None)
+            if issue and issue.unfinished:
+                reason.info(message)
+            elif issue and issue.invalid:
+                reason.error(message)
+            else:
+                reason.warning(message)
         if not node_id or "connections" in problem["actions"]:
             fixes.button("Show connections" if node_id else "Return to canvas",
                          key=f"{prefix}-run-locate-{index}", on_click=locate, args=(prefix, node_id))
@@ -211,18 +217,22 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
         return ""
     reuse_labels, reuse_summary = reuse_plan(rows, graph, reuse=reuse, owner_id=owner_id,
                                             project_id=project_id, search_jobs=search_jobs)
+    from .calculation_ui import pipeline_review
     by_id = {row.node_id: row for row in rows}
     main = [row for row in rows if row.main]
     with st.container(horizontal=True, vertical_alignment="center"):
         st.subheader("Review pipeline", anchor=False, width="content")
         st.caption(overview(rows))
         if not review.ready:
-            st.badge("Needs attention", color="orange")
+            guidance, color = review.guidance
+            st.badge(guidance, color=color)
         if main and len(main) < len(rows):
             show_all = st.toggle("All steps", key=f"{prefix}-all-steps-{graph['id']}",
                                  help="Include input sources, routing, screening rounds and Results.")
             if not show_all:
                 rows = main
+    pipeline_review(list(by_id.values()), local=any(
+        r.data["kind"] == "docked_pose_source" and r.data.get("enabled", True) for r in by_id.values()))
     if basic:
         st.caption("Open a row to check its inputs and change tool settings. Check readiness verifies inputs without starting jobs.")
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
