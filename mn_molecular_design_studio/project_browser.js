@@ -1,0 +1,174 @@
+// Search and sort the authorized summaries locally. Indices always refer to the original page.
+const paths = {
+  folder: "M3 19V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18",
+  search: "M17 17l4 4M3 10.5a7.5 7.5 0 1 1 15 0 7.5 7.5 0 1 1-15 0",
+  arrow: "M4 12h16m-7-7 7 7-7 7",
+  sort: "M5 5h14M5 12h10M5 19h6",
+  clock: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2",
+};
+
+function node(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name]);
+  svg.append(path);
+  return svg;
+}
+
+function button(label, cls, click) {
+  const el = node("button", cls, label);
+  el.type = "button";
+  el.onclick = click;
+  return el;
+}
+
+const normalize = text => text.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "");
+const quantity = (n, unit) => n.toLocaleString() + " " + unit + (n === 1 ? "" : "s");
+const active = c => (c.Running || 0) + (c.Waiting || 0) + (c.Cancelling || 0);
+const filters = {
+  current: ["Current projects", p => !p.archived],
+  active: ["In progress", p => !p.archived && active(p.counts)],
+  attention: ["Needs attention", p => !p.archived && p.counts["Needs attention"]],
+  paused: ["Paused jobs", p => !p.archived && p.counts.Paused],
+  empty: ["No runs yet", p => !p.archived && !p.runs],
+  archived: ["Archived", p => p.archived],
+  all: ["All incl. archived", () => true],
+};
+const byName = (a,b) => a.name.localeCompare(b.name, undefined, {numeric:true, sensitivity:"base"});
+const orders = {
+  recent: ["Recent activity", (a,b) => b.timestamp - a.timestamp || byName(a,b)],
+  name: ["Project name", byName],
+  runs: ["Most runs", (a,b) => b.runs - a.runs || byName(a,b)],
+};
+
+function dateLabel(value) {
+  const label = node("time", "date");
+  if (value) {
+    const date = new Date(value);
+    label.dateTime = value;
+    label.title = date.toLocaleString();
+    label.textContent = date.toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"});
+    label.prepend(icon("clock"));
+  }
+  return label;
+}
+
+function status(p) {
+  const c = p.counts;
+  if (p.archived) return ["muted", "Archived"];
+  if (!p.jobs) return ["muted", "No runs yet"];
+  if (c.Running) return ["active", c.Running + " running"];
+  if (c.Cancelling) return ["active", c.Cancelling + " cancelling"];
+  if (c.Waiting) return ["active", c.Waiting + " waiting"];
+  if (c.Paused) return ["paused", c.Paused + " paused"];
+  if (c["Needs attention"]) return ["attention", c["Needs attention"] + " to review"];
+  if (c.Completed === p.jobs) return ["done", "Completed"];
+  if (c.Cancelled === p.jobs) return ["muted", "Cancelled"];
+  return ["muted", c.Other ? "Mixed status" : "Finished"];
+}
+
+function projectCard(p, choose) {
+  const card = node("article", "card");
+  const top = node("div", "top");
+  const folder = node("span", "folder");
+  if (p.color) folder.style.setProperty("--folder", p.color);
+  folder.append(icon("folder"));
+  const [tone, label] = status(p);
+  top.append(folder, node("span", "tag " + tone, label));
+  const title = node("h3", "", p.name);
+  title.title = p.name;
+  const text = node("p", "description", p.description);
+  text.title = p.description;
+  const stats = node("div", "stats");
+  stats.append(node("strong", "", quantity(p.runs,"run")), node("span", "", quantity(p.jobs,"job")));
+  if (p.counts["Needs attention"] && tone === "active")
+    stats.append(node("span", "warning", p.counts["Needs attention"] + " to review"));
+  const foot = node("div", "foot");
+  const open = button("Open project", "open", () => choose("open", p.index));
+  open.setAttribute("aria-label", "Open project " + p.name);
+  open.append(icon("arrow"));
+  foot.append(dateLabel(p.updated), open);
+  card.append(top, title);
+  if (p.description) card.append(text);
+  card.append(stats, foot);
+  return card;
+}
+
+export default function({data, parentElement, setTriggerValue}) {
+  const root = parentElement.querySelector(".projects");
+  const view = root.scope === data.scope ? root.view : {...data.restore};
+  root.scope = data.scope;
+  root.view = view;
+  const choose = (kind, index) => setTriggerValue("action", {kind, index, scope:data.scope, view:{...view}});
+  const cards = data.cards.map((p,index) => ({...p, index, timestamp:Date.parse(p.updated) || 0,
+    search:normalize([p.name,p.description,...p.aliases].join(" "))}));
+  const toolbar = node("div", "controls");
+  const field = node("label", "search");
+  const input = node("input");
+  input.type = "search";
+  input.placeholder = "Search projects by name or description";
+  input.setAttribute("aria-label", "Find a project");
+  input.maxLength = 180;
+  input.value = view.query;
+  input.oninput = () => { view.query = input.value; view.page = 0; draw(); };
+  field.append(icon("search"), input);
+  function menu(label, key, values) {
+    const select = node("select");
+    select.setAttribute("aria-label", label);
+    for (const [value,[title]] of Object.entries(values)) select.add(new Option(title,value));
+    select.value = view[key];
+    select.onchange = () => { view[key] = select.value; view.page = 0; draw(); };
+    return select;
+  }
+  const filter = menu("Filter projects", "filter", filters);
+  const order = menu("Sort projects by", "order", orders);
+  const sort = node("label", "order");
+  sort.append(icon("sort"),order);
+  toolbar.append(field, filter, sort);
+  const summary = node("div", "summary");
+  const total = node("span");
+  total.setAttribute("role","status");
+  const pages = node("div", "pages");
+  summary.append(total,pages);
+  const grid = node("div", "grid");
+  root.replaceChildren(toolbar,summary,grid);
+
+  function draw() {
+    const terms = normalize(view.query).trim().split(/\s+/);
+    const matches = cards.filter(p => filters[view.filter][1](p) && terms.every(t => p.search.includes(t)));
+    matches.sort(orders[view.order][1]);
+    const size = 6, last = Math.max(0, Math.ceil(matches.length/size)-1);
+    view.page = Math.min(view.page,last);
+    total.textContent = quantity(matches.length,"project");
+    pages.replaceChildren();
+    function pageButton(text, offset) {
+      const btn = button(text,"page",() => { view.page += offset; draw(); });
+      btn.disabled = view.page + offset < 0 || view.page + offset > last;
+      return btn;
+    }
+    if (last) pages.append(pageButton("Previous",-1), node("span","",(view.page+1)+" of "+(last+1)),pageButton("Next",1));
+    grid.replaceChildren();
+    if (!matches.length) {
+      const empty = node("div","empty");
+      empty.append(node("strong","",view.query ? "No matching projects" : "No projects in this view"),
+        button("Show all projects","reset",() => {
+          view.query = input.value = "";
+          view.filter = filter.value = "all";
+          draw();
+          input.focus();
+        }));
+      grid.append(empty);
+    }
+    for (const p of matches.slice(view.page*size,(view.page+1)*size)) grid.append(projectCard(p,choose));
+  }
+  draw();
+}

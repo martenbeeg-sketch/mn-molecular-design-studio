@@ -9,14 +9,16 @@ from test_datasets import projects
 
 def _app(database, monkeypatch, user, project):
     monkeypatch.setenv("MDS_DATA_BROWSER_DATABASE_ROOT", str(database.root))
-    return AppTest.from_string(f"""
+    app = AppTest.from_string(f"""
 import streamlit as st
 from mn_molecular_design_studio.projects_ui import render_projects
 render_projects({user!r}, [{{"id": {project!r}, "name": "Research"}}],
     load_inventory=lambda: {{"jobs": [], "collections": []}}, on_create=lambda: None,
     on_results=lambda p: None, on_database=lambda p: None, read_only=True,
     on_datasets=lambda p: st.session_state.update(opened=p))
-""", default_timeout=20).run()
+""", default_timeout=20)
+    app.session_state["projects-focus"] = project
+    return app.run()
 
 
 def test_reference_does_not_grant_access_and_revocation_refreshes_the_project(database, monkeypatch):

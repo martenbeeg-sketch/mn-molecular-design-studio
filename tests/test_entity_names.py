@@ -180,7 +180,11 @@ projects_ui.render_projects({USER!r}, [projects_ui._names_test_project], load_in
     on_rename=projects_ui._names_test_rename)
 ''').run()
     assert not app.exception
-    app.text_input(key="projects-search").set_value("Former").run()
+    from mn_molecular_design_studio.projects import project_inventory
+    card = projects_ui.project_browser.card(project_inventory([project], [], [])["p"])
+    assert card["aliases"] == ["Former"]
+    app.session_state["projects-focus"] = "p"
+    app.run()
     assert app.selectbox(key="projects-selected").options == ["Current · 0 runs"]
     next(button for button in app.button if button.label == "Project properties").click().run()
     next(button for button in app.button if button.label == "Edit metadata").click().run()

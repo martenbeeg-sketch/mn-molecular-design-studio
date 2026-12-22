@@ -10,34 +10,11 @@ import streamlit as st
 
 from mn_molecular_design_studio.cluster.ui import display_tool_label
 from mn_molecular_design_studio.projects import cleanup_plan, project_inventory
-from mn_molecular_design_studio.run_listing_ui import status_group
-
-
-def _job_state(job):
-    state = str(job.get("status") or "").casefold().replace(" ", "_")
-    group = status_group(state)
-    if group != "Active":
-        return group
-    if state in {"paused", "holding"}:
-        return "Paused"
-    if state in {"cancelling", "cancel_requested"}:
-        return "Cancelling"
-    if state in {"submitted", "queued", "pending", "scheduled", "waiting", "waiting_for_workstation"}:
-        return "Waiting"
-    return "Running"
-
-
-def _run_state(run):
-    # The shared run grouping calls every non-terminal state "running".
-    if run["status"] != "running":
-        return run["status"].capitalize()
-    states = {_job_state(job) for job in run["jobs"]}
-    return next((state for state in ("Running", "Cancelling", "Waiting", "Paused", "Other", "Needs attention")
-                 if state in states), "Other")
+from mn_molecular_design_studio import project_browser
 
 
 def _activity_summary(activity):
-    counts = Counter(map(_job_state, activity["jobs"]))
+    counts = Counter(map(project_browser.job_state, activity["jobs"]))
     metrics = (("Runs", len(activity["logical_runs"])), ("Jobs", len(activity["jobs"])),
                ("Completed", counts["Completed"]), ("Needs attention", counts["Needs attention"]))
     for column, (label, value) in zip(st.columns(len(metrics)), metrics):
@@ -78,36 +55,42 @@ def _linked_datasets(groups, project_id):
 def render_projects(user, projects, *, load_inventory, on_create, on_results, on_database,
                     read_only=False, physical_purge=True, on_archive=None, coordinator=None, on_cancel=None, on_rename=None,
                     on_datasets=None, preset_selector=None):
-    title, create, refresh = st.columns([0.50, 0.28, 0.22], vertical_alignment="center")
-    title.title("Projects")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
-    render_notice()
-    if create.button("New project", icon=":material/add:", key="projects-new", disabled=read_only):
-        on_create()
-    reload_requested = refresh.button("Refresh", icon=":material/refresh:", key="projects-refresh")
-    st.caption("Choose a project to continue work, check runs, or open linked data.")
     from mn_molecular_design_studio.project_lifecycle_ui import render_pending
-    render_pending(user, coordinator, read_only=read_only)
+
+    projects = [project for project in projects if not project.get("deleted_at")]
     viewer = str(user.get("id") or "")
     if st.session_state.get("projects-viewer") != viewer:
-        for key in ("projects-search", "projects-selected", "projects-show-archived", "projects-order"):
+        for key in ("projects-selected", "projects-detail", "projects-browser-view", "projects-inventory"):
             st.session_state.pop(key, None)
         st.session_state["projects-viewer"] = viewer
     if focus := st.session_state.pop("projects-focus", None):
-        st.session_state["projects-search"] = ""
-        st.session_state["projects-selected"] = focus
+        st.session_state.pop("projects-browser-view", None)
+        st.session_state["projects-detail"] = focus
+    selected = st.session_state.get("projects-detail")
+    if selected and not any(str(p["id"]) == selected for p in projects):
+        st.session_state.pop("projects-detail")
+        st.session_state.pop("projects-inventory", None)
+        st.warning("This project is no longer available. Choose another project.")
+        selected = None
+
+    with st.container(horizontal=True, vertical_alignment="center", key="projects-header"):
+        if selected:
+            st.button("All projects", icon=":material/arrow_back:", key="projects-back",
+                      on_click=st.session_state.pop, args=("projects-detail", None), type="tertiary")
+        else:
+            st.title("Projects", anchor=False)
+        with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content"):
+            reload_requested = st.button("Refresh", icon=":material/refresh:", key="projects-refresh", type="tertiary")
+            if st.button("New project", icon=":material/add:", key="projects-new", disabled=read_only,
+                         type="secondary" if selected else "primary"):
+                on_create()
+    render_notice()
+    render_pending(user, coordinator, read_only=read_only)
     if name := st.session_state.pop("projects-last-created", None):
         st.success("Project created: " + name)
     if notice := st.session_state.pop("projects-cancel-notice", None):
         st.success(notice)
-    if preset_selector:
-        archive_col, picker, level_col = st.columns([1.15, 1.35, 1.05], vertical_alignment="bottom")
-        with picker:
-            preset_selector(level_column=level_col)
-    else:
-        archive_col = st
-    show_archived = archive_col.toggle("Show archived projects", key="projects-show-archived", persist_state="session")
-    projects = [project for project in projects if not project.get("deleted_at")]
     if not projects:
         st.info("No accessible projects. Create a project to group your research.")
         return
@@ -129,32 +112,29 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     except ValueError as exc:
         st.error(f"Project run relationships need review: {exc}. No cleanup scope has been inferred.")
         return
-    search, order_column = st.columns([0.68, 0.32])
-    with search:
-        query = st.text_input("Find a project", placeholder="Name or research question…", key="projects-search", persist_state="session").strip().casefold()
-    order = order_column.selectbox("Order", ["Recent activity", "Name", "Most runs"], key="projects-order", persist_state="session")
-    visible = [item for item in items.values() if (show_archived or not item["project"].get("archived_at")) and (not query or query in (
-        str(item["project"].get("name") or "") + " " + str(item["project"].get("description") or "")
-        + " " + " ".join(item["project"].get("name_aliases") or [])
-    ).casefold())]
-    visible.sort(key=lambda item: (str(item["project"]["name"]).casefold(), str(item["project"]["id"])))
-    if order == "Recent activity":
-        visible.sort(key=lambda item: item["activity"]["updated_at"], reverse=True)
-    elif order == "Most runs":
-        visible.sort(key=lambda item: len(item["activity"]["logical_runs"]), reverse=True)
-    if not visible:
-        st.info("No matching projects.")
+    if not selected:
+        if choice := project_browser.render(items, viewer):
+            st.session_state["projects-detail"] = choice
+            st.rerun()
         return
-    options = [str(item["project"]["id"]) for item in visible]
-    if st.session_state.get("projects-selected") not in options:
-        st.session_state["projects-selected"] = options[0]
 
     def project_label(value):
-        count = len(items[value]["activity"]["logical_runs"])
-        return f"{items[value]['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}"
+        item = items[value]
+        count = len(item["activity"]["logical_runs"])
+        suffix = " · Archived" if item["project"].get("archived_at") else ""
+        return f"{item['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}{suffix}"
 
-    selected = st.selectbox("Choose a project", options, key="projects-selected", persist_state="session",
-                            format_func=project_label)
+    def switch_project():
+        st.session_state["projects-detail"] = st.session_state["projects-selected"]
+
+    options = sorted((key for key, item in items.items() if key == selected or not item["project"].get("archived_at")),
+                     key=lambda key: items[key]["project"]["name"].casefold())
+    st.session_state["projects-selected"] = selected
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        st.selectbox("Choose a project", options, key="projects-selected", format_func=project_label, on_change=switch_project)
+        if preset_selector:
+            with st.popover("Tool settings", icon=":material/tune:"):
+                preset_selector()
     item = items[selected]
     project = item["project"]
     with st.container(border=True):
@@ -209,7 +189,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 run_page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
                                               key=page_key, persist_state="session")) if page_count > 1 else 1
                 st.caption(f"{len(runs):,} runs · page {run_page} of {page_count}. Open project results for files and individual tool executions.")
-                st.dataframe([{"Run": row["name"], "Status": _run_state(row), "Jobs": row["job_count"],
+                st.dataframe([{"Run": row["name"], "Status": project_browser.run_state(row), "Jobs": row["job_count"],
                                "Workstations": ", ".join(sorted({str(job.get("node_name") or job.get("node_id") or "Not recorded") for job in row["jobs"]})),
                                "Updated": row["updated_at"]} for row in runs[(run_page - 1) * 25:run_page * 25]],
                              hide_index=True, height=330, use_container_width=True)

@@ -34,6 +34,9 @@ def test_admin_sees_existing_projects_and_can_change_one_students_access(api_dat
     assert auth.accessible_project_ids(user) == [second]
     assert not auth.accessible_project_ids(api_data["other"])
     student = _app(api_data["student_token"], "Projects")
+    assert student.session_state["projects-inventory"]["scope"][2] == (second,)
+    student.session_state["projects-focus"] = second
+    student.run()
     assert student.selectbox(key="projects-selected").value == second
     assert len(student.selectbox(key="projects-selected").options) == 1
     assert not any(b.label == "Users & access" for b in student.button)

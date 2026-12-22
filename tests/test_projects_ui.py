@@ -25,9 +25,26 @@ def setup_ui(monkeypatch):
     return calls
 
 
+def _detail(script=SCRIPT, project="p"):
+    app = AppTest.from_string(script)
+    app.session_state["projects-focus"] = project
+    return app.run()
+
+
+def _capture_directory(monkeypatch):
+    pages, actions = [], []
+
+    def browser(*, data, **kwargs):
+        pages.append(data)
+        return {"action": actions.pop(0) if actions else None}
+
+    monkeypatch.setattr(projects_ui.project_browser, "_browser", browser)
+    return pages, actions
+
+
 def test_projects_navigation_cache_and_safe_cleanup_review(monkeypatch):
     calls = setup_ui(monkeypatch)
-    app = AppTest.from_string(SCRIPT).run()
+    app = _detail()
     assert not app.exception
     assert next(button for button in app.button if button.label == 'New project').disabled
     assert [(metric.label, metric.value) for metric in app.metric] == [
@@ -49,21 +66,35 @@ def test_projects_navigation_cache_and_safe_cleanup_review(monkeypatch):
 def test_project_pending_admission_distinguishes_results_from_library(monkeypatch):
     setup_ui(monkeypatch)
     monkeypatch.setattr(projects_ui, '_test_projects', [dict(PROJECTS[0], library_admission_review={'status': 'pending'})])
-    app = AppTest.from_string(SCRIPT).run()
+    app = _detail()
     assert not app.exception
     assert any('pending admission review' in item.value and 'do not mean a design passed' in item.value for item in app.info)
 
 
-def test_project_search_and_access_scope_invalidate_inventory(monkeypatch):
+def test_directory_rechecks_access_before_opening_a_card(monkeypatch):
     calls = setup_ui(monkeypatch)
+    pages, actions = _capture_directory(monkeypatch)
     app = AppTest.from_string(SCRIPT).run()
-    app.text_input[0].set_value('Smoke').run()
-    assert app.selectbox(key='projects-selected').options == ['Smoke comparison · 0 runs']
-    monkeypatch.setattr(projects_ui, '_test_projects', [PROJECTS[0]])
-    app.text_input[0].set_value('').run()
-    assert not app.exception
-    assert app.selectbox(key='projects-selected').options == ['Important research · 1 run']
-    assert calls.count('load') == 2
+    assert not app.exception and not app.metric
+    assert [card["name"] for card in pages[-1]["cards"]] == ["Important research", "Smoke comparison"]
+    assert not any("cleanup" in str(button.key) for button in app.button)
+    actions.append({"kind": "open", "scope": pages[-1]["scope"], "index": 0})
+    monkeypatch.setattr(projects_ui, "_test_projects", [PROJECTS[1]])
+    app.run()
+    assert not app.exception and not app.metric
+    assert [card["name"] for card in pages[-1]["cards"]] == ["Smoke comparison"]
+    assert calls.count("load") == 2
+
+
+def test_revoking_the_open_project_returns_to_directory_without_substitution(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, _ = _capture_directory(monkeypatch)
+    app = _detail()
+    monkeypatch.setattr(projects_ui, "_test_projects", [PROJECTS[1]])
+    app.run()
+    assert not app.exception and not app.metric
+    assert any("no longer available" in message.value for message in app.warning)
+    assert [card["name"] for card in pages[-1]["cards"]] == ["Smoke comparison"]
 
 
 def test_inventory_failure_never_looks_like_an_empty_project(monkeypatch):
@@ -126,7 +157,7 @@ def test_project_run_pagination_and_clamping_after_refresh(monkeypatch):
     jobs = [{"task_group": "design", "run_id": str(index), "project_id": "p", "status": "completed"}
             for index in range(53)]
     monkeypatch.setattr(projects_ui, '_test_load', lambda: {'jobs': list(jobs), 'collections': []})
-    app = AppTest.from_string(SCRIPT).run()
+    app = _detail()
     assert not app.exception
     assert len(app.dataframe[0].value) == 25
     app.number_input(key='projects-runs-page-p').set_value(3).run()
@@ -149,7 +180,7 @@ def test_project_handoff_scopes_shared_results_and_drops_stale_purge(monkeypatch
     jobs = [{'cluster_job_id': project, 'node_id': 'remote', 'project_id': project,
              'campaign_name': 'Job ' + project, 'status': 'completed'} for project in ('p', 'q')]
     monkeypatch.setattr(ui, 'catalog', lambda *args, **kwargs: ({'items': jobs, 'total': 2}, False))
-    app = AppTest.from_string('''
+    app = _detail('''
 import streamlit as st
 from mn_molecular_design_studio import projects_ui as ui
 from mn_molecular_design_studio.navigation import open_project_results
@@ -162,7 +193,7 @@ if st.session_state.get('page') == 'My runs':
 else:
     ui.render_projects({'id': 'scientist'}, ui._test_projects, load_inventory=ui._test_load,
         on_create=lambda: None, on_results=results, on_database=lambda project_id: None)
-''').run()
+''')
     app.session_state['cluster-results-selected'] = {'q': jobs[1]}
     app.session_state['cluster-results-pending-remove-and-purge'] = [jobs[1]]
     app.button(key='projects-cleanup-results').click().run()
@@ -183,12 +214,12 @@ def test_connected_execution_panel_and_cancellation_preserve_upstream_and_scope(
     monkeypatch.setattr(projects_ui, '_test_projects', [PROJECTS[0]], raising=False)
     monkeypatch.setattr(projects_ui, '_test_load', lambda: {'jobs': jobs, 'collections': []}, raising=False)
     monkeypatch.setattr(projects_ui, '_test_cancel', lambda row: calls.append(row['run_id']) or {'downstream_count': 1}, raising=False)
-    app = AppTest.from_string('''
+    app = _detail('''
 from mn_molecular_design_studio import projects_ui as ui
 ui.render_projects({'id': 'scientist'}, ui._test_projects, load_inventory=ui._test_load,
     on_create=lambda: None, on_results=lambda project: None, on_database=lambda project: None,
     on_cancel=ui._test_cancel)
-''').run()
+''')
     assert not app.exception
     assert app.metric[0].value == '2'
     from mn_molecular_design_studio.projects import project_inventory
@@ -213,21 +244,24 @@ else:
     ui.render_projects({"id": "scientist"}, ui._test_projects, load_inventory=ui._test_load,
         on_create=lambda: None, on_results=leave, on_database=leave, read_only=True)
 ''').run()
-    app.selectbox(key="projects-order").set_value("Name").run()
-    app.text_input(key="projects-search").set_value("o").run()
-    app.selectbox(key="projects-selected").set_value("q").run()
+    # Open a card from the browser, visit another workspace, and return.
+    pages, actions = _capture_directory(monkeypatch)
+    app.run()
+    view = {"query": "smoke", "order": "name", "filter": "current", "page": 0}
+    actions.append({"kind": "open", "scope": pages[-1]["scope"], "index": 1, "view": view})
+    app.run()
     app.button(key="projects-results").click().run()
     app.button(key="back").click().run()
     assert not app.exception
     assert app.selectbox(key="projects-selected").value == "q"
-    assert app.selectbox(key="projects-order").value == "Name"
-    assert app.text_input(key="projects-search").value == "o"
-    app.text_input(key="projects-search").set_value("Smoke").run()
+    app.button(key="projects-back").click().run()
+    assert pages[-1]["restore"] == view
     app.session_state["projects-focus"] = "p"
     app.run()
     assert not app.exception
     assert app.selectbox(key="projects-selected").value == "p"
-    assert app.text_input(key="projects-search").value == ""
+    app.button(key="projects-back").click().run()
+    assert pages[-1]["restore"]["query"] == ""
 
 
 def test_project_pipeline_link_keeps_drafts_and_clears_previous_deep_link():
@@ -264,7 +298,7 @@ def test_current_job_counts_and_run_states_do_not_present_paused_or_waiting_as_r
     jobs += [dict(jobs[1], run_id="hidden", hidden=True),
              dict(jobs[0], run_id="old", data_state="not_found", history_label="Retired")]
     monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": jobs})
-    app = AppTest.from_string(SCRIPT).run()
+    app = _detail()
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["7", "7", "1", "1"]
     assert set(app.dataframe[0].value["Status"]) == {
