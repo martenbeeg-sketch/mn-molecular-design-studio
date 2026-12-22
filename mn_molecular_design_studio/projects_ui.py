@@ -9,7 +9,7 @@ import time
 import streamlit as st
 
 from mn_molecular_design_studio.cluster.ui import display_tool_label
-from mn_molecular_design_studio.projects import cleanup_plan, project_inventory
+from mn_molecular_design_studio.projects import cleanup_plan, collection_inventory, project_inventory
 from mn_molecular_design_studio import project_browser
 
 
@@ -55,9 +55,20 @@ def _linked_datasets(groups, project_id):
                       for group in groups], hide_index=True, use_container_width=True)
 
 
+def _snapshot_items(projects, snapshot):
+    """Reuse grouped executions only within one access-scoped inventory snapshot."""
+    if "items" not in snapshot:
+        data = snapshot["data"]
+        snapshot["items"] = project_inventory(projects, data.get("jobs", []), data.get("collections", []))
+        # The grouped inventory now owns the rows. Avoid retaining the raw catalog as well.
+        snapshot["data"] = {key: value for key, value in data.items() if key != "jobs"}
+    # A rename, archive or change of permissions must take effect on this render.
+    return {str(p["id"]): dict(snapshot["items"][str(p["id"])], project=p) for p in projects}
+
+
 def render_projects(user, projects, *, load_inventory, on_create, on_results, on_database,
                     read_only=False, physical_purge=True, on_archive=None, coordinator=None, on_cancel=None, on_rename=None,
-                    on_datasets=None, preset_selector=None):
+                    on_datasets=None, preset_selector=None, load_collections=None):
     from mn_molecular_design_studio.entity_properties_ui import render_notice
     from mn_molecular_design_studio.project_lifecycle_ui import render_pending
 
@@ -120,7 +131,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if data.get("stale"):
         st.warning("Workstation catalog is offline or incomplete. Counts are a last-known snapshot, not a complete deletion scope.")
     try:
-        items = project_inventory(projects, data.get("jobs", []), data.get("collections", []))
+        items = _snapshot_items(projects, snapshot)
     except ValueError as exc:
         st.error(f"Project run relationships need review: {exc}. No cleanup scope has been inferred.")
         return
@@ -243,6 +254,12 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         tab = st.segmented_control("Manage project", sections, required=True, key="project-manage-" + selected,
                                    default="Storage & archive" if project.get("archived_at") else "Settings & access",
                                    label_visibility="collapsed", persist_state="session")
+        if tab in ("Storage & archive", "Cleanup") and tab in sections and load_collections:
+            try:
+                item.update(collection_inventory([selected], load_collections())[selected])
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                st.error("Could not verify project collections. Refresh before reviewing storage or cleanup.")
+                return
         if tab == "Settings & access":
             project_team_ui.render(user, project, on_rename=on_rename, read_only=read_only)
         elif tab == "Storage & archive":

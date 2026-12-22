@@ -54,24 +54,37 @@ def _activity(project, rows, all_runs):
     }
 
 
+def collection_inventory(project_ids, collections):
+    """Count owned collections separately from datasets linked only by reference."""
+    index = {pid: {"collections": [], "protected": []} for pid in project_ids}
+    for record in collections:
+        pid = str(record.get("project_id") or "")
+        if pid in index:
+            group = dict(record)
+            index[pid]["collections"].append(group)
+            if (group.get("origin") or {}).get("type") != "job":
+                index[pid]["protected"].append(group)
+    return index
+
+
 def project_inventory(projects, jobs, collections):
     inventory = {}
-    for project in projects:
-        project_id = str(project["id"])
-        executions = {}
-        for row in jobs:
-            if str(row.get("project_id") or "") == project_id:
-                executions[execution_identity(row)] = dict(row)
-        rows = list(executions.values())
-        groups = [dict(row) for row in collections if str(row.get("project_id") or "") == project_id]
+    projects = {str(project["id"]): project for project in projects}
+    executions = {pid: {} for pid in projects}
+    for row in jobs:
+        pid = str(row.get("project_id") or "")
+        if pid in executions:
+            executions[pid][execution_identity(row)] = dict(row)
+    groups = collection_inventory(projects, collections)
+    for project_id, project in projects.items():
+        rows = list(executions[project_id].values())
         finished = [row for row in rows if str(row.get("status") or "").casefold() in TERMINAL_STATUSES]
-        protected = [row for row in groups if (row.get("origin") or {}).get("type") != "job"]
         runs = group_runs([dict(row, hidden=False) for row in rows])
         inventory[project_id] = {
-            "project": dict(project), "jobs": rows, "collections": groups,
+            "project": dict(project), "jobs": rows, **groups[project_id],
             "activity": _activity(project, rows, runs),
             "runs": len(runs), "logical_runs": runs, "finished": finished,
-            "blocked": [row for row in rows if str(row.get("status") or "").casefold() not in TERMINAL_STATUSES], "protected": protected,
+            "blocked": [row for row in rows if str(row.get("status") or "").casefold() not in TERMINAL_STATUSES],
             "updated_at": max([str(project.get("created_at") or ""), str(project.get("updated_at") or ""),
                                *[str(row.get("updated_at") or row.get("completed_at") or row.get("created_at") or "") for row in rows]]),
         }

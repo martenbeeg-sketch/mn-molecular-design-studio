@@ -7990,9 +7990,8 @@ def _render_projects() -> None:
         if cluster_config.enabled():
             from mn_molecular_design_studio.cluster.ui import catalog
             remote_catalog = lambda: catalog(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"), include_hidden=True)
-        snapshot = load_project_jobs(search_jobs, remote_catalog=remote_catalog,
-                                     local_node_id=cluster_config.identity(), local_node_name=cluster_config.load()["name"])
-        return {**snapshot, "collections": MolecularDatabase().groups(CURRENT_USER, scope="all")}
+        return load_project_jobs(search_jobs, remote_catalog=remote_catalog,
+                                 local_node_id=cluster_config.identity(), local_node_name=cluster_config.load()["name"])
 
     def results(project_id):
         open_project_results(st.session_state, project_id)
@@ -8014,6 +8013,7 @@ def _render_projects() -> None:
 
     from mn_molecular_design_studio.entity_names import rename_project
     render_projects(CURRENT_USER, _studio_projects(include_archived=True), load_inventory=load_inventory,
+                    load_collections=lambda: MolecularDatabase().groups(CURRENT_USER, scope="all"),
                     preset_selector=tool_presets_ui.selector,
                     on_create=_render_project_dialog, on_results=results, on_database=database,
                     on_datasets=datasets,

@@ -146,3 +146,14 @@ def test_activity_excludes_history_and_hidden_jobs_without_narrowing_cleanup():
     plan = cleanup_plan(item)
     assert len(plan["finished_executions_to_review"]) == 7
     assert [job["run_id"] for job in plan["blocked_executions"]] == ["old"]
+
+
+def test_inventory_consumes_each_source_once_and_keeps_project_order():
+    projects = [{"id": str(i)} for i in range(200)]
+    jobs = ({"project_id": str(i % 200), "run_id": str(i), "task_group": "tool"} for i in range(1000))
+    collections = ({"project_id": str(i), "id": str(i)} for i in range(250))
+    inventory = project_inventory(projects, jobs, collections)
+    assert list(inventory) == [p["id"] for p in projects]
+    for pid, item in inventory.items():
+        assert len(item["jobs"]) == item["runs"] == 5
+        assert [group["id"] for group in item["protected"]] == [pid]

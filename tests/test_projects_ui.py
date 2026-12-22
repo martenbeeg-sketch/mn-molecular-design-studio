@@ -664,3 +664,54 @@ render_project_return({"id": "scientist"}, [{"id": "p", "name": "Research"}])
     app.run().button(key="project-return").click().run()
     assert app.session_state["page"] == "Projects"
     assert "project-origin" not in app.session_state and "projects-detail" not in app.session_state
+
+
+def test_grouping_is_reused_only_for_the_current_access_snapshot(monkeypatch):
+    setup_ui(monkeypatch)
+    calls = []
+    inventory = projects_ui.project_inventory
+
+    def counted(projects, *args):
+        calls.append([p["id"] for p in projects])
+        return inventory(projects, *args)
+
+    monkeypatch.setattr(projects_ui, "project_inventory", counted)
+    app = _detail()
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
+    app.text_input(key="projects-run-query-p").set_value("one").run()
+    monkeypatch.setattr(projects_ui, "_test_projects", [dict(PROJECTS[0], name="Renamed", archived_at="today"), PROJECTS[1]])
+    app.run()
+    assert app.title[0].value == "Renamed" and any("Archived project" in x.value for x in app.info)
+    assert calls == [["p", "q"]]
+    app.button(key="projects-refresh").click().run()
+    app.session_state["projects-inventory"]["loaded_at"] -= 61
+    app.run()
+    monkeypatch.setattr(projects_ui, "_test_projects", PROJECTS[:1])
+    app.run()
+    assert not app.exception
+    assert calls == [["p", "q"]] * 3 + [["p"]]
+    assert set(app.session_state["projects-inventory"]["items"]) == {"p"}
+
+
+def test_only_storage_and_cleanup_load_fresh_collection_metadata(monkeypatch):
+    setup_ui(monkeypatch)
+    loaded = []
+    groups = [dict(project_id="p", id="a"), dict(project_id="q", id="b")]
+    monkeypatch.setattr(projects_ui, "_test_groups", lambda: loaded.append(1) or groups, raising=False)
+    app = _detail(SCRIPT.replace("read_only=True", "load_collections=ui._test_groups, read_only=True"))
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
+    app.segmented_control(key="project-section-p").set_value("Manage").run()
+    assert not loaded
+    app.segmented_control(key="project-manage-p").set_value("Storage & archive").run()
+    assert loaded == [1] and any("1 project-owned" in x.value for x in app.markdown)
+    groups.clear()
+    app.run()
+    assert loaded == [1, 1] and any("0 project-owned" in x.value for x in app.markdown)
+
+    def offline():
+        raise OSError("offline")
+
+    monkeypatch.setattr(projects_ui, "_test_groups", offline)
+    app.run()
+    assert not app.exception and "Could not verify project collections" in app.error[0].value
+    assert not any(b.label == "Measure local storage" for b in app.button)
