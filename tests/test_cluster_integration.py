@@ -446,7 +446,13 @@ def test_local_job_code_becomes_node_qualified_before_automatic_dispatch(api_clu
     from mn_molecular_design_studio import job_catalog
     from mn_molecular_design_studio.engine.workflow_engine.services import local_automation
     source = {"task_group": "design", "run_id": "local-source", "owner_id": actor["id"], "project_id": project["id"], "status": "completed"}
-    monkeypatch.setattr(local_automation, "resolve_job", lambda ref: source)
+
+    def resolve_source(reference, *, include_hidden=False):
+        assert reference == "LOCAL-CODE"
+        assert not include_hidden
+        return source
+
+    monkeypatch.setattr(local_automation, "resolve_job", resolve_source)
     monkeypatch.setattr(job_catalog, "get_job_access_record", lambda *a: source)
     store.heartbeat(origin["node_id"], snapshot, [source])
     response = client.post("/api/v1/workflows", json={"schema_version": 1, "workflow": "analysis.ipsae", "project_id": project["id"], "source_job": "LOCAL-CODE"})
