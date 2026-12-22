@@ -104,6 +104,17 @@ _HTML = """
     <select aria-label="Filter by category"></select>
     <label><input type="checkbox"> Selected only</label>
   </div>
+  <div class="actions" hidden>
+    <select aria-label="Change filtered rows">
+      <option value="">Change filtered rows…</option>
+      <option value="0">Compact and Full</option>
+      <option value="1">Full only</option>
+      <option value="2">Hide</option>
+    </select>
+    <button class="apply" type="button" disabled>Apply</button>
+    <span class="locked"></span>
+    <button class="clear" type="button">Clear filters</button>
+  </div>
   <div class="scroll">
     <table><thead><tr></tr></thead><tbody></tbody></table>
     <p role="status" hidden>No matches. Try another search or clear the filter.</p>
@@ -114,8 +125,14 @@ _HTML = """
 _CSS = """
 .editor { font-size: .9rem; --line: var(--st-border-color, #d6dbe0);
     --accent: var(--st-primary-color, #19775d); container-type: inline-size; }
-.filters:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center;
+.actions:not([hidden]), .filters:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center;
     gap: .6rem 1rem; margin-bottom: .6rem; }
+button { font:inherit; border:1px solid var(--line); padding:.42rem .65rem;
+    color:var(--accent); background:transparent; border-radius:.45rem; cursor:pointer; }
+button:disabled { opacity:.5; cursor:default; }
+button:enabled:hover { border-color:var(--accent); }
+.actions .clear { margin-left:auto; }
+.actions .locked { font-size:.8rem; }
 input[type=search] { flex: 1; min-width: 10rem; }
 select { width: min(16rem, 100%); }
 select option { background: var(--st-background-color, white); }
@@ -187,7 +204,13 @@ export default function({data, parentElement, setStateValue}) {
     body.replaceChildren();
     const search = editor.querySelector('[type=search]');
     const selected = editor.querySelector('.filters [type=checkbox]');
-    const filter = editor.querySelector('select');
+    const filter = editor.querySelector('.filters select');
+    const actions = editor.querySelector('.actions');
+    const change = actions.querySelector('select');
+    const apply = actions.querySelector('.apply');
+    const bulk = data.levels.length === 2 && !data.decisions;
+    change.hidden = apply.hidden = !bulk;
+    change.value = '';
     filter.replaceChildren(new Option('All categories', ''));
     const categories = [...new Set(data.rows.map(row => row[2]).filter(Boolean))];
     categories.sort((a, b) => a.localeCompare(b)).forEach(name => filter.add(new Option(name, name)));
@@ -212,6 +235,7 @@ export default function({data, parentElement, setStateValue}) {
         add(th, 'span', level);
         return add(th, 'small');
     });
+    const compact = text => text.toLowerCase().replace(/[-_ .]/g, '');
     const edits = new Map(Object.entries(data.edits));
     const rows = data.rows.map(([id, title, category, initial, related]) => {
         const tr = add(body, 'tr');
@@ -241,11 +265,13 @@ export default function({data, parentElement, setStateValue}) {
             };
             return box;
         });
-        return {id, tr, boxes, category, detail, text: [title, category, related].join(' ').toLowerCase(),
+        return {id, tr, boxes, category, detail, text: compact([title, category, related, id].join(' ')),
                 minimum: () => Math.min(edits.get(id) ?? initial, editor.required.get(id) ?? counts.length)};
     });
+    // Never edit linked rows in bulk. Their independent fallbacks must survive a later tile removal.
+    const editable = () => rows.filter(row => !row.tr.hidden && !editor.required.has(row.id));
     function refresh() {
-        const query = search.value.trim().toLowerCase();
+        const query = compact(search.value.trim());
         const totals = counts.map(() => 0);
         let visible = 0;
         for (const row of rows) {
@@ -261,6 +287,14 @@ export default function({data, parentElement, setStateValue}) {
             });
         }
         empty.hidden = visible > 0;
+        actions.hidden = data.decisions || !(query || filter.value || selected.checked);
+        if (bulk && !actions.hidden) {
+            const count = editable().length;
+            actions.querySelector('.locked').textContent = count < visible ?
+                (visible - count) + ' linked rows unchanged' : '';
+            apply.disabled = !change.value || !count;
+            apply.textContent = 'Apply to ' + count;
+        }
         total.textContent = data.label;
         if (!data.decisions) add(total, 'small', visible === rows.length ? visible : visible + ' of ' + rows.length);
         counts.forEach((cell, i) => {
@@ -274,12 +308,29 @@ export default function({data, parentElement, setStateValue}) {
             const row = index.get(id);
             if (row?.detail && row.detail.textContent !== related) {
                 row.detail.textContent = related;
-                row.text = [title, category, related].join(' ').toLowerCase();
+                row.text = compact([title, category, related, id].join(' '));
             }
         }
         refresh();
     };
-    search.oninput = selected.onchange = filter.onchange = refresh;
+    change.onchange = refresh;
+    apply.onclick = () => {
+        if (!bulk || actions.hidden || !change.value) return;
+        for (const row of editable()) edits.set(row.id, Number(change.value));
+        change.value = '';
+        refresh();
+        setStateValue('edits', Object.fromEntries(edits));
+    };
+    actions.querySelector('.clear').onclick = () => {
+        search.value = filter.value = '';
+        selected.checked = false;
+        search.focus();
+        refresh();
+    };
+    search.oninput = selected.onchange = filter.onchange = () => {
+        change.value = '';
+        refresh();
+    };
     refresh();
 }
 """

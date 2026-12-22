@@ -369,6 +369,15 @@ def install(app, current_user, admin_user):
 
     from mn_molecular_design_studio import analysis_sync, screening_sync
 
+    @router.get("/node/peer/settings-health")
+    def peer_settings_health(actor=Depends(node)):
+        from ..settings_health import local_report
+
+        current = config.load()
+        if current["mode"] != "peer" or not any(p["id"] == actor["id"] for p in current["peers"]):
+            raise HTTPException(403, "A configured peer is required.")
+        return {"node_id": config.identity(), **local_report()}
+
     @router.get("/node/peer/scheduler-queue")
     def peer_scheduler_queue(actor=Depends(node)):
         from ..engine.workflow_engine.core.central_scheduler import scheduler_status

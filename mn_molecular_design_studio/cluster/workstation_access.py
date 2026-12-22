@@ -54,9 +54,11 @@ def validate(value):
         raise ValueError("Group names must be unique.")
     for node, rule in value["rules"].items():
         if (not isinstance(node, str) or not node or not isinstance(rule, dict)
-                or set(rule) - {"enabled", "groups", "paused_gpu_ids"}
+                or set(rule) - {"enabled", "groups", "paused_gpu_ids", "excluded_users"}
                 or "groups" not in rule or type(rule.get("enabled")) is not bool):
             raise ValueError("Choose whether each workstation may accept jobs.")
+        if not _strings(rule.get("excluded_users", [])):
+            raise ValueError("Choose each excluded Studio account only once.")
         paused = rule.get("paused_gpu_ids", [])
         if (not isinstance(paused, list) or len(paused) > 128
                 or any(type(slot) is not int or not 0 <= slot < 65536 for slot in paused)
@@ -140,6 +142,8 @@ def mask_devices(policy, node):
 
 def permits(policy, node_id, owner_id):
     rule = rule_for(policy, node_id)
+    if owner_id in rule.get("excluded_users", ()):
+        return False
     return rule["enabled"] and (rule["groups"] is None or any(
         owner_id in policy["groups"][group] for group in rule["groups"]
     ))
@@ -197,6 +201,7 @@ def describe(nodes, users):
         "accounts": [{"id": u["id"], "username": u["username"], "disabled": bool(u.get("disabled"))}
                      for u in users],
         "computers": [{"id": n["id"], "name": n["name"], "synced": synced(policy, n),
+                       "disabled": bool(n.get("disabled")),
                        "devices": [{"id": slot, "name": label} for slot, label in sorted(gpu_inventory(n).items())],
                        **rule_for(policy, n["id"])} for n in nodes],
     }
@@ -213,15 +218,24 @@ def save(payload, nodes, users, actor_id):
                            "groups": payload["groups"], "rules": payload["rules"]})
         if policy["rules"].keys() != {n["id"] for n in nodes}:
             raise Conflict("The enrolled computers changed. Reload before saving.")
+        accounts = {u["id"] for u in users if not u.get("disabled")}
         for node in nodes:
             key = node["id"]
+            old_exclusions = rule_for(previous, key).get("excluded_users", [])
+            rule = policy["rules"][key]
+            if old_exclusions and "excluded_users" not in rule:
+                raise Conflict("Reload access before changing individual computer restrictions.")
+            if not set(rule.get("excluded_users", [])) <= accounts | set(old_exclusions):
+                raise ValueError("Only active Studio accounts can receive a new computer restriction.")
+            if rule.get("excluded_users") == []:
+                # Avoid keeping an empty extension on workstations without individual restrictions.
+                rule.pop("excluded_users")
             # Keep withdrawn devices paused through temporary inventory loss.
             previous_pauses = paused_ids(previous, key)
             if previous_pauses and "paused_gpu_ids" not in policy["rules"][key]:
                 raise Conflict("Reload workstation access before changing GPU permissions.")
             if not paused_ids(policy, key) <= set(gpu_inventory(node)) | previous_pauses:
                 raise Conflict("The GPU inventory changed. Reload workstation access.")
-        accounts = {u["id"] for u in users if not u.get("disabled")}
         for name, members in policy["groups"].items():
             if not set(members) <= accounts | set(previous["groups"].get(name, [])):
                 raise ValueError("Only active Studio accounts can be added to a group.")

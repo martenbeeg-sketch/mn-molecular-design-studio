@@ -1,6 +1,6 @@
 # Comparing workstation catalogs
 
-Administrators can open **Settings → General → Tool catalog → Compare workstation catalogs**.
+Administrators can open **Settings → Tools & presets → Tool catalog → Compare workstation catalogs**.
 Every workstation uses its own live UI registry and a dated snapshot of the other installations.
 The reference column identifies the baseline. Clear **Differences only** to show the full list.
 

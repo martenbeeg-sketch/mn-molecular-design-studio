@@ -234,8 +234,6 @@ def settings(actor):
     if actor.get("role") != "admin" or actor.get("disabled") or actor.get("mcp_session") or config.is_worker():
         st.info("Manage shared presets as an administrator on a Studio peer or coordinator.")
         return
-    st.caption("Full includes everything in Compact. Assign presets and starting views in Users & access. "
-               "Changing visibility keeps existing projects, permissions and saved steps intact.")
     try:
         doc = presets.read()
     except (OSError, ValueError, RecursionError):
@@ -253,11 +251,6 @@ def settings(actor):
             st.rerun()
     if st.session_state.pop("preset-settings-notice", False):
         st.success("Saved. Other computers receive changes on their next connection. Open pages update on the next interaction.")
-    preview = st.expander("Try a student menu", on_change="rerun")
-    if preview.open:
-        with preview:
-            st.caption("Preview Compact with public presets. This preview does not save changes to any account.")
-            _student_tools(doc, None, None, "student-preview-" + presets.revision(doc))
     names = presets.choices(doc, include_hidden=True)
     visible = presets.choices(doc)
     tiles, nodes, defaults = _inventory()
@@ -270,40 +263,42 @@ def settings(actor):
         st.session_state["preset-settings-edit"] = next_key
     if st.session_state.get("preset-settings-edit") not in labels:
         st.session_state["preset-settings-edit"] = next(iter(labels))
-    left, right, create = st.columns([2, 1.4, 1], vertical_alignment="bottom")
-    key = left.selectbox("Edit preset", list(labels), format_func=labels.get, key="preset-settings-edit")
+    key = st.session_state["preset-settings-edit"]
     source = key
+    picker = st.empty()
+    sources = {"empty": "Empty selection", **{k: names[k] for k in entries}}
     if key == "new":
-        sources = {"empty": "Empty selection", **{k: names[k] for k in entries}}
-        source = right.selectbox("Start from", list(sources), format_func=sources.get, key="preset-settings-source")
-    else:
-        right.caption("Default for new sessions")
-        right.text(names[doc["default"]])
-        if create.button("New preset", icon=":material/add:", width="stretch", disabled=stale):
-            st.session_state["preset-settings-next"] = "new"
-            st.session_state["preset-settings-source"] = key
-            st.rerun()
+        source = st.session_state.get("preset-settings-source", "empty")
+        if source not in sources:
+            source = st.session_state["preset-settings-source"] = "empty"
     revision = presets.revision(doc)
     prefix = f"preset-edit-views-{key}-{source}-{revision}-{st.session_state.get('preset-discard', 0)}"
     entry = entries.get(source, {"name": "", "tiles": [], "nodes": [], "enabled": True})
-    name_col, show_col, private_col, default_col = st.columns([2, .8, 1.25, 1.4], vertical_alignment="bottom")
+    name_col, audience_col, default_col = st.columns([2, 1.5, 1], vertical_alignment="bottom")
     name = name_col.text_input("Preset name", value=entry["name"] if key != "new" else "",
                                max_chars=48, key=prefix + "-name").strip()
-    enabled = show_col.toggle("Visible", value=key == "new" or entry["enabled"], key=prefix + "-enabled")
-    private = private_col.toggle("Assignment only", value=key == "new" or entry.get("assigned_only", False),
-                                 key=prefix + "-assigned",
-                                 help="Only administrators and students explicitly assigned this preset can see it.")
+    audiences = ["Public", "Assignment only", "Hidden"]
+    initial = "Assignment only" if key == "new" else (
+        "Hidden" if not entry["enabled"] else "Assignment only" if entry.get("assigned_only") else "Public")
+    audience = audience_col.selectbox("Visibility", audiences, index=audiences.index(initial),
+                                      help="Public presets are included in unrestricted menus. Assignment only requires "
+                                           "an explicit student assignment. Hidden removes this preset from all menus.",
+                                      key=prefix + "-audience")
+    enabled = audience != "Hidden"
+    private = audience == "Assignment only" or (not enabled and entry.get("assigned_only", False))
     default = default_col.toggle("Studio default", value=doc["default"] == key, disabled=not enabled or private,
                                  key=prefix + "-default")
+    if doc["default"] == key and (not default or audience != "Public"):
+        st.info("All tools will become the starting preset for accounts using the Studio default.")
     if private and enabled:
-        st.caption("After saving, assign this preset to students in Users & access.")
-    st.caption("Select Compact to include a tool in both views. Select Full alone to show it only there. "
-               "Clear both to hide it. Save before switching presets.")
+        st.caption("Assign this preset in People & permissions after saving.")
+    summary = st.empty()
     minimums = presets.minimums(entry)
     cats = tool_links.categories(tiles, nodes, doc.get("categories", {}))
-    tools_tab, nodes_tab, controls_tab = st.tabs(["Tool tiles", "Pipeline nodes", "Decision controls"])
+    tools_tab, nodes_tab, controls_tab = st.tabs(["Tool tiles", "Pipeline nodes", "Decision controls"],
+                                                key=prefix + "-tabs", on_change="rerun")
     with tools_tab:
-        st.caption("Selecting a tile includes its listed pipeline nodes in the same views.")
+        st.caption("Compact includes the tile and its nodes in both views. Select Full alone for the expanded menu.")
         tile_options = {k: (t["display_title"], cats["tile:" + k]) for k, t in tiles.items()}
         related = {k: "Nodes · " + " · ".join(nodes[op]["label"] for op in t["node_ids"])
                    if t["node_ids"] else "Tile only" for k, t in tiles.items()}
@@ -327,13 +322,41 @@ def settings(actor):
         decisions = checklist("Decision controls", {k: (v, "") for k, v in levels.DECISION_LABELS.items()},
                               minimums["decisions"], prefix + "-decisions", decisions=True)
     changes = {"tiles": chosen_tiles, "nodes": chosen_nodes, "decisions": decisions}
+    dirty = (name != ("" if key == "new" else entry["name"]) or audience != initial
+             or default != (doc["default"] == key) or chosen_tiles != minimums["tiles"]
+             or manual != independent or decisions != minimums["decisions"])
+    with picker.container():
+        left, right, back = st.columns([2, 1.5, 1], vertical_alignment="bottom")
+        left.selectbox("Edit preset", list(labels), format_func=labels.get, key="preset-settings-edit",
+                       disabled=dirty or stale)
+        if key == "new":
+            right.selectbox("Start from", list(sources), format_func=sources.get, key="preset-settings-source",
+                            disabled=dirty or stale)
+        else:
+            right.caption("Default for new sessions")
+            right.text(names[doc["default"]])
+        if back.button("All presets", icon=":material/arrow_back:", width="stretch", disabled=dirty):
+            st.session_state.pop("preset-manager-editing", None)
+            st.session_state.pop("preset-settings-base", None)
+            st.rerun()
+    with summary.container(horizontal=True, vertical_alignment="center"):
+        for level in levels.VIEWS:
+            tile_count = len(levels.included(chosen_tiles, level) & tiles.keys())
+            node_count = len(levels.included(chosen_nodes, level) & nodes.keys())
+            st.badge(f"{levels.view_name(level)} · {tile_count} tiles · {node_count} nodes",
+                     color="green" if level == levels.BASIC else "blue")
+        if dirty:
+            st.badge("Unsaved changes · Save or discard before switching presets", color="orange")
     _preview(prefix, tiles, nodes, changes)
     if stale:
-        return
+        return dirty
     if not chosen_nodes or not chosen_tiles:
         st.info("A list with no selections will be empty in this view.")
     elif not all(levels.BASIC in changes[field].values() for field in ("tiles", "nodes")):
         st.info("Compact will have an empty tile or node list. Check the preview before saving.")
+    referenced = sum(key in (a["presets"] or []) for a in doc.get("assignments", {}).values())
+    if not enabled and referenced:
+        st.warning(f"Hiding this preset affects {referenced} explicit assignments. Saved work remains usable.")
     save, undo, reset = st.columns(3)
     try:
         if save.button("Save preset", type="primary", key=prefix + "-save", width="stretch"):
@@ -351,6 +374,8 @@ def settings(actor):
             builtin = key in defaults
             with reset.popover("Restore built-in" if builtin else "Delete preset", width="stretch"):
                 st.write("Remove this preset’s saved changes?" if builtin else "Delete this preset for everyone?")
+                if referenced:
+                    st.caption(f"Explicit assignments affected · {referenced}")
                 if st.button("Confirm", key=prefix + "-confirm"):
                     presets.save(actor, revision, key, None, make_default=builtin and doc["default"] == key)
                     _after_save(key if builtin else "new")
@@ -358,6 +383,7 @@ def settings(actor):
         st.error(str(exc))
     except OSError:
         st.error("Could not write tool presets. Check storage and try again.")
+    return dirty
 
 
 def category_settings(actor):
@@ -410,6 +436,12 @@ def category_settings(actor):
     move = middle.button("Move selected", type="primary", width="stretch", disabled=not members or not destination)
     restore = right.button("Restore categories", width="stretch", disabled=not any(g["custom"] for g in chosen),
                            help="Use the original category for the ticked groups.")
+    if chosen:
+        with st.expander("Review linked items before moving"):
+            st.dataframe([{"Item": title, "Linked items": detail, "Current category": category,
+                           "Move to": destination or "Choose a category", "Original": group["default"]}
+                          for group, (_, title, category, _, detail) in zip(groups, rows)
+                          if group["id"] in selection], hide_index=True, width="stretch")
     if move or restore:
         try:
             anchors = [key for group in chosen for key in group["anchors"]]
@@ -514,7 +546,18 @@ def _student_tools(doc, selected, saved, prefix):
     return choices
 
 
-def account_settings(actor, users):
+def _menu_values(assignment):
+    # Older saved levels and arbitrary selection order have the same menu in the editor.
+    normalized = dict(assignment, level=levels.starting_view(assignment["level"]),
+                      overrides={key: levels.starting_view(value) for key, value in assignment["overrides"].items()})
+    if assignment["presets"] is not None:
+        normalized["presets"] = sorted(assignment["presets"])
+    if "tools" in assignment:
+        normalized["tools"] = {key: sorted(ids) for key, ids in assignment["tools"].items()}
+    return normalized
+
+
+def account_settings(actor, users, *, person_id=None, edit_key=""):
     """Administrator-only assignment of menus, separate from project and compute access."""
     if actor.get("role") != "admin" or actor.get("disabled") or actor.get("mcp_session") or config.is_worker():
         return
@@ -543,15 +586,20 @@ def account_settings(actor, users):
         return
     labels = {uid: f"{user['display_name']} · {user['username']}" + (" · disabled" if user.get("disabled") else "")
               for uid, user in students.items()}
-    user_col, copy_col = st.columns(2)
-    if st.session_state.get("assignment-user") not in students:
-        st.session_state["assignment-user"] = next(iter(students))
-    uid = user_col.selectbox("Student account", list(students), format_func=labels.get, key="assignment-user")
+    if person_id is None:
+        user_col, copy_col = st.columns(2)
+        if st.session_state.get("assignment-user") not in students:
+            st.session_state["assignment-user"] = next(iter(students))
+        uid = user_col.selectbox("Student account", list(students), format_func=labels.get, key="assignment-user")
+    else:
+        if person_id not in students or students[person_id].get("disabled"):
+            return False
+        uid, copy_col = person_id, st
     sources = {"": "Keep current settings", **{k: v for k, v in labels.items() if k != uid}}
     source = copy_col.selectbox("Copy settings from", list(sources), format_func=sources.get,
-                                key=f"assignment-copy-{uid}-{revision}", disabled=len(students) == 1)
+                                key=f"assignment-copy-{uid}-{revision}{edit_key}", disabled=len(students) == 1)
     old = presets.assignment_for(doc, students[source or uid])
-    prefix = f"assignment-{uid}-{source}-{revision}"
+    prefix = f"assignment-{uid}-{source}-{revision}{edit_key}"
     names = presets.choices(doc, include_hidden=True)
     visible = presets.choices(doc)
     private = {k for k, entry in doc["overrides"].items() if entry.get("assigned_only")}
@@ -588,8 +636,19 @@ def account_settings(actor, users):
     if not shown:
         st.warning("This account will have no visible tool tiles or new nodes. Existing work stays available.")
     else:
-        st.caption(f"{len(shown)} visible presets · All tools combines only these presets. "
-                   "Save changes before choosing another student.")
+        count = f"{len(shown)} visible preset" + ("" if len(shown) == 1 else "s")
+        st.caption(f"{count} · All tools combines only the visible presets.")
+    if person_id is not None:
+        preview = dict(doc, assignments={uid: assignment})
+        choices = presets.choices_for(preview, students[uid])
+        first = start or doc["default"]
+        if first not in choices:
+            first = "all"
+        mode = overrides.get(first, level)
+        menu = levels.view(preview, first, mode, students[uid], _inventory())
+        st.text(f"Starting menu · {choices[first]} · {levels.view_name(mode)} · "
+                f"{len(menu['tiles'])} tiles · {len(menu['nodes'])} nodes")
+        st.caption("Menu choices apply to browsing and adding new nodes. Existing pipelines remain usable.")
     if st.button("Save student presets", type="primary", key=prefix + "-save"):
         try:
             updated = presets.assign(actor, revision, uid, assignment)
@@ -601,3 +660,4 @@ def account_settings(actor, users):
             st.session_state["assignment-revision"] = presets.revision(updated)
             st.session_state["assignment-notice"] = "Updated presets for " + students[uid]["username"] + "."
             st.rerun()
+    return _menu_values(assignment) != _menu_values(presets.assignment_for(doc, students[uid]))

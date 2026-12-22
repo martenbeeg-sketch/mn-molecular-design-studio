@@ -7,7 +7,7 @@ scheduler, job catalog and Results storage. In **Independent workstations** mode
 
 ## Managing workstation access
 
-Open **Settings → Workstations** as a Studio administrator. The live inventory
+Open **Settings → Workstations → Status** as a Studio administrator. The live inventory
 updates every 15 seconds from enrolled agents. It reports connection, activity,
 your access, available resources and the last report. Studio never scans the LAN.
 A heartbeat older than 45 seconds is marked unreachable. After 120 seconds the
@@ -44,7 +44,7 @@ worker and UI before relying on these controls.
 
 ## Set aside a GPU or a PC during a run
 
-In **Settings → Workstations**, use **Pause GPUs on** for individual device
+In **Settings → Workstations → Access & GPUs**, use **Pause GPUs on** for individual device
 indices or turn **Use** off for an entire computer. Save the change. To return
 a GPU to Studio, remove it from the paused list and save again. Check the
 reported device indices after a hardware change.

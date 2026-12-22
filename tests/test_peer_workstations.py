@@ -650,6 +650,34 @@ def test_access_sync_uses_heartbeat_even_with_empty_catalog_and_offline_peer(pee
         assert not access.permits(access.read(), nodes[1]["id"], "member")
 
 
+def test_individual_compute_exclusion_reaches_a_rejoining_peer(peers, monkeypatch):
+    from mn_molecular_design_studio.cluster import workstation_access as access
+    from mn_molecular_design_studio.people_ui import membership_edit
+
+    nodes, on = peers
+    users = [{"id": uid, "username": uid} for uid in ("student", "other")]
+    offline = {2}
+    network(peers, monkeypatch, offline)
+    monkeypatch.setattr(Agent, "snapshot", lambda self, **kw: dict(
+        SNAPSHOT, access_revision=access.revision(access.read())))
+    with on(0):
+        report = access.describe(Store().nodes(), users)
+        edit = membership_edit(report, "student", [], [nodes[2]["id"]])
+        rev = access.save(edit, Store().nodes(), users, "admin")
+    with on(1):
+        Agent().publish_liveness()
+        assert access.revision(access.read()) == rev
+        access.require_local("student")
+    offline.clear()
+    offline.add(0)
+    with on(2):
+        Agent().publish_liveness()
+        assert access.revision(access.read()) == rev
+        with pytest.raises(PermissionError):
+            access.require_local("student")
+        access.require_local("other")
+
+
 def test_agent_liveness_keeps_pulsing_while_catalog_sync_is_blocked(peers,monkeypatch):
     _,on=peers
     with on(1):
@@ -1345,7 +1373,9 @@ def test_independent_workstation_settings_render_without_coordinator_controls(pe
     from streamlit.testing.v1 import AppTest
     with on(1):
         monkeypatch.setattr(ui,'_request',lambda *a,**k:{'nodes':Store().nodes()})
-        app=AppTest.from_string('from mn_molecular_design_studio.cluster.ui import settings\nsettings({"id":"admin","role":"admin"},"token")').run()
+        app=AppTest.from_string('from mn_molecular_design_studio.cluster.ui import settings\nsettings({"id":"admin","role":"admin"},"token")')
+        app.session_state["workstations-target"] = "Connection"
+        app.run()
         assert not app.exception
         assert app.selectbox[0].value=='peer'
         assert any('stored locally' in c.value for c in app.caption)

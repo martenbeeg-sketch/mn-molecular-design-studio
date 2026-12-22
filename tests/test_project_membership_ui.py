@@ -22,6 +22,7 @@ def test_admin_sees_existing_projects_and_can_change_one_students_access(api_dat
     first = api_data["project"]["id"]
     second = workspace.create_project("Second", owner_id=admin["id"])["id"]
     app = _app(api_data["admin_token"], "Users & access")
+    app.selectbox(key="assignment-user").set_value(user["id"]).run()
 
     def selection():
         return next(x for x in app.multiselect if str(x.key).startswith(f"admin-project-access-{user['id']}-"))

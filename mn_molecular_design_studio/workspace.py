@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+from contextlib import contextmanager
 import os
 import uuid
-from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 
 from mn_molecular_design_studio.cluster.replication import identity_edit
+from mn_molecular_design_studio.service_address import service_address
 
 STUDIO_SOURCE_KEY = "molecular_design_studio"
 STUDIO_SOURCE_ID = "mn-molecular-design-studio"
@@ -81,6 +83,31 @@ def parallel_cpu_workers() -> int:
     return min(load_settings()["parallel_cpu_workers"], configured_cpu_slots())
 
 
+@contextmanager
+def edit_settings(home):
+    """Serialize local changes and never overwrite a damaged settings file."""
+    from .cluster.config import atomic_json
+
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "settings.json"
+    with (home / "settings.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            payload = {}
+        if not isinstance(payload, dict):
+            raise ValueError("Check the local Studio settings file before saving.")
+        yield payload
+        atomic_json(path, payload)
+
+
+def validate_workers(workers):
+    if type(workers) is not int or not 1 <= workers <= 256:
+        raise ValueError("Default CPU workers must be a whole number between 1 and 256.")
+    return workers
+
+
 def save_settings(settings: dict, home: Path | None = None) -> dict:
     workspace = home or _studio_home()
     workspace.mkdir(parents=True, exist_ok=True)
@@ -93,39 +120,25 @@ def save_settings(settings: dict, home: Path | None = None) -> dict:
         reference_directory.mkdir(parents=True, exist_ok=True)
     elif not reference_directory.is_dir():
         raise ValueError("The model reference files path must be a directory.")
-    try:
-        existing = json.loads((workspace / "settings.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        existing = {}
-    payload = dict(existing) if isinstance(existing, dict) else {}
-    api_url = str(settings.get("api_base_url") or payload.get("api_base_url") or "http://127.0.0.1:8766").rstrip("/")
-    parsed = urlsplit(api_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
-        raise ValueError("Enter an HTTP API address with a hostname and optional port, such as http://127.0.0.1:8766.")
-    payload.update(
-        {
-            "results_directory": str(results_directory),
-            "reference_directory": str(reference_directory),
-            "api_base_url": api_url,
-        }
-    )
-    if "catalog_highlight_days" in settings:
-        try:
-            highlight_days = int(settings["catalog_highlight_days"])
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Tool catalog highlight duration must be a whole number of days.") from exc
-        if isinstance(settings["catalog_highlight_days"], bool) or not 1 <= highlight_days <= 365:
-            raise ValueError("Tool catalog highlight duration must be between 1 and 365 days.")
-        payload["catalog_highlight_days"] = highlight_days
-    if "parallel_cpu_workers" in settings:
-        workers = settings["parallel_cpu_workers"]
-        if type(workers) is not int or not 1 <= workers <= 256:
-            raise ValueError("Default CPU workers must be a whole number between 1 and 256.")
-        payload["parallel_cpu_workers"] = workers
-    path = workspace / "settings.json"
-    temporary_path = path.with_suffix(".json.tmp")
-    temporary_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    temporary_path.replace(path)
+    with edit_settings(workspace) as payload:
+        api_url = service_address(settings.get("api_base_url", payload.get("api_base_url", "http://127.0.0.1:8766")))
+        payload.update(
+            {
+                "results_directory": str(results_directory),
+                "reference_directory": str(reference_directory),
+                "api_base_url": api_url,
+            }
+        )
+        if "catalog_highlight_days" in settings:
+            try:
+                highlight_days = int(settings["catalog_highlight_days"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Tool catalog highlight duration must be a whole number of days.") from exc
+            if isinstance(settings["catalog_highlight_days"], bool) or not 1 <= highlight_days <= 365:
+                raise ValueError("Tool catalog highlight duration must be between 1 and 365 days.")
+            payload["catalog_highlight_days"] = highlight_days
+        if "parallel_cpu_workers" in settings:
+            payload["parallel_cpu_workers"] = validate_workers(settings["parallel_cpu_workers"])
     return payload
 
 

@@ -58,7 +58,6 @@ from mn_molecular_design_studio.workspace import (
     load_organization,
     load_settings,
     mark_studio_job,
-    save_settings,
     create_project,
     validate_project_id,
 )
@@ -71,14 +70,10 @@ from mn_molecular_design_studio.auth import (
     development_user,
     grant_project_access,
     is_development_mode,
-    list_users,
     password_min_length,
     require_project_access,
-    reset_user_password,
     resolve_session,
-    save_project_memberships,
     revoke_session,
-    set_user_disabled,
     user_input_root,
     user_count,
 )
@@ -87,7 +82,6 @@ STUDIO_WORKSPACE = ensure_studio_workspace()
 
 from mn_molecular_design_studio.runtime import app_home, reference_root, runs_root
 from mn_molecular_design_studio.job_catalog import (
-    catalog_path,
     get_job_access_record,
     job_artifacts,
     job_list_facets as _catalog_job_list_facets,
@@ -359,6 +353,7 @@ with st.sidebar:
             type="primary" if st.session_state["page"] == "Settings" else "tertiary",
             use_container_width=True,
         ):
+            st.session_state["settings-section"] = "Overview"
             st.session_state["page"] = "Settings"
             st.rerun()
 
@@ -7890,9 +7885,9 @@ def _local_create_account() -> None:
             except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
                 st.error(f"Could not create account: {exc}")
             else:
-                st.session_state["assignment-user"] = str(created["id"])
-                st.session_state.pop("assignment-revision", None)
-                st.success(f"Account created for {created['username']}. Share the temporary password with them securely; they must change it at first sign-in.")
+                st.session_state["people-created"] = str(created["id"])
+                st.session_state["people-notice"] = "Account created. Share the temporary password securely. Assign project and tool access below."
+                st.rerun()
 
 
 def _render_account() -> None:
@@ -7934,94 +7929,9 @@ def _render_account() -> None:
 
 
 def _render_user_access() -> None:
-    st.title("Users & access")
-    if cluster_config.is_worker():
-        st.info("Accounts and project access are managed on the coordinator so the same user has the same identity on every workstation.")
-        return
-    if is_development_mode():
-        st.info("User management is disabled in development mode. Switch to production mode and create the real admin account to test account grants.")
-        return
-    if WORKSHOP:
-        st.info("Create accounts, reset passwords and manage app access under Lab access "
-                "on the private Workshop dashboard. Assign Studio projects and tool menus here.")
-        st.caption("For computer and GPU access, open Settings → Workstations.")
-    else:
-        _local_create_account()
-
-    users = list_users()
-    st.divider()
-    tool_presets_ui.account_settings(CURRENT_USER, users)
-    projects = _studio_projects()
-    project_options = {str(project["id"]): str(project["name"]) for project in projects}
-    st.divider()
-    st.subheader("Project access" if WORKSHOP else "Accounts")
-    for user in users:
-        with st.container(border=True):
-            title_col, status_col = st.columns([0.7, 0.3], vertical_alignment="center")
-            title_col.markdown(f"**{escape(str(user['display_name']))}** · `{escape(str(user['username']))}`")
-            if user["role"] == "admin":
-                status_col.caption("Disabled" if user["disabled"] else "Admin · all data")
-            else:
-                status_col.caption("Disabled" if user["disabled"] else "User")
-
-            if user["role"] == "admin":
-                continue
-
-            current_access = [pid for pid in accessible_project_ids(user) if pid in project_options]
-            # Expire the widget and Save action when another administrator changes this account.
-            revision = hashlib.sha256(json.dumps([sorted(project_options), sorted(current_access)]).encode()).hexdigest()[:16]
-            access_key = f"admin-project-access-{user['id']}-{revision}"
-            selected_access = st.multiselect(
-                "Projects this user can access",
-                options=list(project_options),
-                default=current_access,
-                format_func=lambda value: project_options.get(value, "Unknown project"),
-                key=access_key,
-            )
-            if WORKSHOP:
-                access_col = st
-            else:
-                access_col, reset_col, account_col = st.columns([0.45, 0.3, 0.25], vertical_alignment="center")
-            if access_col.button("Save project access", key=f"admin-save-access-{user['id']}-{revision}"):
-                try:
-                    save_project_memberships(user["id"], actor=CURRENT_USER, visible=project_options,
-                                             expected=current_access, requested=selected_access)
-                except (OSError, sqlite3.Error, ValueError) as exc:
-                    st.error(f"Could not update project access: {exc}")
-                else:
-                    st.success(f"Project access updated for {user['username']}.")
-                    st.rerun()
-
-            if WORKSHOP:
-                continue
-            with reset_col.popover("Reset password", use_container_width=True):
-                with st.form(f"admin-reset-password-form-{user['id']}"):
-                    reset_password_value = st.text_input("New temporary password", type="password", key=f"admin-reset-password-{user['id']}")
-                    reset_password_confirm = st.text_input("Confirm temporary password", type="password", key=f"admin-reset-confirm-{user['id']}")
-                    reset_submitted = st.form_submit_button("Reset and sign out")
-                if reset_submitted:
-                    if reset_password_value != reset_password_confirm:
-                        st.error("The temporary passwords do not match.")
-                    else:
-                        try:
-                            reset_user_password(str(user["id"]), reset_password_value, actor=CURRENT_USER)
-                        except (OSError, sqlite3.Error, ValueError) as exc:
-                            st.error(f"Could not reset the password: {exc}")
-                        else:
-                            st.success(f"Password reset for {user['username']}; their current sessions were signed out.")
-                            st.rerun()
-
-            action_label = "Restore account" if user["disabled"] else "Disable account"
-            if account_col.button(action_label, key=f"admin-toggle-account-{user['id']}"):
-                try:
-                    set_user_disabled(str(user["id"]), not bool(user["disabled"]), actor=CURRENT_USER)
-                except (OSError, sqlite3.Error, ValueError) as exc:
-                    st.error(str(exc))
-                else:
-                    st.rerun()
-
-    if not WORKSHOP:
-        st.caption(f"Passwords require at least {password_min_length()} characters and are stored as one-way hashes.")
+    from mn_molecular_design_studio.people_ui import render
+    render(CURRENT_USER, _studio_projects(), token=str(st.session_state.get("studio-session-token") or ""),
+           workshop=WORKSHOP, create_account=_local_create_account)
 
 
 def _render_projects() -> None:
@@ -8070,26 +7980,40 @@ def _render_projects() -> None:
 
 
 def _render_settings() -> None:
-    from mn_molecular_design_studio.release import release_label
+    from mn_molecular_design_studio.settings_ui import navigation
 
-    st.title("Settings")
-    st.caption(f"Molecular Design Studio · {release_label()}")
-    section = st.segmented_control(
-        "Settings section", ["General", "Tool presets", "Categories & links", "Workstations"], default="General",
-        key="settings-section", label_visibility="collapsed",
-    )
-    if section == "Tool presets":
-        tool_presets_ui.settings(CURRENT_USER)
+    section = navigation(API_BASE_URL, WORKSHOP)
+    if section == "Overview":
         return
-    if section == "Categories & links":
-        tool_presets_ui.category_settings(CURRENT_USER)
+    if section == "People & permissions":
+        _render_user_access()
         return
     if section == "Workstations":
         from mn_molecular_design_studio.cluster.ui import settings as cluster_settings
         cluster_settings(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"))
         return
+
+    if section == "Calculation defaults":
+        from mn_molecular_design_studio.calculation_settings_ui import render
+        render(CURRENT_USER, STUDIO_WORKSPACE)
+        return
     settings = load_settings(STUDIO_WORKSPACE)
+    if section == "Tools & presets":
+        from mn_molecular_design_studio.preset_manager_ui import render
+        render(CURRENT_USER, catalog=lambda: _catalog_settings(settings))
+    elif section == "Storage & synchronisation":
+        from mn_molecular_design_studio.settings_storage_ui import render
+        render(CURRENT_USER, STUDIO_WORKSPACE, settings, API_BASE_URL)
+    elif section == "Advanced":
+        from mn_molecular_design_studio.settings_advanced_ui import render
+        render(CURRENT_USER, STUDIO_WORKSPACE, settings, API_BASE_URL, WORKSHOP)
+
+
+def _catalog_settings(settings):
+    from mn_molecular_design_studio.settings_ui import pending
+
     st.subheader("Tool catalog")
+    st.badge("This computer", color="blue")
     from mn_molecular_design_studio.catalog_comparison import render as render_catalog_comparison
     render_catalog_comparison(CURRENT_USER)
     st.caption(
@@ -8104,100 +8028,17 @@ def _render_settings() -> None:
         step=1,
         key="settings-catalog-highlight-days",
     )
+    pending(catalog_highlight_days != settings["catalog_highlight_days"])
     if st.button("Save tool catalog settings", key="settings-save-catalog"):
         try:
-            save_settings(
-                {**settings, "catalog_highlight_days": int(catalog_highlight_days)},
-                STUDIO_WORKSPACE,
-            )
+            from mn_molecular_design_studio.settings_storage import update_settings
+            update_settings(STUDIO_WORKSPACE, {"catalog_highlight_days": int(catalog_highlight_days)})
             st.session_state["settings-catalog-saved"] = True
             st.rerun()
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             st.error(f"Could not save tool catalog settings: {exc}")
     if st.session_state.pop("settings-catalog-saved", False):
         st.success("Tool catalog settings saved.")
-
-    st.subheader("Calculation defaults")
-    parallel_workers = st.number_input(
-        "Default CPU workers per parallel job", min_value=1, max_value=256, step=1,
-        value=settings["parallel_cpu_workers"], key="settings-parallel-cpu-workers",
-        disabled=CURRENT_USER.get("role") != "admin",
-        help="Used by parallel analysis and pipeline batches on this workstation. A job or step can choose its own allocation.",
-    )
-    if CURRENT_USER.get("role") == "admin" and st.button("Save calculation defaults", key="settings-save-calculation"):
-        try:
-            save_settings({**settings, "parallel_cpu_workers": int(parallel_workers)}, STUDIO_WORKSPACE)
-            st.success("Calculation defaults saved for new jobs.")
-        except (OSError, ValueError) as exc:
-            st.error(str(exc))
-
-    st.subheader("Runtime folders")
-    st.caption(
-        f"Job catalog: `{catalog_path()}`. It stores searchable job details and links to files; run files remain in the Results folder."
-    )
-    if st.session_state.pop("settings-storage-saved", False):
-        st.success("Storage settings saved.")
-    results_directory = st.text_input(
-        "Results folder",
-        value=settings["results_directory"],
-        help="Molecular Design Studio reads and stores job runs in this folder. The default is a new empty folder on the same data drive as the previous app.",
-        key="settings-results-directory",
-    )
-    reference_directory = st.text_input(
-        "Model reference files folder",
-        value=settings["reference_directory"],
-        help="Shared, mostly read-only model weights and reference files. Point this at an existing reference folder to reuse large checkpoints without copying them into the Studio workspace.",
-        key="settings-reference-directory",
-    )
-    if st.button("Save storage settings", type="primary", key="settings-save-storage"):
-        try:
-            save_settings(
-                {
-                    "results_directory": results_directory,
-                    "reference_directory": reference_directory,
-                },
-                STUDIO_WORKSPACE,
-            )
-            ensure_studio_workspace()
-            st.session_state["settings-storage-saved"] = True
-            st.rerun()
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            st.error(f"Could not save results settings: {exc}")
-    st.code(
-        f"App home: {app_home()}\nRuns: {runs_root()}\nReferences: {reference_root()}",
-        language="text",
-    )
-    st.subheader("Local API")
-    st.markdown(f"API address: `{API_BASE_URL}` · [Interactive API docs]({API_BASE_URL}/docs)")
-    api_address = st.text_input("Workflow API address", value=settings["api_base_url"], key="settings-api-address", disabled=bool(os.environ.get("MDS_API_BASE_URL")))
-    if os.environ.get("MDS_API_BASE_URL"):
-        st.caption("The API address is supplied by the launch environment.")
-    elif st.button("Save API address", key="settings-save-api"):
-        try:
-            save_settings({**settings, "api_base_url": api_address}, STUDIO_WORKSPACE)
-            st.rerun()
-        except (OSError, ValueError) as exc:
-            st.error(str(exc))
-    st.caption("The API currently accepts requests from this computer only.")
-
-    st.subheader("MN Compute Scheduler")
-    st.caption(
-        "Check this computer’s shared queue across all apps. "
-        "For a breakdown across connected computers, open Workstations."
-    )
-    if st.button("Check scheduler connection", key="settings-check-scheduler"):
-        try:
-            from mn_molecular_design_studio.engine.workflow_engine.core.central_scheduler import scheduler_status
-
-            scheduler = scheduler_status()
-            st.success(f"Scheduler is online at {scheduler['url']}.")
-            st.caption(f"Molecular Design Studio workers online: {len(scheduler['workers'])}.")
-        except Exception as exc:
-            st.error(f"Could not connect to the scheduler: {exc}")
-        else:
-            from mn_molecular_design_studio.cluster.scheduler_queue_ui import render_queues
-
-            render_queues([(cluster_config.display_name(cluster_config.load()["name"]), scheduler["queue"])])
 
 
 page = st.session_state["page"]
@@ -8251,7 +8092,9 @@ elif page in {"Pipelines", "Pipeline Builder"}:
 elif page == "Projects":
     _render_projects()
 elif page == "Users & access" and CURRENT_USER.get("role") == "admin":
-    _render_user_access()
+    st.session_state["settings-section"] = "People & permissions"
+    st.session_state["page"] = "Settings"
+    st.rerun()
 elif page == "Account":
     _render_account()
 elif page == "Settings" and CURRENT_USER.get("role") == "admin":
