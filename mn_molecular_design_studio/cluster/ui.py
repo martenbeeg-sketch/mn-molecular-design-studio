@@ -2196,6 +2196,62 @@ def _live_pool(user_id, token, refresh_nodes):
                     st.caption(f"GPU {gpu_row['Device']} · {gpu_row['Model']}{usage} · {gpu_row['Scheduler state']}")
 
 
+def _status_cards(nodes):
+    from html import escape
+
+    if not nodes:
+        st.info("No enrolled computers have reported yet. Check Connection on this computer.")
+        return
+    connected = sum(n.get("availability") == "online" for n in nodes)
+    st.markdown(f"**{connected} of {len(nodes)} online** · Updated every 15 seconds")
+    st.caption(f"Your account · {_gpu_pool_summary(nodes)}")
+    rows = _workstation_rows(nodes)
+    for start in range(0, len(nodes), 2):
+        for col, node, row in zip(st.columns(2), nodes[start:start + 2], rows[start:start + 2]):
+            with col.container(border=True, gap="small"):
+                issue = _workstation_issue(node)
+                online = node.get("availability") == "online"
+                snapshot, resources = _resource_report(node)
+                with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                    st.html(f'<strong style="overflow-wrap:anywhere">{escape(row["Workstation"])}</strong>',
+                            width="content")
+                    st.badge("Online" if online else row["Connection"].title(), color="green" if online else "gray")
+                    if online and row["Activity"] in ("Busy", "Idle"):
+                        st.badge(row["Activity"], color="blue" if row["Activity"] == "Busy" else "gray")
+                if issue and issue != "Offline":
+                    st.badge(issue, color="orange")
+                if online:
+                    jobs = row["Active Studio jobs"]
+                    load = f"{jobs} active Studio job{'s' if jobs != 1 else ''}" if jobs is not None else "Job count unknown"
+                    st.caption(f"Scheduler · {row['Scheduler'].lower()}　·　{load}")
+                else:
+                    st.caption("Last seen · " + str(row["Last seen"] or "No report"))
+                if not issue:
+                    available, total = row["Available GPUs"], row["Detected GPUs"]
+                    gpu = "Unknown" if available is None else str(available)
+                    if total is not None:
+                        gpu += f" of {total}"
+                    free, size = row["Free CPU threads"], resources.get("cpu_total")
+                    cpu = str(free) if free is not None else "Unknown"
+                    if size is not None:
+                        cpu += f" of {size}"
+                    prefix = "" if snapshot.get("scheduler_online") is True else "Last report · "
+                    st.markdown(f"{prefix}**{gpu}** GPUs free · **{cpu}** CPU threads free")
+                elif issue == "Restricted":
+                    st.caption("Your account cannot submit work here. Check Access & GPUs for group rules.")
+                else:
+                    st.caption("Current capacity unavailable for new jobs.")
+                if node.get("paused_gpu_ids"):
+                    st.text("Paused GPU IDs · " + row["Paused GPUs"])
+                if node.get("access_current") is False and issue != "Syncing access":
+                    st.caption("Access changes pending sync")
+                if online and (devices := _gpu_inventory_rows([node])):
+                    with st.expander("Device details"):
+                        for device in devices:
+                            st.text(f"GPU {device['Device']} · {device['Model']}")
+                            st.caption(f"{device['Scheduler state']} · GPU use {device['GPU use']}")
+
+
 @st.fragment(run_every="15s")
 def _live_inventory(token):
     try:
@@ -2204,17 +2260,52 @@ def _live_inventory(token):
         st.warning(f"Live workstation status unavailable. {exc}")
         return
     _show_revision_notice(nodes)
-    st.caption("Updates every 15 seconds. Busy indicates active work, reserved capacity, GPU use of at least 10% "
-               "or a one-minute system load of at least 0.8 per CPU thread. Busy computers may still have free slots.")
-    st.dataframe(pd.DataFrame(_workstation_rows(nodes)), hide_index=True, width="stretch")
-    with st.expander("GPU inventory", expanded=True):
-        st.caption(_gpu_pool_summary(nodes))
+    _status_cards(nodes)
+    if not nodes:
+        return
+    with st.expander("Compare workstation reports and versions"):
+        st.caption("Busy indicates active work, reserved capacity, GPU use of at least 10% or a one-minute system "
+                   "load of at least 0.8 per CPU thread. Busy computers may still have free slots.")
+        st.dataframe(pd.DataFrame(_workstation_rows(nodes)), hide_index=True, width="stretch")
+    with st.expander("GPU inventory"):
         st.caption("Available counts exclude reservations and pauses. GPU use also reflects work outside Studio.")
         gpu_rows = _gpu_inventory_rows(nodes)
         if gpu_rows:
             st.dataframe(gpu_rows, hide_index=True, width="stretch")
         else:
             st.info("No GPU inventory has been reported.")
+
+
+def _access_changes(computers, accounts, groups, members, rules):
+    """Compare permissions independently of live capacity, using the scheduler's own rules."""
+    from .workstation_access import permits
+
+    def allowed(node, policy):
+        if node.get("disabled"):
+            return set()
+        return {uid for uid in accounts if permits(policy, node["id"], uid)}
+
+    before = {"groups": groups, "rules": {n["id"]: n for n in computers}, "version": 1}
+    after = {"groups": members, "rules": rules, "version": 1}
+    previous, proposed = set(), set()
+    rows = []
+    for node in computers:
+        old, new = allowed(node, before), allowed(node, after)
+        previous.update(old)
+        proposed.update(new)
+        rule = rules[node["id"]]
+        paused = set(node.get("paused_gpu_ids", ()))
+        updated = set(rule["paused_gpu_ids"])
+        if (old != new or paused != updated or node["enabled"] != rule["enabled"]
+                or node["groups"] != rule["groups"]):
+            rows.append({"Computer": config.display_name(node["name"]),
+                         "Access after saving": "Disabled" if node.get("disabled") else
+                         "Paused" if not rule["enabled"] else f"{len(new)} of {len(accounts)} accounts",
+                         "Gain access": ", ".join(sorted(accounts[u] for u in new - old)) or "—",
+                         "Lose access": ", ".join(sorted(accounts[u] for u in old - new)) or "—",
+                         "Pause GPU IDs": ", ".join(map(str, sorted(updated - paused))) or "—",
+                         "Resume GPU IDs": ", ".join(map(str, sorted(paused - updated))) or "—"})
+    return rows, sorted(accounts[u] for u in previous - proposed)
 
 
 def _access_editor(user, token):
@@ -2240,8 +2331,8 @@ def _access_editor(user, token):
             return
     saved = st.session_state[key]
     prefix = "ws:" + saved["nonce"]
-    groups = saved["groups"]
-    original_groups = saved.setdefault("original_groups", groups.copy())
+    original_groups = saved["groups"]
+    groups = saved.setdefault("draft_groups", original_groups.copy())
     accounts = {u["id"]: u["username"] for u in saved["accounts"] if not u.get("disabled")}
     st.markdown("**User groups**")
     name_col, add_col = st.columns([3, 1], vertical_alignment="bottom")
@@ -2271,6 +2362,10 @@ def _access_editor(user, token):
         with st.container(border=True):
             left, right = st.columns([1, 2], vertical_alignment="center")
             enabled = left.toggle(f"Use {label}", value=node["enabled"], key=prefix + node_id)
+            if node.get("disabled"):
+                st.caption("Enrollment disabled. Changing group access cannot enable this computer.")
+            elif not node.get("synced", True):
+                st.caption("Waiting for this computer to receive the last saved rules.")
             selected = node["groups"]
             limited = right.radio(f"Access to {label}", ("All users", "Selected groups"),
                                   index=int(selected is not None), horizontal=True, key=prefix + "limit:" + node_id)
@@ -2304,10 +2399,19 @@ def _access_editor(user, token):
     if not any(r["enabled"] for r in rules.values()):
         st.warning("Saving will pause new work on every computer.")
     from ..settings_ui import pending
-    pending(members != original_groups or any(
-        rules[c["id"]][k] != c.get(k, []) for c in saved["computers"] for k in ("enabled", "groups", "paused_gpu_ids")
-    ))
-    if st.button("Save workstation access", type="primary", disabled=invalid, key=prefix + "apply"):
+    changes, blocked = _access_changes(saved["computers"], accounts, original_groups, members, rules)
+    dirty = members != original_groups or bool(changes)
+    pending(dirty)
+    if dirty:
+        st.markdown("**Review before saving**")
+        if changes:
+            st.dataframe(changes, hide_index=True, width="stretch")
+        else:
+            st.caption("Group membership changes only. Computer permissions and GPU pauses stay the same.")
+        if blocked:
+            st.warning("These accounts will lose access to every enrolled computer.")
+            st.text(", ".join(blocked))
+    if st.button("Save workstation access", type="primary", disabled=invalid or not dirty, key=prefix + "apply"):
         try:
             _request("/workstation-access", token, {"revision": saved["revision"], "groups": members, "rules": rules},
                      method="PUT")
@@ -2315,60 +2419,137 @@ def _access_editor(user, token):
             st.error(str(exc))
         else:
             del st.session_state[key]
+            st.session_state.pop("people-compute-report", None)
             st.session_state[key + ":saved"] = True
+            st.session_state["workstations-target"] = "Access & GPUs"
             st.rerun()
 
 
 def settings(user, token):
     st.subheader("Workstations")
     current = config.load()
-    st.caption("Studio uses enrolled computers and keeps result files on the computer that produced them.")
-    if user.get("role") != "admin":
+    if user.get("role") != "admin" or user.get("disabled") or user.get("mcp_session"):
         st.write(f"{current['name']} · {current['mode']}")
         st.caption("Molecular Database sharing is enabled." if current.get("share_molecular_database", True)
                    else "Molecular Database sharing is disabled on this workstation.")
         return
     from .scheduler_queue_ui import queue_panel
-    queue_panel(current)
-    if current["mode"] != "disabled":
-        _live_inventory(token)
-        _access_editor(user, token)
-    with st.expander("Connection and local settings", expanded=current["mode"] == "disabled"):
-        _connection_settings(current, token)
+    connected = current["mode"] != "disabled"
+    views = ["Status", "Queues", "Access & GPUs", "Connection"] if connected else ["Queues", "Connection"]
+    key = "workstations-tabs"
+    editor = "access-editor:" + str(user.get("id", ""))
+    if editor + ":reload" not in st.session_state:
+        st.session_state.pop(editor, None)
+    target = st.session_state.pop("workstations-target", None)
+    if target in views:
+        st.session_state[key] = target
+    elif st.session_state.get(key) not in views:
+        st.session_state[key] = views[0]
+    tabs = dict(zip(views, st.tabs(views, key=key, on_change="rerun")))
+    if connected and tabs["Status"].open:
+        with tabs["Status"]:
+            _live_inventory(token)
+    if tabs["Queues"].open:
+        with tabs["Queues"]:
+            queue_panel(current)
+            _scheduler_connection()
+    # Keep open forms mounted across tab changes so checking status never loses edits.
+    if connected and (tabs["Access & GPUs"].open or editor in st.session_state):
+        with tabs["Access & GPUs"]:
+            _access_editor(user, token)
+    if tabs["Connection"].open or "cluster-settings-mode" in st.session_state:
+        with tabs["Connection"]:
+            _connection_settings(current, token)
+
+
+@st.fragment
+def _scheduler_connection():
+    from ..engine.workflow_engine.core.central_scheduler import scheduler_status
+
+    st.markdown("**Local scheduler connection**")
+    st.caption("Check the scheduler and Studio workers on this computer.")
+    if st.button("Check scheduler connection", key="settings-check-scheduler"):
+        try:
+            scheduler = scheduler_status()
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            st.warning(f"Could not connect to the scheduler. {exc}")
+        else:
+            st.success(f"Scheduler online · {len(scheduler['workers'])} Studio workers online")
+            st.text(scheduler["url"])
+
+
+def _connection_values(current):
+    return {"mode": current["mode"], "name": config.display_name(current["name"]),
+            "url": current["coordinator_url"] or "http://127.0.0.1:8766",
+            "accept": current["accept_jobs"], "share-molecular-database": current.get("share_molecular_database", True)}
+
+
+def _reload_connection():
+    saved = _connection_values(config.load())
+    st.session_state["connection-saved-values"] = saved
+    for field, value in saved.items():
+        st.session_state["cluster-settings-" + field] = value
 
 
 def _connection_settings(current, token):
-    st.badge("This computer", color="blue")
+    from ..settings_ui import pending, scope
+
+    scope("This computer", "Local admission and sharing apply here. Group rules apply across workstations.")
+    if message := st.session_state.pop("connection-notice", None):
+        st.success(message)
+    latest = _connection_values(current)
+    if "cluster-settings-mode" not in st.session_state:
+        st.session_state["connection-saved-values"] = latest
+    saved = st.session_state.setdefault("connection-saved-values", latest)
+    stale = saved != latest
+    if stale:
+        st.warning("Local settings changed. Reload to review the latest saved values.")
     modes = ["disabled", "peer", "coordinator", "worker"]
-    mode = st.selectbox("Workstation connection", modes, index=modes.index(current["mode"]),
-                        format_func=lambda v: {"disabled": "Standalone", "peer": "Independent workstations", "coordinator": "Coordinator (legacy)", "worker": "Connected workstation (legacy)"}[v], key="cluster-settings-mode")
-    name_key = "cluster-settings-name"
-    if st.session_state.get(name_key) == current["name"]:
-        st.session_state[name_key] = config.display_name(current["name"])
-    name = st.text_input("Workstation name", value=config.display_name(current["name"]), key=name_key)
-    address = st.text_input("Local API address" if mode == "peer" else "Coordinator API address", value=current["coordinator_url"] or "http://127.0.0.1:8766", key="cluster-settings-url")
-    accept = st.checkbox("Accept new jobs on this workstation", value=current["accept_jobs"], key="cluster-settings-accept",
+    for field, value in saved.items():
+        st.session_state.setdefault("cluster-settings-" + field, value)
+    left, right = st.columns(2)
+    mode = left.selectbox("Workstation connection", modes,
+                          format_func=lambda v: {"disabled": "Standalone", "peer": "Independent workstations",
+                                                 "coordinator": "Coordinator (legacy)",
+                                                 "worker": "Connected workstation (legacy)"}[v], key="cluster-settings-mode")
+    name = right.text_input("Workstation name", key="cluster-settings-name").strip()
+    address = saved["url"]
+    if mode != "disabled":
+        address = st.text_input("Local API address" if mode == "peer" else "Coordinator API address",
+                                key="cluster-settings-url").strip().rstrip("/")
+    accept = st.checkbox("Accept new jobs on this workstation", key="cluster-settings-accept",
                          help="This local switch can also pause admissions. Enabling it never overrides group restrictions.")
     share_database = st.checkbox(
         "Share molecular Database records with trusted peers",
-        value=current.get("share_molecular_database", True),
         key="cluster-settings-share-molecular-database",
         help="Replicates collections, molecule entries, linked structure metadata, provenance, and score observations, including Complex Analysis results. Portable structures and analysis files are shared. Original run folders and trajectories stay on the source workstation.",
     )
-    from ..settings_ui import pending
-    pending(mode != current["mode"] or name != config.display_name(current["name"])
-            or address != (current["coordinator_url"] or "http://127.0.0.1:8766")
-            or accept != current["accept_jobs"] or share_database != current.get("share_molecular_database", True))
-    st.caption(f"Permanent workstation ID: {config.identity()}")
+    connection_changed = mode != saved["mode"] or name != saved["name"] or address != saved["url"]
+    dirty = connection_changed or accept != saved["accept"] or share_database != saved["share-molecular-database"]
+    pending(dirty)
+    if connection_changed:
+        st.caption("Changing the connection requires a service restart. Saving here does not restart services.")
+    if accept != saved["accept"] and not accept:
+        st.caption("New admissions will pause on this computer. Running jobs can finish.")
+    if share_database != saved["share-molecular-database"]:
+        st.caption("Sharing changes at the next peer sync. Original run folders and trajectories stay on their source computer.")
+    save, discard = st.columns([2, 1])
+    discard.button("Reload settings" if stale else "Discard edits", on_click=_reload_connection,
+                   width="stretch", disabled=not dirty and not stale, key="cluster-settings-discard")
     if mode == "peer" and current["mode"] != "peer":
         st.info("Connect trusted peers with the cluster enable-peers command. Each installation keeps its accounts, scheduler and results available independently.")
     elif mode == "worker" and current["mode"] != "worker":
         st.info("Enroll this workstation on the coordinator, then import its private enrollment file with the cluster join command.")
         st.code("mn-molecular-design-studio cluster join workstation-enrollment.json --coordinator-url " + address, language="bash")
-    elif st.button("Save workstation settings", key="cluster-settings-save"):
+    elif save.button("Save workstation settings", key="cluster-settings-save", disabled=stale or not dirty,
+                     width="stretch", type="primary"):
         try:
-            changes = {"mode": mode, "name": name, "coordinator_url": address, "accept_jobs": accept,
-                       "share_molecular_database": share_database}
+            if _connection_values(config.load()) != saved:
+                raise ValueError("Local settings changed. Reload before saving.")
+            changes = {"accept_jobs": accept, "share_molecular_database": share_database}
+            if connection_changed:
+                changes.update(mode=mode, name=name if name != saved["name"] else current["name"],
+                               coordinator_url=address)
             if mode == "coordinator" and not current["node_token"]:
                 from .store import Store
                 enrollment = Store().enroll(name, config.identity())
@@ -2376,16 +2557,21 @@ def _connection_settings(current, token):
             config.save(changes)
             restart_required = any(changes[key] != current.get(key) for key in changes
                                    if key not in {"share_molecular_database", "accept_jobs"})
-            st.success(
+            st.session_state["connection-saved-values"] = _connection_values(config.load())
+            st.session_state["connection-notice"] = (
                 "Workstation settings saved. Start or restart the API and agent services to apply connection changes."
                 if restart_required else
                 "Settings saved. Local admission updates on the next heartbeat. Database sharing updates on the next peer sync."
             )
+            st.session_state["workstations-target"] = "Connection"
+            st.rerun()
         except (ValueError, OSError) as exc:
             st.error(str(exc))
-    if mode != "disabled":
-        st.code("mn-molecular-design-studio cluster install-services --enable", language="bash")
-        st.caption("The background agent publishes resources and accepts work while the browser interface is closed.")
+    with st.expander("Workstation ID and service setup"):
+        st.text("Permanent workstation ID · " + config.identity())
+        if mode != "disabled":
+            st.code("mn-molecular-design-studio cluster install-services --enable", language="bash")
+            st.caption("The background agent publishes resources and accepts work while the browser interface is closed.")
     if current["mode"] == "disabled":
         return
     if current["mode"] == "peer":

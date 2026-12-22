@@ -8,7 +8,7 @@ import streamlit as st
 
 from . import auth, tool_levels, tool_presets_ui
 from .cluster import config, tool_presets, transport, workstation_access
-from .settings_ui import open_section
+from .settings_ui import open_workstations
 
 
 def _saved(message):
@@ -184,7 +184,7 @@ def _compute(actor, person, token, prefix):
         st.warning(f"Compute access could not be verified. Reload before editing. {exc}")
         return False, "Access unverified"
     st.button("Manage groups and GPU pauses", key=prefix + "-rules", icon=":material/devices:",
-              on_click=open_section, args=("Workstations",), disabled=changed)
+              on_click=open_workstations, args=("Access & GPUs",), disabled=changed)
     return changed, f"{count} of {len(rows)} computer" + ("" if len(rows) == 1 else "s")
 
 

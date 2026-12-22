@@ -187,7 +187,9 @@ def test_settings_edits_group_and_computers_together(lab, web, monkeypatch):
     monkeypatch.setattr(ui, "_request", request)
     app = AppTest.from_string(
         'from mn_molecular_design_studio.cluster.ui import settings\n'
-        'settings({"id":"a","role":"admin"}, "token")', default_timeout=10).run()
+        'settings({"id":"a","role":"admin"}, "token")', default_timeout=10)
+    app.session_state["workstations-target"] = "Access & GPUs"
+    app.run()
     assert not app.exception
     next(w for w in app.text_input if w.label == "New group name").set_value("Students")
     next(w for w in app.button if w.label == "Add group").click().run()

@@ -7984,8 +7984,6 @@ def _render_projects() -> None:
 def _render_settings() -> None:
     from mn_molecular_design_studio.settings_ui import navigation, scope
 
-    if target := st.session_state.pop("settings-next", None):
-        st.session_state["settings-section"] = target
     section = navigation(API_BASE_URL, WORKSHOP)
     if section == "Overview":
         return
@@ -7997,14 +7995,14 @@ def _render_settings() -> None:
         cluster_settings(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"))
         return
 
+    if section == "Calculation defaults":
+        from mn_molecular_design_studio.calculation_settings_ui import render
+        render(CURRENT_USER, STUDIO_WORKSPACE)
+        return
     settings = load_settings(STUDIO_WORKSPACE)
     if section == "Tools & presets":
         from mn_molecular_design_studio.preset_manager_ui import render
         render(CURRENT_USER, catalog=lambda: _catalog_settings(settings))
-    elif section == "Calculation defaults":
-        scope("This computer", "Defaults apply to new jobs. Existing jobs keep their settings.")
-        _calculation_settings(settings)
-        _scheduler_settings()
     elif section == "Storage & synchronisation":
         scope("This computer", "Changing folders does not move existing runs.")
         _storage_settings(settings)
@@ -8047,30 +8045,8 @@ def _catalog_settings(settings):
         st.success("Tool catalog settings saved.")
 
 
-def _calculation_settings(settings):
-    from mn_molecular_design_studio.settings_ui import pending
-
-    st.subheader("Calculation defaults")
-    if st.session_state.pop("settings-cpu-saved", False):
-        st.success("Calculation defaults saved for new jobs.")
-    parallel_workers = st.number_input(
-        "Default CPU workers per parallel job", min_value=1, max_value=256, step=1,
-        value=settings["parallel_cpu_workers"], key="settings-parallel-cpu-workers",
-        disabled=CURRENT_USER.get("role") != "admin",
-        help="Used by parallel analysis and pipeline batches on this workstation. A job or step can choose its own allocation.",
-    )
-    pending(parallel_workers != settings["parallel_cpu_workers"])
-    if CURRENT_USER.get("role") == "admin" and st.button("Save calculation defaults", key="settings-save-calculation"):
-        try:
-            save_settings({**settings, "parallel_cpu_workers": int(parallel_workers)}, STUDIO_WORKSPACE)
-            st.session_state["settings-cpu-saved"] = True
-            st.rerun()
-        except (OSError, ValueError) as exc:
-            st.error(str(exc))
-
-
 def _storage_settings(settings):
-    from mn_molecular_design_studio.settings_ui import pending
+    from mn_molecular_design_studio.settings_ui import open_workstations, pending
 
     shared = cluster_config.is_peer() and cluster_config.load()["share_molecular_database"]
     st.subheader("Storage & synchronisation")
@@ -8079,9 +8055,8 @@ def _storage_settings(settings):
                    "Original runs and trajectories stay on the computer that produced them.")
     else:
         st.caption("Peer database sharing is off on this computer.")
-    if st.button("Open workstation connections", icon=":material/devices:"):
-        st.session_state["settings-next"] = "Workstations"
-        st.rerun()
+    st.button("Open workstation connections", icon=":material/devices:",
+              on_click=open_workstations, args=("Connection",))
     st.subheader("Runtime folders")
     st.caption(
         f"Job catalog: `{catalog_path()}`. It stores searchable job details and links to files; run files remain in the Results folder."
@@ -8145,27 +8120,6 @@ def _api_settings(settings):
         except (OSError, ValueError) as exc:
             st.error(str(exc))
     st.caption("The API currently accepts requests from this computer only.")
-
-
-def _scheduler_settings():
-    st.subheader("MN Compute Scheduler")
-    st.caption(
-        "Check this computer’s shared queue across all apps. "
-        "For a breakdown across connected computers, open Workstations."
-    )
-    if st.button("Check scheduler connection", key="settings-check-scheduler"):
-        try:
-            from mn_molecular_design_studio.engine.workflow_engine.core.central_scheduler import scheduler_status
-
-            scheduler = scheduler_status()
-            st.success(f"Scheduler is online at {scheduler['url']}.")
-            st.caption(f"Molecular Design Studio workers online: {len(scheduler['workers'])}.")
-        except Exception as exc:
-            st.error(f"Could not connect to the scheduler: {exc}")
-        else:
-            from mn_molecular_design_studio.cluster.scheduler_queue_ui import render_queues
-
-            render_queues([(cluster_config.display_name(cluster_config.load()["name"]), scheduler["queue"])])
 
 
 page = st.session_state["page"]

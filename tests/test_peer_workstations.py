@@ -1373,7 +1373,9 @@ def test_independent_workstation_settings_render_without_coordinator_controls(pe
     from streamlit.testing.v1 import AppTest
     with on(1):
         monkeypatch.setattr(ui,'_request',lambda *a,**k:{'nodes':Store().nodes()})
-        app=AppTest.from_string('from mn_molecular_design_studio.cluster.ui import settings\nsettings({"id":"admin","role":"admin"},"token")').run()
+        app=AppTest.from_string('from mn_molecular_design_studio.cluster.ui import settings\nsettings({"id":"admin","role":"admin"},"token")')
+        app.session_state["workstations-target"] = "Connection"
+        app.run()
         assert not app.exception
         assert app.selectbox[0].value=='peer'
         assert any('stored locally' in c.value for c in app.caption)

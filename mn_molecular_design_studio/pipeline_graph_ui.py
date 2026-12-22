@@ -1045,6 +1045,8 @@ def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset=No
 
     @st.dialog("Start a pipeline", width="medium", on_dismiss=lambda: st.session_state.pop(open_key, None))
     def dialog():
+        if st.session_state.pop(prefix + "-defaults-unavailable", False):
+            st.warning("Local calculation defaults could not be read. Using Studio defaults for this draft.")
         if st.button("Start with an empty canvas", key=open_key + "-blank"):
             st.session_state.pop(open_key, None)
             st.rerun()
@@ -1074,6 +1076,8 @@ def _show_guided_pipeline_setup(prefix, graph, project_id, submit_api, preset=No
         if created is None:
             return
         created["id"] = graph["id"]
+        if "candidate_execution" in graph and "candidate_execution" not in created:
+            created["candidate_execution"] = copy.deepcopy(graph["candidate_execution"])
         if graph["name"] != "Untitled pipeline":
             created["name"] = graph["name"]
         revision = _draft_revision(prefix, graph)
@@ -1733,9 +1737,15 @@ def _matches_draft(graph, query):
 
 
 def start_new_pipeline(prefix):
+    from mn_molecular_design_studio.calculation_defaults import new_pipeline_settings
     from mn_molecular_design_studio.pipeline_blocks import blank_program
 
     graph = blank_program()
+    try:
+        if settings := new_pipeline_settings():
+            graph["candidate_execution"] = settings
+    except (OSError, ValueError, OverflowError):
+        st.session_state[prefix + "-defaults-unavailable"] = True
     _activate_graph(prefix, graph)
     st.session_state[prefix + "-guided-open"] = graph["id"]
 

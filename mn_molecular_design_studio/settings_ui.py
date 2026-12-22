@@ -23,6 +23,11 @@ def open_section(section):
     st.session_state["settings-section"] = section
 
 
+def open_workstations(tab):
+    st.session_state["workstations-target"] = tab
+    open_section("Workstations")
+
+
 def pending(changed, label="Unsaved changes"):
     if changed:
         st.badge(label, icon=":material/edit:", color="orange")
