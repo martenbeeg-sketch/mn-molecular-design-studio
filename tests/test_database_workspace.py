@@ -227,7 +227,7 @@ def test_collection_removal_confirmation_is_bound_to_the_exact_selection(databas
 def test_selected_molecules_keep_export_and_tool_reuse(database, monkeypatch):
     from mn_molecular_design_studio import tool_presets_ui
     monkeypatch.setattr(tool_presets_ui, "current_preset", lambda actor: {"nodes": ["compound_set_input"]})
-    monkeypatch.setattr(tool_presets_ui, "tile_rows", lambda preset: ([{"workflow_ids": ["ligand.docking.vina"]}], 1))
+    monkeypatch.setattr(tool_presets_ui, "tile_rows", lambda preset: ([{"display_title": "AutoDock Vina", "workflow_ids": ["ligand.docking.vina"]}], 1))
     projects = [{"id": "p", "name": "Course"}]
     saved = _library(database)
     entries = [{"result": {"molecule_id": molecule_id}} for molecule_id in saved["molecule_ids"]]
@@ -238,8 +238,11 @@ def test_selected_molecules_keep_export_and_tool_reuse(database, monkeypatch):
     app.button(key="data-browser-selection-actions").click().run()
     assert not app.exception
     assert app.selectbox(key="database-use-tool").options == ["AutoDock Vina"]
-    assert app.selectbox(key="database-use-pipeline").options == ["Compounds · SMILES"]
     assert app.selectbox(key="database-use-project").value == "p"
+    control = app.segmented_control(key="database-destination")
+    assert control.options == ["Run a tool", "Build a pipeline", "Save as dataset"]
+    control.set_value("pipeline").run()
+    assert app.selectbox(key="database-use-pipeline").options == ["Compounds · SMILES"]
     app.button(key="data-browser-molecule-export-prepare").click().run()
     assert not app.exception
     assert any(item.label == "Download CSV" for item in app.get("download_button"))

@@ -1,4 +1,6 @@
-"""Review a shortlist before making a reusable, private dataset."""
+"""Review exact shortlisted files before continuing or saving a private dataset."""
+from dataclasses import replace
+
 import streamlit as st
 
 from . import browser_shortlist_dataset as reuse, dataset_handoff_ui
@@ -9,19 +11,43 @@ from .navigation import open_datasets
 _CREATED = "browser-shortlist-created"
 
 
-def action(database, user, filters, items, matches, picks, checked):
+def action(database, user, filters, items, matches, picks, checked, projects):
     if not picks:
         return
     enabled = dataset_handoff_ui.writable(database)
-    help_text = ("Create a private dataset to open in Datasets, a tool or a pipeline."
+    help_text = ("Review compatible tools, analyses, pipelines and dataset options."
                  if enabled else "Open your writable Studio library to reuse results.")
-    if st.button(f"Reuse {len(picks):,}", icon=":material/dataset:", key="browser-shortlist-reuse",
+    if st.button(f"Use selected data ({len(picks):,})", icon=":material/dataset:", key="browser-shortlist-reuse",
                  disabled=not enabled, help=help_text):
-        review(database, user, filters, items, matches, tuple(picks), checked)
+        review(database, user, filters, items, matches, tuple(picks), checked, projects)
 
 
-@st.dialog("Reuse shortlist", width="large")
-def review(database, user, filters, items, rows, picks, checked):
+def _direct(database, user, projects, selection):
+    """Use library records directly without materialising a second dataset."""
+    from .data_browser import SelectedResults
+    from .database_actions_ui import _chosen_files, selection_summary
+    from .database_ui import render_use_selection
+
+    scoped = SelectedResults(database.root, selection.sources,
+        expected_digests={sid: digest for sid, (_, digest) in selection.files.items()})
+    ids = list(selection.sources)
+    records = scoped.molecules_by_ids(user, ids)
+    names = {r["id"]: r["name"] for r in records}
+    versions = [{"name": names[mid], "structure_id": sid, "result": {"molecule_id": mid}}
+                for sid, (mid, _) in selection.files.items()]
+    files, by_molecule = _chosen_files(scoped, user, versions)
+    if len(versions) == 1 and not st.checkbox("Include 1 model or pose file", value=True,
+                                             key="browser-shortlist-coordinates"):
+        files, by_molecule = [], {}
+    st.caption(selection_summary(ids, files))
+    if render_use_selection(scoped, user, projects, ids, selected_files=by_molecule,
+                            selected_records=records, allow_save=True):
+        return replace(selection, files={sid: selection.files[sid] for _, _, sid in files})
+    return None
+
+
+@st.dialog("Use selected data", width="large")
+def review(database, user, filters, items, rows, picks, checked, projects):
     from .browser_home_index import DEFAULT_FILTERS
     from .data_browser_ui import _cache
     from .md_browser_ui import _reader
@@ -41,14 +67,24 @@ def review(database, user, filters, items, rows, picks, checked):
         st.warning("Could not verify every selected item. Check the original results and try again.")
         return
     unit = "item" if len(picks) == 1 else "items"
-    st.markdown(f"**{len(picks):,} {'checked' if checked else 'matching'} {unit}** · "
-                "A private copy in Datasets → From results")
+    from . import selection_ui
+    selection_ui.summary("Data Browser · Shortlist", f"{len(picks):,} {'checked' if checked else 'matching'} {unit}")
+    st.caption("Scores and linked analyses stay in Data Browser. Repeated molecules share one entry.")
     with st.expander("Selected results", expanded=len(picks) <= 3):
         st.dataframe([{"Result": rows[p].label, "Source": rows[p].detail} for p in picks],
                      hide_index=True, width="stretch", height=min(240, len(picks)*35+38))
     files = len(selection.files) + len(selection.screens)
     coordinates = False
-    if files:
+    if selection.sources and not selection.studies and not selection.screens:
+        try:
+            selection = _direct(database, user, projects, selection)
+        except ERRORS as exc:
+            st.warning(str(exc))
+            return
+        if selection is None:
+            return
+        coordinates = bool(selection.files)
+    elif files:
         noun = "file" if files == 1 else "files"
         coordinates = st.checkbox(f"Include {files:,} model or pose {noun}", value=True,
                                   key="browser-shortlist-coordinates")
@@ -63,8 +99,11 @@ def review(database, user, filters, items, rows, picks, checked):
                 index=None, key=f"browser-shortlist-snapshot-{i}")
             if choices[pick]:
                 st.caption(available[choices[pick]][0]["note"])
-    st.caption("Repeated molecules share one entry. Scores and analysis stay in Data Browser. "
-               "You can choose a tool or pipeline after saving.")
+    if selection.studies or selection.screens:
+        st.caption("Save these snapshots or screening records to a private dataset first. "
+                   "Then choose a tool, pipeline or analysis for the saved inputs.")
+    else:
+        st.caption("Only the selected records and retained files are saved in your private dataset.")
     with st.form("browser-shortlist-save-dataset"):
         name = st.text_input("Dataset name", max_chars=80, placeholder="Give this selection a name",
                              key="browser-shortlist-dataset-name")

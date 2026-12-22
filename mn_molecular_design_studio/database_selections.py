@@ -95,6 +95,7 @@ def freeze_protein_selection(database, user, ids, project_id, *, name="Database 
                                "complex_pdb": str(path) if path else None, "binder_pdb": str(path) if path and len(record["components"]) == 1 else None,
                                "metrics": {"library_selection": True}, "raw_metadata": {
                                    "studio_molecule_id": identifier, "name": record["name"],
+                                   "source_group_id": record.get("group_id") or getattr(database, "group_id", None),
                                    "structure_id": structure["id"] if structure else None,
                                    "metadata": record.get("metadata") or {}, "components": record["components"],
                                },
@@ -187,7 +188,31 @@ def freeze_ligand_selection(database, user, ids, project_id, *, structures=None)
     return directory
 
 
-def open_in_pipeline(database, user, ids, project_id, *, ligand_poses=False, structures=None):
+def pipeline_for_selection(database, user, ids, project_id, action, *, structures, versions=None):
+    """Build the draft before navigating, so the caller can keep or fork its current canvas."""
+    from . import auth, dataset_handoff_ui as handoff
+
+    auth.require_project_access(user, project_id)
+    if action == "compounds-input":
+        snapshot = database.compound_snapshot(user, ids, name="Selected compounds", project_id=project_id)
+        return handoff.input_graph("Selected compounds", [
+            ("compound_set_input", {"compound_set_file": snapshot["path"]}, None)])
+    if action == "structure-input":
+        if versions is None:
+            rows = _records(database, user, ids, structures)
+            versions = {row["id"]: [_structure(row, structures, required=True)] for row in rows}
+        if set(versions) != set(ids) or not all(versions.values()):
+            raise ValueError("Choose structures for every selected molecule.")
+        files = [{"structure_id": f["id"], "molecule_id": mid} for mid in ids for f in versions[mid]]
+        return handoff.pipeline_inputs(database, user, project_id, "Selected structures", {"structure": files})
+    if action == "sequence-input":
+        records = [{"name": row["name"], "sequence": ":".join(
+            c["sequence"] for c in row["components"] if c["type"] == "protein")}
+            for row in database.molecules_by_ids(user, ids)]
+        return handoff.pipeline_inputs(database, user, project_id, "Selected sequences", {"protein": records})
+    if action not in {"pipeline", "ligand-pose-pipeline"}:
+        raise ValueError("Choose a compatible pipeline input.")
+    ligand_poses = action == "ligand-pose-pipeline"
     from mn_molecular_design_studio import pipeline_graph
     source = (freeze_ligand_selection(database, user, ids, project_id, structures=structures) if ligand_poses
               else freeze_protein_selection(database, user, ids, project_id, structures=structures))
@@ -197,7 +222,7 @@ def open_in_pipeline(database, user, ids, project_id, *, ligand_poses=False, str
         {"id": "database-results", "type": "studio", "position": {"x": 600, "y": 100}, "data": {"kind": "results", "label": "Results", "params": {}}}],
         "edges": [{"id": "database-edge", "source": "database-input", "sourceHandle": "out", "target": "database-results", "targetHandle": "in"}],
         "viewport": {"x": 0, "y": 0, "zoom": 1}}
-    queue_pipeline(project_id, pipeline_graph.clean_graph(graph))
+    return pipeline_graph.clean_graph(graph)
 
 
 def queue_pipeline(project_id, graph):
@@ -278,34 +303,14 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
             raise ValueError("Choose exactly one saved pose before continuing.")
         open_bound_pose_in_md(database, user, ids[0], workflow, project_id, structure_id=sid)
         return
-    if workflow == "structure-input" or workflow.endswith(":receptor"):
-        rows = _records(database, user, ids, structures)
-    else:
-        rows = database.molecules_by_ids(user, ids)
-    if workflow in {"compounds-input", "structure-input", "sequence-input"}:
-        from . import dataset_handoff_ui as handoff
-        if workflow == "compounds-input":
-            snapshot = database.compound_snapshot(user, ids, name="Selected compounds", project_id=project_id)
-            graph = handoff.input_graph("Selected compounds", [
-                ("compound_set_input", {"compound_set_file": snapshot["path"]}, None)])
-        elif workflow == "structure-input":
-            records = [{"molecule_id": row["id"], "structure_id": _structure(row, structures, required=True)["id"]}
-                       for row in rows]
-            graph = handoff.pipeline_inputs(database, user, project_id, "Selected structures", {"structure": records})
-        else:
-            records = [{"name": row["name"], "sequence": ":".join(
-                c["sequence"] for c in row["components"] if c["type"] == "protein")} for row in rows]
-            graph = handoff.pipeline_inputs(database, user, project_id, "Selected sequences", {"protein": records})
+    if workflow in {"compounds-input", "structure-input", "sequence-input", "pipeline", "ligand-pose-pipeline"}:
+        graph = pipeline_for_selection(database, user, ids, project_id, workflow, structures=structures)
         queue_pipeline(project_id, graph)
-        return
-    if workflow == "pipeline":
-        open_in_pipeline(database, user, ids, project_id, structures=structures)
-        return
-    if workflow == "ligand-pose-pipeline":
-        open_in_pipeline(database, user, ids, project_id, ligand_poses=True, structures=structures)
         return
     from mn_molecular_design_studio.quality_tools import WORKFLOWS as quality_workflows
     if workflow in quality_workflows:
+        if quality_workflows[workflow]["kind"] == "sequence":
+            structures = dict.fromkeys(ids)
         if workflow == "analysis.ipsae":
             candidate_map = _analysis_candidate_map(database, user, ids)
             suffix = f"{workflow}-{project_id}"
@@ -327,12 +332,16 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
             else freeze_protein_selection(database, user, ids, project_id, structures=structures)
         )
         reference = source.parent.name + "/" + source.name
-        st.session_state["quality-source-selection-" + workflow] = {"reference": reference, "label": f"Database selection · {len(ids)} molecules", "row": {"run_dir": str(source)}}
+        label = f"Database selection · {len(ids):,} {'molecule' if len(ids) == 1 else 'molecules'}"
+        st.session_state["quality-source-selection-" + workflow] = {
+            "reference": reference, "label": label, "row": {"run_dir": str(source)}}
         st.session_state[f"analysis-source-job-{workflow}-{project_id}"] = reference
         st.session_state.setdefault("project-pending-selection", {})[f"workflow-{workflow}-project-id"] = project_id
         st.session_state["selected_workflow"] = workflow
         st.session_state["page"] = "Workflow setup"
         return
+    rows = (_records(database, user, ids, structures) if workflow.endswith(":receptor")
+            else database.molecules_by_ids(user, ids))
     if workflow == "boltz2":
         if all(len(row["components"]) == 1 and row["components"][0].get("smiles") for row in rows):
             key = f"design-validation-boltz2-{project_id}"

@@ -6,22 +6,19 @@ import uuid
 
 import streamlit as st
 
-from . import auth, dataset_picker, datasets
+from . import auth, dataset_picker, datasets, docking_preparations, selection_ui
+from .selection_destinations import NODES, Routes
 from .database_actions_ui import ERRORS, read_only_workspace
 from .project_lifecycle import project_writable
 
-_DOCKING = {"ligand.docking.vina": "AutoDock Vina", "ligand.docking.gnina": "GNINA",
-            "ligand.docking.unidock_pro": "Uni-Dock Pro", "ligand.docking.rosetta_ligand": "RosettaLigand"}
 _LABELS = {"structure": "Structures · PDB / mmCIF", "protein": "Protein sequences",
            "small_molecule": "Compounds · SMILES"}
-_NODES = {"structure": "structure_set_input", "protein": "sequence_set_input",
-          "small_molecule": "compound_set_input"}
 
 
 def inputs(database, user, project, group_id, cache=None):
     auth.require_project_access(user, project)
     groups = dataset_picker._datasets(database, user, project, cache=cache)
-    if group_id not in groups or groups[group_id]["source_kind"] != "results":
+    if group_id not in groups:
         raise PermissionError("This dataset is no longer available for the selected project.")
     group = groups[group_id]
     choices = {}
@@ -29,7 +26,7 @@ def inputs(database, user, project, group_id, cache=None):
         records = dataset_picker.options(database, user, project, kind, dataset_id=group_id,
                                         groups={group_id: group}, limit=100_001)
         if len(records) > 100_000:
-            raise ValueError("Choose a smaller shortlist for direct reuse.")
+            raise ValueError("Select up to 100,000 inputs at a time for direct reuse.")
         if records:
             choices[kind] = list(records.values())
     return group, choices
@@ -48,7 +45,7 @@ def _target_chains(path):
 def _node(database, user, project, kind, records):
     from . import pipeline_molecule_inputs
 
-    node = _NODES[kind]
+    node = NODES[kind]
     if kind == "small_molecule":
         members = [(row["group_id"], row["molecule_id"]) for row in records]
         snapshot = database.compound_member_snapshot(user, members, project_id=project)
@@ -123,20 +120,14 @@ def open_pipeline(project, graph):
     canvas = st.session_state.get(f"visual-pipeline-{project}-graph")
     if canvas and st.session_state.get("reuse-pipeline-mode-" + project) == "Copy of current canvas":
         graph = with_inputs(canvas, graph)
-    st.session_state.pop("visual-pipeline-shared-template-open", None)
-    st.session_state["pipeline-pending-draft"] = {"project_id": project, "graph": graph}
-    st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project
-    st.session_state.update({"pipeline-workspace-view": "Node canvas", "page": "Pipelines"})
+    from .database_selections import queue_pipeline
+    queue_pipeline(project, graph)
     st.rerun(scope="app")
 
 
-def _pipeline(database, user, project, group, choices, preset, *, from_results=False):
+def _pipeline(database, user, project, group, choices, allowed, *, from_results=False):
     sharing_notice()
-    allowed = []
-    for kind, rows in choices.items():
-        node = "target" if kind == "structure" and len(rows) == 1 else _NODES[kind]
-        if preset is None or node in preset["nodes"]:
-            allowed.append(kind)
+    allowed = list(allowed)
     if not allowed or ("small_molecule" in choices and "small_molecule" not in allowed and from_results):
         st.info("Your current menu has no compatible input nodes for this selection.")
         return
@@ -156,21 +147,10 @@ def _pipeline(database, user, project, group, choices, preset, *, from_results=F
         open_pipeline(project, graph)
 
 
-def _tool(database, user, project, group, choices, preset, *, source_receptor=False):
-    from . import database_selections, tool_presets_ui
+def _tool(database, user, project, group, choices, tools, *, source_receptor=False):
+    from . import database_selections
 
-    tiles, _ = tool_presets_ui.tile_rows(preset)
-    visible = {workflow for tile in tiles for workflow in tile.get("workflow_ids", [])}
-    docking = {k: v for k, v in _DOCKING.items() if k in visible}
-    boltz = any(row.get("optimized_engine") == "boltz2" for row in tiles)
-    tools = {}
-    if "small_molecule" in choices:
-        tools["small_molecule"] = {**docking, **({"boltz2": "Boltz-2"} if boltz else {})}
-    if "protein" in choices and boltz:
-        tools["protein"] = {"boltz2": "Boltz-2"}
-    if "structure" in choices and docking and not source_receptor:
-        tools["structure"] = {k + ":receptor": v for k, v in docking.items()}
-    kinds = [k for k in tools if tools[k]]
+    kinds = list(tools)
     if not kinds:
         st.info("No compatible tools in your current menu. The dataset is still available in the Datasets picker.")
         return
@@ -179,7 +159,7 @@ def _tool(database, user, project, group, choices, preset, *, source_receptor=Fa
     rows = choices[kind]
     workflow = tool_field.selectbox("Tool", list(tools[kind]), format_func=tools[kind].get)
     receptor_id = None
-    if kind == "small_molecule" and workflow in docking and "structure" in choices:
+    if kind == "small_molecule" and workflow in docking_preparations.WORKFLOWS and "structure" in choices:
         targets = choices["structure"]
         target = st.selectbox("Receptor from this dataset (optional)", range(len(targets)),
             index=0 if source_receptor and len(targets) == 1 else None,
@@ -195,7 +175,7 @@ def _tool(database, user, project, group, choices, preset, *, source_receptor=Fa
     sharing_notice()
     if st.button("Open tool", type="primary", disabled=not rows, key="reuse-tool"):
         ids = [row["molecule_id"] for row in rows]
-        view = datasets.DatasetView(database, group["id"], saved_results=True,
+        view = datasets.DatasetView(database, group["id"], saved_results=group["source_kind"] == "results",
                                     structure_ids=[r["structure_id"] for r in rows] if kind == "structure" else None)
         target = rows[0]["structure_id"] if kind == "structure" else receptor_id
         if target:
@@ -211,8 +191,53 @@ def writable(database=None):
             and (database is None or database.root.resolve() == (app_home() / "database").resolve()))
 
 
-@st.dialog("Use dataset", width="large")
-def _destination(user, projects, group_id, pipeline):
+def _analysis(database, user, project, group, records, methods):
+    from . import database_selections
+
+    action = st.selectbox("Analysis method", list(methods), format_func=methods.get)
+    selection_ui.analysis_notice(action)
+    sharing_notice()
+    if st.button("Review analysis", type="primary"):
+        view = datasets.DatasetView(database, group["id"], saved_results=group["source_kind"] == "results")
+        database_selections.open_in_tool(view, user, [r["id"] for r in records], action, project,
+                                         structures=selection_ui.exact_versions(records))
+        st.rerun(scope="app")
+
+
+def _review_versions(choices, group_id):
+    rows = choices.get("structure", [])
+    if not rows:
+        return
+    if len(rows) == 1:
+        st.caption("Selected structure · " + rows[0]["label"])
+        return
+    with st.expander(f"Review {len(rows):,} structure versions"):
+        if len(rows) <= 200:
+            by_id = {r["structure_id"]: r for r in rows}
+            keep = st.multiselect("Structures to retain", list(by_id), default=list(by_id),
+                format_func=lambda k: by_id[k]["label"] + " · " + k[-8:], key="reuse-versions-" + group_id)
+            if keep:
+                choices["structure"] = [by_id[k] for k in keep]
+            else:
+                del choices["structure"]
+        else:
+            st.caption("All versions are included. For a subset, select records in the dataset table.")
+            st.dataframe([{"Version": r["label"], "ID": r["structure_id"]} for r in rows], hide_index=True)
+
+
+def _records(choices):
+    rows = {}
+    for kind in ("protein", "small_molecule", "structure"):
+        for member in choices.get(kind, []):
+            mid = member["molecule_id"]
+            row = rows.setdefault(mid, {"id": mid, "components": member["components"], "structures": []})
+            if kind == "structure":
+                row["structures"].extend(member["structures"])
+    return list(rows.values())
+
+
+@st.dialog("Use selected data", width="large")
+def _destination(user, projects, group_id):
     from . import tool_presets_ui
     from .database_ui import _projects
     from .workspace import validate_project_id
@@ -220,21 +245,40 @@ def _destination(user, projects, group_id, pipeline):
     if not writable():
         st.warning("Open your writable Studio library to continue.")
         return
-    projects = [p for p in projects if project_writable(p)]
-    project = _projects(projects, "reuse-dataset-project", optional=len(projects) > 1)
-    if not project:
-        return
     try:
-        validate_project_id(project)
         database = dataset_picker.library()
+        source = database.group(group_id, user)
+        projects = [p for p in projects if project_writable(p) and datasets.in_scope(source, user, p["id"])]
+        if not projects:
+            st.info("Create or join a writable project with access to this dataset first.")
+            return
+        project = _projects(projects, "reuse-dataset-project", optional=len(projects) > 1,
+                            empty_label="Choose a project")
+        if not project:
+            return
+        validate_project_id(project)
         group, choices = inputs(database, user, project, group_id, st.session_state.setdefault("datasets-summary-cache", {}))
-        st.text(f"{group['name']} · {group['molecule_count']:,} dataset members")
-        st.caption("Only the chosen input types from this dataset will be used. Review settings before submitting.")
-        preset = tool_presets_ui.current_preset(user)
-        if pipeline:
-            _pipeline(database, user, project, group, choices, preset)
-        else:
-            _tool(database, user, project, group, choices, preset)
+        _review_versions(choices, group_id)
+        counts = {k: len(v) for k, v in choices.items()}
+        amounts = " · ".join(f"{_LABELS[k].split(' · ')[0]} ({n:,})" for k, n in counts.items())
+        count = group["molecule_count"]
+        selection_ui.summary("Dataset · " + group["name"],
+            f"{count:,} {'member' if count == 1 else 'members'} · " + (amounts or "No supported inputs"))
+        st.caption("Choose which input types to use. The original dataset and its linked results stay unchanged.")
+        menu = selection_ui.menu(tool_presets_ui.current_preset(user))
+        tools, nodes = menu.collection(counts)
+        records = _records(choices)
+        complete = records and len(records) == count
+        analyses = menu.records(records) if complete else Routes({}, {}, {})
+        routes = Routes(tools, nodes, analyses.analyses, analyses.hint)
+        target = selection_ui.destination(routes, "dataset-destination-" + group_id,
+            analysis_reason="" if complete else "Select compatible records in the dataset table to analyse a subset.")
+        if target == "pipeline":
+            _pipeline(database, user, project, group, choices, nodes)
+        elif target == "tool":
+            _tool(database, user, project, group, choices, tools)
+        elif target == "analysis":
+            _analysis(database, user, project, group, records, analyses.analyses)
     except ERRORS as exc:
         st.warning(f"Could not open these inputs. {exc}")
 
@@ -242,9 +286,6 @@ def _destination(user, projects, group_id, pipeline):
 def buttons(database, user, projects, group_id, *, whole_dataset=False):
     if not writable(database):
         return
-    if whole_dataset:
-        st.caption("Use the whole dataset", width="content")
-    if st.button("Use in tool", icon=":material/build:", key="dataset-to-tool"):
-        _destination(user, projects, group_id, False)
-    if st.button("Use in pipeline", icon=":material/account_tree:", key="dataset-to-pipeline"):
-        _destination(user, projects, group_id, True)
+    label = "Use entire dataset" if whole_dataset else "Use selected data"
+    if st.button(label, icon=":material/arrow_forward:", key="dataset-use-" + group_id):
+        _destination(user, projects, group_id)

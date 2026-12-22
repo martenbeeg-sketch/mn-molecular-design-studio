@@ -3505,7 +3505,7 @@ def _remote_job_actions(jid, row, user, token, submit):
     if row.get("local_reference"):
         with st.expander("Use the whole source job"):
             st.caption("This action uses the full job. For individual records, open a saved selection or "
-                       "choose Continue with… in Results.")
+                       "choose Use selected data in Results.")
             workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
                                     format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
             if workflow == "analysis.ipsae":

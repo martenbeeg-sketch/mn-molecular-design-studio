@@ -211,7 +211,10 @@ def _chosen_files(database, user, entries, *, choose=True):
             key="data-browser-keep-structures-" + key)
         files = [item for item in files if item[2] in keep]
     elif choose:
-        st.caption("Selected structure · " + rows[files[0][2]]["label"])
+        from .dataset_inventory import version_label
+        sid = files[0][2]
+        row = rows[sid]
+        st.caption("Selected structure · " + version_label(json.loads(row["context"]), row["label"]) + " · " + sid[-8:])
     by_molecule = {}
     for _, molecule, sid in files:
         row = rows[sid]
@@ -267,7 +270,7 @@ def _export_controls(database, user, ids, files, records):
         st.caption("Molecule exports include accessible saved molecular data. For exact displayed results and their linked analyses, use Table columns & CSV export.")
 
 
-@st.dialog("Selected data", width="large", on_dismiss=_dismiss_selection)
+@st.dialog("Use selected data", width="large", on_dismiss=_dismiss_selection)
 def _selection_dialog(database, user, projects, entries, project_id):
     from mn_molecular_design_studio.database_ui import render_use_selection
 
@@ -279,29 +282,59 @@ def _selection_dialog(database, user, projects, entries, project_id):
     from_results = (not getattr(database, "input_only", False)
                     or any(entry.get("source_kind") == "results" for entry in entries))
     try:
-        members = database.molecules_by_ids(user, ids) if getattr(database, "input_only", False) else None
-        if members:
-            names = [m["name"] for m in members[:3]]
-            if len(members) > 3:
-                names.append(f"+{len(members) - 3:,} more")
-            st.text(" · ".join(names))
-            if len(members) > 3:
-                with st.expander("Review all selected members"):
-                    st.dataframe([{"Name": m["name"], "Type": m["type"]} for m in members],
-                                 hide_index=True, width="stretch")
+        from .data_browser import SelectedResults
+
+        inputs = getattr(database, "input_only", False)
+        scoped = database
+        if not inputs and any(sources.values()):
+            scoped = SelectedResults(database.root, sources)
+        records = scoped.molecules_by_ids(user, ids)
+        members = records if inputs else None
+        names = [m["name"] for m in records[:3]]
+        if len(records) > 3:
+            names.append(f"+{len(records) - 3:,} more")
+        st.text(" · ".join(names))
+        if len(records) > 3:
+            with st.expander("Review all selected members"):
+                st.dataframe([{"Name": m["name"], "Type": m["type"]} if inputs else
+                              {"Name": m["name"], "Source": m.get("collection", "Data Browser")}
+                              for m in records], hide_index=True, width="stretch")
         files, by_molecule = _chosen_files(database, user, entries)
     except ERRORS as exc:
         st.error(str(exc))
         return
-    st.caption(selection_summary(ids, files))
+    from . import selection_ui
+    source = "Data Browser"
+    if members:
+        source = "Dataset · " + members[0]["groups"][0]["name"]
+    elif scoped is not database:
+        collections = {r["group_id"]: r["collection"] for r in records}
+        source += " · " + (next(iter(collections.values())) if len(collections) == 1
+                           else f"{len(collections):,} collections")
+        source_projects = {r["project_id"] for r in records}
+        if len(source_projects) == 1:
+            pid = next(iter(source_projects))
+            name = next((p["name"] for p in projects if p["id"] == pid), None)
+            if name:
+                source += " · " + name
+                project_id = project_id or pid
+    if all(len(r["components"]) == 1 and r["components"][0]["type"] == "small_molecule" for r in records):
+        source += " · Compounds"
+    selection_ui.summary(source, selection_summary(ids, files))
     if from_results:
         st.caption("Scores and analyses stay with their original results.")
     if len(ids) != len(entries):
-        st.caption("Repeated molecules are saved once using the first selected row’s name and metadata.")
+        st.caption("Repeated molecules use the first selected row’s name and metadata. Selected files are kept separately.")
     read_only = read_only_workspace()
-    if st.button("Save result selection" if from_results else "Save as reusable dataset",
-                 disabled=read_only, key="data-browser-collect-selection",
-                 icon=":material/create_new_folder:", type="primary" if members else "secondary"):
+    try:
+        save = not read_only and render_use_selection(
+            scoped, user, projects, ids, project_id, selected_files=by_molecule,
+            selected_records=records, allow_save=True)
+    except ERRORS as exc:
+        st.warning(str(exc))
+        save = False
+    if save and st.button("Save result selection" if from_results else "Save as reusable dataset",
+                          key="data-browser-collect-selection", icon=":material/create_new_folder:", type="primary"):
         from mn_molecular_design_studio.datasets import result_provenance
 
         st.session_state["data-browser-management"] = {"kind": "group", "ids": ids, "project_id": project_id,
@@ -315,15 +348,6 @@ def _selection_dialog(database, user, projects, entries, project_id):
         else:
             st.session_state["page"] = "Datasets"
         st.rerun(scope="app")
-    if not read_only:
-        structures = {}
-        for _, molecule_id, structure_id in files:
-            if molecule_id in structures and structures[molecule_id] != structure_id:
-                structures[molecule_id] = ""
-            else:
-                structures[molecule_id] = structure_id
-        render_use_selection(database, user, projects, ids, project_id, structures={**dict.fromkeys(ids), **structures},
-                             selected_files=by_molecule, selected_records=members)
     if members:
         with st.expander("Export selection", icon=":material/download:"):
             _export_controls(database, user, ids, files, members)
@@ -348,7 +372,7 @@ def render_selection_actions(database, user, projects, selected_entries, *, proj
     contextual = getattr(database, "input_only", False)
     if contextual and not selected_entries:
         return
-    label = f"Use selection ({len(selected_entries):,})" if contextual else "Data actions"
+    label = f"Use selection ({len(selected_entries):,})" if contextual else "Use selected data"
     if st.button(label, icon=":material/more_horiz:", disabled=not selected_entries,
             type="primary" if contextual else "secondary", key="data-browser-selection-actions",
             help="Save, export or open these molecules in a tool." if contextual else

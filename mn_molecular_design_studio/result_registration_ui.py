@@ -129,7 +129,7 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
     if panel is st:
         panel = st.container(horizontal=True)
     locked = read_only_workspace() or bool(os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT"))
-    if panel.button("Continue with…", icon=":material/arrow_forward:", key=key + "-continue",
+    if panel.button("Use selected data", icon=":material/arrow_forward:", key=key + "-continue",
                     disabled=locked, help=f"{title} · {len(order):,} selected. Review the inputs before continuing."):
         from .result_continuation_ui import dialog
 

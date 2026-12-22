@@ -49,7 +49,7 @@ def selection_link(reference, run_dir, *, job=None):
         st.markdown("**Continue with selected records**")
         start = "Open a shortlist or saved evaluation." if kind == "ranking" else (
             "Select one record or turn on **Evaluate** and open your shortlist.")
-        st.caption(start + " Choose **Continue with…** for compatible analyses, tools and pipelines.")
+        st.caption(start + " Choose **Use selected data** for compatible analyses, tools and pipelines.")
         st.button("Choose records", icon=":material/checklist:", on_click=choose,
                   key="choose-records-" + reference)
 

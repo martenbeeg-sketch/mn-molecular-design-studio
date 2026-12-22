@@ -1000,6 +1000,9 @@ def render_datasets(user, projects, *, database=None, submit=None):
         with st.container(horizontal=True, vertical_alignment="center"):
             st.subheader(group["name"], anchor=False)
             _dataset_details(database, user, projects, group, project_names, read_only=read_only, scoped=scoped_entries)
+            if not read_only and not scoped_entries and group["molecule_count"]:
+                from . import dataset_handoff_ui
+                dataset_handoff_ui.buttons(database, user, projects, selected, whole_dataset=True)
         _organisation(database, user, projects, group, project_names, read_only)
         from .getting_started_ui import exercise_hint
         exercise_hint(user, projects, group)
