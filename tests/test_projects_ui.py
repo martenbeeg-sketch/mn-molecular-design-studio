@@ -715,3 +715,46 @@ def test_only_storage_and_cleanup_load_fresh_collection_metadata(monkeypatch):
     app.run()
     assert not app.exception and "Could not verify project collections" in app.error[0].value
     assert not any(b.label == "Measure local storage" for b in app.button)
+
+
+def test_project_workstation_filter_scopes_matching_jobs_and_keeps_run_context(monkeypatch):
+    setup_ui(monkeypatch)
+    base = dict(task_group="task", status="failed", project_id="p", run_id="one")
+    jobs = [dict(base, node_id="A", node_name="Labs", updated_at="2026-08-21T12:00:00+02:00", status="completed"),
+            dict(base, node_id="B", node_name="Office", updated_at="2026-08-21T11:00:00Z",
+                 cluster_job_id="remote", availability="cached")]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: dict(
+        jobs=jobs, stale=True, remote_incomplete=True, synchronized_at="2026-08-21T13:02:00+02:00"))
+    app = _detail()
+    assert any("2026-08-21 11:02 UTC" in w.value for w in app.warning)
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
+    assert not app.exception
+    assert app.dataframe[0].value["Workstations"].tolist() == ["Office (last known)", "Labs"]
+    machine = "projects-workstation-p"
+    app.selectbox(key=machine).set_value("A").run()
+    assert len(app.dataframe[0].value) == 1
+    app.selectbox(key="projects-job-status-p").set_value("Needs attention").run()
+    assert not app.dataframe
+    app.segmented_control(key="project-section-p").set_value("Overview").run()
+    app.button(key="project-review-attention").click().run()
+    assert app.selectbox(key=machine).value == ""
+    assert app.dataframe[0].value["Workstations"].tolist() == ["Office (last known)"]
+    next(b for b in app.button if b.label == "Open run").click().run()
+    assert app.session_state["selected-job-reference"] == "cluster:remote"
+
+
+def test_offline_review_cannot_prepare_cleanup_and_refresh_clears_warning(monkeypatch):
+    setup_ui(monkeypatch)
+    data = dict(stale=True, remote_incomplete=True)
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: dict(data))
+    app = _detail(SCRIPT.replace('"role": "user"', '"role": "admin"'))
+    app.segmented_control(key="project-section-p").set_value("Manage").run()
+    app.segmented_control(key="project-manage-p").set_value("Cleanup").run()
+    assert not app.exception and any("No complete remote job list" in w.value for w in app.warning)
+    assert any("before preparing a cleanup" in w.value for w in app.warning)
+    data.clear()
+    data.update(synchronized_at="2026-08-21T11:00:00Z", cache_write_failed=True)
+    app.button(key="projects-refresh").click().run()
+    assert not app.exception and any("11:00 UTC" in x.value for x in app.caption)
+    assert any("offline use" in x.value for x in app.warning)
+    assert not any("before preparing a cleanup" in w.value for w in app.warning)

@@ -157,3 +157,43 @@ def test_inventory_consumes_each_source_once_and_keeps_project_order():
     for pid, item in inventory.items():
         assert len(item["jobs"]) == item["runs"] == 5
         assert [group["id"] for group in item["protected"]] == [pid]
+
+
+def test_local_completion_replaces_pending_submission_and_stale_migration():
+    base = dict(project_id="p", owner_id="scientist", cluster_job_id="job")
+    pending = dict(base, status="waiting_for_workstation", node_id=None)
+    local = dict(base, task_group="task", run_id="run", status="completed")
+    missing = dict(local, node_id="A", data_state="not_found", history_label="Test", migration_target="a" * 64)
+    peer = dict(missing, node_id="B", cluster_job_id="other", history_label="Retired", migration_target=None)
+    for cached in (pending, missing):
+        remote = dict(items=[cached, peer], total=2, synchronized_at="2026-08-21T12:00:00Z")
+        snapshot = load_project_jobs(lambda **_: dict(items=[local], total=1), local_node_id="A",
+                                     remote_catalog=lambda: (remote, True))
+        assert snapshot["stale"] and snapshot["synchronized_at"] == remote["synchronized_at"]
+        item = project_inventory([{"id": "p"}], snapshot["jobs"], [])["p"]
+        assert len(item["jobs"]) == 2 and item["activity"]["history"] == {"Retired": 1}
+        restored, = item["activity"]["jobs"]
+        assert restored["availability"] == "online" and restored["cluster_job_id"] == "job"
+        assert not {"migration_target", "history_label"} & restored.keys()
+        assert next(row for row in item["jobs"] if row["node_id"] == "B")["availability"] == "cached"
+        assert peer["history_label"] == "Retired" and "availability" not in peer
+
+
+def test_local_identity_disagreement_never_inherits_a_foreign_reference():
+    job = dict(task_group="task", run_id="run", status="completed", project_id="p", owner_id="a")
+    for difference in ({"owner_id": "b"}, {"project_id": "q"}):
+        cached = dict(job, node_id="A", cluster_job_id="foreign", studio_run_name="private", **difference)
+        snapshot = load_project_jobs(lambda **_: dict(items=[job], total=1), local_node_id="A",
+                                     remote_catalog=lambda: (dict(items=[cached], total=1), False))
+        assert snapshot["stale"] and snapshot["conflict"]
+        only, = snapshot["jobs"]
+        assert not {"cluster_job_id", "studio_run_name"} & only.keys()
+        assert only["owner_id"] == "a" and only["project_id"] == "p"
+
+
+def test_overlapping_local_pages_and_changed_totals_invalidate_review():
+    job = dict(task_group="task", run_id="one", status="completed", project_id="p")
+    first = {"items": [job], "total": 2}
+    for other in (first, {"items": [dict(job, run_id="two")], "total": 3}):
+        snapshot = load_project_jobs(lambda **kw: other if kw.get("offset") else first)
+        assert snapshot["stale"] and snapshot["local_incomplete"]

@@ -108,6 +108,7 @@ def pipelines(viewer, pid, *, writable, read_only):
         st.caption("No saved pipelines for this project on this workstation." +
                    (" The library also has templates." if writable else ""))
         return
+    st.caption("Saved drafts and versions are local to this workstation. Open Runs to find executions on other workstations.")
     query = st.text_input("Search pipelines", placeholder="Search by pipeline name, tool or step",
                           key="project-pipeline-query-" + pid, label_visibility="collapsed", persist_state="session")
     matches = {k: d for k, d in drafts.items() if builder._matches_draft(d["graph"], query)}

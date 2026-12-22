@@ -61,8 +61,8 @@ function dateLabel(value, detailed = false) {
     const date = new Date(value);
     label.dateTime = value;
     label.title = date.toLocaleString();
-    label.textContent = date.toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"});
-    if (detailed) label.textContent += " · " + date.toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
+    label.textContent = date.toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric", timeZone:"UTC"});
+    if (detailed) label.textContent += " · " + date.toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit", timeZone:"UTC"}) + " UTC";
     else label.prepend(icon("clock"));
   }
   return label;
@@ -153,8 +153,9 @@ function drawActivity(section, matches, limit, choose) {
     const detail = node("div", "detail");
     const name = node("strong", "", run.name);
     name.title = run.name;
-    const subtitle = [project.name, quantity(run.jobs,"job"), run.code ? "#" + run.code : ""].filter(Boolean);
+    const subtitle = [project.name, quantity(run.jobs,"job"), run.code ? "#" + run.code : "", run.workstation].filter(Boolean);
     const projectName = node("span", "", subtitle.join(" · "));
+    projectName.title = projectName.textContent;
     detail.append(name, projectName);
     const tone = {Completed:"done", Running:"active", Waiting:"active", Paused:"paused",
       Failed:"attention", Partial:"attention", "Needs attention":"attention"}[run.status] || "muted";

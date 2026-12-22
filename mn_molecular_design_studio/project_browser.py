@@ -1,6 +1,7 @@
 """Present only authorized project summaries and resolve clicks on the server."""
 
 from collections import Counter
+from datetime import timezone
 from hashlib import sha256
 from heapq import nlargest
 from pathlib import Path
@@ -46,6 +47,35 @@ def _last_update(row):
             or _submission_time(row.get("created_at")))
 
 
+def time_key(value):
+    date = _submission_time(value)
+    return date.astimezone(timezone.utc).isoformat() if date else ""
+
+
+def job_time(job):
+    date = _last_update(job)
+    return date.astimezone(timezone.utc).isoformat() if date else ""
+
+
+def order_runs(activity):
+    """Apply the same actual update time to Runs, History and Recent activity."""
+    for run in activity["logical_runs"]:
+        run["updated_at"] = max(map(job_time, run["jobs"]), default="")
+    activity["logical_runs"].sort(key=lambda run: run["updated_at"], reverse=True)
+
+
+def workstation(job):
+    name = str(job.get("node_name") or job.get("node_id") or "Not recorded")
+    state = {"offline": "offline", "unreachable": "unreachable", "disabled": "disabled",
+             "storage_unavailable": "storage unavailable", "files_unavailable": "files unavailable",
+             "cached": "last known"}.get(job.get("availability"))
+    return f"{name} ({state})" if state else name
+
+
+def run_workstations(run):
+    return ", ".join(sorted({workstation(job) for job in run["jobs"]}))
+
+
 def _recent(activity):
     """Keep one update per run. A grouped campaign has no single result file."""
     def updates():
@@ -68,6 +98,7 @@ def _recent(activity):
             "name": name, "updated": date.isoformat(), "status": run_state(run),
             "jobs": run["job_count"], "latestJob": not pipeline and run["job_count"] > 1,
             "code": str(job.get("job_code") or ""),
+            "workstation": workstation(job) if job.get("node_name") else "",
         }, job
 
 

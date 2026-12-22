@@ -23,14 +23,14 @@ def _events(activity, index, pid, local_node):
     events, sources = [], {}
     for run in activity["logical_runs"]:
         root = run["root"]
-        jobs = sorted(run["jobs"], key=lambda job: job.get("updated_at") or job.get("created_at") or "", reverse=True)
+        jobs = sorted(run["jobs"], key=project_browser.job_time, reverse=True)
         primary = root if logical_runs.is_visual_pipeline(root) else jobs[0]
         tools = sorted({display_tool_label(j) for j in jobs if j.get("tool") or j.get("job_type")})
         analyses = [j for j in jobs if _analysis(j.get("task_group"), [j.get("tool")])]
         name = display_tool_label(primary) if run["name"] == primary.get("tool") else run["name"]
         event = dict(name=name, date=run["updated_at"], job=primary, analyses=analyses,
                      categories={"My Results"}, saved=[], details=[project_browser.run_state(run),
-                     f"{len(jobs)} {'job' if len(jobs) == 1 else 'jobs'}", *tools],
+                     f"{len(jobs)} {'job' if len(jobs) == 1 else 'jobs'}", project_browser.run_workstations(run), *tools],
                      search=[str(j.get(k) or "") for j in jobs for k in ("job_code", "run_id", "node_name")])
         if analyses:
             event["categories"].add("Analyses")
@@ -65,7 +65,7 @@ def _events(activity, index, pid, local_node):
             events.append(event)
         event["categories"].add("Data Browser")
         event["saved"].append(("campaign", subject["id"], subject["name"]))
-        event["date"] = max(event["date"], subject["updated_at"])
+        event["date"] = max(event["date"], subject["updated_at"], key=project_browser.time_key)
         event["search"].extend(subject["names"])
         event["details"].extend(sorted(tool_label(tool) for tool in subject["tools"]))
         if any(_analysis(r["task_group"], r["tools"]) for r in runs):
@@ -195,7 +195,7 @@ def render(user, project, projects, activity):
         st.info("No matching history here. Try another filter." if words or source != "All"
                 else "No current runs, saved data or private shortlists for this project yet.")
         return
-    matches.sort(key=lambda e: e["date"], reverse=True)
+    matches.sort(key=lambda e: project_browser.time_key(e["date"]), reverse=True)
     total = (len(matches) + 7) // 8
     page_key = "project-history-page-" + logical_runs.stable_id(pid, source, words)
     if st.session_state.get(page_key, 1) > total:

@@ -13,21 +13,56 @@ TERMINAL_STATUSES = frozenset({"completed", "succeeded", "failed", "cancelled", 
 def load_project_jobs(local_search, *, remote_catalog=None, local_node_id="", local_node_name=""):
     page = local_search(limit=1000, include_hidden=True)
     local = list(page["items"])
-    stale = False
+    incomplete = False
     while len(local) < page["total"]:
-        more = local_search(limit=1000, offset=len(local), include_hidden=True)["items"]
-        if not more:
-            stale = True
+        more = local_search(limit=1000, offset=len(local), include_hidden=True)
+        if more["total"] != page["total"] or not more["items"]:
+            incomplete = True
             break
-        local.extend(more)
-    remote, remote_stale = remote_catalog() if remote_catalog else ({"items": [], "total": 0}, False)
-    stale = stale or remote_stale or len(remote["items"]) < remote["total"]
+        local.extend(more["items"])
+    if len(local) != page["total"] or len({execution_identity(row) for row in local}) != len(local):
+        incomplete = True
+
+    remote, offline = remote_catalog() if remote_catalog else ({"items": [], "total": 0}, False)
     merged = {execution_identity(row): dict(row) for row in remote["items"]}
-    for row in local:
-        row = dict(row, node_id=local_node_id, node_name=local_node_name)
+    conflict = len(merged) != len(remote["items"])
+    if offline:
+        for record in merged.values():
+            record["availability"] = "cached"
+    pending = {row["cluster_job_id"]: key for key, row in merged.items()
+               if row.get("cluster_job_id") and not row.get("run_id")}
+    for original in local:
+        row = dict(original, node_id=local_node_id, node_name=local_node_name)
         identity = execution_identity(row)
-        merged[identity] = merged.get(identity, {}) | row
-    return {"jobs": apply_operation_links(merged.values()), "stale": stale}
+        # A cached submission can predate assignment of its local run ID.
+        key = pending.get(row.get("cluster_job_id"), identity)
+        cached = merged.pop(key, {})
+        if cached and (any(str(row.get(k) or "") != str(cached.get(k) or "") for k in ("project_id", "owner_id"))
+                       or (cached.get("node_id") and cached["node_id"] != local_node_id)
+                       or (row.get("cluster_job_id") and cached.get("cluster_job_id")
+                           and row["cluster_job_id"] != cached["cluster_job_id"])):
+            # Never attach another scope's metadata or action IDs to a local job.
+            conflict = True
+            cached = {}
+        # Match My Results when a run reappears locally after a missing-files report.
+        combined = cached | row
+        if not row.get("cluster_job_id") and cached.get("cluster_job_id"):
+            combined["cluster_job_id"] = cached["cluster_job_id"]
+        combined["availability"] = row.get("availability") or "online"
+        combined["data_state"] = row.get("data_state") or "present"
+        if combined["data_state"] == "present":
+            combined.pop("migration_target", None)
+            combined.pop("history_label", None)
+        merged[identity] = combined
+    remote_incomplete = offline or len(remote["items"]) != remote["total"]
+    return {
+        "jobs": apply_operation_links(merged.values()),
+        "stale": incomplete or remote_incomplete or conflict,
+        "local_node_name": local_node_name, "cluster_enabled": remote_catalog is not None,
+        "local_incomplete": incomplete, "remote_incomplete": remote_incomplete, "conflict": conflict,
+        "synchronized_at": remote.get("synchronized_at"),
+        "cache_write_failed": bool(remote.get("cache_write_failed")),
+    }
 
 
 def execution_identity(row):

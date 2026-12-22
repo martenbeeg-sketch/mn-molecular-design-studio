@@ -18,6 +18,7 @@ def _review_attention(pid):
         "project-section-" + pid: "Runs",
         "projects-run-query-" + pid: "",
         "projects-job-status-" + pid: "Needs attention",
+        "projects-workstation-" + pid: "",
         "projects-runs-page-" + pid: 1,
     })
 
@@ -55,11 +56,32 @@ def _linked_datasets(groups, project_id):
                       for group in groups], hide_index=True, use_container_width=True)
 
 
+def _catalog_status(data):
+    node = data.get("local_node_name") or "This workstation"
+    synced = project_browser.time_key(data.get("synchronized_at"))
+    report = f"Last complete job list · {synced[:16].replace('T', ' ')} UTC" if synced else ""
+    if data.get("remote_incomplete"):
+        st.warning("Workstation refresh incomplete. " + (report or "No complete remote job list is available.")
+                   + " Remote statuses may be outdated. Use Refresh to retry.")
+    elif report:
+        st.caption(f"{node} · {report}")
+    elif data.get("local_node_name") and not data.get("cluster_enabled"):
+        st.caption(f"{node} · Local jobs only")
+    if data.get("conflict"):
+        st.warning("Some workstation records disagree about job identity. Refresh before reviewing cleanup.")
+    if data.get("local_incomplete") or (data.get("stale") and not (data.get("remote_incomplete") or data.get("conflict"))):
+        st.warning("The job list is incomplete. Use Refresh to check the counts again.")
+    if data.get("cache_write_failed"):
+        st.warning("The current job list could not be saved for offline use.")
+
+
 def _snapshot_items(projects, snapshot):
     """Reuse grouped executions only within one access-scoped inventory snapshot."""
     if "items" not in snapshot:
         data = snapshot["data"]
         snapshot["items"] = project_inventory(projects, data.get("jobs", []), data.get("collections", []))
+        for item in snapshot["items"].values():
+            project_browser.order_runs(item["activity"])
         # The grouped inventory now owns the rows. Avoid retaining the raw catalog as well.
         snapshot["data"] = {key: value for key, value in data.items() if key != "jobs"}
     # A rename, archive or change of permissions must take effect on this render.
@@ -76,7 +98,10 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     viewer = str(user.get("id") or "")
     if st.session_state.get("projects-viewer") != viewer:
         for key in list(st.session_state):
-            if str(key).startswith(("project-section-", "project-data-", "project-version-", "project-history-", "project-manage-")):
+            if str(key).startswith(("project-section-", "project-data-", "project-version-", "project-history-",
+                                    "project-manage-", "project-pipeline-query-", "projects-workstation-",
+                                    "projects-run-query-", "projects-job-status-", "projects-runs-page-",
+                                    "projects-inspect-run-", "project-run-job-")):
                 st.session_state.pop(key, None)
         for key in ("projects-selected", "projects-detail", "projects-browser-view", "projects-inventory"):
             st.session_state.pop(key, None)
@@ -113,6 +138,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if notice := st.session_state.pop("projects-cancel-notice", None):
         st.success(notice)
     if not projects:
+        st.session_state.pop("projects-inventory", None)
         st.info("No accessible projects. Create a project to group your research.")
         return
     scope = (str(user.get("id") or ""), user.get("role"), tuple(sorted(str(row["id"]) for row in projects)))
@@ -128,8 +154,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         snapshot = {"scope": scope, "loaded_at": time.monotonic(), "data": data}
         st.session_state["projects-inventory"] = snapshot
     data = snapshot["data"]
-    if data.get("stale"):
-        st.warning("Workstation catalog is offline or incomplete. Counts are a last-known snapshot, not a complete deletion scope.")
+    _catalog_status(data)
     try:
         items = _snapshot_items(projects, snapshot)
     except ValueError as exc:
@@ -330,8 +355,10 @@ def _run_label(run):
     return f"#{code} · {run['name']}"
 
 
-def _matching_jobs(run, words, status):
+def _matching_jobs(run, words, status, node):
     for job in run["jobs"]:
+        if node and job.get("node_id") != node:
+            continue
         if status != "All" and project_browser.job_state(job) != status:
             continue
         if words:
@@ -353,17 +380,35 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
         st.info("No current runs are visible for this project.")
         return
     page_key = "projects-runs-page-" + selected
-    query, filters = st.columns([2, 1])
+    machines = {job["node_id"]: str(job.get("node_name") or job["node_id"])
+                for job in activity["jobs"] if job.get("node_id")}
+    query, filters, *machine_filter = st.columns([2, 1, 1] if len(machines) > 1 else [2, 1])
     words = query.text_input("Find runs", placeholder="Run, tool, job code or workstation",
                             key="projects-run-query-" + selected, persist_state="session",
                             on_change=st.session_state.update, args=({page_key: 1},)).casefold().split()
     states = sorted({project_browser.job_state(job) for job in activity["jobs"]})
     status = filters.selectbox("Job status", ["All", *states], key="projects-job-status-" + selected,
                                persist_state="session", on_change=st.session_state.update, args=({page_key: 1},))
+    node = ""
+    if machine_filter:
+        machine_key = "projects-workstation-" + selected
+        if st.session_state.get(machine_key, "") not in ("", *machines):
+            st.session_state[machine_key] = ""
+        names = Counter(machines.values())
+
+        def machine_name(key):
+            if not key:
+                return "All workstations"
+            name = machines[key]
+            return f"{name} · {key[:8]}" if names[name] > 1 else name
+
+        node = machine_filter[0].selectbox("Workstation", ["", *sorted(machines, key=machine_name)],
+                                           key=machine_key, format_func=machine_name, persist_state="session",
+                                           on_change=st.session_state.update, args=({page_key: 1},))
     matches = [(run, jobs) for run in activity["logical_runs"]
-               if (jobs := list(_matching_jobs(run, words, status)))]
+               if (jobs := list(_matching_jobs(run, words, status, node)))]
     if not matches:
-        st.info("No matching runs. Clear the search or change the job status.")
+        st.info("No matching runs. Clear the search or change the filters.")
         return
     page_count = math.ceil(len(matches) / 25)
     if st.session_state.get(page_key, 1) > page_count:
@@ -386,14 +431,10 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
         if rows and 0 <= rows[0] < len(ids):
             st.session_state[key] = ids[rows[0]]
 
-    filtered = bool(words or status != "All")
+    filtered = bool(words or node or status != "All")
     total = sum(len(jobs) for _, jobs in matches)
     st.caption(f"{len(matches):,} {'run' if len(matches) == 1 else 'runs'} · "
                f"{total:,} {'matching ' if filtered else ''}{'job' if total == 1 else 'jobs'}")
-
-    def workstations(run):
-        return ", ".join(sorted({str(j.get("node_name") or j.get("node_id") or "Not recorded")
-                                 for j in run["jobs"]}))
 
     def updated(run):
         date = _submission_time(run["updated_at"])
@@ -402,7 +443,7 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
     with st.container(key="project-run-grid"):
         st.caption("Select a row to inspect the run. Status describes the whole run.")
         st.dataframe([{"Run": _run_label(run), "Status": project_browser.run_state(run), "Jobs": run["job_count"],
-                       "Workstations": workstations(run),
+                       "Workstations": project_browser.run_workstations(run),
                        "Updated (UTC)": updated(run)} for run, _ in visible],
                      hide_index=True, height=min(330, 40 + len(visible) * 36), width="stretch", on_select=pick,
                      key=table, selection_mode="single-row", selection_default={"selection": {"rows": [ids.index(st.session_state[key])]}})
@@ -425,12 +466,12 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
                              icon=":material/open_in_new:"):
                     open_job(run["root"])
         timestamp = updated(run)
-        st.text(f"{_run_label(run)} · {project_browser.run_state(run)} · {workstations(run)}"
+        st.text(f"{_run_label(run)} · {project_browser.run_state(run)} · {project_browser.run_workstations(run)}"
                 + (f" · {timestamp} UTC" if timestamp != "—" else ""))
         if run["job_count"] > 1:
             def job_label(job):
                 parts = (job.get("job_code") or job.get("run_id"), display_tool_label(job),
-                         project_browser.job_state(job), job.get("node_name") or job.get("node_id"))
+                         project_browser.job_state(job), project_browser.workstation(job))
                 return " · ".join(str(part) for part in parts if part)
 
             options = {identity(job): job for job in reversed(jobs)}
@@ -477,7 +518,7 @@ def render_execution_dependencies(run, *, on_cancel=None, read_only=False):
     st.caption("Recorded source/parent links connect these executions. Cancelling a job stops its downstream branch, not its upstream source or unrelated branches. Completed results are kept.")
     st.dataframe([{"Job": labels[identity(row)], "Tool": display_tool_label(row), "Status": row.get("status"),
                    "Depends on": ", ".join(labels.get(source, source) for source in sorted(edges[identity(row)])) or "—",
-                   "Workstation": row.get("node_name") or row.get("node_id") or "Not recorded"} for row in run["jobs"]],
+                   "Workstation": project_browser.workstation(row)} for row in run["jobs"]],
                  hide_index=True, use_container_width=True)
     active = {identity(row): row for row in run["jobs"] if str(row.get("status") or "").lower() not in TERMINAL}
     if not active:
