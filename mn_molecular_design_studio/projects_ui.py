@@ -51,7 +51,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     viewer = str(user.get("id") or "")
     if st.session_state.get("projects-viewer") != viewer:
         for key in list(st.session_state):
-            if str(key).startswith(("project-section-", "project-data-", "project-version-", "project-history-")):
+            if str(key).startswith(("project-section-", "project-data-", "project-version-", "project-history-", "project-manage-")):
                 st.session_state.pop(key, None)
         for key in ("projects-selected", "projects-detail", "projects-browser-view", "projects-inventory"):
             st.session_state.pop(key, None)
@@ -80,6 +80,9 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 on_create()
     render_notice()
     render_pending(user, coordinator, read_only=read_only)
+    if not selected:
+        from .project_storage_ui import directory
+        directory(user, coordinator, read_only)
     if name := st.session_state.pop("projects-last-created", None):
         st.success("Project created: " + name)
     if notice := st.session_state.pop("projects-cancel-notice", None):
@@ -89,6 +92,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         return
     scope = (str(user.get("id") or ""), user.get("role"), tuple(sorted(str(row["id"]) for row in projects)))
     snapshot = st.session_state.get("projects-inventory")
+    if reload_requested:
+        st.session_state.pop("project-local-storage", None)
     if reload_requested or not snapshot or snapshot["scope"] != scope or time.monotonic() - snapshot["loaded_at"] > 60:
         try:
             data = load_inventory()
@@ -180,8 +185,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
 
     st.html("""<style>
         @media (max-width: 640px) {
-            [class*="st-key-project-section-"] button {padding-inline: .36rem}
-            [class*="st-key-project-section-"] button p {font-size: .82rem}
+            :is([class*="st-key-project-section-"], [class*="st-key-project-manage-"]) button {padding-inline: .33rem}
+            :is([class*="st-key-project-section-"], [class*="st-key-project-manage-"]) button p {font-size: .81rem}
         }
     </style>""")
     section = st.segmented_control("Project section", ["Overview", "Datasets", "Pipelines", "Runs", "History", "Manage"], default="Overview",
@@ -196,10 +201,25 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         project_history_ui.render(user, project, projects, activity)
         return
     if section == "Manage":
-        from . import project_team_ui
-        project_team_ui.render(user, project, on_rename=on_rename, read_only=read_only)
-        with st.expander("Archive and cleanup", expanded=bool(project.get("archived_at"))):
-            _management(user, item, data, coordinator, on_archive, read_only, on_results)
+        from . import project_storage_ui, project_team_ui
+        sections = ["Settings & access", "Storage & archive"]
+        if user.get("role") == "admin" and not user.get("disabled"):
+            sections.extend(["Recovery", "Cleanup"])
+        tab = st.segmented_control("Manage project", sections, required=True, key="project-manage-" + selected,
+                                   default="Storage & archive" if project.get("archived_at") else "Settings & access",
+                                   label_visibility="collapsed", persist_state="session")
+        if tab == "Settings & access":
+            project_team_ui.render(user, project, on_rename=on_rename, read_only=read_only)
+        elif tab == "Storage & archive":
+            project_storage_ui.storage(user, item, coordinator, on_archive=on_archive,
+                                       on_results=on_results, read_only=read_only)
+        elif tab == "Recovery" and tab in sections:
+            if read_only or coordinator is None:
+                st.info("Recovery records are unavailable in this view.")
+            else:
+                project_storage_ui.recovery(user, coordinator, pid=selected)
+        elif tab == "Cleanup" and tab in sections:
+            _cleanup(user, item, data, coordinator, read_only)
         return
     if section == "Pipelines":
         from . import project_work_ui
@@ -367,12 +387,13 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
             render_execution_dependencies(run, on_cancel=on_cancel, read_only=read_only)
 
 
-def _management(user, item, data, coordinator, on_archive, read_only, on_results):
-    selected = item["project"]["id"]
-    st.markdown("#### Review first — nothing is deleted without confirmation")
+def _cleanup(user, item, data, coordinator, read_only):
+    st.subheader("Review before removal", anchor=False)
+    st.caption("Use Storage & archive to hide this project while keeping its work. "
+               "Cleanup moves files into recovery storage and removes selected data from the active database.")
     st.write(f"Includes hidden and historical jobs. {len(item['finished']):,} finished jobs to review · "
              f"{len(item['blocked']):,} active or unresolved jobs blocked.")
-    with st.expander("Technical inventory & existing Results controls"):
+    with st.expander("Inventory and protected collections"):
         st.caption("This inventory may be cached. Confirmed project actions always obtain a fresh, authoritative review. Counts include hidden executions.")
         if item["protected"]:
             st.caption("Protected project collections")
@@ -380,12 +401,11 @@ def _management(user, item, data, coordinator, on_archive, read_only, on_results
                           for row in item["protected"]], hide_index=True, use_container_width=True)
         st.download_button("Download cleanup review", json.dumps(cleanup_plan(item, catalog_stale=bool(data.get('stale'))), indent=2),
                            file_name="project-cleanup-review.json", mime="application/json", key="projects-cleanup-download")
-        if st.button("Review and select runs in My results", key="projects-cleanup-results"):
-            on_results(selected)
-    if read_only:
-        st.info("Development review copy: cleanup execution, project deletion and job submission are disabled. Your real data is unchanged.")
-    from mn_molecular_design_studio.project_lifecycle_ui import render_actions
-    render_actions(user, item, coordinator=coordinator, on_archive=on_archive, read_only=read_only)
+    if data.get("stale"):
+        st.warning("Refresh the workstation catalog before preparing a cleanup.")
+        return
+    from .project_lifecycle_ui import render_cleanup
+    render_cleanup(user, item, coordinator=coordinator, read_only=read_only)
 
 
 def render_execution_dependencies(run, *, on_cancel=None, read_only=False):

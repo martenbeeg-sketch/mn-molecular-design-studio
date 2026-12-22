@@ -60,7 +60,8 @@ def test_projects_navigation_cache_and_safe_cleanup_review(monkeypatch):
     app.selectbox(key='projects-selected').set_value('q').run()
     assert [metric.value for metric in app.metric] == ['0', '0', '0', '0']
     app.segmented_control(key="project-section-q").set_value("Manage").run()
-    assert any('nothing is deleted without confirmation' in entry.value for entry in app.markdown)
+    assert "Cleanup" not in app.segmented_control(key="project-manage-q").options
+    app.segmented_control(key="project-manage-q").set_value("Storage & archive").run()
     app.button(key='projects-cleanup-results').click().run()
     assert calls[-1] == ('results', 'q')
 
@@ -198,6 +199,7 @@ else:
         on_create=lambda: None, on_results=results, on_database=lambda project_id: None)
 ''')
     app.segmented_control(key="project-section-p").set_value("Manage").run()
+    app.segmented_control(key="project-manage-p").set_value("Storage & archive").run()
     app.session_state['cluster-results-selected'] = {'q': jobs[1]}
     app.session_state['cluster-results-pending-remove-and-purge'] = [jobs[1]]
     app.button(key='projects-cleanup-results').click().run()
@@ -445,6 +447,8 @@ def test_overview_has_project_activity_but_no_background_management(monkeypatch)
     assert pages[-1]["recentOnly"] and [card["name"] for card in pages[-1]["cards"]] == ["Important research"]
     assert not any("projects-archive" in str(button.key) for button in app.button)
     app.segmented_control(key="project-section-p").set_value("Manage").run()
+    assert not any(b.key == "projects-archive-p" for b in app.button)
+    app.segmented_control(key="project-manage-p").set_value("Storage & archive").run()
     assert app.button(key="projects-archive-p").disabled
     app.selectbox(key="projects-selected").set_value("q").run()
     assert app.segmented_control(key="project-section-q").value == "Overview"
@@ -584,3 +588,30 @@ def test_refresh_does_not_redirect_a_click_to_a_replacement_job_or_draft(monkeyp
     app.button(key="project-pipeline-open-" + draft["revision"]).click().run()
     assert not app.exception and "visual-pipeline-p-graph" not in app.session_state
     assert "Updated elsewhere" in app.selectbox(key="project-pipeline-selected-p").options[0]
+
+
+def test_storage_returns_to_the_same_panel_and_hides_admin_controls(monkeypatch):
+    setup_ui(monkeypatch)
+    app = _detail("""
+import streamlit as st
+from mn_molecular_design_studio import projects_ui as ui
+from mn_molecular_design_studio.navigation import render_project_return
+
+user = {"id": "scientist", "role": "user"}
+def results(project):
+    st.session_state["page"] = "My runs"
+    st.rerun()
+if st.session_state.get("page") == "My runs":
+    render_project_return(user, ui._test_projects)
+else:
+    ui.render_projects(user, ui._test_projects, load_inventory=ui._test_load,
+        on_create=lambda: None, on_results=results, on_database=lambda project: None)
+""")
+    app.segmented_control(key="project-section-p").set_value("Manage").run()
+    assert app.segmented_control(key="project-manage-p").options == ["Settings & access", "Storage & archive"]
+    app.segmented_control(key="project-manage-p").set_value("Storage & archive").run()
+    app.button(key="projects-cleanup-results").click().run()
+    app.button(key="project-return").click().run()
+    assert not app.exception
+    assert app.segmented_control(key="project-manage-p").value == "Storage & archive"
+    assert not any(b.label == "Prepare cleanup review" for b in app.button)
