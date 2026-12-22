@@ -247,7 +247,7 @@ def render(actor, projects, *, token, workshop, create_account):
         return
     if "assignment-user" not in st.session_state:
         st.session_state.pop("people-last", None)
-    selected = st.session_state.pop("people-created", None)
+    selected = st.session_state.pop("people-focus", None) or st.session_state.pop("people-created", None)
     if selected in accounts:
         st.session_state["assignment-user"] = selected
     order = sorted(accounts, key=lambda uid: (accounts[uid]["disabled"], accounts[uid]["role"] == "admin",

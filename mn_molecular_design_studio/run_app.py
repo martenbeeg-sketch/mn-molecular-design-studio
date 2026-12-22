@@ -7999,17 +7999,8 @@ def _render_settings() -> None:
 
     settings = load_settings(STUDIO_WORKSPACE)
     if section == "Tools & presets":
-        view = st.segmented_control("Tool settings", ["Tool presets", "Categories & links", "Tool catalog"],
-                                    default="Tool presets", key="settings-tools")
-        if view == "Tool catalog":
-            scope("This computer", "Choose how long new and modified tools stay highlighted.")
-            _catalog_settings(settings)
-        else:
-            scope("Shared presets", "Applies across connected workstations.")
-            if view == "Categories & links":
-                tool_presets_ui.category_settings(CURRENT_USER)
-            else:
-                tool_presets_ui.settings(CURRENT_USER)
+        from mn_molecular_design_studio.preset_manager_ui import render
+        render(CURRENT_USER, catalog=lambda: _catalog_settings(settings))
     elif section == "Calculation defaults":
         scope("This computer", "Defaults apply to new jobs. Existing jobs keep their settings.")
         _calculation_settings(settings)
@@ -8026,6 +8017,7 @@ def _catalog_settings(settings):
     from mn_molecular_design_studio.settings_ui import pending
 
     st.subheader("Tool catalog")
+    st.badge("This computer", color="blue")
     from mn_molecular_design_studio.catalog_comparison import render as render_catalog_comparison
     render_catalog_comparison(CURRENT_USER)
     st.caption(
