@@ -151,7 +151,21 @@ st.set_page_config(
 render_studio_style()
 
 
+# Only the trusted Workshop entry point passes this context to runpy. It
+# changes navigation, never the identity or permissions of a Studio user.
+WORKSHOP = globals().get("_workshop_entry")
+
+
 def _render_authentication_gate() -> dict:
+    if WORKSHOP:
+        user = resolve_session(st.session_state.get("studio-session-token"))
+        if (not user or user.get("must_change_password") or user.get("mcp_session")
+                or user["id"] != WORKSHOP["subject"] or is_development_mode()):
+            st.session_state.clear()
+            st.info("Your session has ended. Sign in through Lab Workshop.")
+            st.markdown(f"[Return to Lab Workshop]({WORKSHOP['portal']}/)")
+            st.stop()
+        return user
     if is_development_mode() and not cluster_config.is_worker():
         return development_user()
     try:
@@ -320,6 +334,14 @@ with st.sidebar:
     st.caption(f"{CURRENT_USER['display_name']} · {str(CURRENT_USER['role']).title()}")
     if is_development_mode() and not cluster_config.is_worker():
         st.warning("Development mode · sign-in disabled")
+    elif WORKSHOP:
+        st.link_button("Lab Workshop", WORKSHOP["portal"] + "/", icon=":material/apps:", width="stretch")
+        if st.button("Sign out of Workshop", key="account-sign-out", icon=":material/logout:", width="stretch"):
+            # Invalidate the Studio token even if the Workshop bridge is unavailable.
+            revoke_session(st.session_state.get("studio-session-token"))
+            st.session_state.clear()
+            WORKSHOP["logout"]()
+            st.rerun()
     elif st.button("Sign out", key="account-sign-out", icon=":material/logout:", use_container_width=True):
         revoke_session(st.session_state.get("studio-session-token"))
         st.session_state.clear()
@@ -7826,13 +7848,7 @@ def _render_database() -> None:
                         workflow_schema=workflow_schema, submit=_submit_cofolding_job)
 
 
-def _render_account() -> None:
-    st.title("Account")
-    st.write(f"Signed in as **{CURRENT_USER['display_name']}** (`{CURRENT_USER['username']}`)")
-    if is_development_mode():
-        st.info("Development mode uses a temporary local admin identity. Switch to production mode to test real accounts and password changes.")
-        return
-    st.caption(f"Role: {str(CURRENT_USER['role']).title()} · Sessions expire after 12 hours.")
+def _local_password_form() -> None:
     with st.form("account-change-password-form"):
         current_password = st.text_input("Current password", type="password")
         new_password = st.text_input("New password", type="password")
@@ -7851,6 +7867,47 @@ def _render_account() -> None:
                 st.session_state.clear()
                 st.rerun()
     st.caption(f"Passwords require at least {password_min_length()} characters.")
+
+
+def _local_create_account() -> None:
+    st.caption("Only admins can create accounts, reset passwords, disable accounts, and grant project access.")
+
+    with st.form("admin-create-user-form", clear_on_submit=True):
+        st.subheader("Add a user")
+        username_col, name_col = st.columns(2)
+        username = username_col.text_input("Username or email", key="admin-new-username")
+        display_name = name_col.text_input("Display name", key="admin-new-display-name")
+        password_col, confirm_col = st.columns(2)
+        temporary_password = password_col.text_input("Temporary password", type="password", key="admin-new-password")
+        confirm_password = confirm_col.text_input("Confirm temporary password", type="password", key="admin-new-password-confirm")
+        create_submitted = st.form_submit_button("Create account", type="primary")
+    if create_submitted:
+        if temporary_password != confirm_password:
+            st.error("The temporary passwords do not match.")
+        else:
+            try:
+                created = create_user(username, display_name, temporary_password, actor=CURRENT_USER)
+            except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+                st.error(f"Could not create account: {exc}")
+            else:
+                st.session_state["assignment-user"] = str(created["id"])
+                st.session_state.pop("assignment-revision", None)
+                st.success(f"Account created for {created['username']}. Share the temporary password with them securely; they must change it at first sign-in.")
+
+
+def _render_account() -> None:
+    st.title("Account")
+    st.write(f"Signed in as **{CURRENT_USER['display_name']}** (`{CURRENT_USER['username']}`)")
+    if is_development_mode():
+        st.info("Development mode uses a temporary local admin identity. Switch to production mode to test real accounts and password changes.")
+        return
+    st.caption(f"Role: {str(CURRENT_USER['role']).title()} · Sessions expire after 12 hours.")
+    if WORKSHOP:
+        st.link_button("Manage my Workshop account", WORKSHOP["portal"] + "/#account",
+                       icon=":material/manage_accounts:")
+        st.caption("Use Lab Workshop to change the password you share across lab apps.")
+    else:
+        _local_password_form()
 
     st.subheader("Codex access")
     if cluster_config.is_worker():
@@ -7884,29 +7941,12 @@ def _render_user_access() -> None:
     if is_development_mode():
         st.info("User management is disabled in development mode. Switch to production mode and create the real admin account to test account grants.")
         return
-    st.caption("Only admins can create accounts, reset passwords, disable accounts, and grant project access.")
-
-    with st.form("admin-create-user-form", clear_on_submit=True):
-        st.subheader("Add a user")
-        username_col, name_col = st.columns(2)
-        username = username_col.text_input("Username or email", key="admin-new-username")
-        display_name = name_col.text_input("Display name", key="admin-new-display-name")
-        password_col, confirm_col = st.columns(2)
-        temporary_password = password_col.text_input("Temporary password", type="password", key="admin-new-password")
-        confirm_password = confirm_col.text_input("Confirm temporary password", type="password", key="admin-new-password-confirm")
-        create_submitted = st.form_submit_button("Create account", type="primary")
-    if create_submitted:
-        if temporary_password != confirm_password:
-            st.error("The temporary passwords do not match.")
-        else:
-            try:
-                created = create_user(username, display_name, temporary_password, actor=CURRENT_USER)
-            except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-                st.error(f"Could not create account: {exc}")
-            else:
-                st.session_state["assignment-user"] = str(created["id"])
-                st.session_state.pop("assignment-revision", None)
-                st.success(f"Account created for {created['username']}. Share the temporary password with them securely; they must change it at first sign-in.")
+    if WORKSHOP:
+        st.info("Create accounts, reset passwords and manage app access under Lab access "
+                "on the private Workshop dashboard. Assign Studio projects and tool menus here.")
+        st.caption("For computer and GPU access, open Settings → Workstations.")
+    else:
+        _local_create_account()
 
     users = list_users()
     st.divider()
@@ -7914,13 +7954,13 @@ def _render_user_access() -> None:
     projects = _studio_projects()
     project_options = {str(project["id"]): str(project["name"]) for project in projects}
     st.divider()
-    st.subheader("Accounts")
+    st.subheader("Project access" if WORKSHOP else "Accounts")
     for user in users:
         with st.container(border=True):
             title_col, status_col = st.columns([0.7, 0.3], vertical_alignment="center")
             title_col.markdown(f"**{escape(str(user['display_name']))}** · `{escape(str(user['username']))}`")
             if user["role"] == "admin":
-                status_col.caption("Admin · all data")
+                status_col.caption("Disabled" if user["disabled"] else "Admin · all data")
             else:
                 status_col.caption("Disabled" if user["disabled"] else "User")
 
@@ -7938,7 +7978,10 @@ def _render_user_access() -> None:
                 format_func=lambda value: project_options.get(value, "Unknown project"),
                 key=access_key,
             )
-            access_col, reset_col, account_col = st.columns([0.45, 0.3, 0.25], vertical_alignment="center")
+            if WORKSHOP:
+                access_col = st
+            else:
+                access_col, reset_col, account_col = st.columns([0.45, 0.3, 0.25], vertical_alignment="center")
             if access_col.button("Save project access", key=f"admin-save-access-{user['id']}-{revision}"):
                 try:
                     save_project_memberships(user["id"], actor=CURRENT_USER, visible=project_options,
@@ -7949,6 +7992,8 @@ def _render_user_access() -> None:
                     st.success(f"Project access updated for {user['username']}.")
                     st.rerun()
 
+            if WORKSHOP:
+                continue
             with reset_col.popover("Reset password", use_container_width=True):
                 with st.form(f"admin-reset-password-form-{user['id']}"):
                     reset_password_value = st.text_input("New temporary password", type="password", key=f"admin-reset-password-{user['id']}")
@@ -7975,7 +8020,8 @@ def _render_user_access() -> None:
                 else:
                     st.rerun()
 
-    st.caption(f"Passwords require at least {password_min_length()} characters and are stored as one-way hashes.")
+    if not WORKSHOP:
+        st.caption(f"Passwords require at least {password_min_length()} characters and are stored as one-way hashes.")
 
 
 def _render_projects() -> None:
@@ -8024,7 +8070,10 @@ def _render_projects() -> None:
 
 
 def _render_settings() -> None:
+    from mn_molecular_design_studio.release import release_label
+
     st.title("Settings")
+    st.caption(f"Molecular Design Studio · {release_label()}")
     section = st.segmented_control(
         "Settings section", ["General", "Tool presets", "Categories & links", "Workstations"], default="General",
         key="settings-section", label_visibility="collapsed",
