@@ -64,6 +64,9 @@ def local_report():
         "jobs": _count(config.home() / "coordinator.sqlite3" if shared else catalog_path(),
                        "SELECT count(*) FROM jobs"),
         "structures": _count(database / "molecular_library.sqlite3", "SELECT count(*) FROM molecule_structures"),
+        "collections": _count(database / "molecular_library.sqlite3", "SELECT count(*) FROM molecule_groups"),
+        "conflicts": _count(config.home() / "replication.sqlite3", "SELECT count(*) FROM conflicts")
+                     if current["mode"] == "peer" else None,
     }
 
 
@@ -129,7 +132,10 @@ def summarize(rows, api, *, peer_mode):
     elif len(storage) < len(checked):
         storage_hint += " · Sharing off"
         storage_issue = True
-    elif any(r.get(k) != local.get(k) for r in storage for k in ("jobs", "structures")):
+    elif peer_mode and any(r.get("conflicts") for r in checked):
+        storage_hint += " · Sync conflicts"
+        storage_issue = True
+    elif any(r.get(k) != local.get(k) for r in storage for k in ("jobs", "structures", "collections")):
         storage_hint += " · Counts differ"
         storage_issue = True
     else:

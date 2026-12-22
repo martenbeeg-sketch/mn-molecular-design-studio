@@ -83,7 +83,6 @@ STUDIO_WORKSPACE = ensure_studio_workspace()
 
 from mn_molecular_design_studio.runtime import app_home, reference_root, runs_root
 from mn_molecular_design_studio.job_catalog import (
-    catalog_path,
     get_job_access_record,
     job_artifacts,
     job_list_facets as _catalog_job_list_facets,
@@ -8004,8 +8003,8 @@ def _render_settings() -> None:
         from mn_molecular_design_studio.preset_manager_ui import render
         render(CURRENT_USER, catalog=lambda: _catalog_settings(settings))
     elif section == "Storage & synchronisation":
-        scope("This computer", "Changing folders does not move existing runs.")
-        _storage_settings(settings)
+        from mn_molecular_design_studio.settings_storage_ui import render
+        render(CURRENT_USER, STUDIO_WORKSPACE, settings, API_BASE_URL)
     elif section == "Advanced":
         scope("This computer", "Workflow API and connection diagnostics.")
         _api_settings(settings)
@@ -8043,57 +8042,6 @@ def _catalog_settings(settings):
             st.error(f"Could not save tool catalog settings: {exc}")
     if st.session_state.pop("settings-catalog-saved", False):
         st.success("Tool catalog settings saved.")
-
-
-def _storage_settings(settings):
-    from mn_molecular_design_studio.settings_ui import open_workstations, pending
-
-    shared = cluster_config.is_peer() and cluster_config.load()["share_molecular_database"]
-    st.subheader("Storage & synchronisation")
-    if shared:
-        st.caption("Database sharing is on. Trusted peers exchange datasets, portable structures and analysis files. "
-                   "Original runs and trajectories stay on the computer that produced them.")
-    else:
-        st.caption("Peer database sharing is off on this computer.")
-    st.button("Open workstation connections", icon=":material/devices:",
-              on_click=open_workstations, args=("Connection",))
-    st.subheader("Runtime folders")
-    st.caption(
-        f"Job catalog: `{catalog_path()}`. It stores searchable job details and links to files; run files remain in the Results folder."
-    )
-    if st.session_state.pop("settings-storage-saved", False):
-        st.success("Storage settings saved.")
-    results_directory = st.text_input(
-        "Results folder",
-        value=settings["results_directory"],
-        help="Molecular Design Studio reads and stores job runs in this folder. The default is a new empty folder on the same data drive as the previous app.",
-        key="settings-results-directory",
-    )
-    reference_directory = st.text_input(
-        "Model reference files folder",
-        value=settings["reference_directory"],
-        help="Shared, mostly read-only model weights and reference files. Point this at an existing reference folder to reuse large checkpoints without copying them into the Studio workspace.",
-        key="settings-reference-directory",
-    )
-    pending(results_directory != settings["results_directory"] or reference_directory != settings["reference_directory"])
-    if st.button("Save storage settings", type="primary", key="settings-save-storage"):
-        try:
-            save_settings(
-                {
-                    "results_directory": results_directory,
-                    "reference_directory": reference_directory,
-                },
-                STUDIO_WORKSPACE,
-            )
-            ensure_studio_workspace()
-            st.session_state["settings-storage-saved"] = True
-            st.rerun()
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            st.error(f"Could not save results settings: {exc}")
-    st.code(
-        f"App home: {app_home()}\nRuns: {runs_root()}\nReferences: {reference_root()}",
-        language="text",
-    )
 
 
 def _api_settings(settings):
