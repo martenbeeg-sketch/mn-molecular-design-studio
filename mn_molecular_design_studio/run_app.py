@@ -8024,7 +8024,10 @@ def _render_projects() -> None:
 
 
 def _render_settings() -> None:
+    from mn_molecular_design_studio.release import release_label
+
     st.title("Settings")
+    st.caption(f"Molecular Design Studio · {release_label()}")
     section = st.segmented_control(
         "Settings section", ["General", "Tool presets", "Categories & links", "Workstations"], default="General",
         key="settings-section", label_visibility="collapsed",

@@ -58,6 +58,7 @@ from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automat
     workflow_catalog,
     workflow_schema,
 )
+from mn_molecular_design_studio.release import release_info
 
 
 app = FastAPI(
@@ -560,7 +561,7 @@ def _prepare_foldseek_collection_request(
 
 @app.get("/api/v1/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "app": "mn-molecular-design-studio", "api_version": "v1"}
+    return {"status": "ok", "app": "mn-molecular-design-studio", "api_version": "v1", **release_info()}
 
 
 @app.post("/api/v1/auth/login")
@@ -592,7 +593,7 @@ def login(payload: LoginRequest) -> dict[str, Any]:
 @app.get("/api/v1/auth/me")
 def who_am_i(user: dict[str, Any] = Depends(_session_user)) -> dict[str, Any]:
     return {**{key: user[key] for key in ("id", "username", "display_name", "role", "must_change_password")},
-            "project_ids": accessible_project_ids(user), "session_expires_at": user.get("session_expires_at"),
+            **release_info(), "project_ids": accessible_project_ids(user), "session_expires_at": user.get("session_expires_at"),
             "development_mode": is_development_mode(), "mcp_session": bool(user.get("mcp_session"))}
 
 
