@@ -95,7 +95,14 @@ function projectCard(p, choose) {
   if (p.color) folder.style.setProperty("--folder", p.color);
   folder.append(icon("folder"));
   const [tone, label] = status(p);
-  top.append(folder, node("span", "tag " + tone, label));
+  function review() {
+    const text = attention(p.counts["Needs attention"]);
+    const link = button(text, "tag attention", () => choose("attention", p.index));
+    link.setAttribute("aria-label", "Review " + p.name + " · " + text);
+    link.append(icon("arrow"));
+    return link;
+  }
+  top.append(folder, tone === "attention" ? review() : node("span", "tag " + tone, label));
   const title = node("h3");
   const open = button(p.name, "open", () => choose("open", p.index));
   open.setAttribute("aria-label", "Open project " + p.name);
@@ -106,7 +113,7 @@ function projectCard(p, choose) {
   const stats = node("div", "stats");
   stats.append(node("strong", "", quantity(p.runs,"run")), node("span", "", quantity(p.jobs,"job")));
   if (p.counts["Needs attention"] && (tone === "active" || tone === "paused"))
-    stats.append(node("span", "warning", attention(p.counts["Needs attention"])));
+    stats.append(review());
   stats.append(dateLabel(p.updated));
   const foot = node("div", "foot");
   foot.setAttribute("role", "group");
@@ -120,6 +127,11 @@ function projectCard(p, choose) {
   }
   card.append(top, title);
   if (p.description) card.append(text);
+  if (p.tags) {
+    const tags = node("p", "tags", p.tags);
+    tags.title = p.tags;
+    card.append(tags);
+  }
   card.append(stats, foot);
   return card;
 }
@@ -164,7 +176,7 @@ export default function({data, parentElement, setTriggerValue}) {
   root.view = view;
   const choose = (kind, index, key) => setTriggerValue("action", {kind, index, key, scope:data.scope, view:{...view}});
   const cards = data.cards.map((p,index) => ({...p, index, timestamp:Date.parse(p.updated) || 0,
-    search:normalize([p.name,p.description,...p.aliases].join(" "))}));
+    search:normalize([p.name,p.description,p.tags,...p.aliases].join(" "))}));
   if (data.recentOnly) {
     const section = node("section","activity");
     root.replaceChildren(section);
@@ -175,11 +187,15 @@ export default function({data, parentElement, setTriggerValue}) {
   const field = node("label", "search");
   const input = node("input");
   input.type = "search";
-  input.placeholder = "Search projects by name or description";
+  input.placeholder = "Search by name, tags or description";
   input.setAttribute("aria-label", "Find a project");
   input.maxLength = 180;
   input.value = view.query;
   input.oninput = () => { view.query = input.value; view.page = 0; draw(); };
+  input.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing && grid.querySelectorAll(".open").length === 1)
+      grid.querySelector(".open").click();
+  };
   field.append(icon("search"), input);
   function menu(label, key, values) {
     const select = node("select");

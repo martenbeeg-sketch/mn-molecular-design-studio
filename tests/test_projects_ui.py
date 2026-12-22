@@ -615,3 +615,52 @@ else:
     assert not app.exception
     assert app.segmented_control(key="project-manage-p").value == "Storage & archive"
     assert not any(b.label == "Prepare cleanup review" for b in app.button)
+
+
+def test_review_attention_opens_only_matching_jobs_and_clears_old_search(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, actions = _capture_directory(monkeypatch)
+    projects = [dict(PROJECTS[0], entity_properties={"tags": "priority", "notes": "long notes"}), PROJECTS[1]]
+    monkeypatch.setattr(projects_ui, "_test_projects", projects)
+    jobs = [dict(run_id=state, task_group="group", project_id="p", status=state, node_name="Peer")
+            for state in ("completed", "failed", "running")]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": jobs})
+    app = AppTest.from_string(SCRIPT).run()
+    card = pages[-1]["cards"][0]
+    assert card["tags"] == "priority" and "long notes" not in str(card)
+    actions.append({"kind": "attention", "index": 1, "scope": pages[-1]["scope"]})
+    app.run()
+    assert "projects-detail" not in app.session_state
+    app.session_state["projects-run-query-p"] = "old search"
+    actions.append({"kind": "attention", "index": 0, "scope": pages[-1]["scope"]})
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="projects-job-status-p").value == "Needs attention"
+    assert app.text_input(key="projects-run-query-p").value == ""
+    assert len(app.selectbox(key="projects-inspect-run-p").options) == 1
+    assert any("Peer" in text.value for text in app.text)
+    app.selectbox(key="projects-job-status-p").set_value("All").run()
+    app.segmented_control(key="project-section-p").set_value("Overview").run()
+    app.button(key="project-review-attention").click().run()
+    assert app.selectbox(key="projects-job-status-p").value == "Needs attention"
+
+
+def test_card_return_restores_directory_and_rechecks_project_access(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, actions = _capture_directory(monkeypatch)
+    app = AppTest.from_string(SCRIPT).run()
+    actions.append({"kind": "database", "index": 0, "scope": pages[-1]["scope"], "view": {"query": "Important"}})
+    app.run()
+    origin = app.session_state["project-origin"]
+    assert app.session_state["projects-browser-view"]["query"] == "Important"
+    script = """
+from mn_molecular_design_studio.navigation import render_project_return
+render_project_return({"id": "scientist"}, [{"id": "p", "name": "Research"}])
+"""
+    app = AppTest.from_string(script)
+    app.session_state["project-origin"] = ("scientist", "q", "directory")
+    assert not app.run().button
+    app.session_state["project-origin"] = origin
+    app.run().button(key="project-return").click().run()
+    assert app.session_state["page"] == "Projects"
+    assert "project-origin" not in app.session_state and "projects-detail" not in app.session_state

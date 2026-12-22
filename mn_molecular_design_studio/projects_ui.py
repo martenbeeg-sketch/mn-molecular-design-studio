@@ -13,7 +13,16 @@ from mn_molecular_design_studio.projects import cleanup_plan, project_inventory
 from mn_molecular_design_studio import project_browser
 
 
-def _activity_summary(activity):
+def _review_attention(pid):
+    st.session_state.update({
+        "project-section-" + pid: "Runs",
+        "projects-run-query-" + pid: "",
+        "projects-job-status-" + pid: "Needs attention",
+        "projects-runs-page-" + pid: 1,
+    })
+
+
+def _activity_summary(activity, pid):
     counts = Counter(map(project_browser.job_state, activity["jobs"]))
     metrics = (("Runs", len(activity["logical_runs"])), ("Jobs", len(activity["jobs"])),
                ("Completed", counts["Completed"]), ("Needs attention", counts["Needs attention"]))
@@ -23,8 +32,13 @@ def _activity_summary(activity):
                       help="Each run can contain several jobs." if label == "Runs" else None)
     extra = [f"{counts[state]:,} {state.lower()}" for state in
              ("Running", "Waiting", "Paused", "Cancelling", "Cancelled", "Other") if counts[state]]
-    if extra:
-        st.caption(" · ".join(extra))
+    if extra or counts["Needs attention"]:
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if counts["Needs attention"]:
+                st.button("Review jobs needing attention", key="project-review-attention", type="tertiary",
+                          on_click=_review_attention, args=(pid,), icon=":material/arrow_forward:")
+            if extra:
+                st.caption(" · ".join(extra))
     if history := activity["history"]:
         details = " · ".join(f"{count:,} {kind.lower()}" for kind, count in sorted(history.items()))
         st.caption(f"Excluded from current jobs — {details}. Included in cleanup review.")
@@ -134,12 +148,17 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if not selected:
         if choice := project_browser.render(items, viewer, datasets=on_datasets is not None, launch=launch):
             kind, pid, job = choice
+            if kind not in ("open", "attention"):
+                st.session_state["project-origin"] = (viewer, pid, "directory")
             if kind == "recent":
                 from .navigation import open_project_job
                 open_project_job(st.session_state, pid, job)
                 st.rerun()
-            elif kind == "open":
-                st.session_state["project-section-" + pid] = "Overview"
+            elif kind in ("open", "attention"):
+                if kind == "attention":
+                    _review_attention(pid)
+                else:
+                    st.session_state["project-section-" + pid] = "Overview"
                 st.session_state["projects-detail"] = pid
                 st.rerun()
             elif kind in ("tools", "pipelines"):
@@ -185,8 +204,24 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
 
     st.html("""<style>
         @media (max-width: 640px) {
+            [data-testid="stLayoutWrapper"]:has(> .st-key-project-run-grid) {display:none}
+            :is([class*="st-key-projects-inspect-run-"], [class*="st-key-project-run-job-"]) {min-width:100%}
             :is([class*="st-key-project-section-"], [class*="st-key-project-manage-"]) button {padding-inline: .33rem}
             :is([class*="st-key-project-section-"], [class*="st-key-project-manage-"]) button p {font-size: .81rem}
+        }
+        @media (max-width: 440px) {
+            :is([class*="st-key-project-section-"], [class*="st-key-project-manage-"]),
+            [role="radiogroup"]:is([aria-label="Project section"], [aria-label="Manage project"]) {
+                width:100%; max-width:100%
+            }
+            [aria-label="Project section"][role="radiogroup"] {
+                display:grid; grid-template-columns:repeat(3, 1fr); gap:4px
+            }
+            [role="radiogroup"]:is([aria-label="Project section"], [aria-label="Manage project"]) button {
+                border-radius:6px; min-height:36px; width:100%}
+            [aria-label="Manage project"][role="radiogroup"], .st-key-project-metrics {
+                display:grid; grid-template-columns:repeat(2, minmax(0, 1fr))
+            }
         }
     </style>""")
     section = st.segmented_control("Project section", ["Overview", "Datasets", "Pipelines", "Runs", "History", "Manage"], default="Overview",
@@ -237,7 +272,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             st.warning("Linked datasets could not be counted. Open Datasets to check the library.")
     with st.container(border=True, key="project-summary"):
-        _activity_summary(activity)
+        _activity_summary(activity, selected)
         with st.container(horizontal=True, vertical_alignment="center", key="project-workspaces"):
             if st.button("My Results", icon=":material/query_stats:", key="projects-results"):
                 leave(on_results)
@@ -337,18 +372,23 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
     filtered = bool(words or status != "All")
     total = sum(len(jobs) for _, jobs in matches)
     st.caption(f"{len(matches):,} {'run' if len(matches) == 1 else 'runs'} · "
-               f"{total:,} {'matching ' if filtered else ''}{'job' if total == 1 else 'jobs'} · "
-               "Select a row to inspect the run. Status describes the whole run.")
+               f"{total:,} {'matching ' if filtered else ''}{'job' if total == 1 else 'jobs'}")
+
+    def workstations(run):
+        return ", ".join(sorted({str(j.get("node_name") or j.get("node_id") or "Not recorded")
+                                 for j in run["jobs"]}))
+
     def updated(run):
         date = _submission_time(run["updated_at"])
         return date.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M") if date else "—"
 
-    st.dataframe([{"Run": _run_label(run), "Status": project_browser.run_state(run), "Jobs": run["job_count"],
-                   "Workstations": ", ".join(sorted({str(j.get("node_name") or j.get("node_id") or "Not recorded")
-                                                       for j in run["jobs"]})),
-                   "Updated (UTC)": updated(run)} for run, _ in visible],
-                 hide_index=True, height=min(330, 40 + len(visible) * 36), width="stretch", on_select=pick,
-                 key=table, selection_mode="single-row", selection_default={"selection": {"rows": [ids.index(st.session_state[key])]}})
+    with st.container(key="project-run-grid"):
+        st.caption("Select a row to inspect the run. Status describes the whole run.")
+        st.dataframe([{"Run": _run_label(run), "Status": project_browser.run_state(run), "Jobs": run["job_count"],
+                       "Workstations": workstations(run),
+                       "Updated (UTC)": updated(run)} for run, _ in visible],
+                     hide_index=True, height=min(330, 40 + len(visible) * 36), width="stretch", on_select=pick,
+                     key=table, selection_mode="single-row", selection_default={"selection": {"rows": [ids.index(st.session_state[key])]}})
 
     def action_key(action, job):
         return action + "-" + logical_runs.stable_id(viewer, selected, job.get("owner_id"), identity(job))
@@ -367,6 +407,9 @@ def _runs(activity, viewer, selected, on_cancel, read_only):
                 if st.button("Open run", type="primary", key=action_key("project-open-run", run["root"]),
                              icon=":material/open_in_new:"):
                     open_job(run["root"])
+        timestamp = updated(run)
+        st.text(f"{_run_label(run)} · {project_browser.run_state(run)} · {workstations(run)}"
+                + (f" · {timestamp} UTC" if timestamp != "—" else ""))
         if run["job_count"] > 1:
             def job_label(job):
                 parts = (job.get("job_code") or job.get("run_id"), display_tool_label(job),

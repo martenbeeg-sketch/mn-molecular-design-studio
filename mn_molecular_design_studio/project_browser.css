@@ -27,7 +27,8 @@ input::placeholder {color:var(--subtle)}
 .summary,.pages,.top,.foot,.stats,.date,.tag {display:flex; align-items:center}
 .summary,.top,.foot {justify-content:space-between; gap:8px}
 .summary {padding:17px 0 11px; font-size:13px; font-weight:600; color:var(--subtle)}
-.pages {gap:12px}
+.summary {flex-wrap:wrap}
+.pages {gap:10px}
 .page {padding:5px 10px; border:1px solid var(--line); border-radius:7px}
 .page:disabled {opacity:.55; cursor:default; color:var(--subtle)}
 .grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px}
@@ -55,7 +56,10 @@ input::placeholder {color:var(--subtle)}
 .stats {gap:9px; flex-wrap:wrap; margin-top:auto; padding:14px 0 15px; font-size:13px}
 .stats span::before {content:"·"; margin-right:9px}
 .stats span,.date {color:var(--subtle)}
-.stats .warning {font-weight:600; color:inherit}
+button.attention {position:relative; z-index:1; min-height:32px; color:inherit}
+button.attention svg {width:14px; height:14px}
+button.attention:hover {text-decoration:underline}
+.tags {margin:6px 0 0; color:var(--accent); font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
 .stats time {margin-left:auto}
 .foot {border-top:1px solid var(--line); padding-top:9px; flex-wrap:wrap; font-size:13px; gap:4px}
 .shortcut {position:relative; border-radius:6px; min-height:33px; gap:5px; padding:0 3px}

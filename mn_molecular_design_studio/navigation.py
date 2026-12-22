@@ -78,16 +78,21 @@ def render_project_return(user, projects):
     origin = st.session_state.get("project-origin")
     if not origin:
         return
-    viewer, pid = origin
+    viewer, pid, *source = origin
     project = next((p for p in projects if p["id"] == pid and not p.get("deleted_at")), None)
     if viewer != user["id"] or not project:
         st.session_state.pop("project-origin", None)
         return
-    if st.button("Back to " + project["name"], icon=":material/arrow_back:", type="tertiary",
-                 key="project-return", help="Return to the project workspace"):
+    directory = source == ["directory"]
+    label = "Back to projects" if directory else "Back to " + project["name"]
+    if st.button(label, icon=":material/arrow_back:", type="tertiary", key="project-return"):
         if st.session_state.get("page") == "Pipelines":
             _clear_pipeline_link(st.session_state, st.query_params)
-        st.session_state.update({"page": "Projects", "projects-detail": pid})
+        st.session_state["page"] = "Projects"
+        if directory:
+            st.session_state.pop("projects-detail", None)
+        else:
+            st.session_state["projects-detail"] = pid
         for key in ("project-origin", "projects-inventory", "tools-project", "tool-project-default"):
             st.session_state.pop(key, None)
         st.rerun()

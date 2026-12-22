@@ -79,6 +79,7 @@ def card(item, latest=None):
     return {
         "name": project["name"], "aliases": project.get("name_aliases") or [],
         "description": str(project.get("description") or "").strip(),
+        "tags": str((project.get("entity_properties") or {}).get("tags") or "").strip(),
         "color": color if re.fullmatch(r"#[\da-fA-F]{6}", color) else "",
         "archived": bool(project.get("archived_at")),
         "runs": len(activity["logical_runs"]), "jobs": len(activity["jobs"]),
@@ -142,6 +143,10 @@ def render(items, viewer, *, datasets=False, launch=False, recent_only=False):
         job = targets.get((pid, key)) if isinstance(key, str) else None
         if not job:
             st.warning("Recent activity changed. Choose a run from the updated list.")
+            return None
+    elif kind == "attention" and not recent_only:
+        if not cards[index]["counts"].get("Needs attention"):
+            st.info("No jobs need attention in this project now.")
             return None
     elif recent_only or (kind != "open" and kind not in cards[index]["shortcuts"]):
         return None
