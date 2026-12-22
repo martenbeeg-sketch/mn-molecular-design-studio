@@ -78,7 +78,7 @@ render_run_database_actions(Path({str(run_dir)!r}), {USER!r}, [])
 '''
     app = AppTest.from_string(script, default_timeout=10).run()
     assert not app.exception
-    assert any('not admitted to Database' in item.value and 'review is pending' in item.value for item in app.info)
+    assert any('until approved for Data Browser' in item.value and 'review is pending' in item.value for item in app.info)
     assert not app.success
 
 
@@ -212,7 +212,7 @@ render_run_database_actions(Path({str(run_dir)!r}), {USER!r}, [])
 '''
     app = AppTest.from_string(script, default_timeout=10).run()
     assert not app.exception
-    assert not any(button.label == "Open in Database" for button in app.button)
+    assert not any(button.label == "Open in Data Browser" for button in app.button)
     assert any("remain in Results" in item.value for item in app.caption)
 
 

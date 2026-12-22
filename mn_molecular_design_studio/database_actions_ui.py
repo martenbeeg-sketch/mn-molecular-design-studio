@@ -333,7 +333,7 @@ def _selection_dialog(database, user, projects, entries, project_id):
     except ERRORS as exc:
         st.warning(str(exc))
         save = False
-    if save and st.button("Save result selection" if from_results else "Save as reusable dataset",
+    if save and st.button("Save as dataset" if from_results else "Save as reusable dataset",
                           key="data-browser-collect-selection", icon=":material/create_new_folder:", type="primary"):
         from mn_molecular_design_studio.datasets import result_provenance
 

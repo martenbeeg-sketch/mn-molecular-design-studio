@@ -136,8 +136,9 @@ def _pipeline(database, user, project, group, choices, allowed, *, from_results=
         default = allowed if "small_molecule" in allowed else ["structure"]
     selected = st.multiselect("Inputs to add", allowed, default=default,
         format_func=lambda k: f"{_LABELS[k]} ({len(choices[k]):,})")
-    st.caption("Each choice adds one input node. Use + on the canvas to connect a step, "
-               "then add Results. The canvas flags unconnected inputs until then.")
+    if not selected:
+        st.info("Choose at least one input type above to open the pipeline.")
+    st.caption("Each choice adds one input node. Use + on the canvas to connect a step, then add Results.")
     ready = bool(selected)
     if from_results and "small_molecule" in choices and "small_molecule" not in selected:
         st.info("Include compounds to carry your selected records into the pipeline.")

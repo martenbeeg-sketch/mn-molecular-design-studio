@@ -3589,6 +3589,8 @@ def render_job(reference, user, token, submit, *, projects=()):
     logs = any(workspace_ui.is_log(a["relative_path"]) for a in artifacts)
     result_guide(row.get("status"), row.get("error"), remote=True, reference=reference, job=row,
                  project=row.get("project_id"), user=user, pipeline=pipeline and inspectable, logs=logs)
+    from mn_molecular_design_studio.result_links_ui import storage
+    storage(reference, row, user, peer=True)
     view = workspace_ui.section(
         reference, pipeline=pipeline and inspectable, files=bool(artifacts),
         logs=logs,

@@ -67,7 +67,7 @@ class Snapshot:
 
 
 def save(user, source, name, rules, match_any, fields, numeric, *, size=0, note="", matches=(),
-         decisions=None, choice="Matches"):
+         decisions=None, choice="Matches", job_key=None):
     folder = _folder(user, source)
     decisions = decisions or {}
     if source is None and (not rules or size or decisions or note or matches):
@@ -85,8 +85,38 @@ def save(user, source, name, rules, match_any, fields, numeric, *, size=0, note=
         fcntl.flock(lock, fcntl.LOCK_EX)
         if path.exists():
             raise ValueError("That name is already saved. Choose a new name to keep both versions.")
-        atomic_json(path, {"version": 1, "scope": digest([user, source]), "snapshot": asdict(item)})
+        payload = {"version": 1, "scope": digest([user, source]), "snapshot": asdict(item)}
+        if job_key and source:
+            # Only opaque pointers go in the status index. A pointer alone is never evidence.
+            payload["job"] = digest(job_key)
+            index = folder.parent / "by-job" / payload["job"]
+            index.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic_json(index / (digest([source, path.name]) + ".json"),
+                        {"folder": folder.name, "file": path.stem, "scope": payload["scope"]})
+        atomic_json(path, payload)
     return item
+
+
+def has_evaluation(user, job_key):
+    """Check a saved review for the current viewer, never filters, notes or another user's files."""
+    if not user or not job_key:
+        return False
+    root = _folder(user, None).parent
+    job = digest(job_key)
+    for pointer in (root / "by-job" / job).glob("*.json"):
+        try:
+            link = json.loads(pointer.read_text())
+            parts = (link["folder"], link["file"])
+            if not all(isinstance(part, str) and len(part) == 64 and
+                       all(c in "0123456789abcdef" for c in part) for part in parts):
+                continue
+            data = json.loads((root / parts[0] / (parts[1] + ".json")).read_text())
+            if (data["version"] == 1 and data["scope"] == link["scope"] and data["job"] == job
+                    and digest(data["snapshot"]["name"].casefold()) == parts[1]):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def available(user, source, fields, numeric, *, size=0):

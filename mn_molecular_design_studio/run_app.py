@@ -5948,6 +5948,8 @@ def _render_job_details() -> None:
     tool_presets_ui.result_guide(job.get("status"), failure, reference=reference, job=job, metadata=metadata,
                                  project=project_id, user=CURRENT_USER, pipeline=is_pipeline)
     from mn_molecular_design_studio import result_workspace_ui as workspace_ui
+    from mn_molecular_design_studio.result_links_ui import storage
+    storage(reference, job, CURRENT_USER, root=run_dir, owner=metadata.get("studio_owner_id"), project=project_id)
     campaign_context = details.get("distributed_campaign_context")
     from mn_molecular_design_studio.distributed_campaign_controls_ui import render_campaign_lifecycle_controls
     render_campaign_lifecycle_controls(
@@ -6045,9 +6047,6 @@ def _render_job_details() -> None:
             if resubmit_reason:
                 st.caption(resubmit_reason)
         st.subheader("Compare or save results")
-        from mn_molecular_design_studio.result_registration_ui import saved_groups
-
-        saved_groups(run_dir, CURRENT_USER)
         render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
         render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
         return

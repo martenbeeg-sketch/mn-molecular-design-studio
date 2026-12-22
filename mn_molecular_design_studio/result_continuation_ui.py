@@ -19,7 +19,7 @@ def _summary(plan, title, labels):
         f"{count:,} {'record' if count == 1 else 'records'} · {molecules:,} distinct "
         f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved "
         f"{'structure' if plan.structures == 1 else 'structures'}")
-    if plan.analyses or plan.attached:
+    if getattr(plan, "analyses", None) or getattr(plan, "attached", 0):
         st.caption("Linked analyses stay with their source. Use Save to Data Browser to collect their measurements.")
     field = {"pose": "Score row", "ranking": "Final rank"}.get(plan.source.kind, "Model")
     with st.expander("Review selected records"):
@@ -244,13 +244,13 @@ def _keep(plan, user):
 
     if len(plan.entries) > 1000:
         return
-    with st.popover("Save for later", icon=":material/bookmark_add:"):
-        st.caption("Only you can reopen these records in Use results → Saved selections. "
+    with st.popover("Save shortlist", icon=":material/bookmark_add:"):
+        st.caption("Only you can reopen these records in Use results → My shortlists. "
                    "Keep the original workstation online to use them elsewhere. "
                    "Saving the same selection again updates its name.")
         with st.form("save-records-" + plan.revision, enter_to_submit=False):
-            name = st.text_input("Selection name", max_chars=80, placeholder="Name these records")
-            save = st.form_submit_button("Save selection", type="primary")
+            name = st.text_input("Shortlist name", max_chars=80, placeholder="Name these records")
+            save = st.form_submit_button("Save private shortlist", type="primary")
         if save:
             if not name.strip():
                 st.info("Enter a name for your selection.")
@@ -261,7 +261,7 @@ def _keep(plan, user):
                 st.warning("Could not save this selection. Refresh the results and check workstation access.")
             else:
                 st.session_state.pop("loaded-result-selections", None)
-                st.success("Saved privately. Find it in Use results → Saved selections.")
+                st.success("Saved privately. Find it in Use results → My shortlists.")
 
 
 def saved_controls(reference, run_dir=None, *, job=None):
@@ -276,9 +276,9 @@ def saved_controls(reference, run_dir=None, *, job=None):
     token = st.session_state.get("studio-session-token")
     scope = (user["id"], reference, job)
     loaded, items = st.session_state.get("loaded-result-selections", (None, []))
-    if st.button("Saved selections", key="saved-records-" + reference, icon=":material/bookmarks:"):
+    if st.button("My shortlists", key="saved-records-" + reference, icon=":material/bookmarks:"):
         try:
-            with st.spinner("Checking saved selections…"):
+            with st.spinner("Checking shortlists…"):
                 items = result_selections.access(run_dir, job, user, token)
         except ERRORS:
             st.warning("Could not load your selections. Check the original job and workstation access.")
@@ -289,7 +289,7 @@ def saved_controls(reference, run_dir=None, *, job=None):
     if loaded != scope:
         return
     if not items:
-        st.caption("No saved selections for this job. Choose records and use Use selected data → Save for later.")
+        st.caption("No shortlists for this job. Choose records, then select Use selected data → Save shortlist.")
         return
     with st.container(border=True):
         by_id = {i["id"]: i for i in items}
@@ -299,14 +299,14 @@ def saved_controls(reference, run_dir=None, *, job=None):
             noun = "record" if item["count"] == 1 else "records"
             return f"{item['name']} · {item['count']:,} {noun} · {item['created'][:10]}"
 
-        chosen = st.selectbox("Your saved selections", list(by_id), format_func=label,
+        chosen = st.selectbox("Your shortlists", list(by_id), format_func=label,
                               key="selected-records-" + reference)
-        st.caption("Private to you · Select Saved selections again to refresh this list.")
+        st.caption("Private to you · Select My shortlists again to refresh this list.")
         with st.container(horizontal=True):
-            open_selection = st.button("Open selection", icon=":material/arrow_forward:", type="primary")
+            open_selection = st.button("Open shortlist", icon=":material/arrow_forward:", type="primary")
             with st.popover("Forget…"):
-                st.write("Remove this private selection? The job and any prepared datasets stay unchanged.")
-                forget = st.button("Forget selection")
+                st.write("Remove this private shortlist? The job and any prepared datasets stay unchanged.")
+                forget = st.button("Forget shortlist")
         if not (open_selection or forget):
             return
         try:
@@ -318,4 +318,4 @@ def saved_controls(reference, run_dir=None, *, job=None):
         if forget:
             st.session_state["loaded-result-selections"] = (scope, [i for i in items if i["id"] != chosen])
             st.rerun()
-        dialog(plan, "Saved selection", [e.record["name"] for e in plan.entries])
+        dialog(plan, "Private shortlist", [e.record["name"] for e in plan.entries])

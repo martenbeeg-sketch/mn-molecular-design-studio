@@ -138,6 +138,18 @@ def _campaign_reference(provenance, node, owner, project):
     return None
 
 
+def library_node(database):
+    from .cluster import config
+    from .runtime import app_home
+
+    # Peers may keep the cluster journal outside the library's parent.
+    # Mounted libraries must retain their own source identity.
+    node_file = database.root.parent / "cluster/node-id"
+    if database.root.resolve() == (app_home() / "database").resolve() and config.is_peer():
+        node_file = config.home() / "node-id"
+    return node_file.read_text().strip() if node_file.is_file() else "local"
+
+
 def build_browser_index(database, user, *, project_id="", scope="all", methods=None,
                         collection="library", hide_smoke_test=True, include_related=False, hide_pipeline_batches=False):
     visible = database.groups(user, project_id=project_id, scope=scope, methods=methods,
@@ -149,15 +161,7 @@ def build_browser_index(database, user, *, project_id="", scope="all", methods=N
     accessible_json = json.dumps(list(groups))
     if not visible:
         return {"molecules": {}, "runs": {}, "groups": groups, "visible_ids": set(), "evidence_runs": {}}
-    from .cluster import config
-    from .runtime import app_home
-
-    # Peers may keep the cluster journal outside the library's parent.
-    # Mounted libraries must retain their own source identity.
-    node_file = database.root.parent / "cluster/node-id"
-    if database.root.resolve() == (app_home() / "database").resolve() and config.is_peer():
-        node_file = config.home() / "node-id"
-    local_node = node_file.read_text().strip() if node_file.is_file() else "local"
+    local_node = library_node(database)
     molecules = {}
     runs = {}
     visible_ids = set()

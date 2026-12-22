@@ -178,4 +178,4 @@ def guide(status, failure=None, *, reference="", job=None, metadata=None, projec
         st.caption(" · ".join(filter(None, (message, progress))) +
                    ". Refresh for the latest report or return later from My Results.")
     elif state in {"completed", "succeeded"} and compact:
-        st.caption("Review the saved results and any warnings before drawing conclusions.")
+        st.caption("Review the outputs and any warnings before drawing conclusions.")

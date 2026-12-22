@@ -1318,14 +1318,19 @@ def result_project_reference(database, user, projects, sources, provenance, key,
                      persist_state="session")
 
 
-@st.dialog("Create molecule group", width="small", on_dismiss=_dismiss_library_dialog)
-def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False,
+def render_group_dialog(user, projects, ids, default_project="", **options):
+    title = "Create dataset" if options.get("dataset_mode") or options.get("from_results") else "Create molecule group"
+    dialog = st.dialog(title, width="small", on_dismiss=_dismiss_library_dialog)(_group_form)
+    dialog(user, projects, ids, default_project, **options)
+
+
+def _group_form(user, projects, ids, default_project="", *, database=None, dataset_mode=False,
                         from_results=None, source_groups=None, source_structures=(), provenance=None):
     database = database if database is not None else MolecularDatabase()
     if ids:
         from mn_molecular_design_studio.database_actions_ui import selection_summary
         st.caption(selection_summary(ids, source_structures))
-    name = st.text_input("Selection name" if from_results else "Dataset name" if dataset_mode else "Group name",
+    name = st.text_input("Dataset name" if from_results or dataset_mode else "Group name",
                          key="molecular-group-name")
     if from_results:
         try:
@@ -1337,7 +1342,7 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
     else:
         project = _projects(projects, "molecular-group-project", default=default_project,
                             label="Project reference (optional)" if dataset_mode else "Project")
-    if st.button("Save selection" if from_results else "Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
+    if st.button("Save dataset" if from_results else "Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
         try:
             if dataset_mode or from_results:
                 from mn_molecular_design_studio.datasets import create_dataset

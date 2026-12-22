@@ -130,15 +130,15 @@ def _table(rows, key, folder, saved, list_key, *, drawings=True):
                        "Compound": st.column_config.TextColumn(width="medium")},
         key=grid_key)
     selected = [keys[i] for i in event.selection.rows if 0 <= i < len(keys)]
-    with st.expander("Save selection"):
+    with st.expander("Save local shortlist"):
         choices = {"all": f"All {len(rows):,} filtered compounds"}
         if selected:
             choices = {"selected": f"{len(selected)} selected rows", **choices}
-        st.caption("Private on this workstation. Reopening a list checks your current access to this collection.")
+        st.caption("Private on this workstation. Reopening a shortlist checks your current access to this collection.")
         pick, field, action = st.columns([3, 3, 2], vertical_alignment="bottom")
         choice = pick.selectbox("Include", list(choices), format_func=choices.get,
                                 key=key + "-include-" + scope.digest(selected))
-        name = field.text_input("List name", max_chars=80, key=key + "-save-name").strip()
+        name = field.text_input("Shortlist name", max_chars=80, key=key + "-save-name").strip()
         if name in saved:
             st.caption("This name is in use. Choose another name.")
         to_save = selected if choice == "selected" else ordered

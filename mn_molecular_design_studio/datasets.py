@@ -153,12 +153,15 @@ def result_provenance(entries):
 
 
 def create_dataset(database, user, name, *, molecule_ids=(), project_ids=(), from_results=None, source_groups=None,
-                   source_structures=(), result_sources=(), member_origins=None, extra_records=(), expected_digests=None):
+                   source_structures=(), result_sources=(), member_origins=None, extra_records=(), expected_digests=None,
+                   source_job=None):
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
     writable = MolecularDatabase(database.root)
     from_results = bool(molecule_ids) if from_results is None else from_results
     origin = input_origin(user, project_ids, source_kind="results" if from_results else "imported")
     if from_results:
+        if source_job:
+            origin["dataset_registration"]["source_job"] = source_job
         sources = set(result_sources)
         # A linked pose can live in another collection. Its file must pass the
         # exact membership checks in _stage_selection independently of the result's origin.

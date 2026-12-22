@@ -99,12 +99,12 @@ def compound_choice(node, user, project_id, key):
     if user and project_id:
         snapshot = compound_snapshot(key=key+"-compounds", project_id=project_id, user=user)
         if snapshot:
-            st.caption("Save step captures this selection as a snapshot for the pipeline.")
+            st.caption("Save step keeps a fixed copy of the selected compounds for this pipeline.")
             return {node["id"]: {}}, lambda: snapshot()["path"]
     else:
         st.info("Choose a project to use saved compounds.")
     if current:
-        st.caption("Keeping the current compound snapshot.")
+        st.caption("Keeping the compounds saved with this step.")
     return ({node["id"]: {"compound_set_file": current}} if current else {}), None
 
 

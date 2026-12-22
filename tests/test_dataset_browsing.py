@@ -127,7 +127,7 @@ def test_results_paging_preserves_result_actions(database, monkeypatch):
     app.button(key="data-browser-selection-actions").click().run()
     assert not app.exception and not app.error
     assert any("2 molecules" in line.value for line in app.caption)
-    assert app.button(key="data-browser-collect-selection").label == "Save result selection"
+    assert app.button(key="data-browser-collect-selection").label == "Save as dataset"
 
 
 def test_checked_model_remains_exact_when_preview_moves_and_returns(database, monkeypatch):

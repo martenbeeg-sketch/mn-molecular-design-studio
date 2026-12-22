@@ -32,7 +32,7 @@ def _library(database, *, user=USER, name="Research compounds", **kwargs):
 
 
 def _saved_selector(app):
-    return next(field for field in app.selectbox if field.label == "Saved selection")
+    return next(field for field in app.selectbox if field.label == "Saved dataset")
 
 
 def _select_rows(app, marker, rows, *, cells=()):

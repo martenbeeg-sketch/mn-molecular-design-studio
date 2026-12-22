@@ -732,7 +732,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     else:
         navigation, project_control = st, None
     mode = navigation.segmented_control("Browse", ["Home", "Results", "Saved selections"],
-        format_func=lambda value: "Explore" if value == "Results" else value,
+        format_func={"Home": "Home", "Results": "Explore", "Saved selections": "Shortlists & datasets"}.get,
         label_visibility="collapsed", required=True, key="data-browser-view", on_change=_resume_explorer, persist_state="session")
     if mode != "Results" or not st.session_state.get("data-browser-screening"):
         st.session_state.pop("screen-snapshot", None)
@@ -884,6 +884,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             ensemble_scope_ui.render(database, user, index, view_inventory("ensemble", index, scientific_inventory(saved)),
                                      scope_toolbar)
             return
+    source_details = st.container()
     layout, left, middle, right = _workspace(scope_toolbar)
     roots = {"projects": "Projects", "targets": "Targets", "ligands": "Compounds", "collections": "Libraries & datasets"}
     roots["campaigns"] = "Experiments"
@@ -904,7 +905,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     protein = scope_id == "protein"
     if scope_id.startswith("collection:"):
         from .result_registration_ui import collection_origin
-        collection_origin(database, user, scope_id.removeprefix("collection:"))
+        with source_details:
+            collection_origin(database, user, scope_id.removeprefix("collection:"))
     expand_scope(scopes, index, scope_id)
     st.session_state["data-browser-scope-path"] = scope_path(scopes, scope_id)
     collection_view = any(scopes[ancestor].get("route") == "collection" for ancestor in scope_path(scopes, scope_id))
@@ -1010,7 +1012,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         if selected_id == scope_id:
             render_folder_properties(database, user, index, scope, projects,
                 read_only=read_only_workspace(), key_prefix="data-browser-folder")
-            if (scope.get("entity") or {}).get("kind") == "dataset":
+            entity = scope.get("entity") or {}
+            if entity.get("kind") == "dataset" and not index["groups"].get(
+                    entity.get("group_id"), {}).get("origin", {}).get("result_registration"):
                 if st.button("Open dataset input members", icon=":material/library_books:", key="data-browser-dataset-members"):
                     from mn_molecular_design_studio.navigation import open_datasets
                     open_datasets(st.session_state, group_id=scope["entity"]["group_id"])
@@ -1111,7 +1115,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         measurement_key = ""
         measurement = ""
         if protein and st.session_state.pop("protein-chart-saved", False):
-            st.success("Saved in Saved selections. Your current filters are still active.")
+            st.success("Saved under Shortlists & datasets. Your current filters are still active.")
         if protein and not model_link:
             model_link = protein_scope_ui.switched_model(entries)
             if model_link:

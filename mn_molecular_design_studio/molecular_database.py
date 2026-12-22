@@ -339,6 +339,7 @@ class MolecularDatabase:
                 run_id TEXT NOT NULL, metrics TEXT NOT NULL, context TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS molecular_results_by_run ON molecule_observations(run_id,group_id);
             CREATE INDEX IF NOT EXISTS molecular_score_lookup ON molecule_observations(molecule_id,namespace,created_at);
             CREATE INDEX IF NOT EXISTS molecular_pending_owner_structure ON molecule_observations(id)
                 WHERE COALESCE(json_extract(context,'$.source_structure_owner_node'),'')!=''
@@ -349,6 +350,9 @@ class MolecularDatabase:
                 source_key TEXT PRIMARY KEY, molecule_id TEXT NOT NULL REFERENCES molecules(id),
                 group_id TEXT NOT NULL REFERENCES molecule_groups(id), provenance TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS molecular_saved_sources_by_run
+                ON molecule_sources(json_extract(provenance,'$.run_id'),json_extract(provenance,'$.task_group'))
+                WHERE json_extract(provenance,'$.saved_selection')=1;
             CREATE INDEX IF NOT EXISTS molecular_source_lookup ON molecule_sources(molecule_id,group_id);
             CREATE INDEX IF NOT EXISTS molecular_observation_lookup ON molecule_observations(molecule_id,group_id);
             CREATE TABLE IF NOT EXISTS molecular_ingestions (

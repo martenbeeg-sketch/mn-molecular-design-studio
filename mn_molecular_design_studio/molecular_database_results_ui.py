@@ -1,4 +1,4 @@
-"""Molecular Database actions for completed local run result pages."""
+"""Data Browser actions for completed local run result pages."""
 from __future__ import annotations
 
 import hashlib
@@ -259,8 +259,9 @@ def _render_run_passing_collection(run_path: Path, user: dict, database, records
     if not inventory.get("candidate_count"):
         return
 
-    st.markdown("#### Collect passing designs into Molecular Database")
-    st.caption(f"Run contains {inventory['candidate_count']:,} generated candidate(s) across {inventory['model_count']:,} candidate/model row(s). Passing collection uses only decisions explicitly saved on this run.")
+    st.markdown("#### Save passing designs")
+    st.caption(f"{inventory['candidate_count']:,} candidates · {inventory['model_count']:,} model rows. "
+               "Only recorded acceptance decisions count toward this selection.")
     stages = list(inventory.get("stages") or [])
     if not stages:
         st.info("This run has no recorded acceptance stage. No designs will be treated as passing. Use the advanced custom Results selection only if you deliberately want to collect unfiltered designs.")
@@ -275,7 +276,7 @@ def _render_run_passing_collection(run_path: Path, user: dict, database, records
     if st.session_state.get(stage_key) not in options:
         st.session_state[stage_key] = "final" if final_present else ""
     stage_id = st.selectbox(
-        "Acceptance stage to collect",
+        "Acceptance stage",
         options,
         key=stage_key,
         format_func=lambda value: placeholder if not value else stage_by_id[value]["label"],
@@ -358,7 +359,7 @@ def _render_run_passing_collection(run_path: Path, user: dict, database, records
     generator_label = ", ".join(generators) if generators else "Design run"
     group_name = f"{generator_label} · {target_label} · {inventory['run_id']} · {stage['label']}"[:250]
     button_key = f"run-collect-passing-{run_key}-{stage_id}"
-    if st.button("Collect passing designs into Molecular Database", type="primary",
+    if st.button("Save passing designs to Data Browser", type="primary",
                  key=button_key, disabled=bool(unresolved)):
         try:
             result = save_run_selection(
@@ -375,10 +376,15 @@ def _render_run_passing_collection(run_path: Path, user: dict, database, records
             st.error(f"Could not collect the passing run designs: {exc}")
         except Exception:
             log.exception("Could not collect passing designs from run %s", run_path)
-            st.error("Could not collect the passing run designs into the Molecular Database.")
+            st.error("Could not save passing designs to Data Browser.")
     completed = st.session_state.get(f"run-collect-result-{run_key}")
     if isinstance(completed, dict) and completed.get("group_id"):
-        st.success(f"Saved {completed['design_count']:,} passing design(s) and {completed['model_count']:,} model row(s) in {completed['name']} ({completed['count']:,} unique Database identity/identities). Repeating this collection reuses the same collection and scientific identities.")
+        st.success(f"Saved in Data Browser · {completed['name']} · {completed['design_count']:,} passing designs · "
+                   f"{completed['model_count']:,} model rows · {completed['count']:,} distinct molecules.")
+        if st.button("Open in Data Browser", key=f"run-passing-browser-{run_key}"):
+            from .result_registration_ui import _open
+
+            _open(completed["group_id"])
         if st.button("Open collection in Complex Analysis", key=f"run-collect-open-{run_key}"):
             st.session_state["complex-analysis-selected-collections"] = [completed["group_id"]]
             st.session_state["complex-analysis-collections-open"] = True
@@ -400,11 +406,11 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
         database = MolecularDatabase()
         records = list_run_molecules(run_path, user, database=database)
     except PermissionError:
-        st.caption("Molecular Database actions are unavailable for this run.")
+        st.caption("Data Browser actions are unavailable for this run.")
         return
     except Exception:
-        log.exception("Molecular Database actions could not load for run %s", run_path)
-        st.caption("Molecular Database actions could not load for this run. Refresh the result page to try again.")
+        log.exception("Data Browser actions could not load for run %s", run_path)
+        st.caption("Data Browser actions could not load for this run. Refresh the result page to try again.")
         return
 
     try:
@@ -412,7 +418,7 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
     except (OSError, ValueError):
         metadata = {}
     if (metadata.get("library_admission_review") or {}).get("status") == "not_admitted":
-        st.info("Results only — not admitted to Database. Admission review is pending. Existing analyses and native filter decisions are preserved; a completed calculation is not a passing decision.")
+        st.info("The review is pending. These results remain in My Results until approved for Data Browser. Existing analyses and filter decisions are preserved.")
 
     has_reviewed = _render_saved_run_collections(run_path, user, database)
 
@@ -446,16 +452,16 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
             source_group = None
         except Exception:
             log.exception("Could not verify source collection for run %s", run_path)
-            st.caption("The source collection could not be verified; Database will open in All indexed.")
+            st.caption("Data Browser will open in All indexed because the source collection could not be verified.")
             source_group = None
     from mn_molecular_design_studio.molecular_database_visibility import is_unreviewed_screening_shortlist
     collection = "all" if is_unreviewed_screening_shortlist(source_group) else _collection_for_group(source_group)
     indexed_records = [record for record in records if not record.get("result_only")]
-    st.markdown("#### Molecular Database")
+    st.markdown("#### Data Browser")
     st.caption(f"{len(records):,} distinct molecular record{'s' if len(records) != 1 else ''} associated with this run.")
     open_col, context_col = st.columns([1.25, 4])
     if not indexed_records:
-        context_col.caption("These candidates remain in Results until selected for the curated Database.")
+        context_col.caption("These candidates remain in Results until selected for Data Browser.")
     elif source_group and is_unreviewed_screening_shortlist(source_group):
         context_col.caption("Original unreviewed computational shortlist · accessible in All indexed with its saved Results and Evaluations.")
     elif source_group:
@@ -466,7 +472,7 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
         context_col.caption(f"Open source collection · {group_members:,} of {len(records):,} run records are in this group.")
     else:
         context_col.caption("Open All indexed and focus a molecular record from this run.")
-    if indexed_records and open_col.button("Open in Database", key=f"run-database-open-{run_key}"):
+    if indexed_records and open_col.button("Open in Data Browser", key=f"run-database-open-{run_key}"):
         st.session_state["molecular-preselect-group"] = source_group.get("id") if source_group else None
         st.session_state["molecular-preselect-collection"] = collection
         focus_id = next(
@@ -497,9 +503,9 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
 
     save_message = None
     selected_ids = [value for value in st.session_state.get(selection_key, []) if value in record_by_id]
-    with st.expander("Advanced: collect a custom Results subset", expanded=False):
+    with st.expander("Save a custom selection to Data Browser", expanded=False):
         st.caption(
-            "Choose distinct molecular records. Structures, poses, scores, and their source run remain linked; "
+            "Choose distinct molecular records. Structures, poses, scores, and their source run remain linked. Individual "
             "poses are not separate molecules."
         )
         st.multiselect(
@@ -581,11 +587,11 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
             except (PermissionError, ValueError, OSError) as exc:
                 st.error(f"Could not save the selected molecules: {exc}")
             except Exception:
-                st.error("Could not save the selected molecules to the Database.")
+                st.error("Could not save the selected molecules to Data Browser.")
     if save_message:
         st.success(save_message)
     saved_group_id = st.session_state.get(f"run-database-saved-group-{run_key}")
-    if saved_group_id and st.button("Open saved group in Database", key=f"run-database-open-saved-{run_key}"):
+    if saved_group_id and st.button("Open saved collection in Data Browser", key=f"run-database-open-saved-{run_key}"):
         st.session_state["molecular-preselect-group"] = saved_group_id
         st.session_state["molecular-preselect-collection"] = "library"
         st.session_state["molecular-preselect-molecule"] = selected_ids[0] if selected_ids else ids[0]
@@ -603,10 +609,10 @@ def _render_external_screening_results(run_path, user):
     if result is None:
         return
     key = "external-screening-" + hashlib.sha1(str(run_path).encode()).hexdigest()[:12]
-    with st.expander("External screening results and final Database shortlist", expanded=True):
+    with st.expander("Screening results and final shortlist", expanded=True):
         selection = result["selection"]
         st.caption(f"{result['compound_count']:,} scored compounds remain in external Parquet files. "
-                   f"{selection.get('imported_count', 0):,} final compounds imported into Database.")
+                   f"{selection.get('imported_count', 0):,} final compounds imported into Data Browser.")
         st.code(result["scores_path"], language=None)
         for name, path in result["files"].items():
             if name != "docking_scores.parquet":
@@ -615,7 +621,7 @@ def _render_external_screening_results(run_path, user):
         st.dataframe([{k: v for k, v in row.items() if k in columns} for row in result["rows"]],
                      hide_index=True, use_container_width=True)
         st.caption("Preview: first 100 compounds in the final ranking. The complete table retains all scored compounds for later investigation.")
-        if selection.get("group_id") and st.button("Open final shortlist in Database", key=key + "-open"):
+        if selection.get("group_id") and st.button("Open final shortlist in Data Browser", key=key + "-open"):
             st.session_state["molecular-preselect-group"] = selection["group_id"]
             from mn_molecular_design_studio.molecular_database_visibility import is_unreviewed_screening_shortlist_id
             historical = is_unreviewed_screening_shortlist_id(selection["group_id"])
@@ -627,7 +633,7 @@ def _render_external_screening_results(run_path, user):
         if is_unreviewed_screening_shortlist_id(selection.get("group_id")):
             st.caption("This is an original, unreviewed computational shortlist. Open it in All indexed to inspect its saved memberships and Evaluations.")
         if selection.get("error"):
-            st.warning("The optional final Database import failed: " + str(selection["error"]))
+            st.warning("The optional Data Browser import failed: " + str(selection["error"]))
         by_id = {}
         duplicate_ids = set()
         for row in result["rows"]:
@@ -652,10 +658,10 @@ def _render_external_screening_results(run_path, user):
             help="Choose specific IDs from the ranked preview. The selection is saved separately from the automatic shortlist.",
         )
         st.caption("Only the top 100 ranked rows are shown here. Full scores, poses, and files remain available in Results.")
-        if st.button("Import selected compounds into Database", key=key + "-import-selected", disabled=not selected_ids):
+        if st.button("Import selected compounds into Data Browser", key=key + "-import-selected", disabled=not selected_ids):
             try:
                 imported = import_final_results(run_path, user, 0, selected_compound_ids=selected_ids)
-                st.success(f"Selected {imported['imported_count']:,} compounds into the Database. Full results remain in Results.")
+                st.success(f"Selected {imported['imported_count']:,} compounds in Data Browser. Full results remain in Results.")
                 st.rerun()
             except (ValueError, OSError, PermissionError) as exc:
                 st.error(str(exc))
@@ -663,10 +669,10 @@ def _render_external_screening_results(run_path, user):
         count = int(st.number_input("Or import a reviewed top-ranked shortlist (0 = none)", min_value=0,
                                    max_value=1000, value=0, step=100, key=key + "-count"))
         st.caption("A positive count is an explicit choice to curate the top-ranked compounds. Repeating it reuses the same selection and preserves annotations.")
-        if st.button("Import final shortlist into Database", key=key + "-import", disabled=count == 0):
+        if st.button("Import final shortlist into Data Browser", key=key + "-import", disabled=count == 0):
             try:
                 imported = import_final_results(run_path, user, count)
-                st.success(f"Final shortlist: {imported['imported_count']:,} compounds in Database. Full results remain external.")
+                st.success(f"Final shortlist · {imported['imported_count']:,} compounds in Data Browser. Full results remain external.")
                 st.rerun()
             except (ValueError, OSError, PermissionError) as exc:
                 st.error(str(exc))
