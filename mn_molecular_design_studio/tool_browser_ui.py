@@ -6,6 +6,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from . import tool_levels, tool_presets_ui
 from .design_capabilities import ANALYSIS_TASKS
 from .navigation import open_workflow_tool
@@ -143,7 +145,7 @@ def render_catalog(*, highlight_days):
     heading, picker, level = st.container(key="tools-directory-controls").columns(
         [1.25, 1.1, .85], vertical_alignment="center",
     )
-    heading.title("Tools")
+    controls_ui.title(heading, "Tools")
     with picker:
         preset = tool_presets_ui.selector(level_column=level)
     rows, _ = tool_presets_ui.tile_rows(preset)

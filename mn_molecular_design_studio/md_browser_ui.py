@@ -318,7 +318,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         st.markdown("**" + concise_result_label(outcome) + "**")
     observations = study_observations(database, user, outcome)
     if not observations:
-        st.info("No MD observations remain accessible. Refresh the SQL view.")
+        st.info("No MD observations remain accessible. Refresh saved results.")
         return None
     prefix = "md-browser-" + outcome["id"]
     source = outcome["primary"].get("md") or {}
@@ -330,7 +330,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
         st.caption("Starting pose ID not recorded.")
     has_production = any(row["namespace"] == "md.production" or
                          row["context"].get("workflow_role") == "molecular_dynamics" for row in observations)
-    measurements = "Measurements" if ensemble_name else "SQL summary"
+    measurements = "Measurements"
     if not has_production:
         st.info("This study has saved analyses but no production record. "
                 f"Open {measurements} to see the saved values.")
@@ -348,7 +348,7 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
             whole_study = category in {"Experiment", "Overview · all replicas", "Endpoint energy", "SQL summary", "Provenance"}
             refresh = False
             if show_structure or category not in {"Experiment", "SQL summary", "Provenance"}:
-                refresh = st.button("", icon=":material/refresh:", key=prefix + "-refresh",
+                refresh = st.button("Refresh", icon=":material/refresh:", key=prefix + "-refresh",
                                     help="Refresh reports and retry failed transfers.")
         if show_structure and whole_study and has_production and category not in {"Overview · all replicas", "Endpoint energy"}:
             st.caption("Replica and segment control the structure. This section covers the whole study.")
@@ -403,7 +403,8 @@ def render_md_study(database, user, index, entry, selection, *, show_structure=T
     if not ensemble_name:
         analysis_column, refresh_column = st.columns([.72, .28], vertical_alignment="bottom")
         with analysis_column:
-            category = _study_choice("Analysis", _sections(observations, production), key=prefix + "-view")
+            category = _study_choice("Analysis", _sections(observations, production), key=prefix + "-view",
+                                     format_func=lambda label: measurements if label == "SQL summary" else label)
         with refresh_column:
             refresh = st.button("Refresh", key=prefix + "-refresh", help="Check pending artifact transfers and retry failed transfers.")
     production_id = production["context"].get("source_production_run_id") if production else None
@@ -668,8 +669,8 @@ def render_md_structure(database, user, entry, context):
                 path = database.structure_file(user, source)
                 expected = entry["result"].get("source_structure_digest")
                 if expected and hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-                    raise ValueError("The SQL source pose no longer matches this MD input.")
-                st.caption("Original SQL source pose. Not asserted to be the production-start or RMSD-reference frame.")
+                    raise ValueError("The saved source pose no longer matches this MD input.")
+                st.caption("Original saved pose. The first production frame and the RMSD reference may differ.")
                 _render_structure(database, user, record, source)
             except (OSError, ValueError, PermissionError) as exc:
                 st.warning("Original source pose unavailable: " + str(exc))

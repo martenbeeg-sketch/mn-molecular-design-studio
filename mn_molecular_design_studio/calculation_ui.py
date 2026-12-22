@@ -160,8 +160,9 @@ def guide(status, failure=None, *, reference="", job=None, metadata=None, projec
         st.error("This run stopped before it finished. Review the cause before trying again.")
         if failure:
             st.text(validation_message(failure))
-            with st.expander("Technical details"):
-                st.code(str(failure), language="text", wrap_lines=True)
+            if not compact:
+                with st.expander("Technical details"):
+                    st.code(str(failure), language="text", wrap_lines=True)
         if reference:
             _recover(job, metadata or {}, reference=reference, project=project, user=user,
                      pipeline=pipeline, logs=logs, remote=remote)

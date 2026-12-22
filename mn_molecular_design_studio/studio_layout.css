@@ -204,3 +204,56 @@
     .st-key-tools-directory-controls [data-testid="stColumn"]:first-child { grid-column: 1 / -1; }
     .st-key-tools-directory-controls h1 { font-size: 1.75rem; padding: 0 0 .55rem; }
 }
+
+/* Keep each page's actions next to its title, including with the sidebar expanded. */
+:is(.st-key-projects-header, .st-key-tools-directory-controls, .st-key-pipelines-header,
+    .st-key-results-header, .st-key-datasets-header, .st-key-browser-heading,
+    .st-key-settings-header, .st-key-account-header) h1 {
+    font-size: clamp(1.65rem, 2.4vw, 2rem);
+    line-height: 1.2;
+    padding-block: .3rem;
+    letter-spacing: -.025em;
+    overflow-wrap: anywhere;
+}
+
+:is(.st-key-projects-header, .st-key-pipelines-header, .st-key-results-header,
+    .st-key-datasets-header, .st-key-browser-heading, .st-key-tools-directory-controls,
+    .st-key-settings-header, .st-key-account-header) {
+    padding-bottom: .65rem;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+:is([data-testid="stMain"], [data-testid="stSidebar"], [role="dialog"])
+    :is(button, a, input, [tabindex="0"]):focus-visible {
+    outline: 3px solid var(--st-primary-color, #236247);
+    outline-offset: 2px;
+}
+
+:is(.st-key-results-filters-bar, .st-key-cluster-results-filters-bar,
+    .st-key-pipeline-directory-controls) { container: workspace-row / inline-size; }
+
+@container workspace-row (max-width: 40rem) {
+    :is(.st-key-results-filters-bar, .st-key-cluster-results-filters-bar)
+        [data-testid="stElementContainer"]:has(> [data-testid="stTextInput"]) {
+        flex-basis: 100%;
+    }
+    .st-key-pipeline-directory-controls > div > [data-testid="stHorizontalBlock"] {
+        display: grid;
+        gap: .45rem;
+        grid-template-columns: minmax(0, 3fr) minmax(7rem, 2fr);
+    }
+    .st-key-pipeline-directory-controls > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        min-width: 0;
+        width: 100%;
+    }
+    .st-key-pipeline-directory-controls > div > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 42rem) {
+    [data-testid="stMain"] :is([data-testid="stButton"], [data-testid="stPopover"]) button {
+        min-height: 2.75rem;
+    }
+    [data-testid="stMain"] :is(h1, h2, h3, [data-testid="stText"]) { overflow-wrap: anywhere; }
+}

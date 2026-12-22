@@ -9,6 +9,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from mn_molecular_design_studio.result_details_ui import render_result_details
 from mn_molecular_design_studio.resizable_panes_ui import resizable_columns
 from mn_molecular_design_studio import dataset_inventory as inventory, dataset_pins, datasets
@@ -146,11 +148,10 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
     status = "" if saved else st.session_state.get(prefix + "review-status", "")
     active += int(bool(status))
     with st.container(horizontal=True, vertical_alignment="center", key=prefix + "search"):
-        query = st.text_input("Search saved datasets and molecules" if saved else "Search datasets and molecules", type="search",
-            placeholder="Dataset, owner, project, molecule, PDB ID, sequence or SMILES",
-            key=("saved-selection-query" if saved else "datasets-member-query"), label_visibility="collapsed", icon=":material/search:",
-            on_change=_refresh_member_table, persist_state="session").strip()
-        with st.popover(f"Filters ({active})" if active else "Filters", icon=":material/tune:", key=prefix + "filters") as filter_menu:
+        query = controls_ui.search("Search saved datasets and molecules" if saved else "Search datasets and molecules",
+            "Dataset, owner, project, molecule, PDB ID, sequence or SMILES",
+            "saved-selection-query" if saved else "datasets-member-query", on_change=_refresh_member_table)
+        with controls_ui.filters(active, key=prefix + "filters") as filter_menu:
             molecule_type = _filter_select("Molecule type", list(type_options) + ([] if saved else ["With surface predictions"]),
                 key=prefix + "molecule-type", persist_state="session",
                 help="Single proteins have one protein chain. Use All complexes for assemblies and bound partners.")
@@ -162,7 +163,7 @@ def _library_filters(groups, user, project_names, *, compact, saved=False):
                 status = _filter_select("Preparation review", ["", *STATES], key=prefix + "review-status",
                     persist_state="session", format_func=lambda value: STATES.get(value, "Any status"))
             if active:
-                st.button("Reset filters", key=prefix + "reset-filters", on_click=_clear_filters, args=(prefix,))
+                st.button("Clear filters", key=prefix + "reset-filters", on_click=_clear_filters, args=(prefix,))
             sort = st.selectbox("Sort saved datasets" if saved else "Sort datasets in each folder",
                                 ["Name", "Recently updated", "Most members"],
                                 key=prefix + "sort", persist_state="session",
@@ -585,15 +586,14 @@ def selectable_page(records, *, key, compact, view, user, scope_id="", filtered=
     with toolbar:
         if ids:
             actions = st.container(horizontal=True, width="content")
-            st.button("Clear", key="datasets-clear-selection", type="tertiary", help="Clear all checked members, even those hidden by search or filters",
+            controls_ui.clear_selection("datasets-clear-selection",
                       on_click=_set_page_rows, args=(context, [], revision))
         else:
             actions = toolbar
             unit = "compound" if compounds else "member"
             st.caption(f"1 {unit}" if len(page_ids) == 1 else f"{len(page_ids):,} {unit}s on this page")
         if len(selected) < len(page_ids):
-            st.button("Select page" if len(page_ids) > 1 else "Select", type="tertiary",
-                      icon=":material/select_all:", key="datasets-select-page",
+            controls_ui.select_page("datasets-select-page", label="Select page" if len(page_ids) > 1 else "Select",
                       on_click=_set_page_rows, args=(context, list(dict.fromkeys([*ids, *page_ids])), revision))
     return selected, actions
 
@@ -761,10 +761,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
         database = _library_database()
     read_only = read_only_workspace()
     from mn_molecular_design_studio.entity_properties_ui import render_notice, render_record_properties
-    from mn_molecular_design_studio import tool_levels, tool_presets_ui
 
     st.html("""<style>
-        .st-key-datasets-header h1 { font-size: 2rem; padding: 0.4rem 0; }
         .st-key-datasets-panes { container: library / inline-size; }
         @container library (max-width: 700px) {
             .studio-pane-split { flex-wrap: wrap !important; row-gap: 1rem !important; }
@@ -781,7 +779,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
         .st-key-datasets-panes h3 { font-size: 1.14rem; padding: .35rem 0; overflow-wrap: anywhere; }
         .st-key-datasets-panes [data-testid="stColumn"] > div { gap: .65rem; }
     </style>""")
-    header = st.container(horizontal=True, vertical_alignment="center", key="datasets-header")
+    header = controls_ui.header("datasets-header")
     render_notice()
     render_library_notice()
     if return_to := st.session_state.get("dataset-import-return"):
@@ -835,14 +833,14 @@ def render_datasets(user, projects, *, database=None, submit=None):
     if not st.session_state.get(view_key):
         st.session_state[view_key] = "Imported data"
     with header:
-        st.title("Datasets", anchor=False, width="content")
+        controls_ui.title(st, "Datasets")
         view_mode = st.segmented_control(
             "Dataset source", ["Imported data", "Data from results"], key=view_key, persist_state="session",
             format_func={"Imported data": "Library", "Data from results": "From results"}.get,
             selection_mode="single", required=True, label_visibility="collapsed",
         )
-        with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content"):
-            compact = tool_presets_ui.workspace_view(user) == tool_levels.BASIC
+        with controls_ui.actions():
+            compact = controls_ui.compact(user)
             if view_mode == "Imported data":
                 layout = render_library_actions(database, user, projects, dataset_mode=True,
                     reference_project=_reference_project())
@@ -850,8 +848,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 st.button("Browse results", key="datasets-browse-results", icon=":material/folder_open:",
                           on_click=_results_link)
             from_results = view_mode == "Data from results"
-            st.button("Import from Results" if from_results else "Import", icon=":material/upload:", type="primary",
-                      key="datasets-import", disabled=read_only, on_click=_open_import, args=(from_results,))
+            controls_ui.primary("Import from Results" if from_results else "Import", "datasets-import", "upload",
+                                disabled=read_only, on_click=_open_import, args=(from_results,))
     if view_mode == "Data from results":
         from mn_molecular_design_studio.saved_selection_ui import render_saved_selections
 

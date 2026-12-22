@@ -14,6 +14,8 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
@@ -1757,13 +1759,21 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         if next_section := st.session_state.pop(prefix + "-library-next-section", None):
             st.session_state[section_key] = next_section
         st.session_state.setdefault(section_key, "Saved pipelines")
-        title, create = st.columns([3, 1], vertical_alignment="bottom")
-        title.title("Pipeline library")
-        if create.button("New pipeline", type="primary", icon=":material/add:", width="stretch", key=prefix + "-new"):
-            start_new_pipeline(prefix)
-            st.rerun()
+        with controls_ui.header("pipelines-header"):
+            controls_ui.title(st, "Pipelines")
+            if controls_ui.primary("New pipeline", prefix + "-new", "add"):
+                start_new_pipeline(prefix)
+                st.rerun()
+        sections = ["Saved pipelines", "Templates", "Runs"]
+        if pipeline_level(preset) != BASIC:
+            sections.append("Row cleanup")
+            if not preset:
+                sections.append("Capabilities")
+        sections.append("Trash")
+        if st.session_state[section_key] not in sections:
+            st.session_state[section_key] = "Saved pipelines"
         section = st.segmented_control(
-            "Pipeline library view", ["Saved pipelines", "Templates", "Runs", "Row cleanup", "Capabilities", "Trash"],
+            "Pipeline library view", sections, required=True, wrap=True,
             selection_mode="single", label_visibility="collapsed", key=section_key,
         ) or "Saved pipelines"
         if notice := st.session_state.pop(prefix + "-library-notice", None):
@@ -1775,9 +1785,6 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                 _edit_copy(prefix, updated)
             return
         if section == "Capabilities":
-            if preset:
-                st.info("The full capability matrix is available in the unrestricted administrator view. Use New pipeline to browse your available nodes.")
-                return
             from mn_molecular_design_studio.design_capabilities_ui import render_capabilities
 
             render_capabilities(prefix + "-design-capabilities",
@@ -1802,8 +1809,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
             return
         if section == "Templates":
             shared = list_shared_pipeline_templates()
-            query = st.text_input("Find a template", placeholder="Name, identifier or description",
-                                  key=prefix + "-template-search").casefold().strip()
+            query = controls_ui.search("Find a template", "Name, identifier or description",
+                                       prefix + "-template-search").casefold()
             shared = [item for item in shared if all(term in " ".join(
                 str(item.get(field) or "") for field in ("name", "id", "description")
             ).casefold() for term in query.split())]
@@ -1858,8 +1865,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                 st.rerun()
         if definitions:
             names = Counter(row["graph"]["name"].casefold() for row in definitions)
-            query = st.text_input("Search saved pipelines", placeholder="Pipeline name, ID, tool or step name",
-                                  key=prefix + "-library-search").strip().casefold()
+            query = controls_ui.search("Search saved pipelines", "Pipeline name, ID, tool or step name",
+                                       prefix + "-library-search").casefold()
             visible = [row for row in definitions if not query or _matches_draft(row["graph"], query)]
             if not visible:
                 st.caption("No pipelines match this search.")
@@ -2133,7 +2140,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     starting_points = shared_template_starting_points(opened_template["id"]) if opened_template else ()
     preset = None
     if preset_selector and not template_read_only:
-        project_column, picker, level_col = st.columns([1.8, 1.05, .9], vertical_alignment="bottom")
+        project_column, picker, level_col = st.container(key="pipeline-directory-controls").columns(
+            [1.8, 1.05, .9], vertical_alignment="bottom")
         with picker:
             preset = preset_selector(level_column=level_col)
         with project_column:
@@ -2166,7 +2174,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     archived = [item for item in saved_drafts if item.get("archived_at")]
     trashed = [item for item in saved_drafts if item.get("trashed_at")]
     if project_id in read_only_projects:
-        st.title("Pipeline library")
+        controls_ui.title(st, "Pipelines")
         st.info("This project is read-only. You can inspect and download its saved pipeline graphs.")
         if st.button("Browse shared templates", key=prefix + "-browse-shared-templates"):
             st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = ""

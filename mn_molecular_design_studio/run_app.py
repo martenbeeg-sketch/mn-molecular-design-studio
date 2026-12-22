@@ -23,6 +23,8 @@ from urllib.request import Request, urlopen
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 from mn_molecular_design_studio.module_refresh import reload_on_change
 
@@ -305,7 +307,7 @@ def _cancel_current_user_job(reference: str, *, reason: str) -> dict:
 if "page" not in st.session_state:
     st.session_state["page"] = "Projects"
 
-# Same-tab View links in My results pass the job reference through the query
+# Same-tab View links in My Results pass the job reference through the query
 # string. Consume it once so the detail view is selected without opening a tab.
 requested_job = st.query_params.get("job_ref")
 if requested_job:
@@ -3194,7 +3196,7 @@ def _render_multi_engine_campaign() -> None:
             job_reference = result.get("job_code") or result.get("run_id")
             st.session_state["pipeline-last-submission"] = job_reference
             st.success(f"Pipeline queued · Job {job_reference}")
-            st.caption("Track engine progress and open the combined candidate set in My results and Database.")
+            st.caption("Track engine progress and open the combined candidate set in My Results and Data Browser.")
         except (AutomationError, OSError, TypeError, ValueError) as exc:
             st.error(f"Could not start the pipeline: {exc}")
 
@@ -3355,20 +3357,24 @@ def _render_runs() -> None:
             submit=_post_local_api,
         )
         return
-    header = st.container(horizontal=True, vertical_alignment="center")
-    header.title("My results")
+    header = controls_ui.header("results-header")
+    controls_ui.title(header, "My Results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
     for error in st.session_state.pop("results-action-errors", []):
         st.error(error)
     view = results_view(header, "results")
     try:
-        facets = job_list_facets()
+        with st.spinner("Loading available results…"):
+            facets = job_list_facets()
     except Exception as exc:
         st.error(f"Could not load jobs: {exc}")
         return
 
-    if header.button("Refresh", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
+    actions = controls_ui.actions(header)
+    with actions:
+        controls_ui.compact(CURRENT_USER)
+    if controls_ui.refresh("results-refresh", "your results", panel=actions):
         st.session_state.pop("results-export-data", None)
         st.session_state.pop("results-export-count", None)
     query, project_col, filters, chosen_tools, exact, _, sort_by, producers = listing_controls(
@@ -5875,8 +5881,8 @@ def _show_pipeline_computer_details(step_label: str, workers: list[dict]) -> Non
 def _render_job_details() -> None:
     reference = str(st.session_state.get("selected-job-reference") or "")
     if not reference:
-        st.info("Choose a job from My results to open its saved outputs.")
-        if st.button("Back to My results", key="job-details-empty-back"):
+        st.info("Choose a job from My Results to open its saved outputs.")
+        if st.button("Back to My Results", key="job-details-empty-back"):
             st.session_state["page"] = "My runs"
             st.rerun()
         return
@@ -5884,7 +5890,7 @@ def _render_job_details() -> None:
     return_link = st.session_state.get("pipeline-step-return") or {}
     parent_reference = return_link.get("parent") if return_link.get("child") == reference else None
     navigation = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
-    back_label = "← Back to pipeline run" if parent_reference else "← Back to My results"
+    back_label = "← Back to pipeline run" if parent_reference else "← Back to My Results"
     if navigation.button(back_label, key="job-details-back", type="tertiary"):
         if parent_reference:
             st.session_state["selected-job-reference"] = parent_reference
@@ -7918,7 +7924,8 @@ def _local_create_account() -> None:
 
 
 def _render_account() -> None:
-    st.title("Account")
+    with controls_ui.header("account-header"):
+        controls_ui.title(st, "Account")
     st.write(f"Signed in as **{CURRENT_USER['display_name']}** (`{CURRENT_USER['username']}`)")
     if is_development_mode():
         st.info("Development mode uses a temporary local admin identity. Switch to production mode to test real accounts and password changes.")

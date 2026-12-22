@@ -120,7 +120,7 @@ with st.sidebar:
     render_workspace_navigation({"id": "admin", "role": "admin"})
 ''').run()
     assert [button.label for button in app.sidebar.button] == [
-        'Tools', 'Projects', 'Datasets', 'Pipelines', 'My results', 'Data browser', 'Users & access', 'Account',
+        'Tools', 'Projects', 'Datasets', 'Pipelines', 'My Results', 'Data Browser', 'Users & access', 'Account',
     ]
     assert len(app.sidebar.get('divider')) == 1
     app.button(key='nav-projects').click().run()
@@ -148,7 +148,7 @@ with st.sidebar:
 ''').run()
     assert not app.exception
     assert [button.label for button in app.sidebar.button] == [
-        'Tools', 'Projects', 'Datasets', 'Pipelines', 'My results', 'Data browser', 'Account',
+        'Tools', 'Projects', 'Datasets', 'Pipelines', 'My Results', 'Data Browser', 'Account',
     ]
     assert app.button(key='nav-projects').proto.type == 'primary'
     app.sidebar.button[0].click().run()

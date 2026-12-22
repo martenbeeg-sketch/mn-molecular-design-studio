@@ -123,7 +123,6 @@ def workspace_style():
     style = """
     .stMarkdown h4 {overflow-wrap:anywhere}
     .st-key-browser-heading,.st-key-shortlist-rows,.st-key-browser-navigation {container-type:inline-size}
-    .st-key-browser-heading h1 {font-size:clamp(1.7rem, 3vw, 2.2rem);padding-block:.25rem}
     .st-key-browser-heading h3 {font-size:1.55rem;padding-block:.3rem;display:flex;align-items:center;gap:.65rem}
     .st-key-browser-heading h3::before, .shortlist-info::before {
         content:"";width:48px;height:44px;background:var(--art) center / 85% auto no-repeat,var(--tint);

@@ -19,6 +19,8 @@ from pathlib import Path, PurePosixPath
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from . import config, progress as job_progress, result_history, result_history_ui, transport
 from .workstation_access import activity as _activity
 
@@ -2678,17 +2680,19 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):
                 st.session_state.pop(key, None)
         st.session_state["cluster-results-selected"] = {}
-    header = st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
-    header.title("My results", width="content")
+    header = controls_ui.header("results-header")
+    controls_ui.title(header, "My Results")
     switch = header.container(width="content")
-    actions = header.container(horizontal=True, vertical_alignment="center", width="content")
+    actions = controls_ui.actions(header)
+    with actions:
+        controls_ui.compact(user)
     live_updates = actions.toggle(
         "Live updates",
         key="cluster-results-live-updates",
         help="Refresh the job list every 15 seconds while jobs are active.",
         on_change=_rerun_results_app,
     )
-    refresh_requested = actions.button("Refresh", icon=":material/refresh:", key="cluster-results-refresh")
+    refresh_requested = controls_ui.refresh("cluster-results-refresh", "workstation results", panel=actions)
     if message := st.session_state.pop("cluster-results-flash", None):
         st.success(message)
     if failures := st.session_state.pop("cluster-results-purge-errors", None):
@@ -2751,7 +2755,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("No complete workstation report is available. Only local jobs are shown.")
     elif stale:
         st.info("The workstation refresh was incomplete. Remote job statuses are from the last successful refresh.")
-    history = actions.popover("History", icon=":material/history:")
+    history = controls_ui.menu("History", panel=actions, icon="history")
     if synced := snapshot.get("synchronized_at"):
         history.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
     if snapshot.get("cache_write_failed"):

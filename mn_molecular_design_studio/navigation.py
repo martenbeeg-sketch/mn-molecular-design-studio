@@ -8,8 +8,8 @@ WORKSPACE_PAGES = (
     ("Projects", ":material/folder_open:", "Projects"),
     ("Datasets", ":material/library_books:", "Datasets"),
     ("Pipelines", ":material/account_tree:", "Pipelines"),
-    ("My results", ":material/query_stats:", "My runs"),
-    ("Data browser", ":material/folder_copy:", "Data Browser"),
+    ("My Results", ":material/query_stats:", "My runs"),
+    ("Data Browser", ":material/folder_copy:", "Data Browser"),
 )
 
 
@@ -247,7 +247,7 @@ def database_destination(state):
 
 
 _BACK_LABELS = {"Datasets": "Datasets", "Data Browser": "Data Browser",
-                "Job details": "result", "My runs": "My results", "Results follow-up": "selected results"}
+                "Job details": "result", "My runs": "My Results", "Results follow-up": "selected results"}
 
 
 def track_workspace(state, user):

@@ -165,7 +165,7 @@ def _select_level(actor, key, assignment, *, level_column=None, inline=False):
         "View", levels.VIEWS, format_func=levels.view_name, key=widget, persist_state="session",
         on_change=_remember, args=(preference, widget),
         label_visibility="collapsed" if inline else "visible", width=132 if inline else "stretch",
-        help="Compact guides you through the main choices. Full shows more tools and controls within your assigned presets.",
+        help="Compact shows the main choices. Full adds advanced controls and tools within your assigned presets.",
     )
     if st.session_state.pop("level-save-failed", False):
         st.warning("Your view changed in this session. Studio could not save it for your next visit.")

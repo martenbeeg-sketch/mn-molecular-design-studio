@@ -48,7 +48,7 @@ def _select_rows(app, marker, rows, *, cells=()):
 
 def test_single_database_navigation_accepts_old_browser_sessions():
     assert [page for page in navigation.WORKSPACE_PAGES if page[2] in {"Database", "Data Browser"}] == [
-        ("Data browser", ":material/folder_copy:", "Data Browser")]
+        ("Data Browser", ":material/folder_copy:", "Data Browser")]
     assert any(page[2] == "Datasets" for page in navigation.WORKSPACE_PAGES)
     app = AppTest.from_string("import streamlit as st\n"
         "st.session_state.setdefault('page','Database')\n"

@@ -8,6 +8,8 @@ import sqlite3
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 
 
@@ -36,7 +38,7 @@ def _collections_dialog(database, user, projects):
     groups = database.groups(user, collection="all" if historical else "library")
     groups.sort(key=lambda group: (group["name"].casefold(), group["id"]))
     if not groups:
-        st.info("No accessible collections. Import molecules or create a collection from Library actions.")
+        st.info("No accessible collections. Import molecules or create a collection from Manage.")
         return
     lookup = {group["id"]: group for group in groups}
     if st.session_state.get("data-browser-manage-group") not in lookup:
@@ -108,14 +110,14 @@ def _manage_datasets():
     st.session_state["datasets-manage"] = False
 
 
-def render_library_actions(database, user, projects, *, dataset_mode=False, browser_only=False, reference_project=""):
+def render_library_actions(database, user, projects, *, dataset_mode=False, browser_only=False, reference_project="", compact=False):
     from mn_molecular_design_studio.database_ui import render_column_dialog, render_group_dialog, render_import_dialog
 
     read_only = read_only_workspace()
     layout = None
-    with st.popover("Manage" if dataset_mode else "Library actions", icon=":material/settings:",
+    with controls_ui.menu("Manage",
                     key="datasets-manage" if dataset_mode else None, on_change="rerun" if dataset_mode else "ignore"):
-        if browser_only and st.button("Datasets / import data", icon=":material/library_books:", key="data-browser-open-datasets"):
+        if browser_only and st.button("Open Datasets", icon=":material/library_books:", key="data-browser-open-datasets"):
             from mn_molecular_design_studio.navigation import open_datasets
             open_datasets(st.session_state)
             st.rerun()
@@ -135,9 +137,9 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
             st.session_state["data-browser-management"] = {"kind": "collections"}
         if dataset_mode:
             layout = st.expander("Column widths", icon=":material/view_column:")
-        else:
-            st.checkbox("Include historical indexed data", key="data-browser-indexed-history", persist_state="session",
-                help="Advanced inspection of saved SQL history. This does not admit unreviewed designs or import run folders.")
+        elif not compact or st.session_state.get("data-browser-indexed-history"):
+            st.checkbox("Include historical records", key="data-browser-indexed-history", persist_state="session",
+                help="Show older records, including unreviewed results. This leaves acceptance decisions unchanged.")
     if st.session_state.get("molecular-import-open"):
         if browser_only:
             from mn_molecular_design_studio.navigation import open_datasets
