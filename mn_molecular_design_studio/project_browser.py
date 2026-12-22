@@ -2,11 +2,14 @@
 
 from collections import Counter
 from hashlib import sha256
+from heapq import nlargest
 from pathlib import Path
 import re
 
 import streamlit as st
 
+from mn_molecular_design_studio import logical_runs
+from mn_molecular_design_studio.cluster.ui import display_tool_label
 from mn_molecular_design_studio.results_calendar_ui import _submission_time
 from mn_molecular_design_studio.run_listing_ui import status_group
 
@@ -34,11 +37,44 @@ def run_state(run):
                  if state in states), "Other")
 
 
-def card(item):
+RECENT_LIMIT = 4
+
+
+def _last_update(row):
+    return (_submission_time(row.get("updated_at")) or _submission_time(row.get("completed_at"))
+            or _submission_time(row.get("created_at")))
+
+
+def _recent(activity):
+    """Keep one update per run. A grouped campaign has no single result file."""
+    def updates():
+        for run in activity["logical_runs"]:
+            dated = ((_last_update(row), row) for row in run["jobs"])
+            latest = max((entry for entry in dated if entry[0]), key=lambda entry: entry[0], default=None)
+            if latest:
+                yield latest[0], latest[1], run
+
+    for date, latest, run in nlargest(RECENT_LIMIT, updates(), key=lambda entry: entry[0]):
+        pipeline = logical_runs.is_visual_pipeline(run["root"])
+        job = run["root"] if pipeline else latest
+        tool = display_tool_label(job)
+        name = run["name"]
+        if name in ("Run", job.get("tool")):
+            name = tool or name
+        identity = (run["id"], logical_runs.reference(job), job.get("cluster_job_id"), job.get("owner_id"))
+        yield {
+            "key": sha256(repr(identity).encode()).hexdigest()[:24],
+            "name": name, "updated": date.isoformat(), "status": run_state(run),
+            "jobs": run["job_count"], "latestJob": not pipeline and run["job_count"] > 1,
+            "code": str(job.get("job_code") or ""),
+        }, job
+
+
+def card(item, latest=None):
     project, activity = item["project"], item["activity"]
     counts = Counter(map(job_state, activity["jobs"]))
     color = str(project.get("color") or "")
-    updated = _submission_time(activity["updated_at"])
+    updated = max(filter(None, (_last_update(project), _submission_time(latest))), default=None)
     return {
         "name": project["name"], "aliases": project.get("name_aliases") or [],
         "description": str(project.get("description") or "").strip(),
@@ -72,14 +108,31 @@ def render(items, viewer):
     """Client-side sorting and search keep their original, access-scoped indices."""
     ids = list(items)
     scope = sha256(repr((viewer, ids)).encode()).hexdigest()[:24]
+    cards, targets = [], {}
+    for pid, item in items.items():
+        recent = list(_recent(item["activity"]))
+        summary = card(item, recent[0][0]["updated"] if recent else None)
+        cards.append(dict(summary, recent=[row for row, _ in recent]))
+        for row, job in recent:
+            targets[pid, row["key"]] = job
     result = _browser(key="projects-browser", on_action_change=lambda: None,
-                      data={"scope": scope, "cards": [card(item) for item in items.values()],
+                      data={"scope": scope, "cards": cards, "recentLimit": RECENT_LIMIT,
                             "restore": _view(st.session_state.get("projects-browser-view"))})
     action = result.get("action")
     if not isinstance(action, dict) or action.get("scope") != scope:
         return None
     index = action.get("index")
-    if type(index) is not int or not 0 <= index < len(ids) or action.get("kind") != "open":
+    if type(index) is not int or not 0 <= index < len(ids):
+        return None
+    pid, kind = ids[index], action.get("kind")
+    job = None
+    if kind == "recent":
+        key = action.get("key")
+        job = targets.get((pid, key)) if isinstance(key, str) else None
+        if not job:
+            st.warning("Recent activity changed. Choose a run from the updated list.")
+            return None
+    elif kind != "open":
         return None
     st.session_state["projects-browser-view"] = _view(action.get("view"))
-    return ids[index]
+    return kind, pid, job

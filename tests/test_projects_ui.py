@@ -306,3 +306,68 @@ def test_current_job_counts_and_run_states_do_not_present_paused_or_waiting_as_r
     assert any("1 running · 1 waiting · 1 paused · 1 cancelled · 1 other" in c.value for c in app.caption)
     assert any("1 hidden · 1 retired" in c.value for c in app.caption)
     assert len(app.selectbox(key="projects-inspect-run-p").options) == 7
+
+
+def test_recent_activity_is_grouped_sorted_and_limited_to_visible_project_updates(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, _ = _capture_directory(monkeypatch)
+    base = dict(project_id="p", task_group="tool", status="completed", created_at="2026-11-03T08:30:00Z")
+    jobs = [
+        dict(base, run_id="parent", campaign_name="Combined", tool="visual_pipeline", job_code="PARENT"),
+        dict(base, run_id="child", parent_run_id="parent", updated_at="2026-12-01T10:00:00Z"),
+        dict(base, run_id="other", updated_at="2026-12-01T11:00:00+02:00", campaign_name="Earlier"),
+        dict(base, run_id="hide", campaign_name="Hidden", hidden=True, updated_at="2026-12-02T09:00:00Z"),
+        dict(base, run_id="retired", campaign_name="Retired", data_state="not_found", history_label="Retired"),
+        dict(base, run_id="missing", campaign_name="Undated", created_at="unknown"),
+        dict(base, run_id="private", campaign_name="Private", project_id="secret"),
+    ]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": jobs})
+    app = AppTest.from_string(SCRIPT).run()
+    assert not app.exception
+    p, q = pages[-1]["cards"]
+    assert [r["name"] for r in p["recent"]] == ["Combined", "Earlier"]
+    assert p["recent"][0]["jobs"] == 2 and p["recent"][0]["code"] == "PARENT"
+    assert p["updated"] == p["recent"][0]["updated"]
+    assert not q["recent"]
+    assert all(not {"run_id", "owner_id", "node_id", "run_dir"} & set(row) for row in p["recent"])
+
+
+def test_activity_click_rechecks_target_and_opens_pipeline_root_with_scoped_results(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, actions = _capture_directory(monkeypatch)
+    base = dict(project_id="p", task_group="task", status="completed", created_at="2026-12-02T12:00:00Z")
+    jobs = [dict(base, run_id="root", tool="visual_pipeline"), dict(base, run_id="child", parent_run_id="root")]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": list(jobs)})
+    app = AppTest.from_string(SCRIPT).run()
+    event = {"kind": "recent", "scope": pages[-1]["scope"], "index": 0, "key": pages[-1]["cards"][0]["recent"][0]["key"]}
+    actions.append(dict(event, index=1))
+    app.run()
+    assert app.warning and "selected-job-reference" not in app.session_state
+    app.session_state["pipeline-step-return"] = {"parent": "stale"}
+    actions.append(event)
+    app.run()
+    assert not app.exception and app.session_state["page"] == "Job details"
+    assert app.session_state["selected-job-reference"] == app.session_state["pipeline-final-results-reference"] == "task/root"
+    assert "pipeline-step-return" not in app.session_state
+    assert app.session_state["results-project-filter"] == "p"
+    jobs[:] = [dict(base, run_id="replacement")]
+    actions.append(event)
+    app.button(key="projects-refresh").click().run()
+    assert app.warning and app.session_state["selected-job-reference"] == "task/root"
+
+
+def test_recent_group_uses_latest_job_and_keeps_remote_reference(monkeypatch):
+    from mn_molecular_design_studio import navigation, projects
+    from mn_molecular_design_studio.cluster import config
+
+    monkeypatch.setattr(config, "identity", lambda: "local")
+    base = dict(project_id="p", studio_run_id="batches", status="completed", node_id="peer", task_group="tool")
+    jobs = [dict(base, run_id="first", created_at="2026-12-01T12:00:00Z"),
+            dict(base, run_id="last", completed_at="2026-12-02T12:00:00Z", cluster_job_id="peer-job")]
+    item = projects.project_inventory(PROJECTS, jobs, [])["p"]
+    (visible, target), = projects_ui.project_browser._recent(item["activity"])
+    assert visible["latestJob"] and target["run_id"] == "last"
+    state = {}
+    navigation.open_project_job(state, "p", target)
+    assert state["selected-job-reference"] == "cluster:peer-job" and state["cluster-results-project"] == "p"
+    assert state["pipeline-final-results-reference"] is None

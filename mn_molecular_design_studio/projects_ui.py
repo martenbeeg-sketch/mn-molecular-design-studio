@@ -114,7 +114,12 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         return
     if not selected:
         if choice := project_browser.render(items, viewer):
-            st.session_state["projects-detail"] = choice
+            kind, pid, job = choice
+            if kind == "recent":
+                from .navigation import open_project_job
+                open_project_job(st.session_state, pid, job)
+            else:
+                st.session_state["projects-detail"] = pid
             st.rerun()
         return
 

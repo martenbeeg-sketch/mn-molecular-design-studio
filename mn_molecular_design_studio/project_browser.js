@@ -50,14 +50,15 @@ const orders = {
   runs: ["Most runs", (a,b) => b.runs - a.runs || byName(a,b)],
 };
 
-function dateLabel(value) {
+function dateLabel(value, detailed = false) {
   const label = node("time", "date");
   if (value) {
     const date = new Date(value);
     label.dateTime = value;
     label.title = date.toLocaleString();
     label.textContent = date.toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"});
-    label.prepend(icon("clock"));
+    if (detailed) label.textContent += " · " + date.toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"});
+    else label.prepend(icon("clock"));
   }
   return label;
 }
@@ -103,12 +104,45 @@ function projectCard(p, choose) {
   return card;
 }
 
+function drawActivity(section, matches, limit, choose) {
+  section.replaceChildren();
+  if (!matches.length) return;
+  const recent = matches.flatMap(project => project.recent.map(run => ({project, run})))
+    .sort((a,b) => Date.parse(b.run.updated) - Date.parse(a.run.updated)).slice(0,limit);
+  const title = node("h2", "", "Recent activity");
+  section.append(title);
+  if (!recent.length) {
+    section.append(node("p", "description", "No recent run updates for these projects."));
+    return;
+  }
+  const list = node("div", "activity-list");
+  for (const {project,run} of recent) {
+    const row = node("div", "update");
+    const detail = node("div", "detail");
+    const name = node("strong", "", run.name);
+    name.title = run.name;
+    const subtitle = [project.name, quantity(run.jobs,"job"), run.code ? "#" + run.code : ""].filter(Boolean);
+    const projectName = node("span", "", subtitle.join(" · "));
+    detail.append(name, projectName);
+    const tone = {Completed:"done", Running:"active", Waiting:"active", Paused:"paused",
+      Failed:"attention", Partial:"attention", "Needs attention":"attention"}[run.status] || "muted";
+    const tag = node("span", "tag " + tone, run.status);
+    const label = run.latestJob ? "Latest job" : "Open run";
+    const open = button(label, "open", () => choose("recent", project.index, run.key));
+    open.setAttribute("aria-label", [label, run.name, project.name, run.code, run.updated].join(" "));
+    open.append(icon("arrow"));
+    row.append(detail,tag,dateLabel(run.updated,true),open);
+    list.append(row);
+  }
+  section.append(list);
+}
+
 export default function({data, parentElement, setTriggerValue}) {
   const root = parentElement.querySelector(".projects");
   const view = root.scope === data.scope ? root.view : {...data.restore};
   root.scope = data.scope;
   root.view = view;
-  const choose = (kind, index) => setTriggerValue("action", {kind, index, scope:data.scope, view:{...view}});
+  const choose = (kind, index, key) => setTriggerValue("action", {kind, index, key, scope:data.scope, view:{...view}});
   const cards = data.cards.map((p,index) => ({...p, index, timestamp:Date.parse(p.updated) || 0,
     search:normalize([p.name,p.description,...p.aliases].join(" "))}));
   const toolbar = node("div", "controls");
@@ -140,7 +174,9 @@ export default function({data, parentElement, setTriggerValue}) {
   const pages = node("div", "pages");
   summary.append(total,pages);
   const grid = node("div", "grid");
-  root.replaceChildren(toolbar,summary,grid);
+  const activity = node("section", "activity");
+  activity.setAttribute("aria-label","Recent activity");
+  root.replaceChildren(toolbar,summary,grid,activity);
 
   function draw() {
     const terms = normalize(view.query).trim().split(/\s+/);
@@ -157,6 +193,7 @@ export default function({data, parentElement, setTriggerValue}) {
     }
     if (last) pages.append(pageButton("Previous",-1), node("span","",(view.page+1)+" of "+(last+1)),pageButton("Next",1));
     grid.replaceChildren();
+    drawActivity(activity,matches,data.recentLimit,choose);
     if (!matches.length) {
       const empty = node("div","empty");
       empty.append(node("strong","",view.query ? "No matching projects" : "No projects in this view"),

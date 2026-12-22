@@ -74,3 +74,28 @@ input::placeholder {color:var(--subtle)}
   .summary {font-size:12px}
   .pages {gap:5px}
 }
+
+.activity h2 {margin:25px 0 12px; font-size:19px; line-height:1.35; letter-spacing:-.02em}
+.activity-list {border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--sheet)}
+.update {display:grid; grid-template-columns:minmax(0,1fr) 125px 155px 90px; gap:18px;
+         align-items:center; padding:13px 18px; position:relative}
+.update + .update {border-top:1px solid var(--line)}
+.update:hover,.update:focus-within {background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.detail {display:grid; gap:4px; min-width:0}
+.detail strong {font-size:14.5px; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.detail span {font-size:12.5px; color:var(--subtle); overflow-wrap:anywhere}
+.update .tag {justify-self:start}
+.update .open {justify-self:end; font-size:13px}
+.update .open svg {width:15px}
+@container(max-width:770px) {
+  .update {grid-template-columns:minmax(0,1fr) auto; gap:7px; padding:13px}
+  .detail strong {white-space:normal; overflow-wrap:anywhere}
+  .update .tag {justify-self:end}
+  .update .date {font-size:12px}
+}
+@container(max-width:390px) {
+  .update .detail {grid-column:1/-1}
+  .update .tag {justify-self:start}
+  .update .date {justify-self:end}
+  .update .open {grid-column:1/-1; justify-self:start}
+}

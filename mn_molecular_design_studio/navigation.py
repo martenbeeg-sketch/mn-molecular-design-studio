@@ -118,6 +118,19 @@ def open_project_results(state, project_id):
             state.pop(key, None)
 
 
+def open_project_job(state, project_id, row):
+    """Use the same job reference and access checks as My Results."""
+    from .logical_runs import is_visual_pipeline, source_reference
+
+    if row.get("project_id") != project_id:
+        raise ValueError("This job does not belong to the selected project.")
+    reference = source_reference(row)
+    open_project_results(state, project_id)
+    state.pop("pipeline-step-return", None)
+    state.update({"page": "Job details", "selected-job-reference": reference,
+                  "pipeline-final-results-reference": reference if is_visual_pipeline(row) else None})
+
+
 def open_project_database(state, project_id):
     for key in ("open-screening-run", "data-browser-show-saved-selections", "data-browser-entry-v2"):
         state.pop(key, None)
