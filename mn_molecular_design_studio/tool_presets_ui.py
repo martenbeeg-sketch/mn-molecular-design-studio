@@ -518,7 +518,18 @@ def _student_tools(doc, selected, saved, prefix):
     return choices
 
 
-def account_settings(actor, users):
+def _menu_values(assignment):
+    # Older saved levels and arbitrary selection order have the same menu in the editor.
+    normalized = dict(assignment, level=levels.starting_view(assignment["level"]),
+                      overrides={key: levels.starting_view(value) for key, value in assignment["overrides"].items()})
+    if assignment["presets"] is not None:
+        normalized["presets"] = sorted(assignment["presets"])
+    if "tools" in assignment:
+        normalized["tools"] = {key: sorted(ids) for key, ids in assignment["tools"].items()}
+    return normalized
+
+
+def account_settings(actor, users, *, person_id=None, edit_key=""):
     """Administrator-only assignment of menus, separate from project and compute access."""
     if actor.get("role") != "admin" or actor.get("disabled") or actor.get("mcp_session") or config.is_worker():
         return
@@ -547,15 +558,20 @@ def account_settings(actor, users):
         return
     labels = {uid: f"{user['display_name']} · {user['username']}" + (" · disabled" if user.get("disabled") else "")
               for uid, user in students.items()}
-    user_col, copy_col = st.columns(2)
-    if st.session_state.get("assignment-user") not in students:
-        st.session_state["assignment-user"] = next(iter(students))
-    uid = user_col.selectbox("Student account", list(students), format_func=labels.get, key="assignment-user")
+    if person_id is None:
+        user_col, copy_col = st.columns(2)
+        if st.session_state.get("assignment-user") not in students:
+            st.session_state["assignment-user"] = next(iter(students))
+        uid = user_col.selectbox("Student account", list(students), format_func=labels.get, key="assignment-user")
+    else:
+        if person_id not in students or students[person_id].get("disabled"):
+            return False
+        uid, copy_col = person_id, st
     sources = {"": "Keep current settings", **{k: v for k, v in labels.items() if k != uid}}
     source = copy_col.selectbox("Copy settings from", list(sources), format_func=sources.get,
-                                key=f"assignment-copy-{uid}-{revision}", disabled=len(students) == 1)
+                                key=f"assignment-copy-{uid}-{revision}{edit_key}", disabled=len(students) == 1)
     old = presets.assignment_for(doc, students[source or uid])
-    prefix = f"assignment-{uid}-{source}-{revision}"
+    prefix = f"assignment-{uid}-{source}-{revision}{edit_key}"
     names = presets.choices(doc, include_hidden=True)
     visible = presets.choices(doc)
     private = {k for k, entry in doc["overrides"].items() if entry.get("assigned_only")}
@@ -592,8 +608,19 @@ def account_settings(actor, users):
     if not shown:
         st.warning("This account will have no visible tool tiles or new nodes. Existing work stays available.")
     else:
-        st.caption(f"{len(shown)} visible presets · All tools combines only these presets. "
-                   "Save changes before choosing another student.")
+        count = f"{len(shown)} visible preset" + ("" if len(shown) == 1 else "s")
+        st.caption(f"{count} · All tools combines only the visible presets.")
+    if person_id is not None:
+        preview = dict(doc, assignments={uid: assignment})
+        choices = presets.choices_for(preview, students[uid])
+        first = start or doc["default"]
+        if first not in choices:
+            first = "all"
+        mode = overrides.get(first, level)
+        menu = levels.view(preview, first, mode, students[uid], _inventory())
+        st.text(f"Starting menu · {choices[first]} · {levels.view_name(mode)} · "
+                f"{len(menu['tiles'])} tiles · {len(menu['nodes'])} nodes")
+        st.caption("Menu choices apply to browsing and adding new nodes. Existing pipelines remain usable.")
     if st.button("Save student presets", type="primary", key=prefix + "-save"):
         try:
             updated = presets.assign(actor, revision, uid, assignment)
@@ -605,3 +632,4 @@ def account_settings(actor, users):
             st.session_state["assignment-revision"] = presets.revision(updated)
             st.session_state["assignment-notice"] = "Updated presets for " + students[uid]["username"] + "."
             st.rerun()
+    return _menu_values(assignment) != _menu_values(presets.assignment_for(doc, students[uid]))

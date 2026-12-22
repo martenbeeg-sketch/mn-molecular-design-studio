@@ -2257,6 +2257,8 @@ def _access_editor(user, token):
         members[name] = left.multiselect(
             f"Members of {name}", list(accounts), default=[uid for uid in ids if uid in accounts],
             format_func=accounts.get, key=f"{prefix}:members:{index}")
+        # Hidden accounts stay in their groups until explicitly removed or the group is deleted.
+        members[name] = members[name] + [uid for uid in ids if uid not in accounts]
         if right.checkbox("Remove group", key=f"{prefix}:remove:{index}"):
             members.pop(name)
     st.markdown("**Computers**")
@@ -2292,6 +2294,10 @@ def _access_editor(user, token):
                     help="These GPU indices are set aside for other work. Remove a GPU from this list to resume it. "
                          "Check GPU inventory for pending sync or running allocations before using a device.")
             rules[node_id] = {"enabled": enabled, "groups": allowed, "paused_gpu_ids": sorted(paused)}
+            if node.get("excluded_users"):
+                rules[node_id]["excluded_users"] = node["excluded_users"]
+                st.caption("Individual restrictions apply even with All users. Edit them in People & permissions.")
+                st.text("Excluded · " + ", ".join(accounts.get(uid, "Inactive account") for uid in node["excluded_users"]))
     if not rules:
         st.info("Enroll a workstation to configure its access.")
         return

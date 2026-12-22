@@ -71,14 +71,10 @@ from mn_molecular_design_studio.auth import (
     development_user,
     grant_project_access,
     is_development_mode,
-    list_users,
     password_min_length,
     require_project_access,
-    reset_user_password,
     resolve_session,
-    save_project_memberships,
     revoke_session,
-    set_user_disabled,
     user_input_root,
     user_count,
 )
@@ -7891,9 +7887,9 @@ def _local_create_account() -> None:
             except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
                 st.error(f"Could not create account: {exc}")
             else:
-                st.session_state["assignment-user"] = str(created["id"])
-                st.session_state.pop("assignment-revision", None)
-                st.success(f"Account created for {created['username']}. Share the temporary password with them securely; they must change it at first sign-in.")
+                st.session_state["people-created"] = str(created["id"])
+                st.session_state["people-notice"] = "Account created. Share the temporary password securely. Assign project and tool access below."
+                st.rerun()
 
 
 def _render_account() -> None:
@@ -7935,94 +7931,9 @@ def _render_account() -> None:
 
 
 def _render_user_access() -> None:
-    st.subheader("People & permissions")
-    if cluster_config.is_worker():
-        st.info("Accounts and project access are managed on the coordinator so the same user has the same identity on every workstation.")
-        return
-    if is_development_mode():
-        st.info("User management is disabled in development mode. Switch to production mode and create the real admin account to test account grants.")
-        return
-    if WORKSHOP:
-        st.info("Create accounts, reset passwords and manage app access under Lab access "
-                "on the private Workshop dashboard. Assign Studio projects and tool menus here.")
-        st.caption("For computer and GPU access, open Settings → Workstations.")
-    else:
-        _local_create_account()
-
-    users = list_users()
-    st.divider()
-    tool_presets_ui.account_settings(CURRENT_USER, users)
-    projects = _studio_projects()
-    project_options = {str(project["id"]): str(project["name"]) for project in projects}
-    st.divider()
-    st.subheader("Project access" if WORKSHOP else "Accounts")
-    for user in users:
-        with st.container(border=True):
-            title_col, status_col = st.columns([0.7, 0.3], vertical_alignment="center")
-            title_col.markdown(f"**{escape(str(user['display_name']))}** · `{escape(str(user['username']))}`")
-            if user["role"] == "admin":
-                status_col.caption("Disabled" if user["disabled"] else "Admin · all data")
-            else:
-                status_col.caption("Disabled" if user["disabled"] else "User")
-
-            if user["role"] == "admin":
-                continue
-
-            current_access = [pid for pid in accessible_project_ids(user) if pid in project_options]
-            # Expire the widget and Save action when another administrator changes this account.
-            revision = hashlib.sha256(json.dumps([sorted(project_options), sorted(current_access)]).encode()).hexdigest()[:16]
-            access_key = f"admin-project-access-{user['id']}-{revision}"
-            selected_access = st.multiselect(
-                "Projects this user can access",
-                options=list(project_options),
-                default=current_access,
-                format_func=lambda value: project_options.get(value, "Unknown project"),
-                key=access_key,
-            )
-            if WORKSHOP:
-                access_col = st
-            else:
-                access_col, reset_col, account_col = st.columns([0.45, 0.3, 0.25], vertical_alignment="center")
-            if access_col.button("Save project access", key=f"admin-save-access-{user['id']}-{revision}"):
-                try:
-                    save_project_memberships(user["id"], actor=CURRENT_USER, visible=project_options,
-                                             expected=current_access, requested=selected_access)
-                except (OSError, sqlite3.Error, ValueError) as exc:
-                    st.error(f"Could not update project access: {exc}")
-                else:
-                    st.success(f"Project access updated for {user['username']}.")
-                    st.rerun()
-
-            if WORKSHOP:
-                continue
-            with reset_col.popover("Reset password", use_container_width=True):
-                with st.form(f"admin-reset-password-form-{user['id']}"):
-                    reset_password_value = st.text_input("New temporary password", type="password", key=f"admin-reset-password-{user['id']}")
-                    reset_password_confirm = st.text_input("Confirm temporary password", type="password", key=f"admin-reset-confirm-{user['id']}")
-                    reset_submitted = st.form_submit_button("Reset and sign out")
-                if reset_submitted:
-                    if reset_password_value != reset_password_confirm:
-                        st.error("The temporary passwords do not match.")
-                    else:
-                        try:
-                            reset_user_password(str(user["id"]), reset_password_value, actor=CURRENT_USER)
-                        except (OSError, sqlite3.Error, ValueError) as exc:
-                            st.error(f"Could not reset the password: {exc}")
-                        else:
-                            st.success(f"Password reset for {user['username']}; their current sessions were signed out.")
-                            st.rerun()
-
-            action_label = "Restore account" if user["disabled"] else "Disable account"
-            if account_col.button(action_label, key=f"admin-toggle-account-{user['id']}"):
-                try:
-                    set_user_disabled(str(user["id"]), not bool(user["disabled"]), actor=CURRENT_USER)
-                except (OSError, sqlite3.Error, ValueError) as exc:
-                    st.error(str(exc))
-                else:
-                    st.rerun()
-
-    if not WORKSHOP:
-        st.caption(f"Passwords require at least {password_min_length()} characters and are stored as one-way hashes.")
+    from mn_molecular_design_studio.people_ui import render
+    render(CURRENT_USER, _studio_projects(), token=str(st.session_state.get("studio-session-token") or ""),
+           workshop=WORKSHOP, create_account=_local_create_account)
 
 
 def _render_projects() -> None:
@@ -8316,7 +8227,9 @@ elif page in {"Pipelines", "Pipeline Builder"}:
 elif page == "Projects":
     _render_projects()
 elif page == "Users & access" and CURRENT_USER.get("role") == "admin":
-    _render_user_access()
+    st.session_state["settings-section"] = "People & permissions"
+    st.session_state["page"] = "Settings"
+    st.rerun()
 elif page == "Account":
     _render_account()
 elif page == "Settings" and CURRENT_USER.get("role") == "admin":
