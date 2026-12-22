@@ -159,6 +159,17 @@ def _saved(database, user, picks, items, projects):
     saved, invalid, identities = lists.snapshots(database, user, metadata=metadata)
     if invalid:
         st.warning("Some shortlists could not be read. The original results are unchanged.")
+    if request := st.session_state.pop("project-shortlist-request", None):
+        pid, revision = request
+        requested = next((name for name, meta in metadata.items()
+                          if meta.get("project") == pid and meta["revision"] == revision), None)
+        if not requested or not any(p["id"] == pid for p in projects):
+            st.warning("That private shortlist changed or is no longer available. Reopen it from Projects.")
+            return
+        st.session_state.pop("browser-shortlist-find", None)
+        st.session_state.pop("browser-shortlist-saved", None)
+        st.session_state["browser-shortlist-name"] = identities.get(requested, requested)
+        st.caption("Review the selected list below. Loading adds its available picks to your working list.")
     if saved:
         labels = {p["id"]: p["name"] for p in projects}
         def title(name):

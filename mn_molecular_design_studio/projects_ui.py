@@ -51,7 +51,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     viewer = str(user.get("id") or "")
     if st.session_state.get("projects-viewer") != viewer:
         for key in list(st.session_state):
-            if str(key).startswith(("project-section-", "project-data-", "project-version-")):
+            if str(key).startswith(("project-section-", "project-data-", "project-version-", "project-history-")):
                 st.session_state.pop(key, None)
         for key in ("projects-selected", "projects-detail", "projects-browser-view", "projects-inventory"):
             st.session_state.pop(key, None)
@@ -180,16 +180,20 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
 
     st.html("""<style>
         @media (max-width: 640px) {
-            [class*="st-key-project-section-"] button {padding-inline: .5rem}
+            [class*="st-key-project-section-"] button {padding-inline: .36rem}
             [class*="st-key-project-section-"] button p {font-size: .82rem}
         }
     </style>""")
-    section = st.segmented_control("Project section", ["Overview", "Datasets", "Pipelines", "Runs", "Manage"], default="Overview",
+    section = st.segmented_control("Project section", ["Overview", "Datasets", "Pipelines", "Runs", "History", "Manage"], default="Overview",
                                    required=True, key="project-section-" + selected, persist_state="session",
                                    label_visibility="collapsed")
     if section == "Datasets":
         from . import project_datasets_ui
         project_datasets_ui.render(user, project, projects, writable=writable)
+        return
+    if section == "History":
+        from . import project_history_ui
+        project_history_ui.render(user, project, projects, activity)
         return
     if section == "Manage":
         _management(user, item, data, coordinator, on_archive, read_only, on_results)

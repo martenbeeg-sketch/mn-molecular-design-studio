@@ -657,6 +657,17 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state["data-browser-dataset-context"] = dataset_request
     if destination:
         st.session_state["data-browser-view"] = "Results"
+        st.session_state.pop("project-shortlist-request", None)
+        if destination.get("from_history"):
+            pid = destination["project_id"]
+            if not any(p["id"] == pid for p in projects):
+                st.warning("This project is no longer available.")
+                return
+            st.session_state["data-browser-home"] = {"project": "project:" + pid}
+            if destination.get("shortlist"):
+                st.session_state.pop("saved-selection-open", None)
+                st.session_state["project-shortlist-request"] = (pid, destination["shortlist"])
+                shortlist.show()
     if st.session_state.pop("data-browser-show-saved-selections", False):
         st.session_state["browser-shortlist-tab"] = "Saved datasets"
         st.session_state["data-browser-view"] = "Saved selections"
@@ -809,6 +820,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if destination is not None:
         desired = "collection:" + str(destination["group_id"]) if destination.get("group_id") else (
             "project:" + (destination.get("project_id") or "personal") if "project_id" in destination else "projects")
+        if destination.get("campaign"):
+            desired = "campaign:" + destination["campaign"]
         desired = connected_scope or desired
         if desired not in scopes:
             # Keep the requested scope across reruns. Never show the root's
@@ -818,7 +831,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             st.session_state.update({"data-browser-entry-v2": root, "data-browser-scope": root,
                                      "data-browser-folder": root, "data-browser-focus-molecule": ""})
             project_id = destination.get("project_id")
-            if root == "projects" and project_id in index["project_names"]:
+            if destination.get("campaign"):
+                st.warning("This saved run is no longer available in the project.")
+            elif root == "projects" and project_id in index["project_names"]:
                 st.info(f"No saved data is visible for {index['project_names'][project_id]} in this view. "
                         "You can still check the project's runs in My Results.")
                 if st.button("Open My Results", key="data-browser-project-results", type="primary"):
