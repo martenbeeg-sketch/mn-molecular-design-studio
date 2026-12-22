@@ -85,6 +85,8 @@ def render_project_return(user, projects):
         return
     if st.button("Back to " + project["name"], icon=":material/arrow_back:", type="tertiary",
                  key="project-return", help="Return to the project workspace"):
+        if st.session_state.get("page") == "Pipelines":
+            _clear_pipeline_link(st.session_state, st.query_params)
         st.session_state.update({"page": "Projects", "projects-detail": pid})
         for key in ("project-origin", "projects-inventory", "tools-project", "tool-project-default"):
             st.session_state.pop(key, None)
@@ -104,11 +106,15 @@ def open_workflow_tool(state, workflow):
     state.update({"page": "Workflow setup", "selected_workflow": workflow})
 
 
-def open_project_pipelines(state, project_id, query):
-    """Open this project's library, keeping other drafts intact."""
+def _clear_pipeline_link(state, query):
     for field in ("pipeline", "pipeline_project"):
         query.pop(field, None)
     state.pop("pipeline-link-entry", None)
+
+
+def open_project_pipelines(state, project_id, query):
+    """Open this project's library, keeping other drafts intact."""
+    _clear_pipeline_link(state, query)
     state.pop("visual-pipeline-shared-template-open", None)
     state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
     prefix = f"visual-pipeline-{project_id}"

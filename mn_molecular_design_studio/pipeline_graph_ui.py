@@ -1732,10 +1732,16 @@ def _matches_draft(graph, query):
     return all(word in haystack for word in query.casefold().replace("_", " ").split())
 
 
-def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived, trashed,
-                             submit_api, search_jobs, search_cluster_runs, *, can_edit_templates=False, database_user=None, preset=None):
+def start_new_pipeline(prefix):
     from mn_molecular_design_studio.pipeline_blocks import blank_program
 
+    graph = blank_program()
+    _activate_graph(prefix, graph)
+    st.session_state[prefix + "-guided-open"] = graph["id"]
+
+
+def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived, trashed,
+                             submit_api, search_jobs, search_cluster_runs, *, can_edit_templates=False, database_user=None, preset=None):
     with st.container(key="pipeline-library"):
         section_key = prefix + "-library-section"
         if next_section := st.session_state.pop(prefix + "-library-next-section", None):
@@ -1744,9 +1750,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         title, create = st.columns([3, 1], vertical_alignment="bottom")
         title.title("Pipeline library")
         if create.button("New pipeline", type="primary", icon=":material/add:", width="stretch", key=prefix + "-new"):
-            graph = blank_program()
-            _activate_graph(prefix, graph)
-            st.session_state[prefix + "-guided-open"] = graph["id"]
+            start_new_pipeline(prefix)
             st.rerun()
         section = st.segmented_control(
             "Pipeline library view", ["Saved pipelines", "Templates", "Runs", "Row cleanup", "Capabilities", "Trash"],

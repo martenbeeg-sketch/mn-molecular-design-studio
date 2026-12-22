@@ -30,7 +30,6 @@ def _activity_summary(activity):
         st.caption(f"Excluded from current jobs — {details}. Included in cleanup review.")
 
 
-
 def _linked_datasets(groups, project_id):
     if not groups:
         return
@@ -111,7 +110,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.session_state["project-origin"] = (viewer, selected)
         callback(selected)
 
-    def launch_workspace(kind, pid):
+    def launch_workspace(kind, pid, *, rows=None, tile=None):
         from .navigation import open_project_pipelines, open_tools
 
         if selected:
@@ -119,6 +118,9 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         if kind == "tools":
             open_tools(st.session_state)
             st.session_state["tools-project"] = (viewer, pid)
+            if tile is not None:
+                from .tool_browser_ui import open_tile
+                open_tile(st.session_state, rows, tile)
         elif kind == "pipelines":
             open_project_pipelines(st.session_state, pid, st.query_params)
         st.rerun()
@@ -176,7 +178,13 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if (project.get("library_admission_review") or {}).get("status") == "pending":
         st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed.")
 
-    section = st.segmented_control("Project section", ["Overview", "Datasets", "Runs", "Manage"], default="Overview",
+    st.html("""<style>
+        @media (max-width: 640px) {
+            [class*="st-key-project-section-"] button {padding-inline: .5rem}
+            [class*="st-key-project-section-"] button p {font-size: .82rem}
+        }
+    </style>""")
+    section = st.segmented_control("Project section", ["Overview", "Datasets", "Pipelines", "Runs", "Manage"], default="Overview",
                                    required=True, key="project-section-" + selected, persist_state="session",
                                    label_visibility="collapsed")
     if section == "Datasets":
@@ -186,8 +194,12 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if section == "Manage":
         _management(user, item, data, coordinator, on_archive, read_only, on_results)
         return
+    if section == "Pipelines":
+        from . import project_work_ui
+        project_work_ui.pipelines(viewer, selected, writable=writable, read_only=read_only)
+        return
     if section == "Runs":
-        _runs(activity, selected, on_cancel, read_only)
+        _runs(activity, viewer, selected, on_cancel, read_only)
         return
 
     linked = None
@@ -208,12 +220,14 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             if st.button(dataset_label, icon=":material/library_books:", key="projects-datasets", disabled=on_datasets is None):
                 leave(on_datasets)
             if preset_selector:
+                if writable:
+                    from . import project_work_ui
+                    project_work_ui.tool_picker(preset_selector, lambda rows, tile: launch_workspace(
+                        "tools", selected, rows=rows, tile=tile))
                 if st.button("Browse tools", icon=":material/apps:", key="projects-browse-tools", disabled=not writable):
                     launch_workspace("tools", selected)
-                if st.button("Pipelines", icon=":material/account_tree:", key="projects-pipelines", disabled=not writable):
+                if st.button("Pipeline library", icon=":material/account_tree:", key="projects-pipelines", disabled=not writable):
                     launch_workspace("pipelines", selected)
-                with st.popover("Tool settings", icon=":material/tune:"):
-                    preset_selector()
 
     if activity["logical_runs"]:
         choice = project_browser.render({selected: item}, viewer, recent_only=True)
@@ -228,26 +242,119 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     _linked_datasets(linked, selected)
 
 
-def _runs(activity, selected, on_cancel, read_only):
-    if activity["jobs"]:
-        tools = sorted({display_tool_label(row) for row in activity["jobs"]})
-        st.caption("Tools: " + ", ".join(tools))
-    if runs := activity["logical_runs"]:
-        page_count = math.ceil(len(runs) / 25)
-        page_key = "projects-runs-page-" + selected
-        if st.session_state.get(page_key, 1) > page_count:
-            st.session_state[page_key] = page_count
-        run_page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
-                                      key=page_key, persist_state="session")) if page_count > 1 else 1
-        st.caption(f"{len(runs):,} runs · page {run_page} of {page_count}. Open project results for files and individual tool executions.")
-        st.dataframe([{"Run": row["name"], "Status": project_browser.run_state(row), "Jobs": row["job_count"],
-                       "Workstations": ", ".join(sorted({str(job.get("node_name") or job.get("node_id") or "Not recorded") for job in row["jobs"]})),
-                       "Updated": row["updated_at"]} for row in runs[(run_page - 1) * 25:run_page * 25]],
-                     hide_index=True, height=330, use_container_width=True)
-        with st.expander("Linked executions & cancellation"):
-            render_execution_dependencies(runs, selected, on_cancel=on_cancel, read_only=read_only)
-    else:
+def _run_label(run):
+    root = run["root"]
+    code = root.get("job_code") or str(root.get("run_id") or run["id"])[-8:]
+    return f"#{code} · {run['name']}"
+
+
+def _matching_jobs(run, words, status):
+    for job in run["jobs"]:
+        if status != "All" and project_browser.job_state(job) != status:
+            continue
+        if words:
+            fields = [_run_label(run), display_tool_label(job), *(job.get(key) for key in
+                      ("campaign_name", "job_code", "run_id", "tool", "node_id", "node_name"))]
+            text = " ".join(str(value) for value in fields if value).casefold()
+            if not all(word in text for word in words):
+                continue
+        yield job
+
+
+def _runs(activity, viewer, selected, on_cancel, read_only):
+    from datetime import timezone
+    from . import logical_runs, navigation
+    from .job_dependencies import identity
+    from .results_calendar_ui import _submission_time
+
+    if not activity["logical_runs"]:
         st.info("No current runs are visible for this project.")
+        return
+    page_key = "projects-runs-page-" + selected
+    query, filters = st.columns([2, 1])
+    words = query.text_input("Find runs", placeholder="Run, tool, job code or workstation",
+                            key="projects-run-query-" + selected, persist_state="session",
+                            on_change=st.session_state.update, args=({page_key: 1},)).casefold().split()
+    states = sorted({project_browser.job_state(job) for job in activity["jobs"]})
+    status = filters.selectbox("Job status", ["All", *states], key="projects-job-status-" + selected,
+                               persist_state="session", on_change=st.session_state.update, args=({page_key: 1},))
+    matches = [(run, jobs) for run in activity["logical_runs"]
+               if (jobs := list(_matching_jobs(run, words, status)))]
+    if not matches:
+        st.info("No matching runs. Clear the search or change the job status.")
+        return
+    page_count = math.ceil(len(matches) / 25)
+    if st.session_state.get(page_key, 1) > page_count:
+        st.session_state[page_key] = page_count
+    page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
+                               key=page_key, persist_state="session")) if page_count > 1 else 1
+    visible = matches[(page - 1) * 25:page * 25]
+    # Explicit run IDs can be reused by different owners. Resolve only within this page.
+    counts = Counter(run["id"] for run, _ in visible)
+    choices = {run["id"] if counts[run["id"]] == 1 else logical_runs.stable_id(run["id"], identity(run["root"])):
+               (run, jobs) for run, jobs in visible}
+    key = "projects-inspect-run-" + selected
+    if st.session_state.get(key) not in choices:
+        st.session_state[key] = next(iter(choices))
+    ids = list(choices)
+    table = "projects-table-" + logical_runs.stable_id(viewer, selected, ids, st.session_state[key])
+
+    def pick():
+        rows = st.session_state[table]["selection"]["rows"]
+        if rows and 0 <= rows[0] < len(ids):
+            st.session_state[key] = ids[rows[0]]
+
+    filtered = bool(words or status != "All")
+    total = sum(len(jobs) for _, jobs in matches)
+    st.caption(f"{len(matches):,} {'run' if len(matches) == 1 else 'runs'} · "
+               f"{total:,} {'matching ' if filtered else ''}{'job' if total == 1 else 'jobs'} · "
+               "Select a row to inspect the run. Status describes the whole run.")
+    def updated(run):
+        date = _submission_time(run["updated_at"])
+        return date.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M") if date else "—"
+
+    st.dataframe([{"Run": _run_label(run), "Status": project_browser.run_state(run), "Jobs": run["job_count"],
+                   "Workstations": ", ".join(sorted({str(j.get("node_name") or j.get("node_id") or "Not recorded")
+                                                       for j in run["jobs"]})),
+                   "Updated (UTC)": updated(run)} for run, _ in visible],
+                 hide_index=True, height=min(330, 40 + len(visible) * 36), width="stretch", on_select=pick,
+                 key=table, selection_mode="single-row", selection_default={"selection": {"rows": [ids.index(st.session_state[key])]}})
+
+    def action_key(action, job):
+        return action + "-" + logical_runs.stable_id(viewer, selected, job.get("owner_id"), identity(job))
+
+    def open_job(job):
+        navigation.open_project_job(st.session_state, selected, job)
+        st.session_state["project-origin"] = (viewer, selected)
+        st.rerun()
+
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            rid = st.selectbox("Selected run", ids, key=key, persist_state="session",
+                               format_func=lambda value: _run_label(choices[value][0]))
+            run, jobs = choices[rid]
+            if logical_runs.is_visual_pipeline(run["root"]) or run["job_count"] == 1:
+                if st.button("Open run", type="primary", key=action_key("project-open-run", run["root"]),
+                             icon=":material/open_in_new:"):
+                    open_job(run["root"])
+        if run["job_count"] > 1:
+            def job_label(job):
+                parts = (job.get("job_code") or job.get("run_id"), display_tool_label(job),
+                         project_browser.job_state(job), job.get("node_name") or job.get("node_id"))
+                return " · ".join(str(part) for part in parts if part)
+
+            options = {identity(job): job for job in reversed(jobs)}
+            job_key = "project-run-job-" + rid
+            if st.session_state.get(job_key) not in options:
+                st.session_state[job_key] = next(iter(options))
+            with st.container(horizontal=True, vertical_alignment="bottom"):
+                job_id = st.selectbox("Matching jobs" if filtered else "Jobs in this run", list(options),
+                                      key=job_key, format_func=lambda value: job_label(options[value]), persist_state="session")
+                if st.button("Open job", key=action_key("project-open-job", options[job_id]),
+                             icon=":material/open_in_new:"):
+                    open_job(options[job_id])
+        with st.expander("Linked executions & cancellation"):
+            render_execution_dependencies(run, on_cancel=on_cancel, read_only=read_only)
 
 
 def _management(user, item, data, coordinator, on_archive, read_only, on_results):
@@ -271,15 +378,10 @@ def _management(user, item, data, coordinator, on_archive, read_only, on_results
     render_actions(user, item, coordinator=coordinator, on_archive=on_archive, read_only=read_only)
 
 
-def render_execution_dependencies(runs, project_id, *, on_cancel=None, read_only=False):
+def render_execution_dependencies(run, *, on_cancel=None, read_only=False):
     from mn_molecular_design_studio.job_dependencies import TERMINAL, identity, parents
-    by_id = {run["id"]: run for run in runs}
-    key = "projects-inspect-run-" + project_id
-    if st.session_state.get(key) not in by_id:
-        st.session_state[key] = runs[0]["id"]
-    selected = st.selectbox("Inspect a connected run", list(by_id), key=key,
-                            format_func=lambda value: by_id[value]["name"] + f" · {by_id[value]['job_count']} jobs")
-    run = by_id[selected]
+
+    selected = run["id"]
     edges = parents(run["jobs"])
     labels = {identity(row): str(row.get("campaign_name") or row.get("run_id")) for row in run["jobs"]}
     st.caption("Recorded source/parent links connect these executions. Cancelling a job stops its downstream branch, not its upstream source or unrelated branches. Completed results are kept.")
@@ -297,7 +399,8 @@ def render_execution_dependencies(runs, project_id, *, on_cancel=None, read_only
     target = st.selectbox("Job to cancel", list(active), key=target_key,
                           format_func=lambda value: labels[value] + " · " + str(active[value].get("status")))
     st.caption("Remote cancellations remain requested until the owning workstation confirms. Offline machines cannot be stopped immediately.")
-    if st.button("Cancel selected job + downstream", key="projects-cancel-" + selected, disabled=read_only or on_cancel is None):
+    if st.button("Cancel selected job + downstream", key="projects-cancel-" + selected + "-" + target,
+                 disabled=read_only or on_cancel is None):
         try:
             result = on_cancel(active[target])
             st.session_state["projects-cancel-notice"] = f"Cancellation requested, including {result.get('downstream_count', 0)} recorded downstream jobs. Completed results are preserved."

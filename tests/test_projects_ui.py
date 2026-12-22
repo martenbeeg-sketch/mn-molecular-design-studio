@@ -449,3 +449,138 @@ def test_overview_has_project_activity_but_no_background_management(monkeypatch)
     app.selectbox(key="projects-selected").set_value("q").run()
     assert app.segmented_control(key="project-section-q").value == "Overview"
     assert not any("projects-archive" in str(button.key) for button in app.button)
+
+
+def test_tool_shortcut_respects_assigned_tiles_and_project(monkeypatch):
+    from mn_molecular_design_studio import tool_presets_ui
+
+    setup_ui(monkeypatch)
+    rows, _ = tool_presets_ui.tile_rows(None)
+    tile = next(row for row in rows if row.get("workflow") and not row["group_id"])
+    preset = {"tiles": [tile["key"]], "nodes": []}
+    app = _detail(SCRIPT.replace("read_only=True", f"preset_selector=lambda: {preset!r}"))
+    assert not app.exception
+    assert app.selectbox(key="project-tile").options == [tile["display_title"]]
+    app.selectbox(key="project-tile").set_value(tile["key"]).run()
+    app.button(key="project-setup").click().run()
+    assert not app.exception
+    assert app.session_state["selected_workflow"] == tile["workflow"]
+    assert app.session_state["page"] == "Workflow setup"
+    assert app.session_state["tool-project-default"] == app.session_state["project-origin"] == ("scientist", "p")
+
+
+def test_project_pipelines_are_scoped_searchable_and_open_the_verified_revision(monkeypatch, tmp_path):
+    from mn_molecular_design_studio import pipeline_graph as graph
+
+    setup_ui(monkeypatch)
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    for project, owner in (("p", "other"), ("q", "scientist")):
+        graph.save_definition(graph.new_graph(), owner, project)
+    for move in ("archived", "trashed"):
+        draft = graph.save_definition(graph.new_graph(), "scientist", "p")
+        getattr(graph, "set_draft_" + move)("scientist", "p", draft["graph"]["id"],
+                                            expected_revision=draft["revision"], **{move: True})
+    first = graph.new_graph()
+    first["nodes"][0]["data"]["label"] = "Special input"
+    saved = graph.save_definition(first, "scientist", "p", version=True)
+    graph.save_definition(dict(graph.new_graph(), name="Another pipeline"), "scientist", "p")
+    app = _detail(SCRIPT.replace("read_only=True", "read_only=False"))
+    app.segmented_control(key="project-section-p").set_value("Pipelines").run()
+    assert not app.exception
+    assert len(app.selectbox(key="project-pipeline-selected-p").options) == 2
+    app.text_input(key="project-pipeline-query-p").set_value("special input").run()
+    assert len(app.selectbox(key="project-pipeline-selected-p").options) == 1
+    app.button(key="project-pipeline-open-" + saved["revision"]).click().run()
+    assert not app.exception
+    assert app.session_state["visual-pipeline-p-graph"] == saved["graph"]
+    assert app.session_state["visual-pipeline-p-draft-base"] == (first["id"], saved["revision"])
+    assert app.session_state["project-pending-selection"]["visual-pipeline-project-id"] == "p"
+    assert app.session_state["project-origin"] == ("scientist", "p")
+    assert app.session_state["visual-pipeline-p-view"] == "editor"
+    app.button(key="project-pipeline-runs-" + saved["revision"]).click().run()
+    assert app.session_state["visual-pipeline-p-view"] == "runs"
+    app.button(key="project-pipeline-new").click().run()
+    draft = app.session_state["visual-pipeline-p-graph"]
+    assert draft["id"] != first["id"] and draft["nodes"] == []
+    assert app.session_state["visual-pipeline-p-guided-open"] == draft["id"]
+    assert len(graph.list_definitions("scientist", "p")) == 2
+
+
+def test_resume_keeps_local_edits_and_handles_a_read_only_project(monkeypatch, tmp_path):
+    from mn_molecular_design_studio import pipeline_graph as graph
+
+    setup_ui(monkeypatch)
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    saved = graph.save_definition(graph.new_graph(), "scientist", "p")
+    app = _detail(SCRIPT.replace("read_only=True", "read_only=False"))
+    current = dict(saved["graph"], name="Unsaved")
+    app.session_state["visual-pipeline-p-graph"] = current
+    app.session_state["visual-pipeline-p-draft-base"] = (current["id"], saved["revision"])
+    app.segmented_control(key="project-section-p").set_value("Pipelines").run()
+    assert not app.exception
+    for action in ("new", "open", "runs", "library"):
+        assert next(b for b in app.button if str(b.key).startswith("project-pipeline-" + action)).disabled
+    app.session_state["pipeline-pending-draft"] = {"project_id": "p", "graph": graph.new_graph()}
+    app.run()
+    assert app.button(key="project-pending-pipeline").disabled
+    app.button(key="project-dismiss-pending").click().run()
+    app.button(key="project-pipeline-resume").click().run()
+    assert app.session_state["visual-pipeline-p-view"] == "editor"
+    assert app.session_state["visual-pipeline-p-graph"] == current
+    assert graph.list_definitions("scientist", "p")[0]["graph"]["name"] != "Unsaved"
+    monkeypatch.setattr(projects_ui, "_test_projects", [dict(PROJECTS[0], archived_at="2026-03-01")])
+    app.run()
+    assert not app.exception
+    assert [b.key for b in app.button if str(b.key).startswith("project-pipeline-")] == ["project-pipeline-library"]
+
+
+def test_project_runs_find_matching_job_and_open_its_remote_reference_or_pipeline(monkeypatch):
+    setup_ui(monkeypatch)
+    base = dict(project_id="p", task_group="task", owner_id="scientist", status="completed", node_id="peer",
+                node_name="Peer station", campaign_name="Repeated")
+    jobs = [dict(base, run_id="parent", tool="visual_pipeline", job_code="PARENT", cluster_job_id="root-id"),
+            dict(base, run_id="child", parent_run_id="parent", status="failed", tool="child_tool",
+                 job_code="STEP", cluster_job_id="child-id"),
+            dict(base, run_id="other", job_code="SECOND"),
+            dict(base, run_id="hidden", status="failed", hidden=True),
+            dict(base, run_id="secret", status="failed", project_id="q")]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": jobs})
+    app = _detail()
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
+    assert not app.exception
+    assert len(set(app.selectbox(key="projects-inspect-run-p").options)) == 2
+    app.selectbox(key="projects-job-status-p").set_value("Needs attention").run()
+    app.text_input(key="projects-run-query-p").set_value("peer step").run()
+    assert not app.exception and len(app.dataframe[0].value) == 1
+    assert len(next(box for box in app.selectbox if box.label == "Matching jobs").options) == 1
+    next(b for b in app.button if b.label == "Open job").click().run()
+    assert app.session_state["selected-job-reference"] == "cluster:child-id"
+    assert app.session_state["pipeline-final-results-reference"] is None
+    next(b for b in app.button if b.label == "Open run").click().run()
+    assert app.session_state["selected-job-reference"] == "cluster:root-id"
+    assert app.session_state["pipeline-final-results-reference"] == "cluster:root-id"
+    assert app.session_state["project-origin"] == ("scientist", "p")
+    app.text_input(key="projects-run-query-p").set_value("missing").run()
+    assert not app.exception and not app.dataframe
+
+
+def test_refresh_does_not_redirect_a_click_to_a_replacement_job_or_draft(monkeypatch, tmp_path):
+    from mn_molecular_design_studio import pipeline_graph as graph
+
+    setup_ui(monkeypatch)
+    jobs = [dict(project_id="p", task_group="task", run_id="first", status="completed")]
+    monkeypatch.setattr(projects_ui, "_test_load", lambda: {"jobs": list(jobs)})
+    monkeypatch.setattr(graph, "app_home", lambda: tmp_path)
+    app = _detail(SCRIPT.replace("read_only=True", "read_only=False"))
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
+    jobs[:] = [dict(jobs[0], run_id="replacement")]
+    app.session_state["projects-inventory"] = {}
+    next(b for b in app.button if b.label == "Open run").click().run()
+    assert not app.exception and "selected-job-reference" not in app.session_state
+    draft = graph.save_definition(graph.new_graph(), "scientist", "p")
+    app.segmented_control(key="project-section-p").set_value("Pipelines").run()
+    graph.save_definition(dict(draft["graph"], name="Updated elsewhere"), "scientist", "p",
+                          expected_revision=draft["revision"])
+    app.button(key="project-pipeline-open-" + draft["revision"]).click().run()
+    assert not app.exception and "visual-pipeline-p-graph" not in app.session_state
+    assert "Updated elsewhere" in app.selectbox(key="project-pipeline-selected-p").options[0]
