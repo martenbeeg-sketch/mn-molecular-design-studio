@@ -70,5 +70,20 @@ def test_demo_archive_and_restore_do_not_remove_data(demo):
 def test_non_admin_can_read_project_actions_without_operation_access(demo):
     app = AppTest.from_string(SOURCE.replace("'instructor', 'role': 'admin'", "'student', 'role': 'user'")).run()
     assert not app.exception
-    assert next(button for button in app.button if button.label == 'Prepare cleanup review').disabled
+    assert not any(button.label == 'Prepare cleanup review' for button in app.button)
+    assert not app.radio and not app.multiselect
     assert any('administrator' in entry.value for entry in app.info)
+
+
+def test_changing_cleanup_mode_drops_review_and_collection_consent(demo):
+    node, coordinator, jobs, item = demo
+    pid = item()["project"]["id"]
+    app = AppTest.from_string(SOURCE).run()
+    app.checkbox(key="projects-cleanup-collections-" + pid).check().run()
+    app.button(key="projects-prepare-cleanup-" + pid).click().run()
+    assert "projects-cleanup-operation-" + pid in app.session_state
+    app.radio[0].set_value("Delete whole project").run()
+    assert not app.exception
+    assert not app.checkbox(key="projects-cleanup-collections-" + pid).value
+    assert "projects-cleanup-operation-" + pid not in app.session_state
+    assert len(jobs()) == 2 and not any(b.label.startswith("Confirm ") for b in app.button)

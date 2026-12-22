@@ -100,11 +100,15 @@ def render_saved_selections(database, user, projects, *, compact=True):
     groups = with_owners(dataset_pins.with_pins(database, user, groups), user)
     selection_key = "saved-selection-group"
     if choice := st.session_state.pop("saved-selection-open", None):
-        if not any(group["id"] == choice for group in groups):
+        requested = next((group for group in groups if group["id"] == choice), None)
+        if not requested:
             st.warning("The requested saved dataset is unavailable.")
             return
         if choice != st.session_state.get(selection_key):
+            project_id = st.session_state.get("saved-selection-project")
             _show_full_saved()
+            if project_id in datasets.associated_projects(requested):
+                _set_filter("saved-selection-project", project_id)
             st.session_state[selection_key] = choice
     if st.session_state.pop("saved-selection-reset-project", False):
         _set_filter("saved-selection-project", "")

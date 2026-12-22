@@ -57,6 +57,9 @@ def render_workspace_navigation(user, *, development=False):
             if current == "Datasets" and page != current:
                 st.session_state.pop("dataset-import-return", None)
                 discard_import(st.session_state)
+            st.session_state.pop("project-origin", None)
+            st.session_state.pop("tools-project", None)
+            st.session_state.pop("tool-project-default", None)
             st.session_state["page"] = page
             if page == "My runs":
                 st.session_state["cluster-results-force-refresh"] = True
@@ -70,6 +73,31 @@ def render_workspace_navigation(user, *, development=False):
             st.divider()
 
 
+def render_project_return(user, projects):
+    """Show the origin only while this account can still open that project."""
+    origin = st.session_state.get("project-origin")
+    if not origin:
+        return
+    viewer, pid, *source = origin
+    project = next((p for p in projects if p["id"] == pid and not p.get("deleted_at")), None)
+    if viewer != user["id"] or not project:
+        st.session_state.pop("project-origin", None)
+        return
+    directory = source == ["directory"]
+    label = "Back to projects" if directory else "Back to " + project["name"]
+    if st.button(label, icon=":material/arrow_back:", type="tertiary", key="project-return"):
+        if st.session_state.get("page") == "Pipelines":
+            _clear_pipeline_link(st.session_state, st.query_params)
+        st.session_state["page"] = "Projects"
+        if directory:
+            st.session_state.pop("projects-detail", None)
+        else:
+            st.session_state["projects-detail"] = pid
+        for key in ("project-origin", "projects-inventory", "tools-project", "tool-project-default"):
+            st.session_state.pop(key, None)
+        st.rerun()
+
+
 def open_tools(state):
     state["page"] = "All tools"
     for key in ("selected_workflow", "selected_workflow_group", "selected_workflow_engine"):
@@ -81,6 +109,22 @@ def open_workflow_tool(state, workflow):
     state.pop("selected_workflow_engine", None)
     state.pop("dataset-import-return", None)
     state.update({"page": "Workflow setup", "selected_workflow": workflow})
+
+
+def _clear_pipeline_link(state, query):
+    for field in ("pipeline", "pipeline_project"):
+        query.pop(field, None)
+    state.pop("pipeline-link-entry", None)
+
+
+def open_project_pipelines(state, project_id, query):
+    """Open this project's library, keeping other drafts intact."""
+    _clear_pipeline_link(state, query)
+    state.pop("visual-pipeline-shared-template-open", None)
+    state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
+    prefix = f"visual-pipeline-{project_id}"
+    state.update({"page": "Pipelines", prefix + "-view": "library",
+                  prefix + "-library-next-section": "Saved pipelines"})
 
 
 def open_project_results(state, project_id):
@@ -104,7 +148,22 @@ def open_project_results(state, project_id):
             state.pop(key, None)
 
 
+def open_project_job(state, project_id, row):
+    """Use the same job reference and access checks as My Results."""
+    from .logical_runs import is_visual_pipeline, source_reference
+
+    if row.get("project_id") != project_id:
+        raise ValueError("This job does not belong to the selected project.")
+    reference = source_reference(row)
+    open_project_results(state, project_id)
+    state.pop("pipeline-step-return", None)
+    state.update({"page": "Job details", "selected-job-reference": reference,
+                  "pipeline-final-results-reference": reference if is_visual_pipeline(row) else None})
+
+
 def open_project_database(state, project_id):
+    for key in ("open-screening-run", "data-browser-show-saved-selections", "data-browser-entry-v2"):
+        state.pop(key, None)
     for key in list(state):
         if str(key).startswith(("molecular-preselect-", "database-results-", "database-outcomes-")) or (
             str(key).startswith("database-browser-") and key != "database-browser-cache"
@@ -118,10 +177,21 @@ def open_project_database(state, project_id):
 
 
 def open_datasets(state, *, project_id="", group_id="", molecule_id=""):
+    for key in ("datasets-open-project", "datasets-request-version", "datasets-project-model"):
+        state.pop(key, None)
     state.update({"page": "Datasets", "datasets-next-view": "Imported data",
         "datasets-project": project_id, "datasets-open-group": group_id,
         "datasets-focus-molecule": molecule_id, "datasets-member-query": ""})
     state.pop("datasets-page-selection", None)
+
+
+def open_project_datasets(state, project_id, *, group_id="", structure=None):
+    open_datasets(state, project_id=project_id, group_id=group_id)
+    if structure and group_id and structure["group_id"] == group_id:
+        state["datasets-request-version"] = (group_id, structure["molecule_id"], structure["structure_id"])
+    state["datasets-open-project"] = project_id
+    state.pop("saved-selection-open", None)
+    state.pop("saved-selection-reset-project", None)
 
 
 def discard_import(state):

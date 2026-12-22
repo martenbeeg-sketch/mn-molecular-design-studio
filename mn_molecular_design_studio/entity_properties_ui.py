@@ -184,6 +184,10 @@ def _target_choices(database, user, index, subject_id, *, group_ids=None):
     return choices
 
 
+def edit_project_properties(user, project, on_save):
+    _launch(user, [_project_choice(user, project, on_save)], edit=True)
+
+
 def render_project_properties(user, project, on_save=None, *, read_only=False, key_prefix="project"):
     if st.button("Project properties", icon=":material/info:", key=key_prefix + "-properties-" + project["id"]):
         _launch(user, [_project_choice(user, project, on_save)], read_only=read_only)

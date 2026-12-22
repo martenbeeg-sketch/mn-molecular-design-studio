@@ -73,11 +73,10 @@ from mn_molecular_design_studio.auth import (
     is_development_mode,
     list_users,
     password_min_length,
-    project_member_ids,
     require_project_access,
     reset_user_password,
     resolve_session,
-    revoke_project_access,
+    save_project_memberships,
     revoke_session,
     set_user_disabled,
     user_input_root,
@@ -354,6 +353,14 @@ if cluster_config.enabled():
 def _render_tool_catalog() -> None:
     from mn_molecular_design_studio.tool_browser_ui import render_catalog
 
+    if context := st.session_state.get("tools-project"):
+        actor, pid = context
+        project = next((p for p in _studio_projects() if p["id"] == pid), None)
+        if actor != CURRENT_USER["id"] or not project:
+            st.session_state.pop("tools-project", None)
+            st.warning("The selected project is no longer available. Choose a project in the tool.")
+        else:
+            st.caption("Project · " + project["name"])
     render_catalog(highlight_days=load_settings(STUDIO_WORKSPACE).get("catalog_highlight_days", 30))
 
 
@@ -401,6 +408,11 @@ def _render_project_selector(
     project_ids = ["", *[str(project["id"]) for project in projects]]
     key = f"{key_prefix}-project-id"
     pending = st.session_state.get("project-pending-selection", {})
+    if st.session_state.get("page") == "Workflow setup" and allow_create:
+        context = st.session_state.pop("tool-project-default", None)
+        if context:
+            actor, pid = context
+            st.session_state[key] = pid if actor == CURRENT_USER["id"] and pid in project_ids else ""
     if isinstance(pending, dict) and key in pending:
         st.session_state[key] = pending.pop(key)
         if not pending:
@@ -471,6 +483,7 @@ def _render_project_dialog(select_key: str | None = None) -> None:
                 st.session_state["project-pending-selection"] = pending
             else:
                 st.session_state["projects-last-created"] = project["name"]
+                st.session_state["projects-focus"] = project["id"]
             st.rerun()
 
     projects = _studio_projects()
@@ -7914,8 +7927,10 @@ def _render_user_access() -> None:
             if user["role"] == "admin":
                 continue
 
-            access_key = f"admin-project-access-{user['id']}"
-            current_access = [project_id for project_id in project_member_ids(str(user["id"])) if project_id in project_options]
+            current_access = [pid for pid in accessible_project_ids(user) if pid in project_options]
+            # Expire the widget and Save action when another administrator changes this account.
+            revision = hashlib.sha256(json.dumps([sorted(project_options), sorted(current_access)]).encode()).hexdigest()[:16]
+            access_key = f"admin-project-access-{user['id']}-{revision}"
             selected_access = st.multiselect(
                 "Projects this user can access",
                 options=list(project_options),
@@ -7924,12 +7939,10 @@ def _render_user_access() -> None:
                 key=access_key,
             )
             access_col, reset_col, account_col = st.columns([0.45, 0.3, 0.25], vertical_alignment="center")
-            if access_col.button("Save project access", key=f"admin-save-access-{user['id']}"):
+            if access_col.button("Save project access", key=f"admin-save-access-{user['id']}-{revision}"):
                 try:
-                    for project_id in selected_access:
-                        grant_project_access(project_id, str(user["id"]), actor=CURRENT_USER)
-                    for project_id in set(current_access) - set(selected_access):
-                        revoke_project_access(project_id, str(user["id"]), actor=CURRENT_USER)
+                    save_project_memberships(user["id"], actor=CURRENT_USER, visible=project_options,
+                                             expected=current_access, requested=selected_access)
                 except (OSError, sqlite3.Error, ValueError) as exc:
                     st.error(f"Could not update project access: {exc}")
                 else:
@@ -7967,7 +7980,7 @@ def _render_user_access() -> None:
 
 def _render_projects() -> None:
     from mn_molecular_design_studio.molecular_database import MolecularDatabase
-    from mn_molecular_design_studio.navigation import open_datasets, open_project_database, open_project_results
+    from mn_molecular_design_studio.navigation import open_project_database, open_project_datasets, open_project_results
     from mn_molecular_design_studio.projects import load_project_jobs
     from mn_molecular_design_studio.projects_ui import render_projects
     from mn_molecular_design_studio.job_dependencies import request_cancellation
@@ -7977,9 +7990,8 @@ def _render_projects() -> None:
         if cluster_config.enabled():
             from mn_molecular_design_studio.cluster.ui import catalog
             remote_catalog = lambda: catalog(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"), include_hidden=True)
-        snapshot = load_project_jobs(search_jobs, remote_catalog=remote_catalog,
-                                     local_node_id=cluster_config.identity(), local_node_name=cluster_config.load()["name"])
-        return {**snapshot, "collections": MolecularDatabase().groups(CURRENT_USER, scope="all")}
+        return load_project_jobs(search_jobs, remote_catalog=remote_catalog,
+                                 local_node_id=cluster_config.identity(), local_node_name=cluster_config.load()["name"])
 
     def results(project_id):
         open_project_results(st.session_state, project_id)
@@ -7990,7 +8002,7 @@ def _render_projects() -> None:
         st.rerun()
 
     def datasets(project_id):
-        open_datasets(st.session_state, project_id=project_id)
+        open_project_datasets(st.session_state, project_id)
         st.rerun()
 
     from mn_molecular_design_studio.project_lifecycle import archive_project, runtime_coordinator
@@ -8001,6 +8013,7 @@ def _render_projects() -> None:
 
     from mn_molecular_design_studio.entity_names import rename_project
     render_projects(CURRENT_USER, _studio_projects(include_archived=True), load_inventory=load_inventory,
+                    load_collections=lambda: MolecularDatabase().groups(CURRENT_USER, scope="all"),
                     preset_selector=tool_presets_ui.selector,
                     on_create=_render_project_dialog, on_results=results, on_database=database,
                     on_datasets=datasets,
@@ -8139,12 +8152,24 @@ def _render_settings() -> None:
 
 
 page = st.session_state["page"]
+if page != "Workflow setup":
+    st.session_state.pop("tool-project-default", None)
+if page not in ("All tools", "Workflow setup"):
+    st.session_state.pop("tools-project", None)
 if page == "Workflow setup":
     render_page_layout("form")
 elif page in {"Database", "Data Browser", "Datasets"}:
     render_page_layout("wide")
 else:
     render_page_layout()
+
+if st.session_state.get("project-origin"):
+    if page in {"All tools", "Workflow setup", "My runs", "Job details", "Results follow-up",
+                "Data Browser", "Datasets", "Pipelines"}:
+        from mn_molecular_design_studio.navigation import render_project_return
+        render_project_return(CURRENT_USER, _studio_projects(include_archived=True))
+    else:
+        st.session_state.pop("project-origin", None)
 
 if page == "All tools":
     _render_tool_catalog()

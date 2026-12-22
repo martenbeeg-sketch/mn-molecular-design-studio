@@ -318,3 +318,28 @@ def test_width_controls_default_to_visible_panes_and_reset_after_reopening(datab
     app.button(key="datasets-reset-widths").click().run()
     assert next(s for s in app.slider if s.label == "Browse datasets").value == 23
     assert not app.exception
+
+
+def test_project_navigation_clears_old_filters_and_scopes_both_dataset_sources(database, monkeypatch):
+    from mn_molecular_design_studio import datasets, navigation, workspace
+
+    project = workspace.create_project("Indigo", owner_id=USER["id"])
+    monkeypatch.setattr("mn_molecular_design_studio.auth.accessible_project_ids", lambda user: [project["id"]])
+    independent = _library(database)
+    linked = datasets.create_dataset(database, USER, "Targets", molecule_ids=independent["molecule_ids"],
+                                     project_ids=[project["id"]], from_results=False)
+    app = _app(database, monkeypatch, inputs=True, projects=[project])
+    app.selectbox(key="datasets-molecule-type").set_value("Single proteins").run()
+    app.session_state["saved-selection-query"] = "unrelated"
+    route = {}
+    navigation.open_project_datasets(route, project["id"])
+    for key, value in route.items():
+        app.session_state[key] = value
+    app.run()
+    assert not app.exception
+    assert app.session_state["datasets-selected"] == linked["id"]
+    assert app.session_state["datasets-molecule-type"] == "All molecules"
+    assert app.session_state["datasets-project"] == app.session_state["saved-selection-project"] == project["id"]
+    assert app.session_state["saved-selection-query"] == ""
+    app.text_input(key="datasets-member-query").set_value("ethanol").run()
+    assert app.session_state["datasets-member-query"] == "ethanol"

@@ -30,6 +30,7 @@ def _dismiss_references():
 def _refresh_member_table():
     # Remount the grid so its row indices are restored from checked molecular IDs.
     st.session_state["datasets-table-reset"] = st.session_state.get("datasets-table-reset", 0) + 1
+    st.session_state.pop("datasets-project-model", None)
     st.session_state.pop("datasets-focus-molecule", None)
 
 
@@ -720,10 +721,43 @@ def _results_link():
     st.session_state.pop("data-browser-show-saved-selections", None)
 
 
+def _library_database():
+    configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
+    return ReadOnlyLibrary(Path(configured) if configured else None)
+
+
+def _library_groups(database, user):
+    """Refresh access on every visit and resolve restored copies in the same owner scope."""
+    groups = datasets.catalog(database, user, summary_cache=st.session_state.setdefault("datasets-summary-cache", {}))
+    canonical_ids = {
+        ((group["origin"] or {}).get("_replica_node", ""), (group["origin"] or {}).get("_replica_group", group["id"]),
+         group["owner_id"], group["project_id"]): group["id"] for group in groups
+    }
+    restored = {}
+    for group in groups:
+        canonical = datasets.registration(group).get("canonical_dataset_id")
+        if canonical:
+            key = ((group["origin"] or {}).get("_replica_node", ""), canonical, group["owner_id"], group["project_id"])
+            if target := canonical_ids.get(key):
+                if target != group["id"]:
+                    restored[group["id"]] = target
+    groups = [group for group in groups if group["id"] not in restored]
+    return groups, restored
+
+
+def project_datasets(user, project_id, projects):
+    database = _library_database()
+    if not database.path.is_file():
+        return []
+    groups, _ = _library_groups(database, user)
+    linked = _project_groups(groups, project_id)
+    labels = datasets.display_labels(linked, projects)
+    return [dict(group, display_label=labels[group["id"]]) for group in linked]
+
+
 def render_datasets(user, projects, *, database=None, submit=None):
     if database is None:
-        configured = os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT", "").strip()
-        database = ReadOnlyLibrary(Path(configured) if configured else None)
+        database = _library_database()
     read_only = read_only_workspace()
     from mn_molecular_design_studio.entity_properties_ui import render_notice, render_record_properties
     from mn_molecular_design_studio import tool_levels, tool_presets_ui
@@ -755,6 +789,24 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.session_state.pop("dataset-import-return", None)
             discard_import(st.session_state)
             st.rerun()
+
+    if project_id := st.session_state.get("datasets-open-project"):
+        if project_id not in _project_names(projects):
+            st.warning("This project is no longer available.")
+            if st.button("Browse all datasets"):
+                st.session_state.pop("datasets-open-project")
+                _clear_filters()
+                st.rerun()
+            return
+        st.session_state.pop("datasets-open-project")
+        for prefix in ("datasets-", "saved-selection-"):
+            _clear_filters(prefix)
+            _set_filter(prefix + "project", project_id)
+        st.session_state["saved-selection-query"] = ""
+        _set_filter("datasets-folder-order", "Input type")
+        if version := st.session_state.pop("datasets-request-version", None):
+            st.session_state["datasets-project-model"] = version
+            st.session_state.pop("data-browser-model-choice", None)
 
     view_key = "datasets-view"
     if next_view := st.session_state.pop("datasets-next-view", ""):
@@ -813,25 +865,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
     from mn_molecular_design_studio.dataset_surface_analysis import dataset_counts
 
     try:
-        groups = datasets.catalog(database, user,
-                                  summary_cache=st.session_state.setdefault("datasets-summary-cache", {}))
+        groups, restored = _library_groups(database, user)
         surface = dataset_counts(database, user, [group["id"] for group in groups])
     except ERRORS as exc:
         st.error("Datasets could not be loaded: " + str(exc))
         return
-    canonical_ids = {
-        ((group["origin"] or {}).get("_replica_node", ""), (group["origin"] or {}).get("_replica_group", group["id"]),
-         group["owner_id"], group["project_id"]): group["id"] for group in groups
-    }
-    restored = {}
-    for group in groups:
-        canonical = datasets.registration(group).get("canonical_dataset_id")
-        if canonical:
-            key = ((group["origin"] or {}).get("_replica_node", ""), canonical, group["owner_id"], group["project_id"])
-            if target := canonical_ids.get(key):
-                if target != group["id"]:
-                    restored[group["id"]] = target
-    groups = [group for group in groups if group["id"] not in restored]
     checked_group = _checked_group(database, user, groups, "library")
     if st.session_state.get("datasets-selected") in restored:
         st.session_state["datasets-selected"] = restored[st.session_state["datasets-selected"]]
@@ -942,6 +980,10 @@ def render_datasets(user, projects, *, database=None, submit=None):
                           args=("datasets-project", ""))
         return
     group = lookup[selected]
+    version = st.session_state.get("datasets-project-model")
+    if version and version[0] != selected:
+        st.session_state.pop("datasets-project-model")
+        version = None
     surface_members = surface.get(selected, {})
     scoped_entries = inventory.accession_entries(database, group, coordinate_entry) if coordinate_entry.get("structure_id") else []
     by_structure = {entry["structure_id"]: entry for entry in scoped_entries}
@@ -965,13 +1007,19 @@ def render_datasets(user, projects, *, database=None, submit=None):
         if surface_count := sum(sum(counts.values()) for counts in surface_members.values()):
             st.caption(f"{surface_count} attached surface predictions")
         member_query = matches[selected]
-        scope_id = coordinate_entry.get("structure_id", "")
+        scope_id = version[2] if version else coordinate_entry.get("structure_id", "")
+        if version:
+            st.caption("Showing the structure selected in Projects.")
+            st.button("Show all members", key="datasets-all-after-version", type="tertiary", on_click=_show_whole_dataset)
         signature = hashlib.sha256(json.dumps([selected, scope_id, member_query, molecule_type, coordinates, origin_filter]).encode()).hexdigest()[:20]
         page, records = _member_page(
             view, user, signature, query=member_query, member_kinds=member_kinds,
-            coordinates=coordinates, origin_filter=origin_filter, dataset_size=group["molecule_count"],
-            molecule_ids=list(surface_members) if molecule_type == "With surface predictions" else None,
+            coordinates=coordinates, origin_filter=origin_filter, dataset_size=None if version else group["molecule_count"],
+            molecule_ids=[version[1]] if version else list(surface_members) if molecule_type == "With surface predictions" else None,
         )
+        if version and not any(s["id"] == version[2] for record in records for s in record["structures"]):
+            st.warning("The selected structure version is no longer available. Choose another version in Projects.")
+            return
         if not records:
             _hidden_checks()
             st.session_state.pop("datasets-focus-molecule", None)
@@ -1021,6 +1069,8 @@ def render_datasets(user, projects, *, database=None, submit=None):
 
                 heading = st.container()
                 selected_structure = coordinate_entry.get("structure_id", "") if coordinate_entry.get("molecule_id") == focus else ""
+                if version:
+                    selected_structure = version[2]
                 remembered = _remembered_structure(focus)
                 record, input_version = select_input_version(view, user, record, surface_members.get(record["id"], {}),
                                                              preferred_id=selected_structure, initial_id=remembered)

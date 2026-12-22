@@ -236,6 +236,7 @@ def structure_entries(database, groups, *, member_kinds=(), include_ligands=Fals
         label = version_label(context, row["label"])
         entries.append({"group_id": row["group_id"], "molecule_id": row["molecule_id"], "structure_id": row["id"],
             "accession": accession, "name": structure_title(row["name"], label, context, accession), "version": label,
+            "prepared": bool(context.get("preparation_history")),
             "digest": context.get("portable_sha256") or context.get("content_sha256") or context.get("sha256") or row["id"]})
     return entries
 

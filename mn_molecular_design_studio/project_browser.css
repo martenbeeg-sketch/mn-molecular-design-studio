@@ -1,0 +1,117 @@
+.projects {
+  --accent: var(--st-primary-color,#236846);
+  --line: color-mix(in srgb,currentColor 15%,transparent);
+  --subtle: color-mix(in srgb,currentColor 72%,transparent);
+  --sheet: var(--st-background-color,#fff);
+  container-type:inline-size;
+  font-size:14px; line-height:1.45; font-variant-numeric:tabular-nums;
+  padding:3px;
+}
+* {box-sizing:border-box}
+svg {width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8;
+     stroke-linecap:round; stroke-linejoin:round; flex-shrink:0}
+button, input, select {color:inherit; font:inherit}
+button, select {cursor:pointer}
+button {border:0; background:none; padding:0; display:inline-flex; align-items:center;
+        justify-content:center; gap:7px; color:var(--accent); font-weight:600}
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline:2px solid var(--accent); outline-offset:2px;
+}
+.controls {display:grid; grid-template-columns:minmax(0,1fr) 180px 182px; gap:12px}
+.controls label {position:relative; min-width:0; display:flex; align-items:center}
+.controls svg {position:absolute; left:13px; color:var(--subtle); pointer-events:none}
+input,select {background:var(--sheet); border:1px solid var(--line); border-radius:9px;
+              height:42px; min-width:0; width:100%; padding:0 12px}
+input,.order select {padding-left:38px}
+input::placeholder {color:var(--subtle)}
+.summary,.pages,.top,.foot,.stats,.date,.tag {display:flex; align-items:center}
+.summary,.top,.foot {justify-content:space-between; gap:8px}
+.summary {padding:17px 0 11px; font-size:13px; font-weight:600; color:var(--subtle)}
+.summary {flex-wrap:wrap}
+.pages {gap:10px}
+.page {padding:5px 10px; border:1px solid var(--line); border-radius:7px}
+.page:disabled {opacity:.55; cursor:default; color:var(--subtle)}
+.grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px}
+.card {container:card / inline-size; position:relative; display:flex; flex-direction:column; padding:18px 20px 14px; border-radius:14px;
+       background:var(--sheet); border:1px solid var(--line); box-shadow:0 2px 4px #142c2010}
+.card:hover,.card:focus-within {border-color:color-mix(in srgb,var(--accent) 68%,transparent);
+                              box-shadow:0 3px 12px #16332514}
+.folder {--folder:var(--accent); color:color-mix(in srgb,var(--folder) 72%,var(--st-text-color,#202825));
+         background:color-mix(in srgb,var(--folder) 12%,transparent);
+         width:34px;height:34px;border-radius:10px;display:grid;place-items:center}
+.folder svg {width:20px;height:20px}
+.tag {gap:6px; border-radius:30px; padding:4px 10px; font-size:12px; font-weight:600;
+      background:color-mix(in srgb,var(--dot,#828882) 10%,transparent)}
+.tag::before {content:"";width:7px;height:7px; border-radius:50%;background:var(--dot,#828882)}
+.attention {--dot:#d26b25}
+.active {--dot:#2e80c4}
+.paused {--dot:#c39627}
+.done {--dot:#30916d}
+.card h3 {margin:12px 0 0; font-size:19px; line-height:1.3; font-weight:650; letter-spacing:-.02em;
+          overflow-wrap:anywhere}
+.card .open {color:inherit; font-weight:inherit; text-align:left; justify-content:flex-start; min-height:28px}
+.card .open svg {color:var(--accent)}
+.description {margin:6px 0 0; color:var(--subtle); font-size:13.5px; overflow-wrap:anywhere;
+              display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.stats {gap:9px; flex-wrap:wrap; margin-top:auto; padding:14px 0 15px; font-size:13px}
+.stats span::before {content:"·"; margin-right:9px}
+.stats span,.date {color:var(--subtle)}
+button.attention {position:relative; z-index:1; min-height:32px; color:inherit}
+button.attention svg {width:14px; height:14px}
+button.attention:hover {text-decoration:underline}
+.tags {margin:6px 0 0; color:var(--accent); font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.stats time {margin-left:auto}
+.foot {border-top:1px solid var(--line); padding-top:9px; flex-wrap:wrap; font-size:13px; gap:4px}
+.shortcut {position:relative; border-radius:6px; min-height:33px; gap:5px; padding:0 3px}
+.shortcut:hover {background:color-mix(in srgb,var(--accent) 9%,transparent)}
+@container card (max-width:435px) {
+  .shortcut {flex-direction:column; gap:3px; padding:5px 0; font-size:12px; min-height:44px}
+}
+@container card (max-width:280px) {
+  .foot {justify-content:flex-start; gap:6px 12px}
+  .shortcut {flex-direction:row; min-height:32px}
+}
+.date {font-size:12.5px; gap:6px}
+.date svg,.foot svg {width:15px; height:15px}
+.open::after {content:""; position:absolute; inset:0; border-radius:14px}
+.empty {grid-column:1/-1; display:grid; justify-items:center; gap:12px;
+        padding:44px 12px; border:1px dashed var(--line); border-radius:12px}
+@container(min-width:1050px) {.grid {grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container(max-width:720px) {
+  .controls {grid-template-columns:1fr 1fr; gap:9px}
+  .search {grid-column:1/-1}
+  .card {padding:15px}
+  .grid {gap:12px}
+}
+@container(max-width:605px) {
+  .grid {grid-template-columns:1fr}
+  .order svg {display:none}
+  .controls select {font-size:13px; padding:0 5px}
+  .summary {font-size:12px}
+  .pages {gap:5px}
+}
+
+.activity h2 {margin:25px 0 12px; font-size:19px; line-height:1.35; letter-spacing:-.02em}
+.activity-list {border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--sheet)}
+.update {display:grid; grid-template-columns:minmax(0,1fr) 125px 155px 90px; gap:18px;
+         align-items:center; padding:13px 18px; position:relative}
+.update + .update {border-top:1px solid var(--line)}
+.update:hover,.update:focus-within {background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.detail {display:grid; gap:4px; min-width:0}
+.detail strong {font-size:14.5px; font-weight:600; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.detail span {font-size:12.5px; color:var(--subtle); overflow-wrap:anywhere}
+.update .tag {justify-self:start}
+.update .open {justify-self:end; font-size:13px}
+.update .open svg {width:15px}
+@container(max-width:770px) {
+  .update {grid-template-columns:minmax(0,1fr) auto; gap:7px; padding:13px}
+  .detail strong {white-space:normal; overflow-wrap:anywhere}
+  .update .tag {justify-self:end}
+  .update .date {font-size:12px}
+}
+@container(max-width:390px) {
+  .update .detail {grid-column:1/-1}
+  .update .tag {justify-self:start}
+  .update .date {justify-self:end}
+  .update .open {grid-column:1/-1; justify-self:start}
+}
