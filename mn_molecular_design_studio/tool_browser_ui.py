@@ -1,6 +1,7 @@
 """Tools browser. Only the authenticated menu is projected into the component."""
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import streamlit as st
@@ -170,6 +171,7 @@ def render_catalog(*, highlight_days):
     restore = st.session_state.pop("tools-return", {}).get("view", {})
     result = _browser(
         data={"items": items, "restore": restore,
+              "viewKey": sha256(repr((st.session_state.get("workspace-tab"), scope)).encode()).hexdigest(),
               "compact": bool(preset and preset["level"] == tool_levels.BASIC),
               "compare": preset is None, "days": highlight_days},
         key=key, on_action_change=lambda: None,

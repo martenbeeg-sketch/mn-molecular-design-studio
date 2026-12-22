@@ -320,7 +320,32 @@ else:
         st.session_state["page"] = "Pipelines"
         st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = pipeline_link[1]
 
-from mn_molecular_design_studio.navigation import open_tools, render_workspace_navigation
+def _studio_projects(*, include_archived=False) -> list[dict]:
+    from mn_molecular_design_studio.project_lifecycle import project_writable
+    organization = load_organization(STUDIO_WORKSPACE)
+    projects = organization.get("projects")
+    if not isinstance(projects, list):
+        return []
+    visible_ids = set(accessible_project_ids(CURRENT_USER))
+    return sorted(
+        [
+            project for project in projects
+            if isinstance(project, dict)
+            and project.get("id")
+            and project.get("name")
+            and not project.get("deleted_at")
+            and (include_archived or project_writable(project))
+            and (CURRENT_USER.get("role") == "admin" or str(project.get("id")) in visible_ids)
+        ],
+        key=lambda project: str(project.get("name", "")).casefold(),
+    )
+
+
+from mn_molecular_design_studio import project_context
+from mn_molecular_design_studio.navigation import (
+    open_tools, render_workspace_navigation, render_source_return, restore_scroll, track_workspace,
+)
+track_workspace(st.session_state, CURRENT_USER)
 from mn_molecular_design_studio import tool_presets_ui
 
 with st.sidebar:
@@ -342,6 +367,7 @@ with st.sidebar:
         st.rerun()
     st.divider()
 
+    project_context.render(CURRENT_USER, _studio_projects())
     render_workspace_navigation(CURRENT_USER, development=is_development_mode())
 
     if CURRENT_USER.get("role") == "admin":
@@ -393,27 +419,6 @@ def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
                                  key=widget_key, standalone=True)
 
 
-def _studio_projects(*, include_archived=False) -> list[dict]:
-    from mn_molecular_design_studio.project_lifecycle import project_writable
-    organization = load_organization(STUDIO_WORKSPACE)
-    projects = organization.get("projects")
-    if not isinstance(projects, list):
-        return []
-    visible_ids = set(accessible_project_ids(CURRENT_USER))
-    return sorted(
-        [
-            project for project in projects
-            if isinstance(project, dict)
-            and project.get("id")
-            and project.get("name")
-            and not project.get("deleted_at")
-            and (include_archived or project_writable(project))
-            and (CURRENT_USER.get("role") == "admin" or str(project.get("id")) in visible_ids)
-        ],
-        key=lambda project: str(project.get("name", "")).casefold(),
-    )
-
-
 def _render_project_selector(
     key_prefix: str,
     *,
@@ -425,6 +430,10 @@ def _render_project_selector(
     project_ids = ["", *[str(project["id"]) for project in projects]]
     key = f"{key_prefix}-project-id"
     pending = st.session_state.get("project-pending-selection", {})
+    use_workspace = label == "Project" and st.session_state.get("page") in {
+        "Workflow setup", "Pipelines", "Results follow-up", "Complex Analysis"}
+    if use_workspace:
+        project_context.default_project(st.session_state, key, project_ids)
     if st.session_state.get("page") == "Workflow setup" and allow_create:
         context = st.session_state.pop("tool-project-default", None)
         if context:
@@ -446,6 +455,12 @@ def _render_project_selector(
     else:
         project_col = st.container()
         add_col = None
+    def choose_project():
+        if use_workspace:
+            project_context.request(st.session_state, st.session_state.get(key))
+            st.session_state.pop("tools-project", None)
+            st.session_state.pop("project-origin", None)
+
     selected = project_col.selectbox(
         f"{label} *",
         project_ids,
@@ -454,6 +469,7 @@ def _render_project_selector(
              for project in projects if project["id"] == value), "Unknown project"
         ),
         key=key,
+        on_change=choose_project,
         help="Every job must belong to a project. Select an existing project or create one.",
         persist_state="session",
     )
@@ -461,6 +477,8 @@ def _render_project_selector(
         _render_project_dialog(key)
     if not projects:
         project_col.caption("Create a project before submitting or importing a job.")
+    elif selected and use_workspace and st.session_state.get("page") == "Workflow setup":
+        st.caption("When you submit, project members can see the run and its included inputs.")
     return selected or None
 
 
@@ -2484,7 +2502,8 @@ def _render_validation_acceptance_setup() -> None:
 
 
 def _render_workflow_setup() -> None:
-    if st.button("Back to Tools", icon=":material/arrow_back:", key="back-to-all-tools", type="tertiary"):
+    if not source_return and st.button("Back to Tools", icon=":material/arrow_back:",
+                                      key="back-to-all-tools", type="tertiary"):
         open_tools(st.session_state)
         st.rerun()
     group_id = st.session_state.get("selected_workflow_group")
@@ -8042,6 +8061,7 @@ def _catalog_settings(settings):
 
 
 page = st.session_state["page"]
+project_context.apply_scope(st.session_state, page)
 if page != "Workflow setup":
     st.session_state.pop("tool-project-default", None)
 if page not in ("All tools", "Workflow setup"):
@@ -8053,7 +8073,8 @@ elif page in {"Database", "Data Browser", "Datasets"}:
 else:
     render_page_layout()
 
-if st.session_state.get("project-origin"):
+source_return = render_source_return(CURRENT_USER)
+if not source_return and st.session_state.get("project-origin"):
     if page in {"All tools", "Workflow setup", "My runs", "Job details", "Results follow-up",
                 "Data Browser", "Datasets", "Pipelines"}:
         from mn_molecular_design_studio.navigation import render_project_return
@@ -8116,3 +8137,5 @@ def _maintain_browser_home():
 
 
 _maintain_browser_home()
+
+restore_scroll(CURRENT_USER)

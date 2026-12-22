@@ -81,7 +81,7 @@ def _workspace(scope_toolbar=None):
     with controls:
         st.session_state.setdefault("data-browser-layout", "Split")
         layout = st.segmented_control("Workspace", ["Split", "Table", "Structure"],
-            key="data-browser-layout", label_visibility="collapsed", on_change=_change_workspace,
+            key="data-browser-layout", persist_state="session", label_visibility="collapsed", on_change=_change_workspace,
             help="Split shows the table and structure together. Table or Structure gives that pane more room.") or "Split"
     with pin_control:
         st.session_state.setdefault("data-browser-pin-folders", True)
@@ -200,14 +200,14 @@ def _table_controls(database, index, entries, visible, snapshot, signature, page
     automatic = table_profile(rows)
     with st.expander("Table columns & CSV export"):
         st.caption(automatic + " columns · original scores and separately linked post-analysis")
-        preset = st.selectbox("Column preset", COLUMN_PRESETS, key="data-browser-column-preset")
-        details = st.toggle("Show optional BinderScope details", key="data-browser-binderscope-details",
+        preset = st.selectbox("Column preset", COLUMN_PRESETS, key="data-browser-column-preset", persist_state="session")
+        details = st.toggle("Show optional BinderScope details", key="data-browser-binderscope-details", persist_state="session",
             disabled=preset in {"Compact", "All columns"},
             help="Add model, version, confidence, terminal accessibility and target-reference RMSD to activity presets. Compact stays compact; All columns includes everything.") if PREFIX + "Status" in available else False
         columns_key = hashlib.sha256(json.dumps([available, table_profile(rows, preset), details]).encode()).hexdigest()[:16]
         columns = st.multiselect("Visible columns", available, default=[field for field in default_columns(rows, preset, binderscope_details=details) if field in available],
             format_func=column_label,
-            key="data-browser-columns-v4-" + columns_key)
+            key="data-browser-columns-v4-" + columns_key, persist_state="session")
         st.caption("Native scores and inputs belong to each row’s displayed evaluation, not a best-score merge. "
             "Analysis numbers require one completed, verified same-structure evaluation (or the exact MD segment). "
             "Other models, derived structures and repeated evaluations are labelled separately. "
@@ -641,6 +641,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     "data-browser-protein-filter", "data-browser-foldseek-selection",
                     "data-browser-model-choice", "data-browser-recent-pages", "md-browser-controls", "binderscope-browser-preflight"):
             st.session_state.pop(key, None)
+    if "workspace-browser-filter" in st.session_state:
+        pid = st.session_state.pop("workspace-browser-filter")
+        if not destination:
+            from .browser_home_ui import _reset_explorer
+            _reset_explorer()
+            value = "project:" + pid if pid else ""
+            st.session_state["data-browser-home"] = {"project": value}
+            st.session_state["home-project"] = value
+            st.session_state["data-browser-view"] = start_page
     if destination and destination.get("foldseek_members"):
         st.session_state["data-browser-foldseek-selection"] = {
             "project_id": destination["project_id"], "members": destination["foldseek_members"],
@@ -724,7 +733,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         navigation, project_control = st, None
     mode = navigation.segmented_control("Browse", ["Home", "Results", "Saved selections"],
         format_func=lambda value: "Explore" if value == "Results" else value,
-        label_visibility="collapsed", required=True, key="data-browser-view", on_change=_resume_explorer)
+        label_visibility="collapsed", required=True, key="data-browser-view", on_change=_resume_explorer, persist_state="session")
     if mode != "Results" or not st.session_state.get("data-browser-screening"):
         st.session_state.pop("screen-snapshot", None)
     if mode == "Saved selections":
@@ -880,7 +889,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     if key := st.session_state.get("data-browser-home-root"):
         roots = {key: VIEWS[key][0] if key in VIEWS else "Selected result", **roots}
     with left:
-        root = st.selectbox("Start at", list(roots), format_func=roots.get, key="data-browser-entry-v2", label_visibility="collapsed",
+        root = st.selectbox("Start at", list(roots), format_func=roots.get, key="data-browser-entry-v2", persist_state="session", label_visibility="collapsed",
                             on_change=push_view, args=(st.session_state,))
     default = next((key for key, scope in scopes.items() if scope["parent"] == root), root)
     scope_id = st.session_state.get("data-browser-scope", default)
@@ -929,13 +938,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state["data-browser-result-query-context"] = search_context
         st.session_state.pop("binderscope-browser-preflight", None)
     with left:
-        query = st.text_input("Find a folder", placeholder="Find a folder…", label_visibility="collapsed", key="data-browser-folder-query")
+        query = st.text_input("Find a folder", placeholder="Find a folder…", label_visibility="collapsed", key="data-browser-folder-query", persist_state="session")
         with st.expander("Refine this level"):
             type_options = {"": "All molecule types", "protein": "Proteins", **PROTEIN_TYPES,
                             "small_molecule": "Small molecules", "dna": "DNA", "rna": "RNA"}
-            selected_type = "" if protein else st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type")
+            selected_type = "" if protein else st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type", persist_state="session")
             activities = sorted({row["activity"] for row in inventory})
-            activity = st.selectbox("Activity", ["", *activities], format_func=lambda value: value or "All activities", key="data-browser-activity-" + scope_id)
+            activity = st.selectbox("Activity", ["", *activities], format_func=lambda value: value or "All activities", key="data-browser-activity-" + scope_id, persist_state="session")
             construct_inventory = [row for row in inventory if not activity or row["activity"] == activity]
             constructs = target_constructs(index, [entry["outcome"] for entry in listed_results(
                 construct_inventory, selection=selections.get(selected_id, {}))])
@@ -944,7 +953,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             if len(constructs) > 1:
                 st.caption("Constructs refine this activity tree; they are not duplicate folders. "
                     "Results without an exact recorded construct remain visible with All constructs.")
-            coordinates_only = st.checkbox("With saved coordinates", key="data-browser-coordinates")
+            coordinates_only = st.checkbox("With saved coordinates", key="data-browser-coordinates", persist_state="session")
             st.caption("These controls refine the selected folder, not the stored records.")
         limit = st.session_state.get("data-browser-folder-limit", 100)
         nodes, hidden = navigation_tree(scopes, active_scope=scope_id, children=children, query=query, limit=limit, root=root,
@@ -1061,12 +1070,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                         method = protein_scope_ui.method_filter(branch)
                 else:
                     if not foldseek_structures:
-                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
+                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", persist_state="session", label_visibility="collapsed",
                             help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
                             on_change=push_view, args=(st.session_state,)) or "Saved results"
                     search_column, clear_column = st.columns([5, 1], vertical_alignment="bottom")
                 with search_column:
-                    query = st.text_input("Search this folder", placeholder="Search this folder…", label_visibility="collapsed", key="data-browser-result-query")
+                    query = st.text_input("Search this folder", placeholder="Search this folder…", label_visibility="collapsed", key="data-browser-result-query", persist_state="session")
                 clear_column.button("" if protein else "Clear", icon=":material/close:" if protein else None,
                     key="data-browser-clear-result-query", on_click=_clear_result_search,
                     disabled=not bool(query), help="Clear this folder’s search. Choosing another folder also clears it.")

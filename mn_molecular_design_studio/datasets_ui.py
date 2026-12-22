@@ -97,7 +97,8 @@ _UNLINKED = ":no-project:"
 
 def _reference_project():
     project = st.session_state.get("datasets-project", "")
-    return "" if project == _UNLINKED else project
+    from .project_context import current
+    return "" if project == _UNLINKED else project or current(st.session_state)
 
 
 def _project_names(projects):
@@ -221,7 +222,7 @@ def _member_page(view, user, signature, *, dataset_size=None, show_full=_show_wh
         controls = st.columns([1, 2, 1], vertical_alignment="center", gap="small")
         controls[0].button("←", key="datasets-member-prev", help="Previous page", disabled=page == 1, width="stretch",
                            on_click=st.session_state.update, kwargs={key: page - 1})
-        controls[1].number_input("Member page", min_value=1, max_value=pages, step=1, key=key, label_visibility="collapsed")
+        controls[1].number_input("Member page", min_value=1, max_value=pages, step=1, key=key, label_visibility="collapsed", persist_state="session")
         controls[2].button("→", key="datasets-member-next", help="Next page", disabled=page == pages, width="stretch",
                            on_click=st.session_state.update, kwargs={key: page + 1})
         st.caption(f"{(page - 1) * size + 1:,}–{min(page * size, total):,} of {total:,} members · Page {page:,} of {pages:,}")
@@ -786,6 +787,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
     if return_to := st.session_state.get("dataset-import-return"):
         if st.button("Return to setup", key="datasets-return-to-setup"):
             st.session_state["page"] = return_to
+            st.session_state["workspace-last-page"] = return_to
             st.session_state.pop("dataset-import-return", None)
             discard_import(st.session_state)
             st.rerun()
@@ -835,7 +837,7 @@ def render_datasets(user, projects, *, database=None, submit=None):
     with header:
         st.title("Datasets", anchor=False, width="content")
         view_mode = st.segmented_control(
-            "Dataset source", ["Imported data", "Data from results"], key=view_key,
+            "Dataset source", ["Imported data", "Data from results"], key=view_key, persist_state="session",
             format_func={"Imported data": "Library", "Data from results": "From results"}.get,
             selection_mode="single", required=True, label_visibility="collapsed",
         )

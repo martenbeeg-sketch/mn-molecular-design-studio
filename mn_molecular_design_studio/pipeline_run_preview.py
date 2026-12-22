@@ -312,6 +312,23 @@ def _saved_input(kind, params, read_path, names):
             (f"{_file_name(item['source_run_dir'])} · {item['option_id']}" for item in source_selections(params)),
             "trajectory selection",
         )
+    if kind == "molecule_source" and params.get("source_run_dir"):
+        import json
+        from .selection_inputs import GROUP
+
+        directory = Path(params["source_run_dir"])
+        if directory.parent.name != GROUP:
+            return {}, Selection("Saved molecule selection")
+        path = read_path(str(directory / "selection_snapshot.json"), ("json",))
+        if not path:
+            return {}, Selection("Private input unavailable. Check your project and access.", unavailable=True)
+        snapshot = json.loads(path.read_text())
+        if not isinstance(snapshot, dict) or not snapshot.get("molecule_ids"):
+            raise ValueError("The selection is incomplete.")
+        names_by_id = {row["id"]: row["name"] for row in snapshot.get("molecules", [])}
+        unit = "pose" if snapshot.get("selection_type") == "ligand_poses/v1" else "molecule"
+        return {}, _selection((names_by_id.get(mid, mid) for mid in snapshot["molecule_ids"]),
+                              unit, source="Private input")
     if kind.endswith("_source") and params.get("source_run_dir"):
         run = _file_name(params["source_run_dir"])
         if selected := params.get("selected_candidate_ids"):

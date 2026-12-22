@@ -184,6 +184,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if not selected:
         if choice := project_browser.render(items, viewer, datasets=on_datasets is not None, launch=launch):
             kind, pid, job = choice
+            from . import project_context
+            project_context.request(st.session_state, pid)
             if kind not in ("open", "attention"):
                 st.session_state["project-origin"] = (viewer, pid, "directory")
             if kind == "recent":
@@ -210,7 +212,9 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         return f"{item['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}{suffix}"
 
     def switch_project():
+        from . import project_context
         pid = st.session_state["projects-selected"]
+        project_context.request(st.session_state, pid)
         st.session_state["projects-detail"] = pid
         st.session_state["project-section-" + pid] = "Overview"
 

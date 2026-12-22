@@ -60,13 +60,13 @@ def render_workspace_navigation(user, *, development=False):
             st.session_state.pop("project-origin", None)
             st.session_state.pop("tools-project", None)
             st.session_state.pop("tool-project-default", None)
+            st.session_state.pop("workspace-return", None)
+            st.session_state["workspace-last-page"] = page
             st.session_state["page"] = page
             if page == "My runs":
                 st.session_state["cluster-results-force-refresh"] = True
             st.session_state.pop("tools-compare", None)
-            if page != "All tools":
-                st.session_state.pop("tools-return", None)
-            else:
+            if page == "All tools":
                 open_tools(st.session_state)
             st.rerun()
         if page == "Pipelines":
@@ -236,3 +236,108 @@ def database_destination(state):
                       "data-browser-type": "", "data-browser-coordinates": False,
                       "data-browser-indexed-history": destination.get("collection") == "all"})
     return destination
+
+
+_BACK_LABELS = {"Datasets": "Datasets", "Data Browser": "Data Browser",
+                "Job details": "result", "My runs": "My results", "Results follow-up": "selected results"}
+
+
+def track_workspace(state, user):
+    """Remember the immediate source of an explicit cross-section action in this tab."""
+    import uuid
+    state.setdefault("workspace-tab", uuid.uuid4().hex)
+    page = state.get("page", "Projects")
+    previous = state.get("workspace-last-page")
+    state["workspace-last-page"] = page
+    if previous == page:
+        return
+    stack = state.setdefault("workspace-return", [])
+    if stack and stack[-1][0] != user["id"]:
+        stack.clear()
+        return
+    if stack and stack[-1][2] == page:
+        stack.pop()
+        return
+    if state.get("dataset-import-return"):
+        return
+    if previous in _BACK_LABELS and (
+        page in {"Workflow setup", "Pipelines"} or
+        {previous, page} == {"Data Browser", "Datasets"}
+    ):
+        stack.append((user["id"], page, previous))
+        del stack[:-4]
+    else:
+        state.pop("workspace-return", None)
+
+
+def render_source_return(user):
+    state = st.session_state
+    stack = state.get("workspace-return")
+    if not stack or stack[-1][:2] != (user["id"], state.get("page")):
+        return False
+    source = stack[-1][2]
+    if st.button("Back to " + _BACK_LABELS[source], icon=":material/arrow_back:",
+                 type="tertiary", key="workspace-back"):
+        if state["page"] == "Pipelines":
+            _clear_pipeline_link(state, st.query_params)
+        if state["page"] == "Workflow setup":
+            open_tools(state)
+        state["page"] = source
+        st.rerun()
+    return True
+
+
+def restore_scroll(user):
+    """Remember only scroll offsets in the current tab. Never interpolate user-supplied HTML."""
+    from hashlib import sha256
+
+    state = st.session_state
+    page = state.get("page")
+    detail = {"Projects": state.get("projects-detail"), "Workflow setup": state.get("selected_workflow"),
+              "Job details": state.get("selected-job-reference"), "Datasets": state.get("datasets-view"),
+              "Data Browser": state.get("data-browser-view")}.get(page)
+    # Omit project for the directory and library so a return from a handoff
+    # can restore the source even if the destination had to pick a project.
+    project = None if page in {"Datasets", "Projects", "All tools"} else state.get("workspace-project")
+    session = state["workspace-tab"]
+    digest = sha256(repr((session, user["id"], project, page, detail)).encode()).hexdigest()
+    st.html("""
+<script>
+(() => {
+  const panel = document.querySelector('[data-testid="stMain"]')
+  if (!panel) return
+  const key = 'ROUTE_DIGEST'
+  const previous = panel.studioScroll
+  if (previous?.key === key) return
+  previous?.stop()
+  const positions = previous?.positions || new Map()
+  const desired = positions.get(key) || 0
+  const controller = new AbortController()
+  const options = {signal: controller.signal, passive: true}
+  // A Streamlit rerender can briefly shrink the old page to the height of
+  // the viewport. Ignore those automatic scroll events during navigation.
+  let restoring = true
+  let navigating = false
+  const finish = () => { restoring = false; navigating = false }
+  document.addEventListener('click', event => {
+    if (event.target.closest?.('button')) navigating = true
+  }, options)
+  for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
+    panel.addEventListener(event, finish, options)
+  panel.addEventListener('scroll', () => {
+    if (restoring || navigating || panel.scrollHeight <= panel.clientHeight) return
+    positions.set(key, panel.scrollTop)
+    if (positions.size > 64) positions.delete(positions.keys().next().value)
+  }, options)
+  let timer
+  panel.studioScroll = {key, positions, stop: () => {controller.abort(); clearTimeout(timer)}}
+  const until = performance.now() + 1800
+  const restore = () => {
+    if (!restoring) return
+    panel.scrollTop = desired
+    if (!desired || performance.now() >= until) finish()
+    else timer = setTimeout(restore, 80)
+  }
+  timer = setTimeout(restore, 50)
+})()
+</script>""".replace("ROUTE_DIGEST", digest), unsafe_allow_javascript=True)

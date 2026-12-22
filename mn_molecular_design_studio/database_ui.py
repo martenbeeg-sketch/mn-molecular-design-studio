@@ -45,6 +45,12 @@ def _projects(projects, key, *, default="", label="Project", optional=True, empt
     if not options:
         st.caption("Create a project in Projects before starting a calculation.")
         return ""
+    if key in {"database-use-project", "database-pipeline-project", "reuse-dataset-project",
+               "database-bound-md-project"} or key.startswith("continue-project-"):
+        from .project_context import current
+        pid = current(st.session_state)
+        if not default and pid in options:
+            default = pid
     if st.session_state.get(key) not in options:
         st.session_state[key] = default if default in options else options[0]
     return st.selectbox(label, options, key=key, persist_state=persist_state,

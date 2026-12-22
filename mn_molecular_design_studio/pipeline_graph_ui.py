@@ -2022,6 +2022,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             saved_check = {}
         check = saved_check.get("result") or {}
         readiness = st.container()
+        if project_id:
+            st.caption("When you run this pipeline, project members can see the run and its included inputs.")
         with st.container(horizontal=True, vertical_alignment="center"):
             if not screen:
                 st.button("View run settings" if level == BASIC else "Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,

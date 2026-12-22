@@ -136,7 +136,7 @@ def render_library_actions(database, user, projects, *, dataset_mode=False, brow
         if dataset_mode:
             layout = st.expander("Column widths", icon=":material/view_column:")
         else:
-            st.checkbox("Include historical indexed data", key="data-browser-indexed-history",
+            st.checkbox("Include historical indexed data", key="data-browser-indexed-history", persist_state="session",
                 help="Advanced inspection of saved SQL history. This does not admit unreviewed designs or import run folders.")
     if st.session_state.get("molecular-import-open"):
         if browser_only:
