@@ -114,7 +114,7 @@ def shortcuts(project, *, datasets, launch):
     return actions
 
 
-def render(items, viewer, *, datasets=False, launch=False):
+def render(items, viewer, *, datasets=False, launch=False, recent_only=False):
     """Client-side sorting and search keep their original, access-scoped indices."""
     ids = list(items)
     scope = sha256(repr((viewer, ids)).encode()).hexdigest()[:24]
@@ -126,8 +126,8 @@ def render(items, viewer, *, datasets=False, launch=False):
         cards.append(dict(summary, recent=[row for row, _ in recent], shortcuts=available))
         for row, job in recent:
             targets[pid, row["key"]] = job
-    result = _browser(key="projects-browser", on_action_change=lambda: None,
-                      data={"scope": scope, "cards": cards, "recentLimit": RECENT_LIMIT,
+    result = _browser(key="project-activity" if recent_only else "projects-browser", on_action_change=lambda: None,
+                      data={"scope": scope, "cards": cards, "recentLimit": RECENT_LIMIT, "recentOnly": recent_only,
                             "restore": _view(st.session_state.get("projects-browser-view"))})
     action = result.get("action")
     if not isinstance(action, dict) or action.get("scope") != scope:
@@ -143,7 +143,8 @@ def render(items, viewer, *, datasets=False, launch=False):
         if not job:
             st.warning("Recent activity changed. Choose a run from the updated list.")
             return None
-    elif kind != "open" and kind not in cards[index]["shortcuts"]:
+    elif recent_only or (kind != "open" and kind not in cards[index]["shortcuts"]):
         return None
-    st.session_state["projects-browser-view"] = _view(action.get("view"))
+    if not recent_only:
+        st.session_state["projects-browser-view"] = _view(action.get("view"))
     return kind, pid, job

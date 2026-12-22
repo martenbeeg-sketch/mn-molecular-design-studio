@@ -57,6 +57,7 @@ def render_workspace_navigation(user, *, development=False):
             if current == "Datasets" and page != current:
                 st.session_state.pop("dataset-import-return", None)
                 discard_import(st.session_state)
+            st.session_state.pop("project-origin", None)
             st.session_state.pop("tools-project", None)
             st.session_state.pop("tool-project-default", None)
             st.session_state["page"] = page
@@ -70,6 +71,24 @@ def render_workspace_navigation(user, *, development=False):
             st.rerun()
         if page == "Pipelines":
             st.divider()
+
+
+def render_project_return(user, projects):
+    """Show the origin only while this account can still open that project."""
+    origin = st.session_state.get("project-origin")
+    if not origin:
+        return
+    viewer, pid = origin
+    project = next((p for p in projects if p["id"] == pid and not p.get("deleted_at")), None)
+    if viewer != user["id"] or not project:
+        st.session_state.pop("project-origin", None)
+        return
+    if st.button("Back to " + project["name"], icon=":material/arrow_back:", type="tertiary",
+                 key="project-return", help="Return to the project workspace"):
+        st.session_state.update({"page": "Projects", "projects-detail": pid})
+        for key in ("project-origin", "projects-inventory", "tools-project", "tool-project-default"):
+            st.session_state.pop(key, None)
+        st.rerun()
 
 
 def open_tools(state):

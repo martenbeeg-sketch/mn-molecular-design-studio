@@ -165,6 +165,12 @@ export default function({data, parentElement, setTriggerValue}) {
   const choose = (kind, index, key) => setTriggerValue("action", {kind, index, key, scope:data.scope, view:{...view}});
   const cards = data.cards.map((p,index) => ({...p, index, timestamp:Date.parse(p.updated) || 0,
     search:normalize([p.name,p.description,...p.aliases].join(" "))}));
+  if (data.recentOnly) {
+    const section = node("section","activity");
+    root.replaceChildren(section);
+    drawActivity(section, cards, data.recentLimit, choose);
+    return;
+  }
   const toolbar = node("div", "controls");
   const field = node("label", "search");
   const input = node("input");

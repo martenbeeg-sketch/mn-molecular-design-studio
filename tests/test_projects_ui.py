@@ -49,7 +49,7 @@ def test_projects_navigation_cache_and_safe_cleanup_review(monkeypatch):
     assert next(button for button in app.button if button.label == 'New project').disabled
     assert [(metric.label, metric.value) for metric in app.metric] == [
         ('Runs', '1'), ('Jobs', '1'), ('Completed', '1'), ('Needs attention', '0')]
-    assert any('nothing is deleted without confirmation' in entry.value for entry in app.markdown)
+    assert not any('nothing is deleted without confirmation' in entry.value for entry in app.markdown)
     assert not any('Confirm' in button.label or 'purge' in button.label for button in app.button)
     app.button(key='projects-results').click().run()
     assert calls == ['load', ('results', 'p')]
@@ -59,6 +59,8 @@ def test_projects_navigation_cache_and_safe_cleanup_review(monkeypatch):
     assert calls.count('load') == 2
     app.selectbox(key='projects-selected').set_value('q').run()
     assert [metric.value for metric in app.metric] == ['0', '0', '0', '0']
+    app.segmented_control(key="project-section-q").set_value("Manage").run()
+    assert any('nothing is deleted without confirmation' in entry.value for entry in app.markdown)
     app.button(key='projects-cleanup-results').click().run()
     assert calls[-1] == ('results', 'q')
 
@@ -159,6 +161,7 @@ def test_project_run_pagination_and_clamping_after_refresh(monkeypatch):
     monkeypatch.setattr(projects_ui, '_test_load', lambda: {'jobs': list(jobs), 'collections': []})
     app = _detail()
     assert not app.exception
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
     assert len(app.dataframe[0].value) == 25
     app.number_input(key='projects-runs-page-p').set_value(3).run()
     assert len(app.dataframe[0].value) == 3
@@ -194,6 +197,7 @@ else:
     ui.render_projects({'id': 'scientist'}, ui._test_projects, load_inventory=ui._test_load,
         on_create=lambda: None, on_results=results, on_database=lambda project_id: None)
 ''')
+    app.segmented_control(key="project-section-p").set_value("Manage").run()
     app.session_state['cluster-results-selected'] = {'q': jobs[1]}
     app.session_state['cluster-results-pending-remove-and-purge'] = [jobs[1]]
     app.button(key='projects-cleanup-results').click().run()
@@ -222,6 +226,7 @@ ui.render_projects({'id': 'scientist'}, ui._test_projects, load_inventory=ui._te
 ''')
     assert not app.exception
     assert app.metric[0].value == '2'
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
     from mn_molecular_design_studio.projects import project_inventory
     connected = next(run for run in project_inventory(PROJECTS[:1], jobs, [])['p']['logical_runs'] if run['job_count'] == 2)
     app.selectbox(key='projects-inspect-run-p').set_value(connected['id']).run()
@@ -301,10 +306,11 @@ def test_current_job_counts_and_run_states_do_not_present_paused_or_waiting_as_r
     app = _detail()
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["7", "7", "1", "1"]
-    assert set(app.dataframe[0].value["Status"]) == {
-        "Completed", "Paused", "Waiting", "Running", "Failed", "Cancelled", "Other"}
     assert any("1 running · 1 waiting · 1 paused · 1 cancelled · 1 other" in c.value for c in app.caption)
     assert any("1 hidden · 1 retired" in c.value for c in app.caption)
+    app.segmented_control(key="project-section-p").set_value("Runs").run()
+    assert set(app.dataframe[0].value["Status"]) == {
+        "Completed", "Paused", "Waiting", "Running", "Failed", "Cancelled", "Other"}
     assert len(app.selectbox(key="projects-inspect-run-p").options) == 7
 
 
@@ -409,3 +415,37 @@ def test_archived_and_locked_projects_keep_data_links_and_cannot_start_new_work(
     app.run()
     assert app.button(key="projects-pipelines").disabled and app.button(key="projects-browse-tools").disabled
     assert not app.button(key="projects-results").disabled
+
+
+def test_project_return_requires_same_account_and_current_access():
+    script = """
+import streamlit as st
+from mn_molecular_design_studio.navigation import render_project_return
+render_project_return({"id": "viewer"}, [{"id": "p", "name": "Research"}])
+"""
+    for actor, pid in (("other", "p"), ("viewer", "revoked")):
+        app = AppTest.from_string(script)
+        app.session_state["project-origin"] = (actor, pid)
+        app.run()
+        assert not app.exception and not app.button
+        assert "project-origin" not in app.session_state
+    app = AppTest.from_string(script)
+    app.session_state["project-origin"] = ("viewer", "p")
+    app.session_state["projects-inventory"] = {"old": True}
+    app.session_state["tools-project"] = ("viewer", "p")
+    app.run().button(key="project-return").click().run()
+    assert app.session_state["page"] == "Projects" and app.session_state["projects-detail"] == "p"
+    assert not any(key in app.session_state for key in ("tools-project", "projects-inventory", "project-origin"))
+
+
+def test_overview_has_project_activity_but_no_background_management(monkeypatch):
+    setup_ui(monkeypatch)
+    pages, _ = _capture_directory(monkeypatch)
+    app = _detail()
+    assert pages[-1]["recentOnly"] and [card["name"] for card in pages[-1]["cards"]] == ["Important research"]
+    assert not any("projects-archive" in str(button.key) for button in app.button)
+    app.segmented_control(key="project-section-p").set_value("Manage").run()
+    assert app.button(key="projects-archive-p").disabled
+    app.selectbox(key="projects-selected").set_value("q").run()
+    assert app.segmented_control(key="project-section-q").value == "Overview"
+    assert not any("projects-archive" in str(button.key) for button in app.button)

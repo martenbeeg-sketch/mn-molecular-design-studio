@@ -8163,6 +8163,14 @@ elif page in {"Database", "Data Browser", "Datasets"}:
 else:
     render_page_layout()
 
+if st.session_state.get("project-origin"):
+    if page in {"All tools", "Workflow setup", "My runs", "Job details", "Results follow-up",
+                "Data Browser", "Datasets", "Pipelines"}:
+        from mn_molecular_design_studio.navigation import render_project_return
+        render_project_return(CURRENT_USER, _studio_projects(include_archived=True))
+    else:
+        st.session_state.pop("project-origin", None)
+
 if page == "All tools":
     _render_tool_catalog()
 elif page == "Workflow setup":

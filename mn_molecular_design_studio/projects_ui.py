@@ -17,8 +17,10 @@ def _activity_summary(activity):
     counts = Counter(map(project_browser.job_state, activity["jobs"]))
     metrics = (("Runs", len(activity["logical_runs"])), ("Jobs", len(activity["jobs"])),
                ("Completed", counts["Completed"]), ("Needs attention", counts["Needs attention"]))
-    for column, (label, value) in zip(st.columns(len(metrics)), metrics):
-        column.metric(label, value)
+    with st.container(horizontal=True, key="project-metrics"):
+        for label, value in metrics:
+            st.metric(label, value, width="stretch",
+                      help="Each run can contain several jobs." if label == "Runs" else None)
     extra = [f"{counts[state]:,} {state.lower()}" for state in
              ("Running", "Waiting", "Paused", "Cancelling", "Cancelled", "Other") if counts[state]]
     if extra:
@@ -26,7 +28,7 @@ def _activity_summary(activity):
     if history := activity["history"]:
         details = " · ".join(f"{count:,} {kind.lower()}" for kind, count in sorted(history.items()))
         st.caption(f"Excluded from current jobs — {details}. Included in cleanup review.")
-    st.caption("A run can contain several jobs. Completion and attention counts refer to individual jobs.")
+
 
 
 def _dataset_link(group, project_id):
@@ -61,12 +63,16 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     projects = [project for project in projects if not project.get("deleted_at")]
     viewer = str(user.get("id") or "")
     if st.session_state.get("projects-viewer") != viewer:
+        for key in list(st.session_state):
+            if str(key).startswith("project-section-"):
+                st.session_state.pop(key, None)
         for key in ("projects-selected", "projects-detail", "projects-browser-view", "projects-inventory"):
             st.session_state.pop(key, None)
         st.session_state["projects-viewer"] = viewer
     if focus := st.session_state.pop("projects-focus", None):
         st.session_state.pop("projects-browser-view", None)
         st.session_state["projects-detail"] = focus
+        st.session_state["project-section-" + focus] = "Overview"
     selected = st.session_state.get("projects-detail")
     if selected and not any(str(p["id"]) == selected for p in projects):
         st.session_state.pop("projects-detail")
@@ -113,9 +119,15 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.error(f"Project run relationships need review: {exc}. No cleanup scope has been inferred.")
         return
 
+    def leave(callback):
+        st.session_state["project-origin"] = (viewer, selected)
+        callback(selected)
+
     def launch_workspace(kind, pid):
         from .navigation import open_project_pipelines, open_tools
 
+        if selected:
+            st.session_state["project-origin"] = (viewer, pid)
         if kind == "tools":
             open_tools(st.session_state)
             st.session_state["tools-project"] = (viewer, pid)
@@ -132,6 +144,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 open_project_job(st.session_state, pid, job)
                 st.rerun()
             elif kind == "open":
+                st.session_state["project-section-" + pid] = "Overview"
                 st.session_state["projects-detail"] = pid
                 st.rerun()
             elif kind in ("tools", "pipelines"):
@@ -147,93 +160,123 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         return f"{item['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}{suffix}"
 
     def switch_project():
-        st.session_state["projects-detail"] = st.session_state["projects-selected"]
+        pid = st.session_state["projects-selected"]
+        st.session_state["projects-detail"] = pid
+        st.session_state["project-section-" + pid] = "Overview"
 
-    options = sorted((key for key, item in items.items() if key == selected or not item["project"].get("archived_at")),
-                     key=lambda key: items[key]["project"]["name"].casefold())
-    st.session_state["projects-selected"] = selected
-    with st.container(horizontal=True, vertical_alignment="bottom"):
-        st.selectbox("Choose a project", options, key="projects-selected", format_func=project_label, on_change=switch_project)
-        if preset_selector:
-            with st.popover("Tool settings", icon=":material/tune:"):
-                preset_selector()
+    from .project_lifecycle import project_writable
+    from .entity_names_ui import render_project_rename
+
     item = items[selected]
     project = item["project"]
-    with st.container(border=True):
-        st.subheader(project["name"])
-        from mn_molecular_design_studio.entity_names_ui import render_project_rename
-        with st.container(horizontal=True):
-            render_project_rename(user, project, on_rename, read_only=read_only)
-            if preset_selector:
-                from .project_lifecycle import project_writable
+    writable = not read_only and project_writable(project)
+    activity = item["activity"]
+    options = sorted((key for key, entry in items.items() if key == selected or not entry["project"].get("archived_at")),
+                     key=lambda key: items[key]["project"]["name"].casefold())
+    st.session_state["projects-selected"] = selected
+    with st.container(horizontal=True, vertical_alignment="center", key="project-title"):
+        st.title(project["name"], anchor=False)
+        with st.popover("Switch project", icon=":material/swap_horiz:"):
+            st.selectbox("Choose a project", options, key="projects-selected", format_func=project_label, on_change=switch_project)
+        render_project_rename(user, project, on_rename, read_only=read_only)
+    if project.get("description"):
+        st.caption(project["description"])
+    if project.get("archived_at"):
+        st.info("Archived project. You can review existing work. Restore it in Manage to start new work.")
+    elif not project_writable(project):
+        st.warning("New work is paused during project cleanup.")
+    if (project.get("library_admission_review") or {}).get("status") == "pending":
+        st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed.")
 
-                disabled = not launch or not project_writable(project)
-                if st.button("Browse tools", icon=":material/apps:", key="projects-browse-tools", disabled=disabled):
-                    launch_workspace("tools", selected)
-                if st.button("Pipelines", icon=":material/account_tree:", key="projects-pipelines", disabled=disabled):
-                    launch_workspace("pipelines", selected)
-        st.write(project.get("description") or "No research description yet.")
-        if (project.get("library_admission_review") or {}).get("status") == "pending":
-            st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed. Input targets and reference molecules are separate from admitted results.")
-        activity = item["activity"]
+    section = st.segmented_control("Project section", ["Overview", "Runs", "Manage"], default="Overview",
+                                   required=True, key="project-section-" + selected, persist_state="session",
+                                   label_visibility="collapsed")
+    if section == "Manage":
+        _management(user, item, data, coordinator, on_archive, read_only, on_results)
+        return
+    if section == "Runs":
+        _runs(activity, selected, on_cancel, read_only)
+        return
+
+    linked = None
+    if on_datasets:
+        from .datasets_ui import project_datasets
+        try:
+            linked = project_datasets(user, selected, projects)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            st.warning("Linked datasets could not be counted. Open Datasets to check the library.")
+    with st.container(border=True, key="project-summary"):
         _activity_summary(activity)
-        linked = None
-        if on_datasets:
-            from .datasets_ui import project_datasets
-            try:
-                linked = project_datasets(user, selected, projects)
-            except (OSError, ValueError, RuntimeError, sqlite3.Error):
-                st.warning("Linked datasets could not be counted. Open Datasets to check the library.")
-        results, database, datasets = st.columns(3)
-        if results.button("My Results", icon=":material/query_stats:", key="projects-results", use_container_width=True):
+        with st.container(horizontal=True, vertical_alignment="center", key="project-workspaces"):
+            if st.button("My Results", icon=":material/query_stats:", key="projects-results"):
+                leave(on_results)
+            if st.button("Data Browser", icon=":material/storage:", key="projects-database"):
+                leave(on_database)
+            dataset_label = "Datasets" if linked is None else f"Datasets · {len(linked):,}"
+            if st.button(dataset_label, icon=":material/library_books:", key="projects-datasets", disabled=on_datasets is None):
+                leave(on_datasets)
+            if preset_selector:
+                if st.button("Browse tools", icon=":material/apps:", key="projects-browse-tools", disabled=not writable):
+                    launch_workspace("tools", selected)
+                if st.button("Pipelines", icon=":material/account_tree:", key="projects-pipelines", disabled=not writable):
+                    launch_workspace("pipelines", selected)
+                with st.popover("Tool settings", icon=":material/tune:"):
+                    preset_selector()
+
+    if activity["logical_runs"]:
+        choice = project_browser.render({selected: item}, viewer, recent_only=True)
+        if choice:
+            from .navigation import open_project_job
+            st.session_state["project-origin"] = (viewer, selected)
+            open_project_job(st.session_state, selected, choice[2])
+            st.rerun()
+    else:
+        st.info("No current runs. Open Datasets to review inputs or start work in Tools or Pipelines."
+                if writable else "No current runs are visible for this project.")
+    _linked_datasets(linked, selected)
+
+
+def _runs(activity, selected, on_cancel, read_only):
+    if activity["jobs"]:
+        tools = sorted({display_tool_label(row) for row in activity["jobs"]})
+        st.caption("Tools: " + ", ".join(tools))
+    if runs := activity["logical_runs"]:
+        page_count = math.ceil(len(runs) / 25)
+        page_key = "projects-runs-page-" + selected
+        if st.session_state.get(page_key, 1) > page_count:
+            st.session_state[page_key] = page_count
+        run_page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
+                                      key=page_key, persist_state="session")) if page_count > 1 else 1
+        st.caption(f"{len(runs):,} runs · page {run_page} of {page_count}. Open project results for files and individual tool executions.")
+        st.dataframe([{"Run": row["name"], "Status": project_browser.run_state(row), "Jobs": row["job_count"],
+                       "Workstations": ", ".join(sorted({str(job.get("node_name") or job.get("node_id") or "Not recorded") for job in row["jobs"]})),
+                       "Updated": row["updated_at"]} for row in runs[(run_page - 1) * 25:run_page * 25]],
+                     hide_index=True, height=330, use_container_width=True)
+        with st.expander("Linked executions & cancellation"):
+            render_execution_dependencies(runs, selected, on_cancel=on_cancel, read_only=read_only)
+    else:
+        st.info("No current runs are visible for this project.")
+
+
+def _management(user, item, data, coordinator, on_archive, read_only, on_results):
+    selected = item["project"]["id"]
+    st.markdown("#### Review first — nothing is deleted without confirmation")
+    st.write(f"Includes hidden and historical jobs. {len(item['finished']):,} finished jobs to review · "
+             f"{len(item['blocked']):,} active or unresolved jobs blocked.")
+    with st.expander("Technical inventory & existing Results controls"):
+        st.caption("This inventory may be cached. Confirmed project actions always obtain a fresh, authoritative review. Counts include hidden executions.")
+        if item["protected"]:
+            st.caption("Protected project collections")
+            st.dataframe([{"Collection": row["name"], "Records": row.get("molecule_count", 0)}
+                          for row in item["protected"]], hide_index=True, use_container_width=True)
+        st.download_button("Download cleanup review", json.dumps(cleanup_plan(item, catalog_stale=bool(data.get('stale'))), indent=2),
+                           file_name="project-cleanup-review.json", mime="application/json", key="projects-cleanup-download")
+        if st.button("Review and select runs in My results", key="projects-cleanup-results"):
             on_results(selected)
-        if database.button("Data Browser", icon=":material/storage:", key="projects-database", use_container_width=True):
-            on_database(selected)
-        dataset_label = "Datasets" if linked is None else f"Datasets · {len(linked):,}"
-        if datasets.button(dataset_label, icon=":material/library_books:", key="projects-datasets",
-                           disabled=on_datasets is None, use_container_width=True):
-            on_datasets(selected)
-        overview, cleanup = st.tabs(["Runs & data", "Cleanup review"])
-        with overview:
-            _linked_datasets(linked, selected)
-            if activity["jobs"]:
-                tools = sorted({display_tool_label(row) for row in activity["jobs"]})
-                st.caption("Tools: " + ", ".join(tools))
-            if runs := activity["logical_runs"]:
-                page_count = math.ceil(len(runs) / 25)
-                page_key = "projects-runs-page-" + selected
-                if st.session_state.get(page_key, 1) > page_count:
-                    st.session_state[page_key] = page_count
-                run_page = int(st.number_input("Runs page", min_value=1, max_value=page_count, step=1,
-                                              key=page_key, persist_state="session")) if page_count > 1 else 1
-                st.caption(f"{len(runs):,} runs · page {run_page} of {page_count}. Open project results for files and individual tool executions.")
-                st.dataframe([{"Run": row["name"], "Status": project_browser.run_state(row), "Jobs": row["job_count"],
-                               "Workstations": ", ".join(sorted({str(job.get("node_name") or job.get("node_id") or "Not recorded") for job in row["jobs"]})),
-                               "Updated": row["updated_at"]} for row in runs[(run_page - 1) * 25:run_page * 25]],
-                             hide_index=True, height=330, use_container_width=True)
-                with st.expander("Linked executions & cancellation"):
-                    render_execution_dependencies(runs, selected, on_cancel=on_cancel, read_only=read_only)
-            else:
-                st.info("No current runs are visible for this project.")
-            st.caption("Use Datasets for reusable inputs and Data Browser for saved results and analyses.")
-        with cleanup:
-            st.markdown("#### Review first — nothing is deleted without confirmation")
-            st.write(f"Includes hidden and historical jobs. {len(item['finished']):,} finished jobs to review · "
-                     f"{len(item['blocked']):,} active or unresolved jobs blocked.")
-            with st.expander("Technical inventory & existing Results controls"):
-                st.caption("This inventory may be cached. Confirmed project actions always obtain a fresh, authoritative review. Counts include hidden executions.")
-                if item["protected"]:
-                    st.caption("Protected project collections")
-                    st.dataframe([{"Collection": row["name"], "Records": row.get("molecule_count", 0)}
-                                  for row in item["protected"]], hide_index=True, use_container_width=True)
-                st.download_button("Download cleanup review", json.dumps(cleanup_plan(item, catalog_stale=bool(data.get('stale'))), indent=2),
-                                   file_name="project-cleanup-review.json", mime="application/json", key="projects-cleanup-download")
-                if st.button("Review and select runs in My results", key="projects-cleanup-results"):
-                    on_results(selected)
-            if read_only:
-                st.info("Development review copy: cleanup execution, project deletion and job submission are disabled. Your real data is unchanged.")
-            from mn_molecular_design_studio.project_lifecycle_ui import render_actions
-            render_actions(user, item, coordinator=coordinator, on_archive=on_archive, read_only=read_only)
+    if read_only:
+        st.info("Development review copy: cleanup execution, project deletion and job submission are disabled. Your real data is unchanged.")
+    from mn_molecular_design_studio.project_lifecycle_ui import render_actions
+    render_actions(user, item, coordinator=coordinator, on_archive=on_archive, read_only=read_only)
 
 
 def render_execution_dependencies(runs, project_id, *, on_cancel=None, read_only=False):
